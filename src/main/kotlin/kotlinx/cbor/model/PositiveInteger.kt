@@ -1,7 +1,9 @@
 package kotlinx.cbor.model
 
+import java.lang.foreign.MemorySegment
+
 class PositiveInteger(
-    value: ULong,
+    value: ULong? = null,
     tag: CborTag? = null,
-    additionalInfo: AdditionalInfo? = null,
-) : DiscreteNumber(value, CborMajorType.POSITIVE_INTEGER, tag, additionalInfo)
+    cbor: MemorySegment? = null,
+) : DiscreteNumber(value, CborMajorType.POSITIVE_INTEGER, tag, cbor)
