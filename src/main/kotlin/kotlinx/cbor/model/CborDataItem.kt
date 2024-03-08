@@ -5,23 +5,25 @@ import java.lang.foreign.MemorySegment
 abstract class CborDataItem(
     val majorType: CborMajorType,
     var tag: CborTag? = null,
-    var cbor: MemorySegment? = null,
+    protected var _cbor: MemorySegment? = null,
 ) {
-//    companion object {
-//        @JvmStatic
-//        fun getLength(
-//            initialByte: Byte,
-//            buffer: ByteBuffer? = null,
-//        ): Pair<ULong, AdditionalInfo> {
-//            return when (val additionalInfo = AdditionalInfo.ofByte(initialByte)) {
-//                AdditionalInfo.DIRECT -> (initialByte.toULong() and 0x1fUL) to additionalInfo
-//                AdditionalInfo.ONE_BYTE -> buffer!!.get().toULong() to additionalInfo
-//                AdditionalInfo.TWO_BYTES -> buffer!!.getShort().toULong() to additionalInfo
-//                AdditionalInfo.FOUR_BYTES -> buffer!!.getInt().toULong() to additionalInfo
-//                AdditionalInfo.EIGHT_BYTES -> buffer!!.getLong().toULong() to additionalInfo
-//                AdditionalInfo.INDEFINITE -> ULong.MAX_VALUE to additionalInfo
-//                AdditionalInfo.RESERVED -> throw CborException("Reserved additional information")
-//            }
-//        }
-//    }
+    val cbor: MemorySegment by lazy { _cbor ?: encodeCbor() }
+
+    abstract fun encodeCbor(): MemorySegment
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is CborDataItem) return false
+
+        if (majorType != other.majorType) return false
+        if (tag != other.tag) return false
+
+        return true
+    }
+
+    override fun hashCode(): Int {
+        var result = majorType.hashCode()
+        result = 31 * result + (tag?.hashCode() ?: 0)
+        return result
+    }
 }

@@ -14,4 +14,19 @@ class CborTag(
 //
 //        val CBOR_DATA_ITEM by lazy { CborTag(24uL) }
 //    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is CborTag) return false
+        if (!super.equals(other)) return false
+        return true
+    }
+
+    override fun hashCode(): Int {
+        return javaClass.hashCode()
+    }
+
+    override fun toString(): String {
+        return "CborTag(value=$value, tag=$tag)"
+    }
 }

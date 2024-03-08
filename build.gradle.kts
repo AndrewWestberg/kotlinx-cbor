@@ -36,7 +36,13 @@ dependencies {
     implementation(Dependencies.Coroutines.CORE)
     implementation(Dependencies.Coroutines.JDK8)
     implementation(Dependencies.KotlinX.Io.CORE)
+    implementation(Dependencies.KotlinLogging.OSHAI)
+    implementation(Dependencies.KotlinLogging.LOG4J_CORE)
+    implementation(Dependencies.KotlinLogging.LOG4J_API)
+    implementation(Dependencies.KotlinLogging.LOG4J_SLF4J)
+
     testImplementation("org.jetbrains.kotlin:kotlin-test")
+    testImplementation("org.junit.jupiter:junit-jupiter-params")
 }
 
 tasks.withType<DependencyUpdatesTask> {
@@ -67,6 +73,18 @@ fun isNonStable(version: String): Boolean {
     val regex = "^[0-9,.v-]+(-r)?$".toRegex()
     val isStable = stableKeyword || regex.matches(version)
     return isStable.not()
+}
+
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile> {
+    kotlinOptions {
+        freeCompilerArgs =
+            listOf(
+                "-Xjsr305=strict",
+                "-opt-in=kotlin.RequiresOptIn",
+                "-opt-in=kotlin.ExperimentalStdlibApi",
+            )
+        jvmTarget = "21"
+    }
 }
 
 tasks.test {

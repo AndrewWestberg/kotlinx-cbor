@@ -24,14 +24,14 @@ enum class AdditionalInfo(val value: ULong) {
 
     companion object {
         fun ofByte(value: Byte): AdditionalInfo {
-            val additionalInfo = value.toUByte().toULong() and 0x1fUL
+            val additionalInfo = value.toUByte().toULong() and 0x1fuL
             return when (additionalInfo) {
-                24UL -> ONE_BYTE
-                25UL -> TWO_BYTES
-                26UL -> FOUR_BYTES
-                27UL -> EIGHT_BYTES
+                24uL -> ONE_BYTE
+                25uL -> TWO_BYTES
+                26uL -> FOUR_BYTES
+                27uL -> EIGHT_BYTES
                 28uL, 29uL, 30uL -> RESERVED
-                31UL -> INDEFINITE
+                31uL -> INDEFINITE
                 else -> DIRECT
             }
         }

@@ -9,8 +9,18 @@ object Dependencies {
         const val ID = "org.jlleitschuh.gradle.ktlint"
     }
 
+    object KotlinLogging {
+        const val OSHAI_VERSION = "6.0.3"
+        const val LOG4J_VERSION = "2.23.0"
+
+        const val OSHAI = "io.github.oshai:kotlin-logging:$OSHAI_VERSION"
+        const val LOG4J_CORE = "org.apache.logging.log4j:log4j-core:$LOG4J_VERSION"
+        const val LOG4J_API = "org.apache.logging.log4j:log4j-api:$LOG4J_VERSION"
+        const val LOG4J_SLF4J = "org.apache.logging.log4j:log4j-slf4j-impl:$LOG4J_VERSION"
+    }
+
     object KotlinPlugin {
-        const val VERSION = "1.9.22"
+        const val VERSION = "1.9.23"
         const val JVM_ID = "jvm"
     }
 
@@ -23,7 +33,7 @@ object Dependencies {
     }
 
     object KtLint {
-        const val VERSION = "1.1.1"
+        const val VERSION = "1.2.1"
     }
 
     object Ktor {
