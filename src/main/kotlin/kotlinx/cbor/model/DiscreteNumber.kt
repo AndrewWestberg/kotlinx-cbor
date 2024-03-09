@@ -6,12 +6,8 @@ import kotlinx.cbor.ktx.readByte
 import kotlinx.cbor.ktx.readInt
 import kotlinx.cbor.ktx.readLong
 import kotlinx.cbor.ktx.readShort
-import kotlinx.cbor.ktx.writeByte
-import kotlinx.cbor.ktx.writeInt
-import kotlinx.cbor.ktx.writeLong
-import kotlinx.cbor.ktx.writeShort
-import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
+import java.nio.ByteBuffer
 
 /**
  * Represents an integer value either positive or negative. It mostsly exists as a holder for value so math can be done..
@@ -26,7 +22,7 @@ abstract class DiscreteNumber(
     val value: ULong by lazy { value ?: decodeCbor() }
 
     private fun decodeCbor(): ULong {
-        _cbor?.let { buffer ->
+        cbor?.let { buffer ->
             log.trace {
                 // dump buffer to log
                 val bytes = ByteArray(buffer.asByteBuffer().remaining())
@@ -48,9 +44,15 @@ abstract class DiscreteNumber(
         } ?: throw CborException("No cbor buffer to read from")
     }
 
-    override fun encodeCbor(): MemorySegment {
-        val encodedTagMemorySegment = tag?.cbor
-        val encodedTagMemorySegmentSize = encodedTagMemorySegment?.byteSize() ?: 0
+    override fun encodeCbor(buffer: ByteBuffer?): ByteBuffer {
+        val encodedTagByteBuffer = tag?.encodeCbor(buffer)
+        val encodedTagBufferSize = encodedTagByteBuffer?.remaining() ?: 0
+
+        if (buffer != null && encodedTagByteBuffer == buffer) {
+            // prepare the buffer for writing
+            buffer.position(buffer.limit())
+            buffer.limit(buffer.capacity())
+        }
 
         val additionalInfo =
             when (value) {
@@ -60,48 +62,60 @@ abstract class DiscreteNumber(
                 in 65536uL..4294967295uL -> AdditionalInfo.FOUR_BYTES
                 else -> AdditionalInfo.EIGHT_BYTES
             }
-        val buffer =
-            Arena.ofAuto().allocate(
-                when (additionalInfo) {
-                    AdditionalInfo.DIRECT -> 1
-                    AdditionalInfo.ONE_BYTE -> 2
-                    AdditionalInfo.TWO_BYTES -> 3
-                    AdditionalInfo.FOUR_BYTES -> 5
-                    AdditionalInfo.EIGHT_BYTES -> 9
-                    else -> throw CborException("Unreachable code")
-                } + encodedTagMemorySegmentSize
+        val buf =
+            buffer ?: ByteBuffer.allocate(
+                encodedTagBufferSize +
+                    (
+                        cbor?.asByteBuffer()?.remaining()
+                            ?: when (additionalInfo) {
+                                AdditionalInfo.DIRECT -> 1
+                                AdditionalInfo.ONE_BYTE -> 2
+                                AdditionalInfo.TWO_BYTES -> 3
+                                AdditionalInfo.FOUR_BYTES -> 5
+                                // AdditionalInfo.EIGHT_BYTES
+                                else -> 9
+                            }
+                    )
             )
 
-        // write the value of any tag(s) first
-        val writePos =
-            encodedTagMemorySegment?.let {
-                buffer.copyFrom(it)
-                encodedTagMemorySegmentSize
-            } ?: 0L
-
-        when (additionalInfo) {
-            AdditionalInfo.DIRECT -> {
-                buffer.writeByte(writePos, ((majorType.value shl 5) or (value and 0x1fuL)).toByte())
-            }
-            AdditionalInfo.ONE_BYTE -> {
-                buffer.writeByte(writePos, ((majorType.value shl 5) or AdditionalInfo.ONE_BYTE.value).toByte())
-                buffer.writeByte(writePos + 1, value.toByte())
-            }
-            AdditionalInfo.TWO_BYTES -> {
-                buffer.writeByte(writePos, ((majorType.value shl 5) or AdditionalInfo.TWO_BYTES.value).toByte())
-                buffer.writeShort(writePos + 1, value)
-            }
-            AdditionalInfo.FOUR_BYTES -> {
-                buffer.writeByte(writePos, ((majorType.value shl 5) or AdditionalInfo.FOUR_BYTES.value).toByte())
-                buffer.writeInt(writePos + 1, value)
-            }
-            AdditionalInfo.EIGHT_BYTES -> {
-                buffer.writeByte(writePos, ((majorType.value shl 5) or AdditionalInfo.EIGHT_BYTES.value).toByte())
-                buffer.writeLong(writePos + 1, value)
-            }
-            else -> throw CborException("Unreachable code")
+        if (buf != encodedTagByteBuffer) {
+            // copy/write the value of any tag(s) first if it's not already written (same buffer)
+            encodedTagByteBuffer?.let { buf.put(it) }
         }
-        return buffer
+
+        cbor?.let {
+            // write the encoded cbor value if it already exists
+            buf.put(it.asByteBuffer())
+        } ?: run {
+            // create the encoded cbor value if it doesn't exist
+            when (additionalInfo) {
+                AdditionalInfo.DIRECT -> {
+                    buf.put(((majorType.value shl 5) or (value and 0x1fuL)).toByte())
+                }
+
+                AdditionalInfo.ONE_BYTE -> {
+                    buf.put(((majorType.value shl 5) or AdditionalInfo.ONE_BYTE.value).toByte())
+                    buf.put(value.toByte())
+                }
+
+                AdditionalInfo.TWO_BYTES -> {
+                    buf.put(((majorType.value shl 5) or AdditionalInfo.TWO_BYTES.value).toByte())
+                    buf.putShort(value.toShort())
+                }
+
+                AdditionalInfo.FOUR_BYTES -> {
+                    buf.put(((majorType.value shl 5) or AdditionalInfo.FOUR_BYTES.value).toByte())
+                    buf.putInt(value.toInt())
+                }
+
+                // AdditionalInfo.EIGHT_BYTES
+                else -> {
+                    buf.put(((majorType.value shl 5) or AdditionalInfo.EIGHT_BYTES.value).toByte())
+                    buf.putLong(value.toLong())
+                }
+            }
+        }
+        return buf.flip()
     }
 
     override fun equals(other: Any?): Boolean {

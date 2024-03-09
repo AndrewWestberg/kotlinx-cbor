@@ -8,6 +8,9 @@ import kotlinx.cbor.model.CborMajorType
 import kotlinx.cbor.model.CborTag
 import kotlinx.cbor.model.PositiveInteger
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.sync.Semaphore
 import java.lang.foreign.Arena
@@ -23,14 +26,17 @@ class CborChannel(bufferSize: Long) {
     private var readPos = AtomicLong(0L)
     private var writePos = AtomicLong(0L)
     private val buffer: MemorySegment by lazy { Arena.ofAuto().allocate(bufferSize) }
+    private val byteBufferFlow = MutableStateFlow<ByteBuffer?>(null)
 
-    suspend fun asFlow(): Flow<CborDataItem> {
+    suspend fun asCborDataItemFlow(): Flow<CborDataItem> {
         return flow {
             while (true) {
                 emit(read())
             }
         }
     }
+
+    fun asByteBufferFlow(): Flow<ByteBuffer> = byteBufferFlow.asStateFlow().filterNotNull()
 
     suspend fun read(tag: CborTag? = null): CborDataItem {
         awaitBytes(1)
@@ -117,103 +123,27 @@ class CborChannel(bufferSize: Long) {
     }
 
     /**
-     * Writes the given CBOR data to the channel.
+     * Writes the given CBOR data bytes to the channel.
      */
     fun write(cbor: ByteBuffer) {
         val bytesToWrite = cbor.remaining().toLong()
         buffer.asSlice(writePos.get()).asByteBuffer().put(cbor)
-        writePos.getAndAdd(bytesToWrite)
+        val offset = writePos.getAndAdd(bytesToWrite)
+        byteBufferFlow.tryEmit(buffer.asSlice(offset, bytesToWrite).asByteBuffer())
         try {
             semaphore.release()
         } catch (_: IllegalStateException) {
         }
     }
 
-//    @Suppress("BlockingMethodInNonBlockingContext")
-    @OptIn(ExperimentalStdlibApi::class)
-    suspend fun write(dataItem: CborDataItem) {
-        when (dataItem) {
-            is CborTag -> {
-                // ...
-            }
-            is PositiveInteger -> {
-//                buffer.writeByte(0x1a)
-//                // Someone was waiting on this data to be written. Notify them.
-//                println("1 Someone was waiting on this data to be written. Notify them.")
-//                try {
-//                    semaphore.release()
-//                } catch (_: IllegalStateException) {
-//                }
-//                delay(1000)
-//                buffer.writeByte(0x07)
-//                try {
-//                    semaphore.release()
-//                } catch (_: IllegalStateException) {
-//                }
-//                delay(1000)
-//                buffer.writeByte(0x5b)
-//                try {
-//                    semaphore.release()
-//                } catch (_: IllegalStateException) {
-//                }
-//                delay(1000)
-//                buffer.writeByte(0xcd.toByte())
-//                try {
-//                    semaphore.release()
-//                } catch (_: IllegalStateException) {
-//                }
-//                delay(1000)
-//                buffer.writeByte(0x15)
-//                try {
-//                    semaphore.release()
-//                } catch (_: IllegalStateException) {
-//                }
-
-// //                val memorySegment: MemorySegment = Arena.ofAuto().allocate(5)
-// //                val buffer: ByteBuffer = memorySegment.asByteBuffer()
-// //                memorySegment.set(ValueLayout.OfByte.JAVA_BYTE, 0, 0x1a.toByte())
-// //                memorySegment.set(ValueLayout.OfByte.JAVA_BYTE, 1, 0x07.toByte())
-// //                memorySegment.set(ValueLayout.OfByte.JAVA_BYTE, 2, 0x5b.toByte())
-// //                memorySegment.set(ValueLayout.OfByte.JAVA_BYTE, 3, 0xcd.toByte())
-// //                memorySegment.set(ValueLayout.OfByte.JAVA_BYTE, 4, 0x15.toByte())
-//                val buffer = ByteBuffer.allocate(5)
-//                buffer.put("1a075bcd15".hexToByteArray())
-//                buffer.flip()
-//                while (buffer.hasRemaining()) {
-//                    sink.write(buffer)
-//                }
-            }
-//            is NegativeInteger -> {
-//                // ...
-//            }
-//            is ByteString -> {
-//                // ...
-//            }
-//            is TextString -> {
-//                // ...
-//            }
-//            is Array -> {
-//                // ...
-//            }
-//            is Map -> {
-//                // ...
-//            }
-//            is SimpleValue -> {
-//                // ...
-//            }
-//            is Float32 -> {
-//                // ...
-//            }
-//            is Float64 -> {
-//                // ...
-//            }
-//            is Break -> {
-//                // ...
-//            }
-        }
-        if (semaphore.availablePermits == 0) {
-            // Someone was waiting on this data to be written. Notify them.
-            semaphore.release()
-        }
+    /**
+     * Converts the CborDataItem into CBOR bytes and writes it to the channel.
+     */
+    fun write(
+        dataItem: CborDataItem,
+        buffer: ByteBuffer? = null
+    ) {
+        val buf = dataItem.encodeCbor(buffer)
+        write(buf)
     }
 }
