@@ -10,18 +10,18 @@ import java.lang.foreign.MemorySegment
 import java.nio.ByteBuffer
 
 /**
- * Represents an integer value either positive or negative. It mostsly exists as a holder for value so math can be done..
+ * Represents an integer value either positive or negative. It mostly exists as a holder for value so math can be done.
  */
 abstract class DiscreteNumber(
-    value: ULong? = null,
+    private val value: ULong? = null,
     majorType: CborMajorType,
     tag: CborTag? = null,
     cbor: MemorySegment? = null,
 ) : CborDataItem(majorType, tag, cbor) {
     private val log by lazy { KotlinLogging.logger { } }
-    val value: ULong by lazy { value ?: decodeCbor() }
+    val ulongValue: ULong by lazy { value ?: decodeCbor() }
 
-    private fun decodeCbor(): ULong {
+    protected open fun decodeCbor(): ULong {
         cbor?.let { buffer ->
             log.trace {
                 // dump buffer to log
@@ -55,7 +55,7 @@ abstract class DiscreteNumber(
         }
 
         val additionalInfo =
-            when (value) {
+            when (ulongValue) {
                 in 0uL..23uL -> AdditionalInfo.DIRECT
                 in 24uL..255uL -> AdditionalInfo.ONE_BYTE
                 in 256uL..65535uL -> AdditionalInfo.TWO_BYTES
@@ -90,28 +90,28 @@ abstract class DiscreteNumber(
             // create the encoded cbor value if it doesn't exist
             when (additionalInfo) {
                 AdditionalInfo.DIRECT -> {
-                    buf.put(((majorType.value shl 5) or (value and 0x1fuL)).toByte())
+                    buf.put(((majorType.value shl 5) or (ulongValue and 0x1fuL)).toByte())
                 }
 
                 AdditionalInfo.ONE_BYTE -> {
                     buf.put(((majorType.value shl 5) or AdditionalInfo.ONE_BYTE.value).toByte())
-                    buf.put(value.toByte())
+                    buf.put(ulongValue.toByte())
                 }
 
                 AdditionalInfo.TWO_BYTES -> {
                     buf.put(((majorType.value shl 5) or AdditionalInfo.TWO_BYTES.value).toByte())
-                    buf.putShort(value.toShort())
+                    buf.putShort(ulongValue.toShort())
                 }
 
                 AdditionalInfo.FOUR_BYTES -> {
                     buf.put(((majorType.value shl 5) or AdditionalInfo.FOUR_BYTES.value).toByte())
-                    buf.putInt(value.toInt())
+                    buf.putInt(ulongValue.toInt())
                 }
 
                 // AdditionalInfo.EIGHT_BYTES
                 else -> {
                     buf.put(((majorType.value shl 5) or AdditionalInfo.EIGHT_BYTES.value).toByte())
-                    buf.putLong(value.toLong())
+                    buf.putLong(ulongValue.toLong())
                 }
             }
         }
@@ -121,7 +121,7 @@ abstract class DiscreteNumber(
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is DiscreteNumber) return false
-        if (value != other.value) return false
+        if (ulongValue != other.ulongValue) return false
         if (!super.equals(other)) return false
 
         return true

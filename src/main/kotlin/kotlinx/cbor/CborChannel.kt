@@ -6,6 +6,8 @@ import kotlinx.cbor.model.AdditionalInfo
 import kotlinx.cbor.model.CborDataItem
 import kotlinx.cbor.model.CborMajorType
 import kotlinx.cbor.model.CborTag
+import kotlinx.cbor.model.NegativeInteger
+import kotlinx.cbor.model.NegativeInteger.Companion.MINUS_ONE
 import kotlinx.cbor.model.PositiveInteger
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,7 +51,11 @@ class CborChannel(bufferSize: Long) {
                 val additionalInfo = AdditionalInfo.ofByte(initialByte)
                 when (additionalInfo) {
                     AdditionalInfo.DIRECT -> {
-                        return PositiveInteger(initialByte.toULong() and 0x1fuL, tag, buffer.asSlice(readPos.get() - 1, 1))
+                        return PositiveInteger(
+                            (initialByte.toULong() and 0x1fuL).toLong().toBigInteger(),
+                            tag,
+                            buffer.asSlice(readPos.get() - 1, 1)
+                        )
                     }
                     AdditionalInfo.ONE_BYTE -> {
                         awaitBytes(1)
@@ -66,6 +72,40 @@ class CborChannel(bufferSize: Long) {
                     AdditionalInfo.EIGHT_BYTES -> {
                         awaitBytes(8)
                         return PositiveInteger(null, tag, buffer.asSlice(readPos.getAndAdd(8) - 1, 9))
+                    }
+                    AdditionalInfo.INDEFINITE -> {
+                        throw CborException("Indefinite length not supported for positive integers")
+                    }
+                    AdditionalInfo.RESERVED -> {
+                        throw CborException("Reserved additional information")
+                    }
+                }
+            }
+            CborMajorType.NEGATIVE_INTEGER -> {
+                val additionalInfo = AdditionalInfo.ofByte(initialByte)
+                when (additionalInfo) {
+                    AdditionalInfo.DIRECT -> {
+                        return NegativeInteger(
+                            MINUS_ONE - (initialByte.toULong() and 0x1fuL).toLong().toBigInteger(),
+                            tag,
+                            buffer.asSlice(readPos.get() - 1, 1)
+                        )
+                    }
+                    AdditionalInfo.ONE_BYTE -> {
+                        awaitBytes(1)
+                        return NegativeInteger(null, tag, buffer.asSlice(readPos.getAndAdd(1) - 1, 2))
+                    }
+                    AdditionalInfo.TWO_BYTES -> {
+                        awaitBytes(2)
+                        return NegativeInteger(null, tag, buffer.asSlice(readPos.getAndAdd(2) - 1, 3))
+                    }
+                    AdditionalInfo.FOUR_BYTES -> {
+                        awaitBytes(4)
+                        return NegativeInteger(null, tag, buffer.asSlice(readPos.getAndAdd(4) - 1, 5))
+                    }
+                    AdditionalInfo.EIGHT_BYTES -> {
+                        awaitBytes(8)
+                        return NegativeInteger(null, tag, buffer.asSlice(readPos.getAndAdd(8) - 1, 9))
                     }
                     AdditionalInfo.INDEFINITE -> {
                         throw CborException("Indefinite length not supported for positive integers")

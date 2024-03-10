@@ -27,6 +27,6 @@ class CborTag(
     }
 
     override fun toString(): String {
-        return "CborTag(value=$value, tag=$tag)"
+        return "CborTag(value=$ulongValue, tag=$tag)"
     }
 }

@@ -9,6 +9,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
 import java.lang.foreign.MemorySegment
+import java.math.BigInteger
 import java.nio.ByteBuffer
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -21,53 +22,36 @@ class CborChannelPositiveIntegerTest {
         @JvmStatic
         fun provideHexAndExpectedValues() =
             listOf(
-                // direct positive integer
-                Pair("00", PositiveInteger(0uL)),
-                // direct positive integer
-                Pair("01", PositiveInteger(1uL)),
-                // direct positive integer
-                Pair("0a", PositiveInteger(10uL)),
-                // direct positive integer
-                Pair("17", PositiveInteger(23uL)),
-                // 1-byte positive integer
-                Pair("1818", PositiveInteger(24uL)),
-                // 1-byte positive integer
-                Pair("1819", PositiveInteger(25uL)),
-                // 1-byte positive integer
-                Pair("1864", PositiveInteger(100uL)),
-                // 2-byte positive integer
-                Pair("1903e8", PositiveInteger(1000uL)),
-                // 4-byte positive integer
-                Pair("1a000f4240", PositiveInteger(1000000uL)),
-                // 8-byte positive integer
-                Pair("1b000000e8d4a51000", PositiveInteger(1000000000000uL)),
-                // 8-byte positive integer with long overflow
-                Pair("1b8ac7230489e80000", PositiveInteger(10000000000000000000uL)),
-                // 8-byte positive integer with max value minus 1
-                Pair("1bffffffffffffffff", PositiveInteger(18446744073709551615uL)),
-                // 1-byte positive integer with a tag
-                Pair("c000", PositiveInteger(0uL, CborTag(0uL))),
-                // 1-byte positive integer with a tag
-                Pair("c101", PositiveInteger(1uL, CborTag(1uL))),
-                // nested tags
+                Pair("00", PositiveInteger(BigInteger.ZERO)),
+                Pair("01", PositiveInteger(BigInteger.ONE)),
+                Pair("0a", PositiveInteger(BigInteger.TEN)),
+                Pair("17", PositiveInteger(23.toBigInteger())),
+                Pair("1818", PositiveInteger(24.toBigInteger())),
+                Pair("1819", PositiveInteger(25.toBigInteger())),
+                Pair("1864", PositiveInteger(100.toBigInteger())),
+                Pair("1903e8", PositiveInteger(1000.toBigInteger())),
+                Pair("1a000f4240", PositiveInteger(1000000.toBigInteger())),
+                Pair("1b000000e8d4a51000", PositiveInteger(1000000000000.toBigInteger())),
+                Pair("1b8ac7230489e80000", PositiveInteger("10000000000000000000".toBigInteger())),
+                Pair("1bffffffffffffffff", PositiveInteger("18446744073709551615".toBigInteger())),
+                Pair("c000", PositiveInteger(BigInteger.ZERO, CborTag(0uL))),
+                Pair("c101", PositiveInteger(BigInteger.ONE, CborTag(1uL))),
                 Pair(
                     "d98235d910e1da499602d21b595c05faa0542679",
-                    PositiveInteger(6439028141222798969uL, CborTag(1234567890uL, CborTag(4321uL, CborTag(33333uL))))
+                    PositiveInteger("6439028141222798969".toBigInteger(), CborTag(1234567890uL, CborTag(4321uL, CborTag(33333uL))))
                 ),
-                // 8-byte positive integer that could have been encoded as a 4-byte positive integer
                 Pair(
                     "1b00000000001d15b9",
                     PositiveInteger(
-                        1906105uL,
+                        1906105.toBigInteger(),
                         tag = null,
                         cbor = MemorySegment.ofArray("1b00000000001d15b9".hexToByteArray())
                     )
                 ),
-                // 8-byte positive integer that has a tag that could have been encoded as a 4-byte positive integer
                 Pair(
                     "db00000000001d15b91a001d15b9",
                     PositiveInteger(
-                        1906105uL,
+                        1906105.toBigInteger(),
                         tag = CborTag(1906105uL, tag = null, cbor = MemorySegment.ofArray("db00000000001d15b9".hexToByteArray()))
                     )
                 )
@@ -99,7 +83,13 @@ class CborChannelPositiveIntegerTest {
     fun testEncodePositiveInteger(arguments: Pair<String, PositiveInteger>) =
         runBlocking {
             val (expectedHex, value) = arguments
-            val encodedBuffer = value.encodeCbor()
+            val writerAsync = async { cborChannel.write(value) }
+            val readerAsync = async { cborChannel.asByteBufferFlow().first() }
+
+            val deferreds = awaitAll(readerAsync, writerAsync)
+            assertTrue(deferreds[0] is ByteBuffer, "Expected ByteBuffer, got ${deferreds[0]}")
+            assertTrue(deferreds[1] is Unit, "Expected Unit, got ${deferreds[1]}")
+            val encodedBuffer = deferreds[0] as ByteBuffer
             var encodedHex = ""
             while (encodedBuffer.hasRemaining()) {
                 encodedHex += encodedBuffer.get().toHexString()
