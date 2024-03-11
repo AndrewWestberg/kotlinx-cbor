@@ -8,7 +8,10 @@ import kotlinx.cbor.model.CborMajorType
 import kotlinx.cbor.model.CborTag
 import kotlinx.cbor.model.NegativeInteger
 import kotlinx.cbor.model.NegativeInteger.Companion.MINUS_ONE
+import kotlinx.cbor.model.OtherType
 import kotlinx.cbor.model.PositiveInteger
+import kotlinx.cbor.model.SimpleValue
+import kotlinx.cbor.model.SimpleValueType
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,6 +22,7 @@ import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.experimental.and
 
 class CborChannel(bufferSize: Long) {
     private val log by lazy { KotlinLogging.logger { } }
@@ -46,111 +50,153 @@ class CborChannel(bufferSize: Long) {
         log.trace { "writePos: ${writePos.get()}" }
         val initialByte = buffer.readByte(readPos.getAndIncrement())
         log.trace { "initialByte: ${initialByte.toHexString()}" }
-        when (val majorType = CborMajorType.fromByte(initialByte)) {
-            CborMajorType.POSITIVE_INTEGER -> {
-                val additionalInfo = AdditionalInfo.ofByte(initialByte)
-                when (additionalInfo) {
-                    AdditionalInfo.DIRECT -> {
-                        return PositiveInteger(
-                            (initialByte.toULong() and 0x1fuL).toLong().toBigInteger(),
-                            tag,
-                            buffer.asSlice(readPos.get() - 1, 1)
-                        )
-                    }
-                    AdditionalInfo.ONE_BYTE -> {
-                        awaitBytes(1)
-                        return PositiveInteger(null, tag, buffer.asSlice(readPos.getAndAdd(1) - 1, 2))
-                    }
-                    AdditionalInfo.TWO_BYTES -> {
-                        awaitBytes(2)
-                        return PositiveInteger(null, tag, buffer.asSlice(readPos.getAndAdd(2) - 1, 3))
-                    }
-                    AdditionalInfo.FOUR_BYTES -> {
-                        awaitBytes(4)
-                        return PositiveInteger(null, tag, buffer.asSlice(readPos.getAndAdd(4) - 1, 5))
-                    }
-                    AdditionalInfo.EIGHT_BYTES -> {
-                        awaitBytes(8)
-                        return PositiveInteger(null, tag, buffer.asSlice(readPos.getAndAdd(8) - 1, 9))
-                    }
-                    AdditionalInfo.INDEFINITE -> {
-                        throw CborException("Indefinite length not supported for positive integers")
-                    }
-                    AdditionalInfo.RESERVED -> {
-                        throw CborException("Reserved additional information")
-                    }
-                }
-            }
-            CborMajorType.NEGATIVE_INTEGER -> {
-                val additionalInfo = AdditionalInfo.ofByte(initialByte)
-                when (additionalInfo) {
-                    AdditionalInfo.DIRECT -> {
-                        return NegativeInteger(
-                            MINUS_ONE - (initialByte.toULong() and 0x1fuL).toLong().toBigInteger(),
-                            tag,
-                            buffer.asSlice(readPos.get() - 1, 1)
-                        )
-                    }
-                    AdditionalInfo.ONE_BYTE -> {
-                        awaitBytes(1)
-                        return NegativeInteger(null, tag, buffer.asSlice(readPos.getAndAdd(1) - 1, 2))
-                    }
-                    AdditionalInfo.TWO_BYTES -> {
-                        awaitBytes(2)
-                        return NegativeInteger(null, tag, buffer.asSlice(readPos.getAndAdd(2) - 1, 3))
-                    }
-                    AdditionalInfo.FOUR_BYTES -> {
-                        awaitBytes(4)
-                        return NegativeInteger(null, tag, buffer.asSlice(readPos.getAndAdd(4) - 1, 5))
-                    }
-                    AdditionalInfo.EIGHT_BYTES -> {
-                        awaitBytes(8)
-                        return NegativeInteger(null, tag, buffer.asSlice(readPos.getAndAdd(8) - 1, 9))
-                    }
-                    AdditionalInfo.INDEFINITE -> {
-                        throw CborException("Indefinite length not supported for positive integers")
-                    }
-                    AdditionalInfo.RESERVED -> {
-                        throw CborException("Reserved additional information")
-                    }
-                }
-            }
-            CborMajorType.TAG -> {
-                val additionalInfo = AdditionalInfo.ofByte(initialByte)
-                when (additionalInfo) {
-                    AdditionalInfo.DIRECT -> {
-                        val cborTag = CborTag(initialByte.toULong() and 0x1fuL, tag, buffer.asSlice(readPos.get() - 1, 1))
-                        return read(cborTag)
-                    }
-                    AdditionalInfo.ONE_BYTE -> {
-                        awaitBytes(1)
-                        val cborTag = CborTag(null, tag, buffer.asSlice(readPos.getAndAdd(1) - 1, 2))
-                        return read(cborTag)
-                    }
-                    AdditionalInfo.TWO_BYTES -> {
-                        awaitBytes(2)
-                        val cborTag = CborTag(null, tag, buffer.asSlice(readPos.getAndAdd(2) - 1, 3))
-                        return read(cborTag)
-                    }
-                    AdditionalInfo.FOUR_BYTES -> {
-                        awaitBytes(4)
-                        val cborTag = CborTag(null, tag, buffer.asSlice(readPos.getAndAdd(4) - 1, 5))
-                        return read(cborTag)
-                    }
-                    AdditionalInfo.EIGHT_BYTES -> {
-                        awaitBytes(8)
-                        val cborTag = CborTag(null, tag, buffer.asSlice(readPos.getAndAdd(8) - 1, 9))
-                        return read(cborTag)
-                    }
-                    AdditionalInfo.INDEFINITE -> {
-                        throw CborException("Indefinite length not supported for tags")
-                    }
-                    AdditionalInfo.RESERVED -> {
-                        throw CborException("Reserved additional information")
-                    }
-                }
-            }
+        return when (val majorType = CborMajorType.fromByte(initialByte)) {
+            CborMajorType.POSITIVE_INTEGER -> readPositiveInteger(initialByte, tag)
+            CborMajorType.NEGATIVE_INTEGER -> readNegativeInteger(initialByte, tag)
+            CborMajorType.TAG -> readTag(initialByte, tag)
+            CborMajorType.OTHER -> readOther(initialByte, tag)
             else -> throw UnsupportedOperationException("Unsupported major type: $majorType")
+        }
+    }
+
+    private suspend fun readPositiveInteger(
+        initialByte: UByte,
+        tag: CborTag?
+    ): PositiveInteger {
+        val additionalInfo = AdditionalInfo.ofByte(initialByte)
+        return when (additionalInfo) {
+            AdditionalInfo.DIRECT -> {
+                PositiveInteger(
+                    (initialByte.toULong() and 0x1fuL).toLong().toBigInteger(),
+                    tag,
+                    buffer.asSlice(readPos.get() - 1, 1)
+                )
+            }
+            AdditionalInfo.ONE_BYTE -> {
+                awaitBytes(1)
+                PositiveInteger(null, tag, buffer.asSlice(readPos.getAndAdd(1) - 1, 2))
+            }
+            AdditionalInfo.TWO_BYTES -> {
+                awaitBytes(2)
+                PositiveInteger(null, tag, buffer.asSlice(readPos.getAndAdd(2) - 1, 3))
+            }
+            AdditionalInfo.FOUR_BYTES -> {
+                awaitBytes(4)
+                PositiveInteger(null, tag, buffer.asSlice(readPos.getAndAdd(4) - 1, 5))
+            }
+            AdditionalInfo.EIGHT_BYTES -> {
+                awaitBytes(8)
+                PositiveInteger(null, tag, buffer.asSlice(readPos.getAndAdd(8) - 1, 9))
+            }
+            AdditionalInfo.INDEFINITE -> {
+                throw CborException("Indefinite length not supported for positive integers")
+            }
+            AdditionalInfo.RESERVED -> {
+                throw CborException("Reserved additional information")
+            }
+        }
+    }
+
+    private suspend fun readNegativeInteger(
+        initialByte: UByte,
+        tag: CborTag?
+    ): NegativeInteger {
+        val additionalInfo = AdditionalInfo.ofByte(initialByte)
+        return when (additionalInfo) {
+            AdditionalInfo.DIRECT -> {
+                NegativeInteger(
+                    MINUS_ONE - (initialByte.toULong() and 0x1fuL).toLong().toBigInteger(),
+                    tag,
+                    buffer.asSlice(readPos.get() - 1, 1)
+                )
+            }
+            AdditionalInfo.ONE_BYTE -> {
+                awaitBytes(1)
+                NegativeInteger(null, tag, buffer.asSlice(readPos.getAndAdd(1) - 1, 2))
+            }
+            AdditionalInfo.TWO_BYTES -> {
+                awaitBytes(2)
+                NegativeInteger(null, tag, buffer.asSlice(readPos.getAndAdd(2) - 1, 3))
+            }
+            AdditionalInfo.FOUR_BYTES -> {
+                awaitBytes(4)
+                NegativeInteger(null, tag, buffer.asSlice(readPos.getAndAdd(4) - 1, 5))
+            }
+            AdditionalInfo.EIGHT_BYTES -> {
+                awaitBytes(8)
+                NegativeInteger(null, tag, buffer.asSlice(readPos.getAndAdd(8) - 1, 9))
+            }
+            AdditionalInfo.INDEFINITE -> {
+                throw CborException("Indefinite length not supported for positive integers")
+            }
+            AdditionalInfo.RESERVED -> {
+                throw CborException("Reserved additional information")
+            }
+        }
+    }
+
+    private suspend fun readTag(
+        initialByte: UByte,
+        tag: CborTag?
+    ): CborDataItem {
+        val additionalInfo = AdditionalInfo.ofByte(initialByte)
+        return when (additionalInfo) {
+            AdditionalInfo.DIRECT -> {
+                val cborTag = CborTag(initialByte.toULong() and 0x1fuL, tag, buffer.asSlice(readPos.get() - 1, 1))
+                read(cborTag)
+            }
+            AdditionalInfo.ONE_BYTE -> {
+                awaitBytes(1)
+                val cborTag = CborTag(null, tag, buffer.asSlice(readPos.getAndAdd(1) - 1, 2))
+                read(cborTag)
+            }
+            AdditionalInfo.TWO_BYTES -> {
+                awaitBytes(2)
+                val cborTag = CborTag(null, tag, buffer.asSlice(readPos.getAndAdd(2) - 1, 3))
+                read(cborTag)
+            }
+            AdditionalInfo.FOUR_BYTES -> {
+                awaitBytes(4)
+                val cborTag = CborTag(null, tag, buffer.asSlice(readPos.getAndAdd(4) - 1, 5))
+                read(cborTag)
+            }
+            AdditionalInfo.EIGHT_BYTES -> {
+                awaitBytes(8)
+                val cborTag = CborTag(null, tag, buffer.asSlice(readPos.getAndAdd(8) - 1, 9))
+                read(cborTag)
+            }
+            AdditionalInfo.INDEFINITE -> {
+                throw CborException("Indefinite length not supported for tags")
+            }
+            AdditionalInfo.RESERVED -> {
+                throw CborException("Reserved additional information")
+            }
+        }
+    }
+
+    private suspend fun readOther(
+        initialByte: UByte,
+        tag: CborTag?
+    ): CborDataItem {
+        val otherType = OtherType.ofByte(initialByte)
+        return when (otherType) {
+            OtherType.SIMPLE_VALUE -> {
+                when (val simpleValueType = SimpleValueType.ofByte(initialByte)) {
+                    SimpleValueType.RESERVED -> throw CborException("Reserved simple value type")
+                    SimpleValueType.UNALLOCATED -> SimpleValue(initialByte and 0x1fu, tag)
+                    else -> SimpleValue(simpleValueType, tag)
+                }
+            }
+            OtherType.SIMPLE_VALUE_NEXT_BYTE -> {
+                awaitBytes(1)
+                val cbor = buffer.asSlice(readPos.getAndAdd(1) - 1, 2)
+                val nextByte = cbor.readByte(1L)
+                SimpleValue(nextByte, tag, cbor)
+            }
+            OtherType.IEEE_754_HALF_PRECISION_FLOAT -> TODO()
+            OtherType.IEEE_754_SINGLE_PRECISION_FLOAT -> TODO()
+            OtherType.IEEE_754_DOUBLE_PRECISION_FLOAT -> TODO()
+            OtherType.BREAK -> TODO()
         }
     }
 

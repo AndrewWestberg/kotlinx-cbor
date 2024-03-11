@@ -47,17 +47,17 @@ enum class CborMajorType(val value: ULong) {
     OTHER(7uL), ;
 
     companion object {
-        fun fromByte(value: Byte): CborMajorType {
-            val majorType = value.toUByte().toULong() shr 5
+        fun fromByte(value: UByte): CborMajorType {
+            val majorType = value.toULong() shr 5
             return when (majorType) {
-                0UL -> POSITIVE_INTEGER
-                1UL -> NEGATIVE_INTEGER
-                2UL -> BYTE_STRING
-                3UL -> TEXT_STRING
-                4UL -> ARRAY
-                5UL -> MAP
-                6UL -> TAG
-                7UL -> OTHER
+                0uL -> POSITIVE_INTEGER
+                1uL -> NEGATIVE_INTEGER
+                2uL -> BYTE_STRING
+                3uL -> TEXT_STRING
+                4uL -> ARRAY
+                5uL -> MAP
+                6uL -> TAG
+                7uL -> OTHER
                 else -> throw CborException("Invalid major type: $value")
             }
         }

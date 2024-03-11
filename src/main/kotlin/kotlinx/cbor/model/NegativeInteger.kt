@@ -20,13 +20,14 @@ class NegativeInteger(
     ) {
     val value: BigInteger by lazy {
         value ?: super.ulongValue.let {
-            it.toString().toBigInteger() + MINUS_ONE
+            MINUS_ONE - it.toString().toBigInteger()
         }
     }
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is NegativeInteger) return false
+        if (value != other.value) return false
         if (!super.equals(other)) return false
         return true
     }
