@@ -1,0 +1,66 @@
+package kotlinx.cbor.model
+
+import kotlinx.cbor.ktx.readByte
+import java.lang.foreign.MemorySegment
+import java.math.BigInteger
+
+class CborInteger(
+    value: BigInteger? = null,
+    tag: CborTag? = null,
+    cbor: MemorySegment? = null,
+) : CborDiscreteNumber(
+        value?.let {
+            if (it < BigInteger.ZERO) {
+                require(it >= MIN_VALUE) { "NegativeInteger value must be greater than or equal to -18446744073709551616" }
+                MINUS_ONE.subtract(it).abs().toLong().toULong()
+            } else {
+                require(it >= BigInteger.ZERO) { "PositiveInteger value must be positive" }
+                require(it <= MAX_VALUE) { "PositiveInteger value must be less than or equal to 18446744073709551615" }
+                it.toLong().toULong()
+            }
+        },
+        value?.let {
+            if (it < BigInteger.ZERO) CborMajorType.NEGATIVE_INTEGER else CborMajorType.POSITIVE_INTEGER
+        } ?: run {
+            requireNotNull(cbor) { "value or cbor must be non-null" }
+            CborMajorType.fromByte(cbor.readByte(0))
+        },
+        tag,
+        cbor
+    ) {
+    val value: BigInteger by lazy {
+        value ?: super.ulongValue.let {
+            if (majorType == CborMajorType.NEGATIVE_INTEGER) {
+                MINUS_ONE - it.toString().toBigInteger()
+            } else {
+                if (it <= Long.MAX_VALUE.toULong()) {
+                    it.toLong().toBigInteger()
+                } else {
+                    it.toString().toBigInteger()
+                }
+            }
+        }
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is CborInteger) return false
+        if (value != other.value) return false
+        if (!super.equals(other)) return false
+        return true
+    }
+
+    override fun hashCode(): Int {
+        return javaClass.hashCode()
+    }
+
+    override fun toString(): String {
+        return "CborInteger(value=$value, tag=$tag)"
+    }
+
+    companion object {
+        val MINUS_ONE by lazy { "-1".toBigInteger() }
+        val MIN_VALUE by lazy { "-18446744073709551616".toBigInteger() }
+        val MAX_VALUE by lazy { "18446744073709551615".toBigInteger() }
+    }
+}

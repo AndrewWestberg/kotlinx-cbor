@@ -1,8 +1,6 @@
 package kotlinx.cbor.model
 
-import kotlin.experimental.and
-
-enum class SimpleValueType(val value: UByte) {
+enum class CborSimpleValueType(val value: UByte) {
     FALSE(20.toUByte()),
     TRUE(21.toUByte()),
     NULL(22.toUByte()),
@@ -11,7 +9,7 @@ enum class SimpleValueType(val value: UByte) {
     UNALLOCATED(0.toUByte());
 
     companion object {
-        fun ofByte(byte: UByte): SimpleValueType {
+        fun ofByte(byte: UByte): CborSimpleValueType {
             return when (byte and 0x1f.toUByte()) {
                 20.toUByte() -> FALSE
                 21.toUByte() -> TRUE

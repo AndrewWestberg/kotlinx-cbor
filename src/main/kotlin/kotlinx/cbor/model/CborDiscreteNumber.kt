@@ -12,7 +12,7 @@ import java.nio.ByteBuffer
 /**
  * Represents an integer value either positive or negative. It mostly exists as a holder for value so math can be done.
  */
-abstract class DiscreteNumber(
+abstract class CborDiscreteNumber(
     private val value: ULong? = null,
     majorType: CborMajorType,
     tag: CborTag? = null,
@@ -120,7 +120,7 @@ abstract class DiscreteNumber(
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
-        if (other !is DiscreteNumber) return false
+        if (other !is CborDiscreteNumber) return false
         if (ulongValue != other.ulongValue) return false
         if (!super.equals(other)) return false
 

@@ -1,7 +1,7 @@
 package kotlinx.cbor
 
+import kotlinx.cbor.model.CborInteger
 import kotlinx.cbor.model.CborTag
-import kotlinx.cbor.model.PositiveInteger
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
@@ -14,7 +14,7 @@ import java.nio.ByteBuffer
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-class CborChannelPositiveIntegerTest {
+class CborChannelIntegerTest {
     companion object {
         // share the same channel across all tests so we can test multiple reads and writes
         private val cborChannel = CborChannel(16384L)
@@ -22,27 +22,28 @@ class CborChannelPositiveIntegerTest {
         @JvmStatic
         fun provideHexAndExpectedValues() =
             listOf(
-                Pair("00", PositiveInteger(BigInteger.ZERO)),
-                Pair("01", PositiveInteger(BigInteger.ONE)),
-                Pair("0a", PositiveInteger(BigInteger.TEN)),
-                Pair("17", PositiveInteger(23.toBigInteger())),
-                Pair("1818", PositiveInteger(24.toBigInteger())),
-                Pair("1819", PositiveInteger(25.toBigInteger())),
-                Pair("1864", PositiveInteger(100.toBigInteger())),
-                Pair("1903e8", PositiveInteger(1000.toBigInteger())),
-                Pair("1a000f4240", PositiveInteger(1000000.toBigInteger())),
-                Pair("1b000000e8d4a51000", PositiveInteger(1000000000000.toBigInteger())),
-                Pair("1b8ac7230489e80000", PositiveInteger("10000000000000000000".toBigInteger())),
-                Pair("1bffffffffffffffff", PositiveInteger("18446744073709551615".toBigInteger())),
-                Pair("c000", PositiveInteger(BigInteger.ZERO, CborTag(0uL))),
-                Pair("c101", PositiveInteger(BigInteger.ONE, CborTag(1uL))),
+                // positive integer tests
+                Pair("00", CborInteger(BigInteger.ZERO)),
+                Pair("01", CborInteger(BigInteger.ONE)),
+                Pair("0a", CborInteger(BigInteger.TEN)),
+                Pair("17", CborInteger(23.toBigInteger())),
+                Pair("1818", CborInteger(24.toBigInteger())),
+                Pair("1819", CborInteger(25.toBigInteger())),
+                Pair("1864", CborInteger(100.toBigInteger())),
+                Pair("1903e8", CborInteger(1000.toBigInteger())),
+                Pair("1a000f4240", CborInteger(1000000.toBigInteger())),
+                Pair("1b000000e8d4a51000", CborInteger(1000000000000.toBigInteger())),
+                Pair("1b8ac7230489e80000", CborInteger("10000000000000000000".toBigInteger())),
+                Pair("1bffffffffffffffff", CborInteger("18446744073709551615".toBigInteger())),
+                Pair("c000", CborInteger(BigInteger.ZERO, CborTag(0uL))),
+                Pair("c101", CborInteger(BigInteger.ONE, CborTag(1uL))),
                 Pair(
                     "d98235d910e1da499602d21b595c05faa0542679",
-                    PositiveInteger("6439028141222798969".toBigInteger(), CborTag(1234567890uL, CborTag(4321uL, CborTag(33333uL))))
+                    CborInteger("6439028141222798969".toBigInteger(), CborTag(1234567890uL, CborTag(4321uL, CborTag(33333uL))))
                 ),
                 Pair(
                     "1b00000000001d15b9",
-                    PositiveInteger(
+                    CborInteger(
                         1906105.toBigInteger(),
                         tag = null,
                         cbor = MemorySegment.ofArray("1b00000000001d15b9".hexToByteArray())
@@ -50,17 +51,30 @@ class CborChannelPositiveIntegerTest {
                 ),
                 Pair(
                     "db00000000001d15b91a001d15b9",
-                    PositiveInteger(
+                    CborInteger(
                         1906105.toBigInteger(),
                         tag = CborTag(1906105uL, tag = null, cbor = MemorySegment.ofArray("db00000000001d15b9".hexToByteArray()))
                     )
-                )
+                ),
+                // negative integer tests
+                Pair("20", CborInteger("-1".toBigInteger())),
+                Pair("29", CborInteger("-10".toBigInteger())),
+                Pair("36", CborInteger("-23".toBigInteger())),
+                Pair("37", CborInteger("-24".toBigInteger())),
+                Pair("3818", CborInteger("-25".toBigInteger())),
+                Pair("3863", CborInteger("-100".toBigInteger())),
+                Pair("3903e7", CborInteger("-1000".toBigInteger())),
+                Pair("3a0001869f", CborInteger("-100000".toBigInteger())),
+                Pair("3b000000e8d4a50fff", CborInteger("-1000000000000".toBigInteger())),
+                Pair("3b8ac7230489e7ffff", CborInteger("-10000000000000000000".toBigInteger())),
+                Pair("3bfffffffffffffffe", CborInteger("-18446744073709551615".toBigInteger())),
+                Pair("3bffffffffffffffff", CborInteger("-18446744073709551616".toBigInteger())),
             )
     }
 
     @ParameterizedTest
     @MethodSource("provideHexAndExpectedValues")
-    fun testDecodePositiveInteger(arguments: Pair<String, PositiveInteger>) =
+    fun testDecodeInteger(arguments: Pair<String, CborInteger>) =
         runBlocking {
             val (hex, expectedValue) = arguments
             val writerAsync =
@@ -72,15 +86,15 @@ class CborChannelPositiveIntegerTest {
             val readerAsync = async { cborChannel.asCborDataItemFlow().first() }
 
             val deferreds = awaitAll(readerAsync, writerAsync)
-            assertTrue(deferreds[0] is PositiveInteger, "Expected PositiveInteger, got ${deferreds[0]}")
+            assertTrue(deferreds[0] is CborInteger, "Expected CborInteger, got ${deferreds[0]}")
             assertTrue(deferreds[1] is Unit, "Expected Unit, got ${deferreds[1]}")
-            val readerResult = deferreds[0] as PositiveInteger
+            val readerResult = deferreds[0] as CborInteger
             assertEquals(expectedValue, readerResult, "Expected $expectedValue, got $readerResult")
         }
 
     @ParameterizedTest
     @MethodSource("provideHexAndExpectedValues")
-    fun testEncodePositiveInteger(arguments: Pair<String, PositiveInteger>) =
+    fun testEncodeInteger(arguments: Pair<String, CborInteger>) =
         runBlocking {
             val (expectedHex, value) = arguments
             val writerAsync = async { cborChannel.write(value) }
@@ -99,7 +113,7 @@ class CborChannelPositiveIntegerTest {
 
     @ParameterizedTest
     @MethodSource("provideHexAndExpectedValues")
-    fun testEncodePositiveIntegerPreAllocate(arguments: Pair<String, PositiveInteger>) =
+    fun testEncodeIntegerPreAllocate(arguments: Pair<String, CborInteger>) =
         runBlocking {
             val (expectedHex, value) = arguments
             val writerAsync = async { cborChannel.write(value, ByteBuffer.allocate(128)) }

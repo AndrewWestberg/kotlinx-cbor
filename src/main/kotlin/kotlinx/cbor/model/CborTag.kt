@@ -6,7 +6,7 @@ class CborTag(
     value: ULong? = null,
     tag: CborTag? = null,
     cbor: MemorySegment? = null,
-) : DiscreteNumber(value, CborMajorType.TAG, tag, cbor) {
+) : CborDiscreteNumber(value, CborMajorType.TAG, tag, cbor) {
     //    companion object {
 //        fun fromByte(value: Byte): CborTag {
 //            return CborTag(getLength(value).first)
