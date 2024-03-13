@@ -4,6 +4,7 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.cbor.ktx.readByte
 import kotlinx.cbor.model.AdditionalInfo
 import kotlinx.cbor.model.CborDataItem
+import kotlinx.cbor.model.CborFloat
 import kotlinx.cbor.model.CborInteger
 import kotlinx.cbor.model.CborInteger.Companion.MINUS_ONE
 import kotlinx.cbor.model.CborMajorType
@@ -211,9 +212,21 @@ class CborChannel(bufferSize: Long) {
                 CborSimpleValue(nextByte, tag, cbor)
             }
 
-            CborOtherType.IEEE_754_HALF_PRECISION_FLOAT -> TODO()
-            CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT -> TODO()
-            CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT -> TODO()
+            CborOtherType.IEEE_754_HALF_PRECISION_FLOAT -> {
+                awaitBytes(2)
+                val cbor = buffer.asSlice(readPos.getAndAdd(2) - 1, 3)
+                CborFloat(null, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT, tag, cbor)
+            }
+            CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT -> {
+                awaitBytes(4)
+                val cbor = buffer.asSlice(readPos.getAndAdd(4) - 1, 5)
+                CborFloat(null, CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT, tag, cbor)
+            }
+            CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT -> {
+                awaitBytes(8)
+                val cbor = buffer.asSlice(readPos.getAndAdd(8) - 1, 9)
+                CborFloat(null, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT, tag, cbor)
+            }
             CborOtherType.BREAK -> TODO()
         }
     }

@@ -3,6 +3,9 @@ package kotlinx.cbor
 import kotlinx.cbor.model.CborFloat
 import kotlinx.cbor.model.CborOther
 import kotlinx.cbor.model.CborOtherType
+import kotlinx.cbor.model.CborSimpleValue
+import kotlinx.cbor.model.CborSimpleValueType
+import kotlinx.cbor.model.CborTag
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
@@ -21,18 +24,18 @@ class CborChannelOtherTest {
         @JvmStatic
         fun provideHexAndExpectedValues() =
             listOf(
-//                Pair("f0", CborSimpleValue(16u)),
-//                Pair("f1", CborSimpleValue(17u)),
-//                Pair("f2", CborSimpleValue(18u)),
-//                Pair("f3", CborSimpleValue(19u)),
-//                Pair("f4", CborSimpleValue.FALSE),
-//                Pair("f5", CborSimpleValue.TRUE),
-//                Pair("f6", CborSimpleValue.NULL),
-//                Pair("f7", CborSimpleValue.UNDEFINED),
-//                Pair("f818", CborSimpleValue(24u)),
-//                Pair("f819", CborSimpleValue(25u)),
-//                Pair("f8ff", CborSimpleValue(0xffu)),
-//                Pair("d904d2f5", CborSimpleValue(CborSimpleValueType.TRUE, tag = CborTag(1234u))),
+                "f0" to CborSimpleValue(16u),
+                "f1" to CborSimpleValue(17u),
+                "f2" to CborSimpleValue(18u),
+                "f3" to CborSimpleValue(19u),
+                "f4" to CborSimpleValue.FALSE,
+                "f5" to CborSimpleValue.TRUE,
+                "f6" to CborSimpleValue.NULL,
+                "f7" to CborSimpleValue.UNDEFINED,
+                "f818" to CborSimpleValue(24u),
+                "f819" to CborSimpleValue(25u),
+                "f8ff" to CborSimpleValue(0xffu),
+                "d904d2f5" to CborSimpleValue(CborSimpleValueType.TRUE, tag = CborTag(1234u)),
                 "f90000" to CborFloat(0.0, type = CborOtherType.IEEE_754_HALF_PRECISION_FLOAT),
                 "f98000" to CborFloat(-0.0, type = CborOtherType.IEEE_754_HALF_PRECISION_FLOAT),
                 "f93c00" to CborFloat(1.0, type = CborOtherType.IEEE_754_HALF_PRECISION_FLOAT),
@@ -44,29 +47,48 @@ class CborChannelOtherTest {
                 "f97c00" to CborFloat(Double.POSITIVE_INFINITY, type = CborOtherType.IEEE_754_HALF_PRECISION_FLOAT),
                 "f97e00" to CborFloat(Double.NaN, type = CborOtherType.IEEE_754_HALF_PRECISION_FLOAT),
                 "f9fc00" to CborFloat(Double.NEGATIVE_INFINITY, type = CborOtherType.IEEE_754_HALF_PRECISION_FLOAT),
+                "d904d2f97e00" to CborFloat(Double.NaN, type = CborOtherType.IEEE_754_HALF_PRECISION_FLOAT, tag = CborTag(1234u)),
+                "fa47c35000" to CborFloat(100000.0, type = CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT),
+                "fa7f7fffff" to CborFloat(3.4028234663852886e38, type = CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT),
+                "fa7f800000" to CborFloat(Double.POSITIVE_INFINITY, type = CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT),
+                "fa7fc00000" to CborFloat(Double.NaN, type = CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT),
+                "faff800000" to CborFloat(Double.NEGATIVE_INFINITY, type = CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT),
+                "d904d2fa7fc00000" to CborFloat(Double.NaN, type = CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT, tag = CborTag(1234u)),
+                "fb3ff199999999999a" to CborFloat(1.1, type = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT),
+                "fb7e37e43c8800759c" to CborFloat(1.0e300, type = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT),
+                "fbc010666666666666" to CborFloat(-4.1, type = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT),
+                "fb7ff0000000000000" to CborFloat(Double.POSITIVE_INFINITY, type = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT),
+                "fb7ff8000000000000" to CborFloat(Double.NaN, type = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT),
+                "fbfff0000000000000" to CborFloat(Double.NEGATIVE_INFINITY, type = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT),
+                "d904d2fb7ff8000000000000" to
+                    CborFloat(
+                        Double.NaN,
+                        type = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT,
+                        tag = CborTag(1234u)
+                    ),
             )
     }
 
-//    @ParameterizedTest
-//    @MethodSource("provideHexAndExpectedValues")
-//    fun testDecodeCborOther(arguments: Pair<String, CborOther>) =
-//        runBlocking {
-//            val (hex, expectedValue) = arguments
-//            val writerAsync =
-//                async {
-//                    val bytes = hex.hexToByteArray()
-//                    val buffer = ByteBuffer.wrap(bytes)
-//                    cborChannel.write(buffer)
-//                }
-//            val readerAsync = async { cborChannel.asCborDataItemFlow().first() }
-//
-//            val deferreds = awaitAll(readerAsync, writerAsync)
-//            assertTrue(deferreds[0] is CborOther, "Expected CborOther, got ${deferreds[0]}")
-//            assertTrue(deferreds[1] is Unit, "Expected Unit, got ${deferreds[1]}")
-//            val readerResult = deferreds[0] as CborSimpleValue
-//            assertEquals(expectedValue, readerResult, "Expected $expectedValue, got $readerResult")
-//            println("readerResult: $readerResult, expectedValue: $expectedValue")
-//        }
+    @ParameterizedTest
+    @MethodSource("provideHexAndExpectedValues")
+    fun testDecodeCborOther(arguments: Pair<String, CborOther>) =
+        runBlocking {
+            val (hex, expectedValue) = arguments
+            val writerAsync =
+                async {
+                    val bytes = hex.hexToByteArray()
+                    val buffer = ByteBuffer.wrap(bytes)
+                    cborChannel.write(buffer)
+                }
+            val readerAsync = async { cborChannel.asCborDataItemFlow().first() }
+
+            val deferreds = awaitAll(readerAsync, writerAsync)
+            assertTrue(deferreds[0] is CborOther, "Expected CborOther, got ${deferreds[0]}")
+            assertTrue(deferreds[1] is Unit, "Expected Unit, got ${deferreds[1]}")
+            val readerResult = deferreds[0] as CborOther
+            assertEquals(expectedValue, readerResult, "Expected $expectedValue, got $readerResult")
+            println("readerResult: $readerResult, expectedValue: $expectedValue")
+        }
 
     @ParameterizedTest
     @MethodSource("provideHexAndExpectedValues")

@@ -67,8 +67,28 @@ open class CborOther(
                     buf.put(((halfPrecisionFloatBits ushr 8) and 0xff).toByte())
                     buf.put((halfPrecisionFloatBits and 0xff).toByte())
                 }
-                CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT -> TODO()
-                CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT -> TODO()
+                CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT -> {
+                    val cborFloat = this as CborFloat
+                    val singlePrecisionFloatBits = cborFloat.value.toFloat().toRawBits()
+                    buf.put(((7 shl 5) or 26).toByte())
+                    buf.put(((singlePrecisionFloatBits ushr 24) and 0xff).toByte())
+                    buf.put(((singlePrecisionFloatBits ushr 16) and 0xff).toByte())
+                    buf.put(((singlePrecisionFloatBits ushr 8) and 0xff).toByte())
+                    buf.put((singlePrecisionFloatBits and 0xff).toByte())
+                }
+                CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT -> {
+                    val cborFloat = this as CborFloat
+                    val doublePrecisionFloatBits = cborFloat.value.toRawBits()
+                    buf.put(((7 shl 5) or 27).toByte())
+                    buf.put(((doublePrecisionFloatBits ushr 56) and 0xff).toByte())
+                    buf.put(((doublePrecisionFloatBits ushr 48) and 0xff).toByte())
+                    buf.put(((doublePrecisionFloatBits ushr 40) and 0xff).toByte())
+                    buf.put(((doublePrecisionFloatBits ushr 32) and 0xff).toByte())
+                    buf.put(((doublePrecisionFloatBits ushr 24) and 0xff).toByte())
+                    buf.put(((doublePrecisionFloatBits ushr 16) and 0xff).toByte())
+                    buf.put(((doublePrecisionFloatBits ushr 8) and 0xff).toByte())
+                    buf.put((doublePrecisionFloatBits and 0xff).toByte())
+                }
                 CborOtherType.BREAK -> buf.put(((7 shl 5) or 0x1f).toByte())
             }
         }
