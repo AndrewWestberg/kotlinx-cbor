@@ -2,12 +2,13 @@ package kotlinx.cbor.model
 
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.cbor.CborException
+import kotlinx.cbor.buffer.LongByteBuffer
+import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import kotlinx.cbor.ktx.readByte
 import kotlinx.cbor.ktx.readInt
 import kotlinx.cbor.ktx.readLong
 import kotlinx.cbor.ktx.readShort
 import java.lang.foreign.MemorySegment
-import java.nio.ByteBuffer
 
 /**
  * Represents an integer value either positive or negative. It mostly exists as a holder for value so math can be done.
@@ -44,7 +45,7 @@ abstract class CborDiscreteNumber(
         } ?: throw CborException("No cbor buffer to read from")
     }
 
-    override fun encodeCbor(buffer: ByteBuffer?): ByteBuffer {
+    override fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer {
         val encodedTagByteBuffer = tag?.encodeCbor(buffer)
         val encodedTagBufferSize = encodedTagByteBuffer?.remaining() ?: 0
 
@@ -63,7 +64,7 @@ abstract class CborDiscreteNumber(
                 else -> AdditionalInfo.EIGHT_BYTES
             }
         val buf =
-            buffer ?: ByteBuffer.allocate(
+            buffer ?: LongByteBuffer.allocate(
                 encodedTagBufferSize +
                     (
                         cbor?.asByteBuffer()?.remaining()
@@ -85,7 +86,7 @@ abstract class CborDiscreteNumber(
 
         cbor?.let {
             // write the encoded cbor value if it already exists
-            buf.put(it.asByteBuffer())
+            buf.put(it.asLongByteBuffer())
         } ?: run {
             // create the encoded cbor value if it doesn't exist
             when (additionalInfo) {

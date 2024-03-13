@@ -90,6 +90,11 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile> {
 tasks.test {
     useJUnitPlatform()
 }
+
+tasks.withType<Test> {
+    maxHeapSize = "8g"
+}
+
 kotlin {
     jvmToolchain(21)
 }

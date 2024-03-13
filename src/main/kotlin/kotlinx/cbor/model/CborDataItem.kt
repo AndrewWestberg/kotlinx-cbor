@@ -1,7 +1,7 @@
 package kotlinx.cbor.model
 
+import kotlinx.cbor.buffer.LongByteBuffer
 import java.lang.foreign.MemorySegment
-import java.nio.ByteBuffer
 
 abstract class CborDataItem(
     val majorType: CborMajorType,
@@ -13,7 +13,7 @@ abstract class CborDataItem(
      * that segment. If no memory segment is provided, a new one will be allocated and re-allocated as needed. There
      * are performance implications to providing a memory segment, so it is recommended to provide one if possible.
      */
-    abstract fun encodeCbor(buffer: ByteBuffer? = null): ByteBuffer
+    abstract fun encodeCbor(buffer: LongByteBuffer? = null): LongByteBuffer
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true

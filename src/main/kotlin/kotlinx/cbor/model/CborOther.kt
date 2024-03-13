@@ -1,8 +1,9 @@
 package kotlinx.cbor.model
 
 import kotlinx.cbor.CborException
+import kotlinx.cbor.buffer.LongByteBuffer
+import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import java.lang.foreign.MemorySegment
-import java.nio.ByteBuffer
 import kotlin.experimental.and
 
 open class CborOther(
@@ -10,7 +11,7 @@ open class CborOther(
     tag: CborTag? = null,
     cbor: MemorySegment? = null,
 ) : CborDataItem(CborMajorType.OTHER, tag, cbor) {
-    override fun encodeCbor(buffer: ByteBuffer?): ByteBuffer {
+    override fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer {
         val encodedTagByteBuffer = tag?.encodeCbor(buffer)
         val encodedTagBufferSize = encodedTagByteBuffer?.remaining() ?: 0
 
@@ -21,10 +22,10 @@ open class CborOther(
         }
 
         val buf =
-            buffer ?: ByteBuffer.allocate(
+            buffer ?: LongByteBuffer.allocate(
                 encodedTagBufferSize +
                     (
-                        cbor?.asByteBuffer()?.remaining()
+                        cbor?.asLongByteBuffer()?.remaining()
                             ?: when (type) {
                                 CborOtherType.SIMPLE_VALUE -> 1
                                 CborOtherType.SIMPLE_VALUE_NEXT_BYTE -> 2
@@ -43,7 +44,7 @@ open class CborOther(
 
         cbor?.let {
             // write the encoded cbor value if it already exists
-            buf.put(it.asByteBuffer())
+            buf.put(it.asLongByteBuffer())
         } ?: run {
             // create the encoded cbor value if it doesn't exist
             when (type) {
