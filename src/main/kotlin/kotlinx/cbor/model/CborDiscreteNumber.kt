@@ -45,7 +45,7 @@ abstract class CborDiscreteNumber(
         } ?: throw CborException("No cbor buffer to read from")
     }
 
-    override fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer {
+    override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer {
         val encodedTagByteBuffer = tag?.encodeCbor(buffer)
         val encodedTagBufferSize = encodedTagByteBuffer?.remaining() ?: 0
 

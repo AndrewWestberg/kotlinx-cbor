@@ -4,15 +4,21 @@ import kotlinx.cbor.CborException
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import kotlinx.cbor.ktx.readByte
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import java.lang.foreign.MemorySegment
 
 class CborByteString(
     buffer: LongByteBuffer? = null,
     tag: CborTag? = null,
     cbor: MemorySegment? = null,
+    val chunked: Boolean = false,
+    val chunkReaderFlow: Flow<CborByteString> = flow {},
+    val chunkWriterFlow: Flow<CborByteString> = flow {},
 ) : CborDataItem(CborMajorType.BYTE_STRING, tag, cbor) {
     val longByteBuffer: LongByteBuffer by lazy {
         buffer ?: run {
+            require(!chunked) { "Chunked encoding should not access longByteBuffer and should use chunkFlow" }
             requireNotNull(cbor) { "buffer or cbor must be non-null" }
             val initialByte = cbor.readByte(0L)
             val additionalInfo = AdditionalInfo.ofByte(initialByte)
@@ -30,7 +36,7 @@ class CborByteString(
         }
     }
 
-    override fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer {
+    override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer {
         val encodedTagByteBuffer = tag?.encodeCbor(buffer)
         val encodedTagBufferSize = encodedTagByteBuffer?.remaining() ?: 0
 
@@ -40,7 +46,11 @@ class CborByteString(
             buffer.limit(buffer.capacity())
         }
 
-        val length = longByteBuffer.remaining().toULong()
+        if (chunked) {
+            requireNotNull(buffer) { "You must provide a pre-allocated buffer for chunked encoding" }
+        }
+
+        val length = if (chunked) 0uL else longByteBuffer.remaining().toULong()
         val additionalInfo =
             when (length) {
                 in 0uL..23uL -> AdditionalInfo.DIRECT
@@ -77,32 +87,69 @@ class CborByteString(
             // write the encoded cbor value if it already exists
             buf.put(it.asLongByteBuffer())
         } ?: run {
-            // create the encoded cbor value if it doesn't exist
-            when (additionalInfo) {
-                AdditionalInfo.DIRECT -> {
-                    buf.put(((majorType.value shl 5) or (length and 0x1fuL)).toByte())
+            if (chunked) {
+                buf.put(((majorType.value shl 5) or AdditionalInfo.INDEFINITE.value).toByte())
+                chunkWriterFlow.collect { cborByteString ->
+                    require(
+                        !cborByteString.chunked
+                    ) { "You cannot nest chunked CborByteStrings. Only top level should be flagged as chunked." }
+                    cborByteString.encodeCbor(buf)
+                    // prepare the buffer for continued writing
+                    buf.position(buf.limit())
+                    buf.limit(buf.capacity())
                 }
-                AdditionalInfo.ONE_BYTE -> {
-                    buf.put(((majorType.value shl 5) or AdditionalInfo.ONE_BYTE.value).toByte())
-                    buf.put(length.toByte())
+                // BREAK character to mark end of the chunks
+                buf.put(((CborMajorType.OTHER.value shl 5) or AdditionalInfo.INDEFINITE.value).toByte())
+            } else {
+                // create the encoded cbor value if it doesn't exist
+                when (additionalInfo) {
+                    AdditionalInfo.DIRECT -> {
+                        buf.put(((majorType.value shl 5) or (length and 0x1fuL)).toByte())
+                    }
+
+                    AdditionalInfo.ONE_BYTE -> {
+                        buf.put(((majorType.value shl 5) or AdditionalInfo.ONE_BYTE.value).toByte())
+                        buf.put(length.toByte())
+                    }
+
+                    AdditionalInfo.TWO_BYTES -> {
+                        buf.put(((majorType.value shl 5) or AdditionalInfo.TWO_BYTES.value).toByte())
+                        buf.putShort(length.toShort())
+                    }
+
+                    AdditionalInfo.FOUR_BYTES -> {
+                        buf.put(((majorType.value shl 5) or AdditionalInfo.FOUR_BYTES.value).toByte())
+                        buf.putInt(length.toInt())
+                    }
+
+                    AdditionalInfo.EIGHT_BYTES -> {
+                        buf.put(((majorType.value shl 5) or AdditionalInfo.EIGHT_BYTES.value).toByte())
+                        buf.putLong(length.toLong())
+                    }
+
+                    else -> throw CborException("Invalid additional info for CborByteString")
                 }
-                AdditionalInfo.TWO_BYTES -> {
-                    buf.put(((majorType.value shl 5) or AdditionalInfo.TWO_BYTES.value).toByte())
-                    buf.putShort(length.toShort())
-                }
-                AdditionalInfo.FOUR_BYTES -> {
-                    buf.put(((majorType.value shl 5) or AdditionalInfo.FOUR_BYTES.value).toByte())
-                    buf.putInt(length.toInt())
-                }
-                AdditionalInfo.EIGHT_BYTES -> {
-                    buf.put(((majorType.value shl 5) or AdditionalInfo.EIGHT_BYTES.value).toByte())
-                    buf.putLong(length.toLong())
-                }
-                else -> throw CborException("Invalid additional info for CborByteString")
+                buf.put(longByteBuffer)
             }
-            buf.put(longByteBuffer)
         }
         return buf.flip()
+    }
+
+    /**
+     * Unchunks a CborByteString that is chunked. This will consume the chunkReaderFlow and return a new CborByteString
+     * that is deterministic (not chunked).
+     */
+    suspend fun unchunked(): CborByteString {
+        require(chunked) { "You cannot unchunk a CborByteString that is not chunked." }
+        val chunks = mutableListOf<CborByteString>()
+        chunkReaderFlow.collect {
+            chunks.add(it)
+        }
+        val longByteBuffer = LongByteBuffer.allocate(chunks.sumOf { it.longByteBuffer.remaining() })
+        chunks.forEach {
+            longByteBuffer.put(it.longByteBuffer)
+        }
+        return CborByteString(buffer = longByteBuffer.flip(), tag = tag)
     }
 
     override fun equals(other: Any?): Boolean {
@@ -118,6 +165,12 @@ class CborByteString(
     }
 
     override fun toString(): String {
-        return "CborByteString(byteBuffer=$longByteBuffer, tag=$tag)"
+        val byteBufferString =
+            if (!chunked) {
+                longByteBuffer.toString()
+            } else {
+                ""
+            }
+        return "CborByteString(byteBuffer=$byteBufferString, tag=$tag, chunked=$chunked)"
     }
 }

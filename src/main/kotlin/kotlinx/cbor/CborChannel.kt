@@ -19,11 +19,12 @@ import kotlinx.cbor.model.CborSimpleValue
 import kotlinx.cbor.model.CborSimpleValueType
 import kotlinx.cbor.model.CborTag
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.sync.Semaphore
+import org.jetbrains.annotations.VisibleForTesting
 import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
 import java.util.concurrent.atomic.AtomicLong
@@ -33,10 +34,13 @@ class CborChannel(bufferSize: Long) {
 
     private val semaphore = Semaphore(1, 1)
 
-    private var readPos = AtomicLong(0L)
-    private var writePos = AtomicLong(0L)
+    @VisibleForTesting
+    internal var readPos = AtomicLong(0L)
+
+    @VisibleForTesting
+    internal var writePos = AtomicLong(0L)
     private val buffer: MemorySegment by lazy { Arena.ofAuto().allocate(bufferSize) }
-    private val byteBufferFlow = MutableStateFlow<LongByteBuffer?>(null)
+    private val byteBufferFlow = MutableSharedFlow<LongByteBuffer>()
 
     suspend fun asCborDataItemFlow(): Flow<CborDataItem> {
         return flow {
@@ -46,7 +50,7 @@ class CborChannel(bufferSize: Long) {
         }
     }
 
-    fun asByteBufferFlow(): Flow<LongByteBuffer> = byteBufferFlow.asStateFlow().filterNotNull()
+    fun asByteBufferFlow(): Flow<LongByteBuffer> = byteBufferFlow.asSharedFlow()
 
     suspend fun read(tag: CborTag? = null): CborDataItem {
         awaitBytes(1)
@@ -281,7 +285,32 @@ class CborChannel(bufferSize: Long) {
             }
 
             AdditionalInfo.INDEFINITE -> {
-                TODO()
+                CborByteString(
+                    null,
+                    tag,
+                    null,
+                    chunked = true,
+                    chunkReaderFlow =
+                        flow {
+                            awaitBytes(1)
+                            var peekNextByte = buffer.readByte(readPos.getAndIncrement())
+                            require(CborMajorType.fromByte(peekNextByte) == CborMajorType.BYTE_STRING) {
+                                "Expected major type BYTE_STRING, but got ${CborMajorType.fromByte(peekNextByte)}"
+                            }
+                            while (true) {
+                                val chunk = readByteString(peekNextByte, null) as CborByteString
+                                emit(chunk)
+                                awaitBytes(1)
+                                peekNextByte = buffer.readByte(readPos.getAndIncrement())
+                                if (CborOtherType.ofByte(peekNextByte) == CborOtherType.BREAK) {
+                                    break
+                                }
+                                require(CborMajorType.fromByte(peekNextByte) == CborMajorType.BYTE_STRING) {
+                                    "chunkReaderFlow Expected major type BYTE_STRING, but got ${CborMajorType.fromByte(peekNextByte)}"
+                                }
+                            }
+                        }
+                )
             }
 
             AdditionalInfo.RESERVED -> {
@@ -301,11 +330,13 @@ class CborChannel(bufferSize: Long) {
     /**
      * Writes the given CBOR data bytes to the channel.
      */
-    fun write(cbor: LongByteBuffer) {
+    suspend fun write(cbor: LongByteBuffer) {
         val bytesToWrite = cbor.remaining()
         buffer.asSlice(writePos.get()).asLongByteBuffer().put(cbor)
         val offset = writePos.getAndAdd(bytesToWrite)
-        byteBufferFlow.tryEmit(buffer.asSlice(offset, bytesToWrite).asLongByteBuffer())
+        val longByteBuffer = buffer.asSlice(offset, bytesToWrite).asLongByteBuffer()
+        log.trace { "Wrote $longByteBuffer to channel" }
+        byteBufferFlow.emit(longByteBuffer)
         try {
             semaphore.release()
         } catch (_: IllegalStateException) {
@@ -315,11 +346,13 @@ class CborChannel(bufferSize: Long) {
     /**
      * Converts the CborDataItem into CBOR bytes and writes it to the channel.
      */
-    fun write(
+    suspend fun write(
         dataItem: CborDataItem,
         buffer: LongByteBuffer? = null
     ) {
         val buf = dataItem.encodeCbor(buffer)
+        // await at least one subscriber
+        byteBufferFlow.subscriptionCount.first { it > 0 }
         write(buf)
     }
 }

@@ -11,7 +11,7 @@ open class CborOther(
     tag: CborTag? = null,
     cbor: MemorySegment? = null,
 ) : CborDataItem(CborMajorType.OTHER, tag, cbor) {
-    override fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer {
+    override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer {
         val encodedTagByteBuffer = tag?.encodeCbor(buffer)
         val encodedTagBufferSize = encodedTagByteBuffer?.remaining() ?: 0
 
