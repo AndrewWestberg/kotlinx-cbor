@@ -2,6 +2,10 @@ package kotlinx.cbor.model
 
 import java.lang.foreign.MemorySegment
 
+/**
+ * Represents a CBOR simple value. Simple values are used to represent the values true, false, null, and undefined, as
+ * well as a range of unassigned values.
+ */
 class CborSimpleValue(
     val value: UByte,
     tag: CborTag? = null,

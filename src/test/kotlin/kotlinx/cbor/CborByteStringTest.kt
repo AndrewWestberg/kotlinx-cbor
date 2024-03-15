@@ -4,6 +4,7 @@ import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import kotlinx.cbor.model.CborByteString
 import kotlinx.cbor.model.CborTag
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
@@ -219,6 +220,31 @@ class CborByteStringTest {
             val unchunked = readerResult.unchunked()
             val expected = CborByteString(LongByteBuffer.wrap("010203".hexToByteArray()))
             assertEquals(expected, unchunked, "Expected $expected, got $unchunked")
+            assertEquals(cborChannel.readPos.get(), cborChannel.writePos.get(), "Expected readPos to equal writePos")
+        }
+
+    @Test
+    fun testStreamingByteStringReadUnconsumed() =
+        runBlocking {
+            val writerAsync = async { cborChannel.write(LongByteBuffer.wrap("5f410141024103ffd818456449455446".hexToByteArray())) }
+            val readerAsync = async { cborChannel.asCborDataItemFlow().first() }
+            val readerAsync2 = async(start = CoroutineStart.LAZY) { cborChannel.asCborDataItemFlow().first() }
+
+            val deferreds = awaitAll(readerAsync, writerAsync)
+            assertTrue(deferreds[0] is CborByteString, "Expected CborByteString, got ${deferreds[0]}")
+            assertTrue(deferreds[1] is Unit, "Expected Unit, got ${deferreds[1]}")
+            val readerResult = deferreds[0] as CborByteString
+            assertTrue(readerResult.chunked, "Expected chunked to be true, got ${readerResult.chunked}")
+            val unchunked = readerResult.unchunked()
+            val expected = CborByteString(LongByteBuffer.wrap("010203".hexToByteArray()))
+            assertEquals(expected, unchunked, "Expected $expected, got $unchunked")
+
+            val secondByteString = readerAsync2.await() as CborByteString
+            assertEquals(
+                CborByteString(LongByteBuffer.wrap("6449455446".hexToByteArray()), tag = CborTag(24uL)),
+                secondByteString,
+                "Expected CborByteString, got $secondByteString"
+            )
             assertEquals(cborChannel.readPos.get(), cborChannel.writePos.get(), "Expected readPos to equal writePos")
         }
 }

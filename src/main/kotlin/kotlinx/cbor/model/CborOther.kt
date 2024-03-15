@@ -6,6 +6,9 @@ import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import java.lang.foreign.MemorySegment
 import kotlin.experimental.and
 
+/**
+ * Represents a CBOR other value. This includes simple values, floats, and break.
+ */
 open class CborOther(
     val type: CborOtherType,
     tag: CborTag? = null,

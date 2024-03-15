@@ -1,11 +1,15 @@
 package kotlinx.cbor.model
 
+import kotlinx.cbor.CborException
 import kotlinx.cbor.ktx.readInt
 import kotlinx.cbor.ktx.readLong
 import kotlinx.cbor.ktx.readShort
 import java.lang.foreign.MemorySegment
 import kotlin.math.pow
 
+/**
+ * Represents a CBOR float value.
+ */
 class CborFloat(
     value: Double? = null,
     type: CborOtherType = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT,
@@ -19,7 +23,7 @@ class CborFloat(
                 CborOtherType.IEEE_754_HALF_PRECISION_FLOAT -> cbor.readHalfPrecision()
                 CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT -> cbor.readSinglePrecision()
                 CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT -> cbor.readDoublePrecision()
-                else -> throw IllegalArgumentException("Invalid type for CborFloat")
+                else -> throw CborException("Invalid type for CborFloat: $type")
             }
         }
     }

@@ -29,6 +29,11 @@ import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
 import java.util.concurrent.atomic.AtomicLong
 
+/**
+ * A channel for reading and writing CBOR data items.
+ *
+ * @param bufferSize the size of the buffer to use for reading and writing CBOR data items.
+ */
 class CborChannel(bufferSize: Long) {
     private val log by lazy { KotlinLogging.logger { } }
 
@@ -52,6 +57,9 @@ class CborChannel(bufferSize: Long) {
 
     fun asByteBufferFlow(): Flow<LongByteBuffer> = byteBufferFlow.asSharedFlow()
 
+    /**
+     * Reads a CBOR data item from the channel.
+     */
     suspend fun read(tag: CborTag? = null): CborDataItem {
         awaitBytes(1)
         log.trace { "readPos: ${readPos.get()}" }

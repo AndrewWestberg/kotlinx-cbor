@@ -2,6 +2,9 @@ package kotlinx.cbor.model
 
 import kotlinx.cbor.CborException
 
+/**
+ * Represents a CBOR other value. This includes simple values, floats, and break.
+ */
 enum class CborOtherType {
     SIMPLE_VALUE,
     SIMPLE_VALUE_NEXT_BYTE,

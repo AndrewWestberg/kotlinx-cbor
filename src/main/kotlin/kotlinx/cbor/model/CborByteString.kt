@@ -8,6 +8,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import java.lang.foreign.MemorySegment
 
+/**
+ * Represents a CBOR byte string. This class can be used to represent a byte string that is chunked. If the byte string is
+ * chunked, then the [chunkReaderFlow] and [chunkWriterFlow] properties should be used to read and write the chunks.
+ * Otherwise, the [longByteBuffer] property should be used to access the byte string.
+ * The [chunkReaderFlow] must be consumed manually or by using the [unchunked] method before continuing to read from the
+ * [CborChannel].
+ */
 class CborByteString(
     buffer: LongByteBuffer? = null,
     tag: CborTag? = null,
@@ -16,6 +23,9 @@ class CborByteString(
     val chunkReaderFlow: Flow<CborByteString> = flow {},
     val chunkWriterFlow: Flow<CborByteString> = flow {},
 ) : CborDataItem(CborMajorType.BYTE_STRING, tag, cbor) {
+    /**
+     * The unchunked byte string as a [LongByteBuffer]. This property is lazy and will only be computed if it is accessed.
+     */
     val longByteBuffer: LongByteBuffer by lazy {
         buffer ?: run {
             require(!chunked) { "Chunked encoding should not access longByteBuffer and should use chunkFlow" }

@@ -11,7 +11,7 @@ import kotlinx.cbor.ktx.readShort
 import java.lang.foreign.MemorySegment
 
 /**
- * Represents an integer value either positive or negative. It mostly exists as a holder for value so math can be done.
+ * Represents an integer value either positive or negative.
  */
 abstract class CborDiscreteNumber(
     private val value: ULong? = null,

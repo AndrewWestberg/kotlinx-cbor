@@ -4,6 +4,9 @@ import kotlinx.cbor.ktx.readByte
 import java.lang.foreign.MemorySegment
 import java.math.BigInteger
 
+/**
+ * Represents an integer value either positive or negative.
+ */
 class CborInteger(
     value: BigInteger? = null,
     tag: CborTag? = null,
@@ -33,11 +36,7 @@ class CborInteger(
             if (majorType == CborMajorType.NEGATIVE_INTEGER) {
                 MINUS_ONE - it.toString().toBigInteger()
             } else {
-                if (it <= Long.MAX_VALUE.toULong()) {
-                    it.toLong().toBigInteger()
-                } else {
-                    it.toString().toBigInteger()
-                }
+                it.toString().toBigInteger()
             }
         }
     }
