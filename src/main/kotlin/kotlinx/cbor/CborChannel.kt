@@ -293,31 +293,25 @@ class CborChannel(bufferSize: Long) {
             }
 
             AdditionalInfo.INDEFINITE -> {
+                val sliceStart = readPos.get() - 1
+                val chunks = mutableListOf<CborByteString>()
+                while (true) {
+                    awaitBytes(1)
+                    val peekNextByte = buffer.readByte(readPos.getAndIncrement())
+                    if (CborOtherType.ofByte(peekNextByte) == CborOtherType.BREAK) {
+                        break
+                    }
+                    require(CborMajorType.fromByte(peekNextByte) == CborMajorType.BYTE_STRING) {
+                        "Expected major type BYTE_STRING, but got ${CborMajorType.fromByte(peekNextByte)}"
+                    }
+                    chunks.add(readByteString(peekNextByte, null) as CborByteString)
+                }
                 CborByteString(
                     null,
                     tag,
-                    null,
+                    buffer.asSlice(sliceStart, readPos.get() - sliceStart),
                     chunked = true,
-                    chunkReaderFlow =
-                        flow {
-                            awaitBytes(1)
-                            var peekNextByte = buffer.readByte(readPos.getAndIncrement())
-                            require(CborMajorType.fromByte(peekNextByte) == CborMajorType.BYTE_STRING) {
-                                "Expected major type BYTE_STRING, but got ${CborMajorType.fromByte(peekNextByte)}"
-                            }
-                            while (true) {
-                                val chunk = readByteString(peekNextByte, null) as CborByteString
-                                emit(chunk)
-                                awaitBytes(1)
-                                peekNextByte = buffer.readByte(readPos.getAndIncrement())
-                                if (CborOtherType.ofByte(peekNextByte) == CborOtherType.BREAK) {
-                                    break
-                                }
-                                require(CborMajorType.fromByte(peekNextByte) == CborMajorType.BYTE_STRING) {
-                                    "chunkReaderFlow Expected major type BYTE_STRING, but got ${CborMajorType.fromByte(peekNextByte)}"
-                                }
-                            }
-                        }
+                    chunks = chunks
                 )
             }
 

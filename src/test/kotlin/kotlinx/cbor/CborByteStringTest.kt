@@ -35,6 +35,7 @@ class CborByteStringTest {
                         LongByteBuffer.wrap("6449455446".hexToByteArray()),
                         tag = CborTag(24uL)
                     ),
+                "5fff" to CborByteString(chunked = true),
             )
     }
 
@@ -64,6 +65,12 @@ class CborByteStringTest {
     fun testEncodeCborByteString(arguments: Pair<String, CborByteString>) =
         runBlocking {
             val (expectedHex, value) = arguments
+
+            if (expectedHex.startsWith("5f", ignoreCase = true)) {
+                // since we're not pre-allocating, we can skip this chunked test case
+                return@runBlocking
+            }
+
             val writerAsync = async { cborChannel.write(value) }
             val readerAsync = async { cborChannel.asByteBufferFlow().first() }
             val readerAsync2 = async { cborChannel.asCborDataItemFlow().first() }
@@ -159,11 +166,7 @@ class CborByteStringTest {
             assertEquals("5f410141024103ff", encodedHex, "Expected 5f410141024103ff, got $encodedHex")
             val readerResult = deferreds[2] as CborByteString
             assertTrue(readerResult.chunked, "Expected chunked to be true, got ${readerResult.chunked}")
-            val chunks = mutableListOf<CborByteString>()
-            readerResult.chunkReaderFlow.collect {
-                chunks.add(it)
-            }
-            assertEquals(3, chunks.size, "Expected 3 chunks, got ${chunks.size}")
+            assertEquals(3, readerResult.chunks.size, "Expected 3 chunks, got ${readerResult.chunks.size}")
 
             assertEquals(cborChannel.readPos.get(), cborChannel.writePos.get(), "Expected readPos to equal writePos")
         }
@@ -183,25 +186,21 @@ class CborByteStringTest {
             val readerResult = deferreds[0] as CborByteString
             println("readerResult: $readerResult")
             assertTrue(readerResult.chunked, "Expected chunked to be true, got ${readerResult.chunked}")
-            val chunks = mutableListOf<CborByteString>()
-            readerResult.chunkReaderFlow.collect {
-                chunks.add(it)
-            }
-            assertEquals(3, chunks.size, "Expected 3 chunks, got ${chunks.size}")
+            assertEquals(3, readerResult.chunks.size, "Expected 3 chunks, got ${readerResult.chunks.size}")
             assertEquals(
                 CborByteString(LongByteBuffer.wrap("01".hexToByteArray())),
-                chunks[0],
-                "Expected CborByteString, got ${chunks[0]}"
+                readerResult.chunks[0],
+                "Expected CborByteString, got ${readerResult.chunks[0]}"
             )
             assertEquals(
                 CborByteString(LongByteBuffer.wrap("02".hexToByteArray())),
-                chunks[1],
-                "Expected CborByteString, got ${chunks[1]}"
+                readerResult.chunks[1],
+                "Expected CborByteString, got ${readerResult.chunks[1]}"
             )
             assertEquals(
                 CborByteString(LongByteBuffer.wrap("03".hexToByteArray())),
-                chunks[2],
-                "Expected CborByteString, got ${chunks[2]}"
+                readerResult.chunks[2],
+                "Expected CborByteString, got ${readerResult.chunks[2]}"
             )
             assertEquals(cborChannel.readPos.get(), cborChannel.writePos.get(), "Expected readPos to equal writePos")
         }

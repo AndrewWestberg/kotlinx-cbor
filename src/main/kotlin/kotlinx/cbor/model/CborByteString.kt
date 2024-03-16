@@ -20,15 +20,15 @@ class CborByteString(
     tag: CborTag? = null,
     cbor: MemorySegment? = null,
     val chunked: Boolean = false,
-    val chunkReaderFlow: Flow<CborByteString> = flow {},
     val chunkWriterFlow: Flow<CborByteString> = flow {},
+    val chunks: List<CborByteString> = emptyList(),
 ) : CborDataItem(CborMajorType.BYTE_STRING, tag, cbor) {
     /**
      * The unchunked byte string as a [LongByteBuffer]. This property is lazy and will only be computed if it is accessed.
      */
     val longByteBuffer: LongByteBuffer by lazy {
         buffer ?: run {
-            require(!chunked) { "Chunked encoding should not access longByteBuffer and should use chunkFlow" }
+            require(!chunked) { "Chunked encoding should not access longByteBuffer and should use chunks" }
             requireNotNull(cbor) { "buffer or cbor must be non-null" }
             val initialByte = cbor.readByte(0L)
             val additionalInfo = AdditionalInfo.ofByte(initialByte)
@@ -146,15 +146,11 @@ class CborByteString(
     }
 
     /**
-     * Unchunks a CborByteString that is chunked. This will consume the chunkReaderFlow and return a new CborByteString
+     * Unchunks a CborByteString that is chunked. This will return a new CborByteString
      * that is deterministic (not chunked).
      */
-    suspend fun unchunked(): CborByteString {
+    fun unchunked(): CborByteString {
         require(chunked) { "You cannot unchunk a CborByteString that is not chunked." }
-        val chunks = mutableListOf<CborByteString>()
-        chunkReaderFlow.collect {
-            chunks.add(it)
-        }
         val longByteBuffer = LongByteBuffer.allocate(chunks.sumOf { it.longByteBuffer.remaining() })
         chunks.forEach {
             longByteBuffer.put(it.longByteBuffer)
@@ -165,7 +161,12 @@ class CborByteString(
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is CborByteString) return false
-        if (longByteBuffer != other.longByteBuffer) return false
+        if (chunked != other.chunked) return false
+        if (!chunked) {
+            if (longByteBuffer != other.longByteBuffer) return false
+        } else {
+            if (chunks != other.chunks) return false
+        }
         if (!super.equals(other)) return false
         return true
     }
