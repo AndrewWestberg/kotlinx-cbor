@@ -10,10 +10,8 @@ import java.lang.foreign.MemorySegment
 
 /**
  * Represents a CBOR byte string. This class can be used to represent a byte string that is chunked. If the byte string is
- * chunked, then the [chunkReaderFlow] and [chunkWriterFlow] properties should be used to read and write the chunks.
+ * chunked, then the [chunks] and [chunkWriterFlow] properties should be used to read and write the chunks.
  * Otherwise, the [longByteBuffer] property should be used to access the byte string.
- * The [chunkReaderFlow] must be consumed manually or by using the [unchunked] method before continuing to read from the
- * [CborChannel].
  */
 class CborByteString(
     buffer: LongByteBuffer? = null,

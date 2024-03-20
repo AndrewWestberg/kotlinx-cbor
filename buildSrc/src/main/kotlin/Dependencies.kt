@@ -11,7 +11,7 @@ object Dependencies {
 
     object KotlinLogging {
         const val OSHAI_VERSION = "6.0.3"
-        const val LOG4J_VERSION = "2.23.0"
+        const val LOG4J_VERSION = "2.23.1"
 
         const val OSHAI = "io.github.oshai:kotlin-logging:$OSHAI_VERSION"
         const val LOG4J_CORE = "org.apache.logging.log4j:log4j-core:$LOG4J_VERSION"
@@ -44,7 +44,7 @@ object Dependencies {
 
     object KotlinX {
         object Io {
-            const val VERSION = "0.3.1"
+            const val VERSION = "0.3.2"
 
             const val CORE = "org.jetbrains.kotlinx:kotlinx-io-core:$VERSION"
         }

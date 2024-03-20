@@ -140,6 +140,17 @@ class LongByteBuffer(
         return ((byte1.toLong() shl 56) or (byte2.toLong() shl 48) or (byte3.toLong() shl 40) or (byte4.toLong() shl 32) or (byte5.toLong() shl 24) or (byte6.toLong() shl 16) or (byte7.toLong() shl 8) or byte8.toLong())
     }
 
+    fun asString(): String {
+        val oldPosition = position
+        require(remaining() <= Int.MAX_VALUE) { "The buffer is too large" }
+        val byteArray = ByteArray(remaining().toInt())
+        for (i in 0 until remaining().toInt()) {
+            byteArray[i] = get()
+        }
+        position = oldPosition
+        return String(byteArray, Charsets.UTF_8)
+    }
+
     override fun toString(): String {
         val sb = StringBuilder()
         for (i in 0 until capacity) {

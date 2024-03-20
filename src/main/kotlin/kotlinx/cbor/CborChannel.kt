@@ -18,6 +18,7 @@ import kotlinx.cbor.model.CborOtherType
 import kotlinx.cbor.model.CborSimpleValue
 import kotlinx.cbor.model.CborSimpleValueType
 import kotlinx.cbor.model.CborTag
+import kotlinx.cbor.model.CborTextString
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -72,7 +73,7 @@ class CborChannel(bufferSize: Long) {
             CborMajorType.TAG -> readTag(initialByte, tag)
             CborMajorType.OTHER -> readOther(initialByte, tag)
             CborMajorType.BYTE_STRING -> readByteString(initialByte, tag)
-            CborMajorType.TEXT_STRING -> TODO()
+            CborMajorType.TEXT_STRING -> readTextString(initialByte, tag)
             CborMajorType.ARRAY -> TODO()
             CborMajorType.MAP -> TODO()
         }
@@ -307,6 +308,76 @@ class CborChannel(bufferSize: Long) {
                     chunks.add(readByteString(peekNextByte, null) as CborByteString)
                 }
                 CborByteString(
+                    null,
+                    tag,
+                    buffer.asSlice(sliceStart, readPos.get() - sliceStart),
+                    chunked = true,
+                    chunks = chunks
+                )
+            }
+
+            AdditionalInfo.RESERVED -> {
+                throw CborException("Reserved additional information")
+            }
+        }
+    }
+
+    private suspend fun readTextString(
+        initialByte: UByte,
+        tag: CborTag?
+    ): CborDataItem {
+        val additionalInfo = AdditionalInfo.ofByte(initialByte)
+
+        return when (additionalInfo) {
+            AdditionalInfo.DIRECT -> {
+                val length = (initialByte.toULong() and 0x1fuL).toLong()
+                awaitBytes(length)
+                CborTextString(null, tag, buffer.asSlice(readPos.getAndAdd(length) - 1, length + 1))
+            }
+
+            AdditionalInfo.ONE_BYTE -> {
+                awaitBytes(1)
+                val length = buffer.readByte(readPos.getAndAdd(1)).toLong()
+                awaitBytes(length)
+                CborTextString(null, tag, buffer.asSlice(readPos.getAndAdd(length) - 1, length + 2))
+            }
+
+            AdditionalInfo.TWO_BYTES -> {
+                awaitBytes(2)
+                val length = buffer.readShort(readPos.getAndAdd(2)).toLong()
+                awaitBytes(length)
+                CborTextString(null, tag, buffer.asSlice(readPos.getAndAdd(length) - 1, length + 3))
+            }
+
+            AdditionalInfo.FOUR_BYTES -> {
+                awaitBytes(4)
+                val length = buffer.readInt(readPos.getAndAdd(4)).toLong()
+                awaitBytes(length)
+                CborTextString(null, tag, buffer.asSlice(readPos.getAndAdd(length) - 1, length + 5))
+            }
+
+            AdditionalInfo.EIGHT_BYTES -> {
+                awaitBytes(8)
+                val length = buffer.readLong(readPos.getAndAdd(8)).toLong()
+                awaitBytes(length)
+                CborTextString(null, tag, buffer.asSlice(readPos.getAndAdd(length) - 1, length + 9))
+            }
+
+            AdditionalInfo.INDEFINITE -> {
+                val sliceStart = readPos.get() - 1
+                val chunks = mutableListOf<CborTextString>()
+                while (true) {
+                    awaitBytes(1)
+                    val peekNextByte = buffer.readByte(readPos.getAndIncrement())
+                    if (CborOtherType.ofByte(peekNextByte) == CborOtherType.BREAK) {
+                        break
+                    }
+                    require(CborMajorType.fromByte(peekNextByte) == CborMajorType.TEXT_STRING) {
+                        "Expected major type TEXT_STRING, but got ${CborMajorType.fromByte(peekNextByte)}"
+                    }
+                    chunks.add(readTextString(peekNextByte, null) as CborTextString)
+                }
+                CborTextString(
                     null,
                     tag,
                     buffer.asSlice(sliceStart, readPos.get() - sliceStart),
