@@ -14,9 +14,36 @@ open class CborOther(
     tag: CborTag? = null,
     cbor: MemorySegment? = null,
 ) : CborDataItem(CborMajorType.OTHER, tag, cbor) {
+    override val additionalInfo: AdditionalInfo by lazy {
+        when (type) {
+            CborOtherType.SIMPLE_VALUE -> AdditionalInfo.DIRECT
+            CborOtherType.SIMPLE_VALUE_NEXT_BYTE -> AdditionalInfo.ONE_BYTE
+            CborOtherType.IEEE_754_HALF_PRECISION_FLOAT -> AdditionalInfo.TWO_BYTES
+            CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT -> AdditionalInfo.FOUR_BYTES
+            CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT -> AdditionalInfo.EIGHT_BYTES
+            CborOtherType.BREAK -> AdditionalInfo.DIRECT
+        }
+    }
+
+    override fun encodedSize(): ULong {
+        val tagLength = tag?.encodedSize() ?: 0uL
+        return cbor?.asLongByteBuffer()?.remaining()?.toULong() ?: run {
+            val headerAndEncodedValueLength =
+                when (additionalInfo) {
+                    AdditionalInfo.DIRECT -> 1uL
+                    AdditionalInfo.ONE_BYTE -> 2uL
+                    AdditionalInfo.TWO_BYTES -> 3uL
+                    AdditionalInfo.FOUR_BYTES -> 5uL
+                    AdditionalInfo.EIGHT_BYTES -> 9uL
+                    AdditionalInfo.INDEFINITE -> 1uL
+                    AdditionalInfo.RESERVED -> throw CborException("Reserved additional information")
+                }
+            tagLength + headerAndEncodedValueLength
+        }
+    }
+
     override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer {
         val encodedTagByteBuffer = tag?.encodeCbor(buffer)
-        val encodedTagBufferSize = encodedTagByteBuffer?.remaining() ?: 0
 
         if (buffer != null && encodedTagByteBuffer == buffer) {
             // prepare the buffer for writing
@@ -24,21 +51,7 @@ open class CborOther(
             buffer.limit(buffer.capacity())
         }
 
-        val buf =
-            buffer ?: LongByteBuffer.allocate(
-                encodedTagBufferSize +
-                    (
-                        cbor?.asLongByteBuffer()?.remaining()
-                            ?: when (type) {
-                                CborOtherType.SIMPLE_VALUE -> 1
-                                CborOtherType.SIMPLE_VALUE_NEXT_BYTE -> 2
-                                CborOtherType.IEEE_754_HALF_PRECISION_FLOAT -> 3
-                                CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT -> 5
-                                CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT -> 9
-                                CborOtherType.BREAK -> 1
-                            }
-                    )
-            )
+        val buf = buffer ?: LongByteBuffer.allocate(encodedSize().toLong())
 
         if (buf != encodedTagByteBuffer) {
             // copy/write the value of any tag(s) first if it's not already written (same buffer)

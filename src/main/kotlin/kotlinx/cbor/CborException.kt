@@ -1,6 +1,6 @@
 package kotlinx.cbor
 
-import kotlinx.io.IOException
+import java.io.IOException
 
 /**
  * Represents an exception that occurred while encoding or decoding CBOR data.

@@ -35,18 +35,4 @@ object Dependencies {
     object KtLint {
         const val VERSION = "1.2.1"
     }
-
-    object Ktor {
-        private const val VERSION = "2.3.8"
-
-        const val IO = "io.ktor:ktor-io-jvm:$VERSION"
-    }
-
-    object KotlinX {
-        object Io {
-            const val VERSION = "0.3.2"
-
-            const val CORE = "org.jetbrains.kotlinx:kotlinx-io-core:$VERSION"
-        }
-    }
 }

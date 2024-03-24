@@ -45,7 +45,7 @@ class CborTextStringTest {
 
     @ParameterizedTest
     @MethodSource("provideHexAndExpectedValues")
-    fun testDecodeCborByteString(arguments: Pair<String, CborTextString>) =
+    fun testDecodeCborTextString(arguments: Pair<String, CborTextString>) =
         runBlocking {
             val (hex, expectedValue) = arguments
             val writerAsync =
@@ -66,7 +66,7 @@ class CborTextStringTest {
 
     @ParameterizedTest
     @MethodSource("provideHexAndExpectedValues")
-    fun testEncodeCborByteString(arguments: Pair<String, CborTextString>) =
+    fun testEncodeCborTextString(arguments: Pair<String, CborTextString>) =
         runBlocking {
             val (expectedHex, value) = arguments
 
@@ -93,7 +93,7 @@ class CborTextStringTest {
 
     @ParameterizedTest
     @MethodSource("provideHexAndExpectedValues")
-    fun testEncodeCborByteStringPreAllocate(arguments: Pair<String, CborTextString>) =
+    fun testEncodeCborTextStringPreAllocate(arguments: Pair<String, CborTextString>) =
         runBlocking {
             val (expectedHex, value) = arguments
             val writerAsync = async { cborChannel.write(value, LongByteBuffer.allocate(128)) }
@@ -216,11 +216,11 @@ class CborTextStringTest {
             val expected = CborTextString("streaming")
             assertEquals(expected, unchunked, "Expected $expected, got $unchunked")
 
-            val secondByteString = readerAsync2.await() as CborTextString
+            val secondTextString = readerAsync2.await() as CborTextString
             assertEquals(
                 CborTextString("http://www.example.com", CborTag(32uL)),
-                secondByteString,
-                "Expected CborTextString, got $secondByteString"
+                secondTextString,
+                "Expected CborTextString, got $secondTextString"
             )
             assertEquals(cborChannel.readPos.get(), cborChannel.writePos.get(), "Expected readPos to equal writePos")
         }

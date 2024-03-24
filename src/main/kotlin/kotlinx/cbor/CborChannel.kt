@@ -8,12 +8,14 @@ import kotlinx.cbor.ktx.readInt
 import kotlinx.cbor.ktx.readLong
 import kotlinx.cbor.ktx.readShort
 import kotlinx.cbor.model.AdditionalInfo
+import kotlinx.cbor.model.CborArray
 import kotlinx.cbor.model.CborByteString
 import kotlinx.cbor.model.CborDataItem
 import kotlinx.cbor.model.CborFloat
 import kotlinx.cbor.model.CborInteger
 import kotlinx.cbor.model.CborInteger.Companion.MINUS_ONE
 import kotlinx.cbor.model.CborMajorType
+import kotlinx.cbor.model.CborOther
 import kotlinx.cbor.model.CborOtherType
 import kotlinx.cbor.model.CborSimpleValue
 import kotlinx.cbor.model.CborSimpleValueType
@@ -74,7 +76,7 @@ class CborChannel(bufferSize: Long) {
             CborMajorType.OTHER -> readOther(initialByte, tag)
             CborMajorType.BYTE_STRING -> readByteString(initialByte, tag)
             CborMajorType.TEXT_STRING -> readTextString(initialByte, tag)
-            CborMajorType.ARRAY -> TODO()
+            CborMajorType.ARRAY -> readArray(initialByte, tag)
             CborMajorType.MAP -> TODO()
         }
     }
@@ -248,7 +250,9 @@ class CborChannel(bufferSize: Long) {
                 val cbor = buffer.asSlice(readPos.getAndAdd(8) - 1, 9)
                 CborFloat(null, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT, tag, cbor)
             }
-            CborOtherType.BREAK -> TODO()
+            CborOtherType.BREAK -> {
+                CborOther(CborOtherType.BREAK, tag)
+            }
         }
     }
 
@@ -384,6 +388,79 @@ class CborChannel(bufferSize: Long) {
                     chunked = true,
                     chunks = chunks
                 )
+            }
+
+            AdditionalInfo.RESERVED -> {
+                throw CborException("Reserved additional information")
+            }
+        }
+    }
+
+    private suspend fun readArray(
+        initialByte: UByte,
+        tag: CborTag?
+    ): CborDataItem {
+        val additionalInfo = AdditionalInfo.ofByte(initialByte)
+        return when (additionalInfo) {
+            AdditionalInfo.DIRECT -> {
+                val length = (initialByte.toULong() and 0x1fuL).toLong()
+                val items = mutableListOf<CborDataItem>()
+                for (i in 0 until length) {
+                    items.add(read())
+                }
+                CborArray(items, tag)
+            }
+
+            AdditionalInfo.ONE_BYTE -> {
+                awaitBytes(1)
+                val length = buffer.readByte(readPos.getAndAdd(1)).toLong()
+                val items = mutableListOf<CborDataItem>()
+                for (i in 0 until length) {
+                    items.add(read())
+                }
+                CborArray(items, tag)
+            }
+
+            AdditionalInfo.TWO_BYTES -> {
+                awaitBytes(2)
+                val length = buffer.readShort(readPos.getAndAdd(2)).toLong()
+                val items = mutableListOf<CborDataItem>()
+                for (i in 0 until length) {
+                    items.add(read())
+                }
+                CborArray(items, tag)
+            }
+
+            AdditionalInfo.FOUR_BYTES -> {
+                awaitBytes(4)
+                val length = buffer.readInt(readPos.getAndAdd(4)).toLong()
+                val items = mutableListOf<CborDataItem>()
+                for (i in 0 until length) {
+                    items.add(read())
+                }
+                CborArray(items, tag)
+            }
+
+            AdditionalInfo.EIGHT_BYTES -> {
+                awaitBytes(8)
+                val length = buffer.readLong(readPos.getAndAdd(8)).toLong()
+                val items = mutableListOf<CborDataItem>()
+                for (i in 0 until length) {
+                    items.add(read())
+                }
+                CborArray(items, tag)
+            }
+
+            AdditionalInfo.INDEFINITE -> {
+                val items = mutableListOf<CborDataItem>()
+                while (true) {
+                    val nextItem = read()
+                    if (nextItem is CborOther && nextItem.type == CborOtherType.BREAK) {
+                        break
+                    }
+                    items.add(nextItem)
+                }
+                CborArray(items, tag, chunked = true)
             }
 
             AdditionalInfo.RESERVED -> {

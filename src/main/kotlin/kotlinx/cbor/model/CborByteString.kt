@@ -5,6 +5,7 @@ import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import kotlinx.cbor.ktx.readByte
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.flow
 import java.lang.foreign.MemorySegment
 
@@ -18,7 +19,7 @@ class CborByteString(
     tag: CborTag? = null,
     cbor: MemorySegment? = null,
     val chunked: Boolean = false,
-    val chunkWriterFlow: Flow<CborByteString> = flow {},
+    private val chunkWriterFlow: Flow<CborByteString> = flow {},
     val chunks: List<CborByteString> = emptyList(),
 ) : CborDataItem(CborMajorType.BYTE_STRING, tag, cbor) {
     /**
@@ -44,9 +45,40 @@ class CborByteString(
         }
     }
 
+    override val additionalInfo: AdditionalInfo by lazy {
+        if (chunked) {
+            AdditionalInfo.INDEFINITE
+        } else {
+            val length = longByteBuffer.remaining().toULong()
+            when (length) {
+                in 0uL..23uL -> AdditionalInfo.DIRECT
+                in 24uL..255uL -> AdditionalInfo.ONE_BYTE
+                in 256uL..65535uL -> AdditionalInfo.TWO_BYTES
+                in 65536uL..4294967295uL -> AdditionalInfo.FOUR_BYTES
+                else -> AdditionalInfo.EIGHT_BYTES
+            }
+        }
+    }
+
+    override fun encodedSize(): ULong {
+        val tagLength = tag?.encodedSize() ?: 0uL
+        return cbor?.asLongByteBuffer()?.remaining()?.toULong() ?: run {
+            val headerLength =
+                when (additionalInfo) {
+                    AdditionalInfo.DIRECT -> 1uL
+                    AdditionalInfo.ONE_BYTE -> 2uL
+                    AdditionalInfo.TWO_BYTES -> 3uL
+                    AdditionalInfo.FOUR_BYTES -> 5uL
+                    AdditionalInfo.EIGHT_BYTES -> 9uL
+                    AdditionalInfo.INDEFINITE -> 1uL
+                    AdditionalInfo.RESERVED -> throw CborException("Reserved additional information")
+                }
+            tagLength + headerLength + longByteBuffer.remaining().toULong()
+        }
+    }
+
     override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer {
         val encodedTagByteBuffer = tag?.encodeCbor(buffer)
-        val encodedTagBufferSize = encodedTagByteBuffer?.remaining() ?: 0
 
         if (buffer != null && encodedTagByteBuffer == buffer) {
             // prepare the buffer for writing
@@ -58,33 +90,8 @@ class CborByteString(
             requireNotNull(buffer) { "You must provide a pre-allocated buffer for chunked encoding" }
         }
 
-        val length = if (chunked) 0uL else longByteBuffer.remaining().toULong()
-        val additionalInfo =
-            when (length) {
-                in 0uL..23uL -> AdditionalInfo.DIRECT
-                in 24uL..255uL -> AdditionalInfo.ONE_BYTE
-                in 256uL..65535uL -> AdditionalInfo.TWO_BYTES
-                in 65536uL..4294967295uL -> AdditionalInfo.FOUR_BYTES
-                else -> AdditionalInfo.EIGHT_BYTES
-            }
-
-        val buf =
-            buffer ?: LongByteBuffer.allocate(
-                encodedTagBufferSize +
-                    (
-                        cbor?.asLongByteBuffer()?.remaining()
-                            ?: run {
-                                when (additionalInfo) {
-                                    AdditionalInfo.DIRECT -> 1uL
-                                    AdditionalInfo.ONE_BYTE -> 2uL
-                                    AdditionalInfo.TWO_BYTES -> 3uL
-                                    AdditionalInfo.FOUR_BYTES -> 5uL
-                                    // AdditionalInfo.EIGHT_BYTES
-                                    else -> 9uL
-                                } + length
-                            }.toLong()
-                    )
-            )
+        val length = if (chunked) 0uL else longByteBuffer.rewind().remaining().toULong()
+        val buf = buffer ?: LongByteBuffer.allocate(encodedSize().toLong())
 
         if (buf != encodedTagByteBuffer) {
             // copy/write the value of any tag(s) first if it's not already written (same buffer)
@@ -97,7 +104,13 @@ class CborByteString(
         } ?: run {
             if (chunked) {
                 buf.put(((majorType.value shl 5) or AdditionalInfo.INDEFINITE.value).toByte())
-                chunkWriterFlow.collect { cborByteString ->
+                val flow =
+                    if (chunks.isEmpty()) {
+                        chunkWriterFlow
+                    } else {
+                        chunks.asFlow()
+                    }
+                flow.collect { cborByteString ->
                     require(
                         !cborByteString.chunked
                     ) { "You cannot nest chunked CborByteStrings. Only top level should be flagged as chunked." }
@@ -149,7 +162,7 @@ class CborByteString(
      */
     fun unchunked(): CborByteString {
         require(chunked) { "You cannot unchunk a CborByteString that is not chunked." }
-        val longByteBuffer = LongByteBuffer.allocate(chunks.sumOf { it.longByteBuffer.remaining() })
+        val longByteBuffer = LongByteBuffer.allocate(chunks.sumOf { it.longByteBuffer.rewind().remaining() })
         chunks.forEach {
             longByteBuffer.put(it.longByteBuffer)
         }

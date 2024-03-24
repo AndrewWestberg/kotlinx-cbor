@@ -19,6 +19,18 @@ abstract class CborDataItem(
      */
     abstract suspend fun encodeCbor(buffer: LongByteBuffer? = null): LongByteBuffer
 
+    /**
+     * Returns the additional information for the data item. This method is used to calculate the additional information
+     * in the cbor item header. Usually used to determine how many bytes are needed to encode the length of the data item.
+     */
+    abstract val additionalInfo: AdditionalInfo
+
+    /**
+     * Returns the length of the data item in bytes. This method is used to calculate the length of the data item when
+     * encoding it to a CBOR byte array.
+     */
+    abstract fun encodedSize(): ULong
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is CborDataItem) return false

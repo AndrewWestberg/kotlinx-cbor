@@ -35,7 +35,6 @@ repositories {
 dependencies {
     implementation(Dependencies.Coroutines.CORE)
     implementation(Dependencies.Coroutines.JDK8)
-    implementation(Dependencies.KotlinX.Io.CORE)
     implementation(Dependencies.KotlinLogging.OSHAI)
     implementation(Dependencies.KotlinLogging.LOG4J_CORE)
     implementation(Dependencies.KotlinLogging.LOG4J_API)

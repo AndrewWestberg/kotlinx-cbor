@@ -22,6 +22,33 @@ abstract class CborDiscreteNumber(
     private val log by lazy { KotlinLogging.logger { } }
     val ulongValue: ULong by lazy { value ?: decodeCbor() }
 
+    override val additionalInfo: AdditionalInfo by lazy {
+        when (ulongValue) {
+            in 0uL..23uL -> AdditionalInfo.DIRECT
+            in 24uL..255uL -> AdditionalInfo.ONE_BYTE
+            in 256uL..65535uL -> AdditionalInfo.TWO_BYTES
+            in 65536uL..4294967295uL -> AdditionalInfo.FOUR_BYTES
+            else -> AdditionalInfo.EIGHT_BYTES
+        }
+    }
+
+    override fun encodedSize(): ULong {
+        val tagLength = tag?.encodedSize() ?: 0uL
+        return cbor?.asLongByteBuffer()?.remaining()?.toULong() ?: run {
+            val headerAndEncodedValueLength =
+                when (additionalInfo) {
+                    AdditionalInfo.DIRECT -> 1uL
+                    AdditionalInfo.ONE_BYTE -> 2uL
+                    AdditionalInfo.TWO_BYTES -> 3uL
+                    AdditionalInfo.FOUR_BYTES -> 5uL
+                    AdditionalInfo.EIGHT_BYTES -> 9uL
+                    AdditionalInfo.INDEFINITE -> throw CborException("Indefinite length not supported for positive integers")
+                    AdditionalInfo.RESERVED -> throw CborException("Reserved additional information")
+                }
+            tagLength + headerAndEncodedValueLength
+        }
+    }
+
     protected open fun decodeCbor(): ULong {
         cbor?.let { buffer ->
             log.trace {
@@ -47,7 +74,6 @@ abstract class CborDiscreteNumber(
 
     override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer {
         val encodedTagByteBuffer = tag?.encodeCbor(buffer)
-        val encodedTagBufferSize = encodedTagByteBuffer?.remaining() ?: 0
 
         if (buffer != null && encodedTagByteBuffer == buffer) {
             // prepare the buffer for writing
@@ -55,29 +81,8 @@ abstract class CborDiscreteNumber(
             buffer.limit(buffer.capacity())
         }
 
-        val additionalInfo =
-            when (ulongValue) {
-                in 0uL..23uL -> AdditionalInfo.DIRECT
-                in 24uL..255uL -> AdditionalInfo.ONE_BYTE
-                in 256uL..65535uL -> AdditionalInfo.TWO_BYTES
-                in 65536uL..4294967295uL -> AdditionalInfo.FOUR_BYTES
-                else -> AdditionalInfo.EIGHT_BYTES
-            }
         val buf =
-            buffer ?: LongByteBuffer.allocate(
-                encodedTagBufferSize +
-                    (
-                        cbor?.asByteBuffer()?.remaining()
-                            ?: when (additionalInfo) {
-                                AdditionalInfo.DIRECT -> 1
-                                AdditionalInfo.ONE_BYTE -> 2
-                                AdditionalInfo.TWO_BYTES -> 3
-                                AdditionalInfo.FOUR_BYTES -> 5
-                                // AdditionalInfo.EIGHT_BYTES
-                                else -> 9
-                            }
-                    )
-            )
+            buffer ?: LongByteBuffer.allocate(encodedSize().toLong())
 
         if (buf != encodedTagByteBuffer) {
             // copy/write the value of any tag(s) first if it's not already written (same buffer)
