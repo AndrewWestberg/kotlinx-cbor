@@ -57,6 +57,7 @@ class CborByteStringTest {
             assertTrue(deferreds[1] is Unit, "Expected Unit, got ${deferreds[1]}")
             val readerResult = deferreds[0] as CborByteString
             assertEquals(expectedValue, readerResult, "Expected $expectedValue, got $readerResult")
+            assertEquals(expectedValue.hashCode(), readerResult.hashCode(), "Expected hash codes to be equal")
             assertEquals(cborChannel.readPos.get(), cborChannel.writePos.get(), "Expected readPos to equal writePos")
         }
 
@@ -184,7 +185,6 @@ class CborByteStringTest {
             assertTrue(deferreds[0] is CborByteString, "Expected CborByteString, got ${deferreds[0]}")
             assertTrue(deferreds[1] is Unit, "Expected Unit, got ${deferreds[1]}")
             val readerResult = deferreds[0] as CborByteString
-            println("readerResult: $readerResult")
             assertTrue(readerResult.chunked, "Expected chunked to be true, got ${readerResult.chunked}")
             assertEquals(3, readerResult.chunks.size, "Expected 3 chunks, got ${readerResult.chunks.size}")
             assertEquals(
@@ -225,7 +225,8 @@ class CborByteStringTest {
     @Test
     fun testStreamingByteStringReadUnconsumed() =
         runBlocking {
-            val writerAsync = async { cborChannel.write(LongByteBuffer.wrap("5f410141024103ffd818456449455446".hexToByteArray())) }
+            val writerAsync =
+                async { cborChannel.write(LongByteBuffer.wrap("5f410141024103ffd818456449455446".hexToByteArray())) }
             val readerAsync = async { cborChannel.asCborDataItemFlow().first() }
             val readerAsync2 = async(start = CoroutineStart.LAZY) { cborChannel.asCborDataItemFlow().first() }
 

@@ -15,6 +15,7 @@ import kotlinx.cbor.model.CborFloat
 import kotlinx.cbor.model.CborInteger
 import kotlinx.cbor.model.CborInteger.Companion.MINUS_ONE
 import kotlinx.cbor.model.CborMajorType
+import kotlinx.cbor.model.CborMap
 import kotlinx.cbor.model.CborOther
 import kotlinx.cbor.model.CborOtherType
 import kotlinx.cbor.model.CborSimpleValue
@@ -77,7 +78,7 @@ class CborChannel(bufferSize: Long) {
             CborMajorType.BYTE_STRING -> readByteString(initialByte, tag)
             CborMajorType.TEXT_STRING -> readTextString(initialByte, tag)
             CborMajorType.ARRAY -> readArray(initialByte, tag)
-            CborMajorType.MAP -> TODO()
+            CborMajorType.MAP -> readMap(initialByte, tag)
         }
     }
 
@@ -217,7 +218,7 @@ class CborChannel(bufferSize: Long) {
     private suspend fun readOther(
         initialByte: UByte,
         tag: CborTag?
-    ): CborDataItem {
+    ): CborOther {
         val cborOtherType = CborOtherType.ofByte(initialByte)
         return when (cborOtherType) {
             CborOtherType.SIMPLE_VALUE -> {
@@ -240,16 +241,19 @@ class CborChannel(bufferSize: Long) {
                 val cbor = buffer.asSlice(readPos.getAndAdd(2) - 1, 3)
                 CborFloat(null, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT, tag, cbor)
             }
+
             CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT -> {
                 awaitBytes(4)
                 val cbor = buffer.asSlice(readPos.getAndAdd(4) - 1, 5)
                 CborFloat(null, CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT, tag, cbor)
             }
+
             CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT -> {
                 awaitBytes(8)
                 val cbor = buffer.asSlice(readPos.getAndAdd(8) - 1, 9)
                 CborFloat(null, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT, tag, cbor)
             }
+
             CborOtherType.BREAK -> {
                 CborOther(CborOtherType.BREAK, tag)
             }
@@ -259,7 +263,7 @@ class CborChannel(bufferSize: Long) {
     private suspend fun readByteString(
         initialByte: UByte,
         tag: CborTag?
-    ): CborDataItem {
+    ): CborByteString {
         val additionalInfo = AdditionalInfo.ofByte(initialByte)
 
         return when (additionalInfo) {
@@ -309,7 +313,7 @@ class CborChannel(bufferSize: Long) {
                     require(CborMajorType.fromByte(peekNextByte) == CborMajorType.BYTE_STRING) {
                         "Expected major type BYTE_STRING, but got ${CborMajorType.fromByte(peekNextByte)}"
                     }
-                    chunks.add(readByteString(peekNextByte, null) as CborByteString)
+                    chunks.add(readByteString(peekNextByte, null))
                 }
                 CborByteString(
                     null,
@@ -329,7 +333,7 @@ class CborChannel(bufferSize: Long) {
     private suspend fun readTextString(
         initialByte: UByte,
         tag: CborTag?
-    ): CborDataItem {
+    ): CborTextString {
         val additionalInfo = AdditionalInfo.ofByte(initialByte)
 
         return when (additionalInfo) {
@@ -379,7 +383,7 @@ class CborChannel(bufferSize: Long) {
                     require(CborMajorType.fromByte(peekNextByte) == CborMajorType.TEXT_STRING) {
                         "Expected major type TEXT_STRING, but got ${CborMajorType.fromByte(peekNextByte)}"
                     }
-                    chunks.add(readTextString(peekNextByte, null) as CborTextString)
+                    chunks.add(readTextString(peekNextByte, null))
                 }
                 CborTextString(
                     null,
@@ -399,7 +403,7 @@ class CborChannel(bufferSize: Long) {
     private suspend fun readArray(
         initialByte: UByte,
         tag: CborTag?
-    ): CborDataItem {
+    ): CborArray {
         val additionalInfo = AdditionalInfo.ofByte(initialByte)
         return when (additionalInfo) {
             AdditionalInfo.DIRECT -> {
@@ -461,6 +465,90 @@ class CborChannel(bufferSize: Long) {
                     items.add(nextItem)
                 }
                 CborArray(items, tag, chunked = true)
+            }
+
+            AdditionalInfo.RESERVED -> {
+                throw CborException("Reserved additional information")
+            }
+        }
+    }
+
+    private suspend fun readMap(
+        initialByte: UByte,
+        tag: CborTag?
+    ): CborMap {
+        val additionalInfo = AdditionalInfo.ofByte(initialByte)
+        return when (additionalInfo) {
+            AdditionalInfo.DIRECT -> {
+                val length = (initialByte.toULong() and 0x1fuL).toLong()
+                val items = mutableMapOf<CborDataItem, CborDataItem>()
+                for (i in 0 until length) {
+                    val key = read()
+                    val value = read()
+                    items[key] = value
+                }
+                CborMap(items, tag)
+            }
+
+            AdditionalInfo.ONE_BYTE -> {
+                awaitBytes(1)
+                val length = buffer.readByte(readPos.getAndAdd(1)).toLong()
+                val items = mutableMapOf<CborDataItem, CborDataItem>()
+                for (i in 0 until length) {
+                    val key = read()
+                    val value = read()
+                    items[key] = value
+                }
+                CborMap(items, tag)
+            }
+
+            AdditionalInfo.TWO_BYTES -> {
+                awaitBytes(2)
+                val length = buffer.readShort(readPos.getAndAdd(2)).toLong()
+                val items = mutableMapOf<CborDataItem, CborDataItem>()
+                for (i in 0 until length) {
+                    val key = read()
+                    val value = read()
+                    items[key] = value
+                }
+                CborMap(items, tag)
+            }
+
+            AdditionalInfo.FOUR_BYTES -> {
+                awaitBytes(4)
+                val length = buffer.readInt(readPos.getAndAdd(4)).toLong()
+                val items = mutableMapOf<CborDataItem, CborDataItem>()
+                for (i in 0 until length) {
+                    val key = read()
+                    val value = read()
+                    items[key] = value
+                }
+                CborMap(items, tag)
+            }
+
+            AdditionalInfo.EIGHT_BYTES -> {
+                awaitBytes(8)
+                val length = buffer.readLong(readPos.getAndAdd(8)).toLong()
+                val items = mutableMapOf<CborDataItem, CborDataItem>()
+                for (i in 0 until length) {
+                    val key = read()
+                    val value = read()
+                    items[key] = value
+                }
+                CborMap(items, tag)
+            }
+
+            AdditionalInfo.INDEFINITE -> {
+                val items = mutableMapOf<CborDataItem, CborDataItem>()
+                while (true) {
+                    val nextKey = read()
+                    if (nextKey is CborOther && nextKey.type == CborOtherType.BREAK) {
+                        break
+                    }
+                    val nextValue = read()
+                    items[nextKey] = nextValue
+                }
+                CborMap(items, tag, chunked = true)
             }
 
             AdditionalInfo.RESERVED -> {

@@ -16,7 +16,7 @@ import org.junit.jupiter.params.provider.MethodSource
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-class CborChannelOtherTest {
+class CborOtherTest {
     companion object {
         // share the same channel across all tests so we can test multiple reads and writes
         private val cborChannel = CborChannel(16384L)
@@ -87,6 +87,7 @@ class CborChannelOtherTest {
             assertTrue(deferreds[1] is Unit, "Expected Unit, got ${deferreds[1]}")
             val readerResult = deferreds[0] as CborOther
             assertEquals(expectedValue, readerResult, "Expected $expectedValue, got $readerResult")
+            assertEquals(expectedValue.hashCode(), readerResult.hashCode(), "Expected hash codes to match")
             println("readerResult: $readerResult, expectedValue: $expectedValue")
         }
 

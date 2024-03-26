@@ -41,6 +41,9 @@ class CborInteger(
         }
     }
 
+    constructor(value: Long, tag: CborTag? = null, cbor: MemorySegment? = null) : this(value.toBigInteger(), tag, cbor)
+    constructor(value: String, tag: CborTag? = null, cbor: MemorySegment? = null) : this(BigInteger(value), tag, cbor)
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is CborInteger) return false

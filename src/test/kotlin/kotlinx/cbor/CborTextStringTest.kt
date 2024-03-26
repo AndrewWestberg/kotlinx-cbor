@@ -61,6 +61,7 @@ class CborTextStringTest {
             assertTrue(deferreds[1] is Unit, "Expected Unit, got ${deferreds[1]}")
             val readerResult = deferreds[0] as CborTextString
             assertEquals(expectedValue, readerResult, "Expected $expectedValue, got $readerResult")
+            assertEquals(expectedValue.hashCode(), readerResult.hashCode(), "Expected hashCodes to be equal")
             assertEquals(cborChannel.readPos.get(), cborChannel.writePos.get(), "Expected readPos to equal writePos")
         }
 

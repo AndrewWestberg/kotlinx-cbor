@@ -42,7 +42,8 @@ class CborArray(
                     AdditionalInfo.TWO_BYTES -> 3uL
                     AdditionalInfo.FOUR_BYTES -> 5uL
                     AdditionalInfo.EIGHT_BYTES -> 9uL
-                    AdditionalInfo.INDEFINITE -> 1uL
+                    // BREAK character to mark end of the chunks
+                    AdditionalInfo.INDEFINITE -> 2uL
                     AdditionalInfo.RESERVED -> throw CborException("Reserved additional information")
                 }
             tagLength + headerLength + items.sumOf { it.encodedSize() }
@@ -156,7 +157,12 @@ class CborArray(
     override fun hashCode(): Int {
         var result = super.hashCode()
         result = 31 * result + chunked.hashCode()
-        result = 31 * result + items.hashCode()
+        result =
+            if (chunked) {
+                31 * result + runBlocking { items.ifEmpty { chunkWriterFlow.toList() }.hashCode() }
+            } else {
+                31 * result + items.hashCode()
+            }
         return result
     }
 

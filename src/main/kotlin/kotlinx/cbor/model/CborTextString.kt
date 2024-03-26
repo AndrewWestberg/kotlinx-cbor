@@ -69,17 +69,18 @@ class CborTextString(
     override fun encodedSize(): ULong {
         val tagLength = tag?.encodedSize() ?: 0uL
         return cbor?.asLongByteBuffer()?.remaining()?.toULong() ?: run {
-            val headerLength =
+            val headerAndFooterLength =
                 when (additionalInfo) {
                     AdditionalInfo.DIRECT -> 1uL
                     AdditionalInfo.ONE_BYTE -> 2uL
                     AdditionalInfo.TWO_BYTES -> 3uL
                     AdditionalInfo.FOUR_BYTES -> 5uL
                     AdditionalInfo.EIGHT_BYTES -> 9uL
-                    AdditionalInfo.INDEFINITE -> 1uL
+                    // BREAK character to mark end of the chunks
+                    AdditionalInfo.INDEFINITE -> 2uL
                     AdditionalInfo.RESERVED -> throw CborException("Reserved additional information")
                 }
-            tagLength + headerLength + longByteBuffer.remaining().toULong()
+            tagLength + headerAndFooterLength + longByteBuffer.remaining().toULong()
         }
     }
 

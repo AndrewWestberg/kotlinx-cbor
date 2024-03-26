@@ -13,8 +13,8 @@ abstract class CborDataItem(
     protected val cbor: MemorySegment? = null,
 ) {
     /**
-     * Encodes the data item to a CBOR byte array. If a memory segment is provided, the data item will be encoded into
-     * that segment. If no memory segment is provided, a new one will be allocated and re-allocated as needed. There
+     * Encodes the data item to a CBOR byte array. If a buffer is provided, the data item will be encoded into
+     * that buffer. If no buffer is provided, a new one will be allocated and re-allocated as needed. There
      * are performance benefits to providing a memory segment, so it is recommended to provide one if possible.
      */
     abstract suspend fun encodeCbor(buffer: LongByteBuffer? = null): LongByteBuffer

@@ -1,10 +1,13 @@
 package kotlinx.cbor
 
 import kotlinx.cbor.buffer.LongByteBuffer
+import kotlinx.cbor.ktx.cborArray
 import kotlinx.cbor.model.CborArray
 import kotlinx.cbor.model.CborByteString
 import kotlinx.cbor.model.CborInteger
+import kotlinx.cbor.model.CborMap
 import kotlinx.cbor.model.CborTag
+import kotlinx.cbor.model.CborTextString
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
@@ -25,59 +28,55 @@ class CborArrayTest {
             listOf(
                 "80" to CborArray(),
                 "83010203" to
-                    CborArray(
-                        mutableListOf(
-                            CborInteger(1.toBigInteger()),
-                            CborInteger(2.toBigInteger()),
-                            CborInteger(3.toBigInteger())
-                        )
-                    ),
+                    cborArray {
+                        add(CborInteger(1))
+                        add(CborInteger(2))
+                        add(CborInteger(3))
+                    },
                 "8301820203820405" to
-                    CborArray(
-                        mutableListOf(
-                            CborInteger(1.toBigInteger()),
-                            CborArray(
-                                mutableListOf(
-                                    CborInteger(2.toBigInteger()),
-                                    CborInteger(3.toBigInteger())
-                                )
-                            ),
-                            CborArray(
-                                mutableListOf(
-                                    CborInteger(4.toBigInteger()),
-                                    CborInteger(5.toBigInteger())
-                                )
-                            )
+                    cborArray {
+                        add(CborInteger(1))
+                        add(
+                            cborArray {
+                                add(CborInteger(2))
+                                add(CborInteger(3))
+                            }
                         )
-                    ),
+                        add(
+                            cborArray {
+                                add(CborInteger(4))
+                                add(CborInteger(5))
+                            }
+                        )
+                    },
                 "98190102030405060708090a0b0c0d0e0f101112131415161718181819" to
                     CborArray(
                         mutableListOf(
-                            CborInteger(1.toBigInteger()),
-                            CborInteger(2.toBigInteger()),
-                            CborInteger(3.toBigInteger()),
-                            CborInteger(4.toBigInteger()),
-                            CborInteger(5.toBigInteger()),
-                            CborInteger(6.toBigInteger()),
-                            CborInteger(7.toBigInteger()),
-                            CborInteger(8.toBigInteger()),
-                            CborInteger(9.toBigInteger()),
-                            CborInteger(10.toBigInteger()),
-                            CborInteger(11.toBigInteger()),
-                            CborInteger(12.toBigInteger()),
-                            CborInteger(13.toBigInteger()),
-                            CborInteger(14.toBigInteger()),
-                            CborInteger(15.toBigInteger()),
-                            CborInteger(16.toBigInteger()),
-                            CborInteger(17.toBigInteger()),
-                            CborInteger(18.toBigInteger()),
-                            CborInteger(19.toBigInteger()),
-                            CborInteger(20.toBigInteger()),
-                            CborInteger(21.toBigInteger()),
-                            CborInteger(22.toBigInteger()),
-                            CborInteger(23.toBigInteger()),
-                            CborInteger(24.toBigInteger()),
-                            CborInteger(25.toBigInteger()),
+                            CborInteger(1),
+                            CborInteger(2),
+                            CborInteger(3),
+                            CborInteger(4),
+                            CborInteger(5),
+                            CborInteger(6),
+                            CborInteger(7),
+                            CborInteger(8),
+                            CborInteger(9),
+                            CborInteger(10),
+                            CborInteger(11),
+                            CborInteger(12),
+                            CborInteger(13),
+                            CborInteger(14),
+                            CborInteger(15),
+                            CborInteger(16),
+                            CborInteger(17),
+                            CborInteger(18),
+                            CborInteger(19),
+                            CborInteger(20),
+                            CborInteger(21),
+                            CborInteger(22),
+                            CborInteger(23),
+                            CborInteger(24),
+                            CborInteger(25),
                         )
                     ),
                 "9fff" to CborArray(chunked = true),
@@ -86,31 +85,31 @@ class CborArrayTest {
                         chunked = true,
                         chunkWriterFlow =
                             flow {
-                                emit(CborInteger(1.toBigInteger()))
-                                emit(CborInteger(2.toBigInteger()))
-                                emit(CborInteger(3.toBigInteger()))
-                                emit(CborInteger(4.toBigInteger()))
-                                emit(CborInteger(5.toBigInteger()))
-                                emit(CborInteger(6.toBigInteger()))
-                                emit(CborInteger(7.toBigInteger()))
-                                emit(CborInteger(8.toBigInteger()))
-                                emit(CborInteger(9.toBigInteger()))
-                                emit(CborInteger(10.toBigInteger()))
-                                emit(CborInteger(11.toBigInteger()))
-                                emit(CborInteger(12.toBigInteger()))
-                                emit(CborInteger(13.toBigInteger()))
-                                emit(CborInteger(14.toBigInteger()))
-                                emit(CborInteger(15.toBigInteger()))
-                                emit(CborInteger(16.toBigInteger()))
-                                emit(CborInteger(17.toBigInteger()))
-                                emit(CborInteger(18.toBigInteger()))
-                                emit(CborInteger(19.toBigInteger()))
-                                emit(CborInteger(20.toBigInteger()))
-                                emit(CborInteger(21.toBigInteger()))
-                                emit(CborInteger(22.toBigInteger()))
-                                emit(CborInteger(23.toBigInteger()))
-                                emit(CborInteger(24.toBigInteger()))
-                                emit(CborInteger(25.toBigInteger()))
+                                emit(CborInteger(1))
+                                emit(CborInteger(2))
+                                emit(CborInteger(3))
+                                emit(CborInteger(4))
+                                emit(CborInteger(5))
+                                emit(CborInteger(6))
+                                emit(CborInteger(7))
+                                emit(CborInteger(8))
+                                emit(CborInteger(9))
+                                emit(CborInteger(10))
+                                emit(CborInteger(11))
+                                emit(CborInteger(12))
+                                emit(CborInteger(13))
+                                emit(CborInteger(14))
+                                emit(CborInteger(15))
+                                emit(CborInteger(16))
+                                emit(CborInteger(17))
+                                emit(CborInteger(18))
+                                emit(CborInteger(19))
+                                emit(CborInteger(20))
+                                emit(CborInteger(21))
+                                emit(CborInteger(22))
+                                emit(CborInteger(23))
+                                emit(CborInteger(24))
+                                emit(CborInteger(25))
                             }
                     ),
                 "9f018202039f0405ffff" to
@@ -118,12 +117,12 @@ class CborArrayTest {
                         chunked = true,
                         chunkWriterFlow =
                             flow {
-                                emit(CborInteger(1.toBigInteger()))
+                                emit(CborInteger(1))
                                 emit(
                                     CborArray(
                                         mutableListOf(
-                                            CborInteger(2.toBigInteger()),
-                                            CborInteger(3.toBigInteger()),
+                                            CborInteger(2),
+                                            CborInteger(3),
                                         )
                                     )
                                 )
@@ -132,8 +131,8 @@ class CborArrayTest {
                                         chunked = true,
                                         chunkWriterFlow =
                                             flow {
-                                                emit(CborInteger(4.toBigInteger()))
-                                                emit(CborInteger(5.toBigInteger()))
+                                                emit(CborInteger(4))
+                                                emit(CborInteger(5))
                                             }
                                     )
                                 )
@@ -144,20 +143,20 @@ class CborArrayTest {
                         chunked = true,
                         chunkWriterFlow =
                             flow {
-                                emit(CborInteger(1.toBigInteger()))
+                                emit(CborInteger(1))
                                 emit(
                                     CborArray(
                                         mutableListOf(
-                                            CborInteger(2.toBigInteger()),
-                                            CborInteger(3.toBigInteger()),
+                                            CborInteger(2),
+                                            CborInteger(3),
                                         )
                                     )
                                 )
                                 emit(
                                     CborArray(
                                         mutableListOf(
-                                            CborInteger(4.toBigInteger()),
-                                            CborInteger(5.toBigInteger()),
+                                            CborInteger(4),
+                                            CborInteger(5),
                                         )
                                     )
                                 )
@@ -166,19 +165,19 @@ class CborArrayTest {
                 "83018202039f0405ff" to
                     CborArray(
                         mutableListOf(
-                            CborInteger(1.toBigInteger()),
+                            CborInteger(1),
                             CborArray(
                                 mutableListOf(
-                                    CborInteger(2.toBigInteger()),
-                                    CborInteger(3.toBigInteger()),
+                                    CborInteger(2),
+                                    CborInteger(3),
                                 )
                             ),
                             CborArray(
                                 chunked = true,
                                 chunkWriterFlow =
                                     flow {
-                                        emit(CborInteger(4.toBigInteger()))
-                                        emit(CborInteger(5.toBigInteger()))
+                                        emit(CborInteger(4))
+                                        emit(CborInteger(5))
                                     }
                             )
                         )
@@ -186,19 +185,19 @@ class CborArrayTest {
                 "83019f0203ff820405" to
                     CborArray(
                         mutableListOf(
-                            CborInteger(1.toBigInteger()),
+                            CborInteger(1),
                             CborArray(
                                 chunked = true,
                                 chunkWriterFlow =
                                     flow {
-                                        emit(CborInteger(2.toBigInteger()))
-                                        emit(CborInteger(3.toBigInteger()))
+                                        emit(CborInteger(2))
+                                        emit(CborInteger(3))
                                     }
                             ),
                             CborArray(
                                 mutableListOf(
-                                    CborInteger(4.toBigInteger()),
-                                    CborInteger(5.toBigInteger()),
+                                    CborInteger(4),
+                                    CborInteger(5),
                                 )
                             )
                         )
@@ -207,6 +206,29 @@ class CborArrayTest {
                     CborArray(
                         mutableListOf(CborByteString(LongByteBuffer.wrap(byteArrayOf(0xaa.toByte())))),
                         tag = CborTag(0xaauL)
+                    ),
+                "826161a161626163" to
+                    CborArray(
+                        mutableListOf(
+                            CborTextString("a"),
+                            CborMap(
+                                mutableMapOf(
+                                    CborTextString("b") to CborTextString("c")
+                                )
+                            )
+                        )
+                    ),
+                "826161bf61626163ff" to
+                    CborArray(
+                        mutableListOf(
+                            CborTextString("a"),
+                            CborMap(
+                                mutableMapOf(
+                                    CborTextString("b") to CborTextString("c")
+                                ),
+                                chunked = true
+                            )
+                        )
                     ),
             )
     }
@@ -228,7 +250,10 @@ class CborArrayTest {
             assertTrue(deferreds[0] is CborArray, "Expected CborArray, got ${deferreds[0]}")
             assertTrue(deferreds[1] is Unit, "Expected Unit, got ${deferreds[1]}")
             val readerResult = deferreds[0] as CborArray
+            println("Expected: $expectedValue")
+            println("Actual: $readerResult")
             assertEquals(expectedValue, readerResult, "Expected $expectedValue, got $readerResult")
+            assertEquals(expectedValue.hashCode(), readerResult.hashCode(), "Expected hash codes to match")
             assertEquals(cborChannel.readPos.get(), cborChannel.writePos.get(), "Expected readPos to equal writePos")
         }
 

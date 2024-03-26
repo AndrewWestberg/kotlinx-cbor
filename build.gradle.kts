@@ -40,8 +40,10 @@ dependencies {
     implementation(Dependencies.KotlinLogging.LOG4J_API)
     implementation(Dependencies.KotlinLogging.LOG4J_SLF4J)
 
-    testImplementation("org.jetbrains.kotlin:kotlin-test")
-    testImplementation("org.junit.jupiter:junit-jupiter-params")
+    testImplementation(TestDependencies.Kotlintest.CORE)
+    testImplementation(TestDependencies.Junit.PARAMS)
+    testImplementation(TestDependencies.Kotest.JUNIT5)
+    testImplementation(TestDependencies.Kotest.PROPERTY)
 }
 
 tasks.withType<DependencyUpdatesTask> {
