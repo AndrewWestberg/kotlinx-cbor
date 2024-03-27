@@ -97,11 +97,6 @@ class LongByteBuffer(
         MemorySegment.copy(src.memorySegment, src.position, memorySegment, position, src.remaining())
         position += src.remaining()
         src.position = src.limit
-
-//        val length = src.remaining()
-//        for (i in 0 until length) {
-//            put(src.get())
-//        }
         return this
     }
 

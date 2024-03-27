@@ -100,7 +100,7 @@ class CborMap(
                 val length = items.size.toULong()
                 when (additionalInfo) {
                     AdditionalInfo.DIRECT -> {
-                        buf.put(((majorType.value shl 5) or (length and 0x1fuL)).toByte())
+                        buf.put(((majorType.value shl 5) or (length.toInt() and 0x1f)).toByte())
                     }
 
                     AdditionalInfo.ONE_BYTE -> {

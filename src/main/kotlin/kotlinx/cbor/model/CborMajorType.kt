@@ -5,59 +5,59 @@ import kotlinx.cbor.CborException
 /**
  * Major types are the high-order 3 bits of the initial byte of a CBOR data item.
  */
-enum class CborMajorType(val value: ULong) {
+enum class CborMajorType(val value: Int) {
     /**
      * Major type 0 is for an unsigned integer.
      */
-    POSITIVE_INTEGER(0uL),
+    POSITIVE_INTEGER(0),
 
     /**
      * Major type 1 is for a negative integer.
      */
-    NEGATIVE_INTEGER(1uL),
+    NEGATIVE_INTEGER(1),
 
     /**
      * Major type 2 is for a byte string.
      */
-    BYTE_STRING(2uL),
+    BYTE_STRING(2),
 
     /**
      * Major type 3 is for a unicode text string.
      */
-    TEXT_STRING(3uL),
+    TEXT_STRING(3),
 
     /**
      * Major type 4 is for an array of data items.
      */
-    ARRAY(4uL),
+    ARRAY(4),
 
     /**
      * Major type 5 is for a map of pairs of data items.
      */
-    MAP(5uL),
+    MAP(5),
 
     /**
      * Major type 6 is for optional semantic tagging of other major types.
      */
-    TAG(6uL),
+    TAG(6),
 
     /**
      * Major type 7 is used for two types of data: simple values and floating-point numbers.
      */
-    OTHER(7uL), ;
+    OTHER(7), ;
 
     companion object {
-        fun fromByte(value: UByte): CborMajorType {
-            val majorType = value.toULong() shr 5
+        fun fromByte(value: Byte): CborMajorType {
+            val majorType = value.toUByte().toInt() shr 5
             return when (majorType) {
-                0uL -> POSITIVE_INTEGER
-                1uL -> NEGATIVE_INTEGER
-                2uL -> BYTE_STRING
-                3uL -> TEXT_STRING
-                4uL -> ARRAY
-                5uL -> MAP
-                6uL -> TAG
-                7uL -> OTHER
+                0 -> POSITIVE_INTEGER
+                1 -> NEGATIVE_INTEGER
+                2 -> BYTE_STRING
+                3 -> TEXT_STRING
+                4 -> ARRAY
+                5 -> MAP
+                6 -> TAG
+                7 -> OTHER
                 else -> throw CborException("Invalid major type: $value")
             }
         }

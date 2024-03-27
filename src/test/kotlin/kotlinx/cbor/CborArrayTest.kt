@@ -254,7 +254,7 @@ class CborArrayTest {
             println("Actual: $readerResult")
             assertEquals(expectedValue, readerResult, "Expected $expectedValue, got $readerResult")
             assertEquals(expectedValue.hashCode(), readerResult.hashCode(), "Expected hash codes to match")
-            assertEquals(cborChannel.readPos.get(), cborChannel.writePos.get(), "Expected readPos to equal writePos")
+            assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")
         }
 
     @ParameterizedTest
@@ -282,7 +282,7 @@ class CborArrayTest {
                 encodedHex += encodedBuffer.get().toHexString()
             }
             assertEquals(expectedHex, encodedHex, "Expected $expectedHex, got $encodedHex")
-            assertEquals(cborChannel.readPos.get(), cborChannel.writePos.get(), "Expected readPos to equal writePos")
+            assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")
         }
 
     @ParameterizedTest
@@ -303,6 +303,6 @@ class CborArrayTest {
                 encodedHex += encodedBuffer.get().toHexString()
             }
             assertEquals(expectedHex, encodedHex, "Expected $expectedHex, got $encodedHex")
-            assertEquals(cborChannel.readPos.get(), cborChannel.writePos.get(), "Expected readPos to equal writePos")
+            assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")
         }
 }

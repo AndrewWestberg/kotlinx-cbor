@@ -7,11 +7,11 @@ import java.lang.foreign.MemorySegment
  * well as a range of unassigned values.
  */
 class CborSimpleValue(
-    val value: UByte,
+    val value: Byte,
     tag: CborTag? = null,
     cbor: MemorySegment? = null,
 ) : CborOther(
-        if (value <= 23.toUByte()) {
+        if (value.toUByte() <= 23.toUByte()) {
             CborOtherType.SIMPLE_VALUE
         } else {
             CborOtherType.SIMPLE_VALUE_NEXT_BYTE
@@ -23,7 +23,7 @@ class CborSimpleValue(
         cborSimpleValueType: CborSimpleValueType,
         tag: CborTag? = null,
         cbor: MemorySegment? = null
-    ) : this(cborSimpleValueType.value, tag, cbor)
+    ) : this(cborSimpleValueType.value.toByte(), tag, cbor)
 
     val cborSimpleValueType: CborSimpleValueType by lazy {
         if (super.type == CborOtherType.SIMPLE_VALUE) {

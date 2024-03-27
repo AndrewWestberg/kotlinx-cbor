@@ -58,7 +58,7 @@ class CborByteStringTest {
             val readerResult = deferreds[0] as CborByteString
             assertEquals(expectedValue, readerResult, "Expected $expectedValue, got $readerResult")
             assertEquals(expectedValue.hashCode(), readerResult.hashCode(), "Expected hash codes to be equal")
-            assertEquals(cborChannel.readPos.get(), cborChannel.writePos.get(), "Expected readPos to equal writePos")
+            assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")
         }
 
     @ParameterizedTest
@@ -85,7 +85,7 @@ class CborByteStringTest {
                 encodedHex += encodedBuffer.get().toHexString()
             }
             assertEquals(expectedHex, encodedHex, "Expected $expectedHex, got $encodedHex")
-            assertEquals(cborChannel.readPos.get(), cborChannel.writePos.get(), "Expected readPos to equal writePos")
+            assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")
         }
 
     @ParameterizedTest
@@ -106,7 +106,7 @@ class CborByteStringTest {
                 encodedHex += encodedBuffer.get().toHexString()
             }
             assertEquals(expectedHex, encodedHex, "Expected $expectedHex, got $encodedHex")
-            assertEquals(cborChannel.readPos.get(), cborChannel.writePos.get(), "Expected readPos to equal writePos")
+            assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")
         }
 
     @Disabled("This test is disabled because it takes a ton of memory to run")
@@ -131,7 +131,7 @@ class CborByteStringTest {
                 encodedBuffer.remaining(),
                 "Expected 2147483648, got ${encodedBuffer.remaining()}"
             )
-            assertEquals(cborChannel.readPos.get(), cborChannel.writePos.get(), "Expected readPos to equal writePos")
+            assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")
         }
 
     @Test
@@ -169,7 +169,7 @@ class CborByteStringTest {
             assertTrue(readerResult.chunked, "Expected chunked to be true, got ${readerResult.chunked}")
             assertEquals(3, readerResult.chunks.size, "Expected 3 chunks, got ${readerResult.chunks.size}")
 
-            assertEquals(cborChannel.readPos.get(), cborChannel.writePos.get(), "Expected readPos to equal writePos")
+            assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")
         }
 
     @Test
@@ -202,7 +202,7 @@ class CborByteStringTest {
                 readerResult.chunks[2],
                 "Expected CborByteString, got ${readerResult.chunks[2]}"
             )
-            assertEquals(cborChannel.readPos.get(), cborChannel.writePos.get(), "Expected readPos to equal writePos")
+            assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")
         }
 
     @Test
@@ -219,7 +219,7 @@ class CborByteStringTest {
             val unchunked = readerResult.unchunked()
             val expected = CborByteString(LongByteBuffer.wrap("010203".hexToByteArray()))
             assertEquals(expected, unchunked, "Expected $expected, got $unchunked")
-            assertEquals(cborChannel.readPos.get(), cborChannel.writePos.get(), "Expected readPos to equal writePos")
+            assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")
         }
 
     @Test
@@ -245,6 +245,6 @@ class CborByteStringTest {
                 secondByteString,
                 "Expected CborByteString, got $secondByteString"
             )
-            assertEquals(cborChannel.readPos.get(), cborChannel.writePos.get(), "Expected readPos to equal writePos")
+            assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")
         }
 }

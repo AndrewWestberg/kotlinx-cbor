@@ -61,8 +61,8 @@ abstract class CborDiscreteNumber(
             val initialByte = buffer.readByte(0L)
             val additionalInfo = AdditionalInfo.ofByte(initialByte)
             return when (additionalInfo) {
-                AdditionalInfo.DIRECT -> (initialByte.toULong() and 0x1fuL)
-                AdditionalInfo.ONE_BYTE -> buffer.readByte(1L).toULong()
+                AdditionalInfo.DIRECT -> (initialByte.toUByte().toULong() and 0x1fuL)
+                AdditionalInfo.ONE_BYTE -> buffer.readByte(1L).toUByte().toULong()
                 AdditionalInfo.TWO_BYTES -> buffer.readShort(1L)
                 AdditionalInfo.FOUR_BYTES -> buffer.readInt(1L)
                 AdditionalInfo.EIGHT_BYTES -> buffer.readLong(1L)
@@ -96,7 +96,7 @@ abstract class CborDiscreteNumber(
             // create the encoded cbor value if it doesn't exist
             when (additionalInfo) {
                 AdditionalInfo.DIRECT -> {
-                    buf.put(((majorType.value shl 5) or (ulongValue and 0x1fuL)).toByte())
+                    buf.put(((majorType.value shl 5) or (ulongValue and 0x1fuL).toInt()).toByte())
                 }
 
                 AdditionalInfo.ONE_BYTE -> {

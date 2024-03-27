@@ -15,7 +15,7 @@ class BigIntegerConversionTest {
     fun testBigIntegerToMinNegativeIntegerConversion() {
         val majorType = CborMajorType.NEGATIVE_INTEGER
         val value = "-18446744073709551616".toBigInteger()
-        val converted = (majorType.value shl 5) or "-1".toBigInteger().subtract(value).abs().toLong().toULong()
+        val converted = (majorType.value shl 5).toULong() or "-1".toBigInteger().subtract(value).abs().toLong().toULong()
         assertEquals(0xffffffffffffffffuL, converted, "Expected 0xffffffffffffffffuL, got 0x${converted.toHexString()}uL")
     }
 
@@ -23,7 +23,7 @@ class BigIntegerConversionTest {
     fun testBigIntegerToNegativeIntegerConversion() {
         val majorType = CborMajorType.NEGATIVE_INTEGER
         val value = "-18446744073709551615".toBigInteger()
-        val converted = (majorType.value shl 5) or "-1".toBigInteger().subtract(value).abs().toLong().toULong()
+        val converted = (majorType.value shl 5).toULong() or "-1".toBigInteger().subtract(value).abs().toLong().toULong()
         assertEquals(0xfffffffffffffffeuL, converted, "Expected 0xfffffffffffffffeuL, got 0x${converted.toHexString()}uL")
     }
 
@@ -31,7 +31,7 @@ class BigIntegerConversionTest {
     fun testNegativeOne() {
         val majorType = CborMajorType.NEGATIVE_INTEGER
         val value = "-1".toBigInteger()
-        val converted = (majorType.value shl 5) or "-1".toBigInteger().subtract(value).abs().toLong().toULong()
+        val converted = (majorType.value shl 5).toULong() or "-1".toBigInteger().subtract(value).abs().toLong().toULong()
         assertEquals(0x20uL, converted, "Expected 0x20uL, got 0x${converted.toHexString()}uL")
     }
 }

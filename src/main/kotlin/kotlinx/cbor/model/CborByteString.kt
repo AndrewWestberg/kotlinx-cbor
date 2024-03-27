@@ -91,7 +91,7 @@ class CborByteString(
             requireNotNull(buffer) { "You must provide a pre-allocated buffer for chunked encoding" }
         }
 
-        val length = if (chunked) 0uL else longByteBuffer.rewind().remaining().toULong()
+        val length = if (chunked) 0L else longByteBuffer.rewind().remaining()
         val buf = buffer ?: LongByteBuffer.allocate(encodedSize().toLong())
 
         if (buf != encodedTagByteBuffer) {
@@ -126,7 +126,7 @@ class CborByteString(
                 // create the encoded cbor value if it doesn't exist
                 when (additionalInfo) {
                     AdditionalInfo.DIRECT -> {
-                        buf.put(((majorType.value shl 5) or (length and 0x1fuL)).toByte())
+                        buf.put(((majorType.value shl 5) or (length.toInt() and 0x1f)).toByte())
                     }
 
                     AdditionalInfo.ONE_BYTE -> {

@@ -1,28 +1,29 @@
 package kotlinx.cbor.model
 
-enum class CborSimpleValueType(val value: UByte) {
-    FALSE(20.toUByte()),
-    TRUE(21.toUByte()),
-    NULL(22.toUByte()),
-    UNDEFINED(23.toUByte()),
-    RESERVED(0.toUByte()),
-    UNALLOCATED(0.toUByte());
+enum class CborSimpleValueType(val value: Int) {
+    FALSE(20),
+    TRUE(21),
+    NULL(22),
+    UNDEFINED(23),
+    RESERVED(0),
+    UNALLOCATED(0);
 
     companion object {
-        fun ofByte(byte: UByte): CborSimpleValueType {
-            return when (byte and 0x1f.toUByte()) {
-                20.toUByte() -> FALSE
-                21.toUByte() -> TRUE
-                22.toUByte() -> NULL
-                23.toUByte() -> UNDEFINED
-                24.toUByte(),
-                25.toUByte(),
-                26.toUByte(),
-                27.toUByte(),
-                28.toUByte(),
-                29.toUByte(),
-                30.toUByte(),
-                31.toUByte() -> RESERVED
+        fun ofByte(byte: Byte): CborSimpleValueType {
+            return when (byte.toUByte().toInt() and 0x1f) {
+                20 -> FALSE
+                21 -> TRUE
+                22 -> NULL
+                23 -> UNDEFINED
+                24,
+                25,
+                26,
+                27,
+                28,
+                29,
+                30,
+                31 -> RESERVED
+
                 else -> UNALLOCATED
             }
         }

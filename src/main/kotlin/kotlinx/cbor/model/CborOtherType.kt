@@ -14,14 +14,14 @@ enum class CborOtherType {
     BREAK;
 
     companion object {
-        fun ofByte(byte: UByte): CborOtherType {
-            return when ((byte and 0x1fu).toUInt()) {
-                24u -> SIMPLE_VALUE_NEXT_BYTE
-                25u -> IEEE_754_HALF_PRECISION_FLOAT
-                26u -> IEEE_754_SINGLE_PRECISION_FLOAT
-                27u -> IEEE_754_DOUBLE_PRECISION_FLOAT
-                28u, 29u, 30u -> throw CborException("Not implemented OtherType: $byte")
-                31u -> BREAK
+        fun fromByte(byte: Byte): CborOtherType {
+            return when (byte.toUByte().toInt() and 0x1f) {
+                24 -> SIMPLE_VALUE_NEXT_BYTE
+                25 -> IEEE_754_HALF_PRECISION_FLOAT
+                26 -> IEEE_754_SINGLE_PRECISION_FLOAT
+                27 -> IEEE_754_DOUBLE_PRECISION_FLOAT
+                28, 29, 30 -> throw CborException("Not implemented OtherType: $byte")
+                31 -> BREAK
                 else -> SIMPLE_VALUE
             }
         }

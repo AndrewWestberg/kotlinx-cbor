@@ -6,7 +6,7 @@ import java.lang.foreign.ValueLayout
 
 private val log by lazy { KotlinLogging.logger { } }
 
-internal fun MemorySegment.readByte(readPos: Long): UByte = get(ValueLayout.OfByte.JAVA_BYTE, readPos).toUByte()
+internal fun MemorySegment.readByte(readPos: Long): Byte = get(ValueLayout.OfByte.JAVA_BYTE, readPos)
 
 internal fun MemorySegment.readShort(readPos: Long): ULong {
     val byte1 = get(ValueLayout.OfByte.JAVA_BYTE, readPos).toUByte().toULong()
