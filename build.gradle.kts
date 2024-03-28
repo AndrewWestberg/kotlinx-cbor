@@ -1,4 +1,5 @@
 import com.github.benmanes.gradle.versions.updates.DependencyUpdatesTask
+import org.hibernate.build.publish.auth.maven.MavenRepoAuthPlugin
 
 buildscript {
     repositories {
@@ -15,6 +16,15 @@ plugins {
     id(Dependencies.VersionsPlugin.ID) version Dependencies.VersionsPlugin.VERSION
     id(Dependencies.KtlintPlugin.ID) version Dependencies.KtlintPlugin.VERSION
     kotlin(Dependencies.KotlinPlugin.JVM_ID) version Dependencies.KotlinPlugin.VERSION
+
+    id("maven-publish")
+    id("signing")
+    id("org.hibernate.build.maven-repo-auth") version Dependencies.MavenRepoAuthPlugin.VERSION apply false
+}
+
+if (!project.hasProperty("isGithubActions")) {
+    // only use this plugin if we're running locally, not on github.
+    apply<MavenRepoAuthPlugin>()
 }
 
 group = "kotlinx.cbor"
@@ -98,4 +108,82 @@ tasks.withType<Test> {
 
 kotlin {
     jvmToolchain(21)
+}
+
+tasks {
+
+    val sourcesJar by registering(Jar::class) {
+        archiveClassifier.set("sources")
+        dependsOn("classes")
+        from(sourceSets["main"].allSource)
+    }
+
+    val javadocJar by registering(Jar::class) {
+        archiveClassifier.set("javadoc")
+        dependsOn("javadoc")
+        from("${layout.buildDirectory}/javadoc")
+    }
+
+    artifacts {
+        archives(javadocJar)
+        archives(sourcesJar)
+    }
+
+    assemble {
+        dependsOn("sourcesJar", "javadocJar")
+    }
+}
+
+publishing {
+    repositories {
+        maven {
+            name = "ossrh"
+            val releasesRepoUrl = "https://s01.oss.sonatype.org/service/local/staging/deploy/maven2/"
+            val snapshotsRepoUrl = "https://s01.oss.sonatype.org/content/repositories/snapshots/"
+            if (project.hasProperty("release")) {
+                setUrl(releasesRepoUrl)
+            } else {
+                setUrl(snapshotsRepoUrl)
+            }
+        }
+    }
+    publications {
+        create<MavenPublication>("mavenKotlin") {
+            from(components["kotlin"])
+            artifact(tasks["sourcesJar"])
+            artifact(tasks["javadocJar"])
+
+            pom {
+                groupId = "kotlinx.cbor"
+                artifactId = "kotlinx-cbor"
+
+                name.set("KotlinX Cbor")
+                description.set("Kotlin Cbor implementation")
+                url.set("https://github.com/AndrewWestberg/kotlinx-cbor")
+                licenses {
+                    license {
+                        name.set("Apache 2.0")
+                        url.set("https://github.com/AndrewWestberg/kotlinx-cbor/blob/master/LICENSE")
+                    }
+                }
+                developers {
+                    developer {
+                        id.set("AndrewWestberg")
+                        name.set("Andrew Westberg")
+                        email.set("andrewwestberg@gmail.com")
+                    }
+                }
+                scm {
+                    connection.set("scm:git:git://github.com/AndrewWestberg/kotlinx-cbor.git")
+                    developerConnection.set("scm:git:ssh://github.com/AndrewWestberg/kotlinx-cbor.git")
+                    url.set("https://github.com/AndrewWestberg/kotlinx-cbor")
+                }
+            }
+        }
+    }
+}
+
+signing {
+    useGpgCmd()
+    sign(publishing.publications["mavenKotlin"])
 }

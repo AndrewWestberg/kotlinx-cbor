@@ -9,6 +9,10 @@ object Dependencies {
         const val ID = "org.jlleitschuh.gradle.ktlint"
     }
 
+    object MavenRepoAuthPlugin {
+        const val VERSION = "3.0.4"
+    }
+
     object KotlinLogging {
         const val OSHAI_VERSION = "6.0.3"
         const val LOG4J_VERSION = "2.23.1"
