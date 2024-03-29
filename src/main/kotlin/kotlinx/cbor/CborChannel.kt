@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import java.nio.ByteBuffer
 import kotlin.experimental.and
 
 /**
@@ -51,12 +52,19 @@ class CborChannel(bufferSize: Long) {
 
     fun asByteBufferFlow(): Flow<LongByteBuffer> = byteBufferFlow.asSharedFlow()
 
+    private var lastLogTime = 0L
+
     /**
      * Reads a CBOR data item from the channel.
      */
     suspend fun read(tag: CborTag? = null): CborDataItem {
         log.trace { "readPos: ${buffer.readPos}" }
         log.trace { "writePos: ${buffer.writePos}" }
+        val now = System.currentTimeMillis()
+        if (now - lastLogTime > 1000) {
+            log.info { "Reading from channel, bytes remaining: ${buffer.currentSize}" }
+            lastLogTime = now
+        }
         val startReadPos = buffer.readPos
         val initialByte = buffer.getByte()
         log.trace { "initialByte: ${initialByte.toHexString()}" }
@@ -269,25 +277,25 @@ class CborChannel(bufferSize: Long) {
             }
 
             AdditionalInfo.ONE_BYTE -> {
-                val length = buffer.getByte().toLong()
+                val length = buffer.getByte().toUByte().toLong()
                 buffer.readSkip(length)
                 CborByteString(null, tag, buffer.asSlice(startReadPos, length + 2))
             }
 
             AdditionalInfo.TWO_BYTES -> {
-                val length = buffer.getShort().toLong()
+                val length = buffer.getShort().toUShort().toLong()
                 buffer.readSkip(length)
                 CborByteString(null, tag, buffer.asSlice(startReadPos, length + 3))
             }
 
             AdditionalInfo.FOUR_BYTES -> {
-                val length = buffer.getInt().toLong()
+                val length = buffer.getInt().toUInt().toLong()
                 buffer.readSkip(length)
                 CborByteString(null, tag, buffer.asSlice(startReadPos, length + 5))
             }
 
             AdditionalInfo.EIGHT_BYTES -> {
-                val length = buffer.getLong().toLong()
+                val length = buffer.getLong()
                 buffer.readSkip(length)
                 CborByteString(null, tag, buffer.asSlice(startReadPos, length + 9))
             }
@@ -335,25 +343,25 @@ class CborChannel(bufferSize: Long) {
             }
 
             AdditionalInfo.ONE_BYTE -> {
-                val length = buffer.getByte().toLong()
+                val length = buffer.getByte().toUByte().toLong()
                 buffer.readSkip(length)
                 CborTextString(null, tag, buffer.asSlice(startReadPos, length + 2))
             }
 
             AdditionalInfo.TWO_BYTES -> {
-                val length = buffer.getShort().toLong()
+                val length = buffer.getShort().toUShort().toLong()
                 buffer.readSkip(length)
                 CborTextString(null, tag, buffer.asSlice(startReadPos, length + 3))
             }
 
             AdditionalInfo.FOUR_BYTES -> {
-                val length = buffer.getInt().toLong()
+                val length = buffer.getInt().toUInt().toLong()
                 buffer.readSkip(length)
                 CborTextString(null, tag, buffer.asSlice(startReadPos, length + 5))
             }
 
             AdditionalInfo.EIGHT_BYTES -> {
-                val length = buffer.getLong().toLong()
+                val length = buffer.getLong()
                 buffer.readSkip(length)
                 CborTextString(null, tag, buffer.asSlice(startReadPos, length + 9))
             }
@@ -402,7 +410,7 @@ class CborChannel(bufferSize: Long) {
             }
 
             AdditionalInfo.ONE_BYTE -> {
-                val length = buffer.getByte().toLong()
+                val length = buffer.getByte().toUByte().toLong()
                 val items = mutableListOf<CborDataItem>()
                 for (i in 0 until length) {
                     items.add(read())
@@ -411,7 +419,7 @@ class CborChannel(bufferSize: Long) {
             }
 
             AdditionalInfo.TWO_BYTES -> {
-                val length = buffer.getShort().toLong()
+                val length = buffer.getShort().toUShort().toLong()
                 val items = mutableListOf<CborDataItem>()
                 for (i in 0 until length) {
                     items.add(read())
@@ -420,7 +428,7 @@ class CborChannel(bufferSize: Long) {
             }
 
             AdditionalInfo.FOUR_BYTES -> {
-                val length = buffer.getInt().toLong()
+                val length = buffer.getInt().toUInt().toLong()
                 val items = mutableListOf<CborDataItem>()
                 for (i in 0 until length) {
                     items.add(read())
@@ -429,7 +437,7 @@ class CborChannel(bufferSize: Long) {
             }
 
             AdditionalInfo.EIGHT_BYTES -> {
-                val length = buffer.getLong().toLong()
+                val length = buffer.getLong()
                 val items = mutableListOf<CborDataItem>()
                 for (i in 0 until length) {
                     items.add(read())
@@ -473,7 +481,7 @@ class CborChannel(bufferSize: Long) {
             }
 
             AdditionalInfo.ONE_BYTE -> {
-                val length = buffer.getByte().toLong()
+                val length = buffer.getByte().toUByte().toLong()
                 val items = mutableMapOf<CborDataItem, CborDataItem>()
                 for (i in 0 until length) {
                     val key = read()
@@ -484,7 +492,7 @@ class CborChannel(bufferSize: Long) {
             }
 
             AdditionalInfo.TWO_BYTES -> {
-                val length = buffer.getShort().toLong()
+                val length = buffer.getShort().toUShort().toLong()
                 val items = mutableMapOf<CborDataItem, CborDataItem>()
                 for (i in 0 until length) {
                     val key = read()
@@ -495,7 +503,7 @@ class CborChannel(bufferSize: Long) {
             }
 
             AdditionalInfo.FOUR_BYTES -> {
-                val length = buffer.getInt().toLong()
+                val length = buffer.getInt().toUInt().toLong()
                 val items = mutableMapOf<CborDataItem, CborDataItem>()
                 for (i in 0 until length) {
                     val key = read()
@@ -506,7 +514,7 @@ class CborChannel(bufferSize: Long) {
             }
 
             AdditionalInfo.EIGHT_BYTES -> {
-                val length = buffer.getLong().toLong()
+                val length = buffer.getLong()
                 val items = mutableMapOf<CborDataItem, CborDataItem>()
                 for (i in 0 until length) {
                     val key = read()
@@ -540,6 +548,18 @@ class CborChannel(bufferSize: Long) {
      */
     suspend fun write(cbor: LongByteBuffer) {
         val bytesToWrite = cbor.remaining()
+        val startWritePos = buffer.writePos
+        buffer.put(cbor)
+        val longByteBuffer = buffer.asSlice(startWritePos, bytesToWrite).asLongByteBuffer()
+        log.trace { "Wrote $longByteBuffer to channel" }
+        byteBufferFlow.emit(longByteBuffer)
+    }
+
+    /**
+     * Writes the given CBOR data bytes to the channel.
+     */
+    suspend fun write(cbor: ByteBuffer) {
+        val bytesToWrite = cbor.remaining().toLong()
         val startWritePos = buffer.writePos
         buffer.put(cbor)
         val longByteBuffer = buffer.asSlice(startWritePos, bytesToWrite).asLongByteBuffer()

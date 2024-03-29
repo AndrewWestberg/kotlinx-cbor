@@ -31,19 +31,22 @@ abstract class CborDataItem(
      */
     abstract fun encodedSize(): ULong
 
-    override fun equals(other: Any?): Boolean {
+    /**
+     * Compares the content of this data item to another data item. This method is used to compare the content of two
+     * data items to determine if they are equal. This method should be overridden by subclasses to provide a
+     * comparison of the content of the data item. We do not use the standard equals method because we want to
+     * compare the content of the data item, not the object reference.
+     */
+    open suspend fun contentEquals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is CborDataItem) return false
 
         if (majorType != other.majorType) return false
-        if (tag != other.tag) return false
+        if (tag == null && other.tag == null) return true
+        if (tag != null && other.tag == null) return false
+        if (tag == null) return false
+        if (!tag!!.contentEquals(other.tag)) return false
 
         return true
-    }
-
-    override fun hashCode(): Int {
-        var result = majorType.hashCode()
-        result = 31 * result + (tag?.hashCode() ?: 0)
-        return result
     }
 }

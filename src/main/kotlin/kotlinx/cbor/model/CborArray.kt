@@ -7,7 +7,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
-import kotlinx.coroutines.runBlocking
 import java.lang.foreign.MemorySegment
 
 class CborArray(
@@ -131,39 +130,27 @@ class CborArray(
         return buf.flip()
     }
 
-    override fun equals(other: Any?): Boolean {
+    override suspend fun contentEquals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is CborArray) return false
-        if (!super.equals(other)) return false
+        if (!super.contentEquals(other)) return false
 
         if (chunked != other.chunked) return false
         if (chunked) {
-            val myList =
-                runBlocking {
-                    items.ifEmpty { chunkWriterFlow.toList() }
-                }
-            val otherList =
-                runBlocking {
-                    other.items.ifEmpty { other.chunkWriterFlow.toList() }
-                }
-            if (myList != otherList) return false
+            val myList = items.ifEmpty { chunkWriterFlow.toList() }
+            val otherList = other.items.ifEmpty { other.chunkWriterFlow.toList() }
+            if (myList.size != otherList.size) return false
+            myList.forEachIndexed { index, item ->
+                if (!item.contentEquals(otherList[index])) return false
+            }
         } else {
-            if (items != other.items) return false
+            if (items.size != other.size) return false
+            items.forEachIndexed { index, item ->
+                if (!item.contentEquals(other[index])) return false
+            }
         }
 
         return true
-    }
-
-    override fun hashCode(): Int {
-        var result = super.hashCode()
-        result = 31 * result + chunked.hashCode()
-        result =
-            if (chunked) {
-                31 * result + runBlocking { items.ifEmpty { chunkWriterFlow.toList() }.hashCode() }
-            } else {
-                31 * result + items.hashCode()
-            }
-        return result
     }
 
     override fun toString(): String {

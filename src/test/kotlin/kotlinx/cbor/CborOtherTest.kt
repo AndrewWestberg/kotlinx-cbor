@@ -47,19 +47,45 @@ class CborOtherTest {
                 "f97c00" to CborFloat(Double.POSITIVE_INFINITY, type = CborOtherType.IEEE_754_HALF_PRECISION_FLOAT),
                 "f97e00" to CborFloat(Double.NaN, type = CborOtherType.IEEE_754_HALF_PRECISION_FLOAT),
                 "f9fc00" to CborFloat(Double.NEGATIVE_INFINITY, type = CborOtherType.IEEE_754_HALF_PRECISION_FLOAT),
-                "d904d2f97e00" to CborFloat(Double.NaN, type = CborOtherType.IEEE_754_HALF_PRECISION_FLOAT, tag = CborTag(1234u)),
+                "d904d2f97e00" to
+                    CborFloat(
+                        Double.NaN,
+                        type = CborOtherType.IEEE_754_HALF_PRECISION_FLOAT,
+                        tag = CborTag(1234u)
+                    ),
                 "fa47c35000" to CborFloat(100000.0, type = CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT),
                 "fa7f7fffff" to CborFloat(3.4028234663852886e38, type = CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT),
-                "fa7f800000" to CborFloat(Double.POSITIVE_INFINITY, type = CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT),
+                "fa7f800000" to
+                    CborFloat(
+                        Double.POSITIVE_INFINITY,
+                        type = CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT
+                    ),
                 "fa7fc00000" to CborFloat(Double.NaN, type = CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT),
-                "faff800000" to CborFloat(Double.NEGATIVE_INFINITY, type = CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT),
-                "d904d2fa7fc00000" to CborFloat(Double.NaN, type = CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT, tag = CborTag(1234u)),
+                "faff800000" to
+                    CborFloat(
+                        Double.NEGATIVE_INFINITY,
+                        type = CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT
+                    ),
+                "d904d2fa7fc00000" to
+                    CborFloat(
+                        Double.NaN,
+                        type = CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT,
+                        tag = CborTag(1234u)
+                    ),
                 "fb3ff199999999999a" to CborFloat(1.1, type = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT),
                 "fb7e37e43c8800759c" to CborFloat(1.0e300, type = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT),
                 "fbc010666666666666" to CborFloat(-4.1, type = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT),
-                "fb7ff0000000000000" to CborFloat(Double.POSITIVE_INFINITY, type = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT),
+                "fb7ff0000000000000" to
+                    CborFloat(
+                        Double.POSITIVE_INFINITY,
+                        type = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT
+                    ),
                 "fb7ff8000000000000" to CborFloat(Double.NaN, type = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT),
-                "fbfff0000000000000" to CborFloat(Double.NEGATIVE_INFINITY, type = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT),
+                "fbfff0000000000000" to
+                    CborFloat(
+                        Double.NEGATIVE_INFINITY,
+                        type = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT
+                    ),
                 "d904d2fb7ff8000000000000" to
                     CborFloat(
                         Double.NaN,
@@ -86,8 +112,7 @@ class CborOtherTest {
             assertTrue(deferreds[0] is CborOther, "Expected CborOther, got ${deferreds[0]}")
             assertTrue(deferreds[1] is Unit, "Expected Unit, got ${deferreds[1]}")
             val readerResult = deferreds[0] as CborOther
-            assertEquals(expectedValue, readerResult, "Expected $expectedValue, got $readerResult")
-            assertEquals(expectedValue.hashCode(), readerResult.hashCode(), "Expected hash codes to match")
+            assertTrue(expectedValue.contentEquals(readerResult), "Expected $expectedValue, got $readerResult")
             println("readerResult: $readerResult, expectedValue: $expectedValue")
         }
 

@@ -56,8 +56,7 @@ class CborByteStringTest {
             assertTrue(deferreds[0] is CborByteString, "Expected CborByteString, got ${deferreds[0]}")
             assertTrue(deferreds[1] is Unit, "Expected Unit, got ${deferreds[1]}")
             val readerResult = deferreds[0] as CborByteString
-            assertEquals(expectedValue, readerResult, "Expected $expectedValue, got $readerResult")
-            assertEquals(expectedValue.hashCode(), readerResult.hashCode(), "Expected hash codes to be equal")
+            assertTrue(expectedValue.contentEquals(readerResult), "Expected $expectedValue, got $readerResult")
             assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")
         }
 
@@ -187,19 +186,22 @@ class CborByteStringTest {
             val readerResult = deferreds[0] as CborByteString
             assertTrue(readerResult.chunked, "Expected chunked to be true, got ${readerResult.chunked}")
             assertEquals(3, readerResult.chunks.size, "Expected 3 chunks, got ${readerResult.chunks.size}")
-            assertEquals(
-                CborByteString(LongByteBuffer.wrap("01".hexToByteArray())),
-                readerResult.chunks[0],
+            assertTrue(
+                CborByteString(LongByteBuffer.wrap("01".hexToByteArray())).contentEquals(
+                    readerResult.chunks[0]
+                ),
                 "Expected CborByteString, got ${readerResult.chunks[0]}"
             )
-            assertEquals(
-                CborByteString(LongByteBuffer.wrap("02".hexToByteArray())),
-                readerResult.chunks[1],
+            assertTrue(
+                CborByteString(LongByteBuffer.wrap("02".hexToByteArray())).contentEquals(
+                    readerResult.chunks[1]
+                ),
                 "Expected CborByteString, got ${readerResult.chunks[1]}"
             )
-            assertEquals(
-                CborByteString(LongByteBuffer.wrap("03".hexToByteArray())),
-                readerResult.chunks[2],
+            assertTrue(
+                CborByteString(LongByteBuffer.wrap("03".hexToByteArray())).contentEquals(
+                    readerResult.chunks[2]
+                ),
                 "Expected CborByteString, got ${readerResult.chunks[2]}"
             )
             assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")
@@ -218,7 +220,7 @@ class CborByteStringTest {
             assertTrue(readerResult.chunked, "Expected chunked to be true, got ${readerResult.chunked}")
             val unchunked = readerResult.unchunked()
             val expected = CborByteString(LongByteBuffer.wrap("010203".hexToByteArray()))
-            assertEquals(expected, unchunked, "Expected $expected, got $unchunked")
+            assertTrue(expected.contentEquals(unchunked), "Expected $expected, got $unchunked")
             assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")
         }
 
@@ -237,12 +239,13 @@ class CborByteStringTest {
             assertTrue(readerResult.chunked, "Expected chunked to be true, got ${readerResult.chunked}")
             val unchunked = readerResult.unchunked()
             val expected = CborByteString(LongByteBuffer.wrap("010203".hexToByteArray()))
-            assertEquals(expected, unchunked, "Expected $expected, got $unchunked")
+            assertTrue(expected.contentEquals(unchunked), "Expected $expected, got $unchunked")
 
             val secondByteString = readerAsync2.await() as CborByteString
-            assertEquals(
-                CborByteString(LongByteBuffer.wrap("6449455446".hexToByteArray()), tag = CborTag(24uL)),
-                secondByteString,
+            assertTrue(
+                CborByteString(LongByteBuffer.wrap("6449455446".hexToByteArray()), tag = CborTag(24uL)).contentEquals(
+                    secondByteString
+                ),
                 "Expected CborByteString, got $secondByteString"
             )
             assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")

@@ -113,6 +113,13 @@ open class CborOther(
         return buf.flip()
     }
 
+    override suspend fun contentEquals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is CborOther) return false
+
+        return type == other.type && super.contentEquals(other)
+    }
+
     private fun fromFloat(floatValue: Float): Int {
         val floatBits = floatValue.toBits()
         val sign = floatBits ushr 16 and 0x8000

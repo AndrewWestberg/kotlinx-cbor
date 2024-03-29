@@ -135,6 +135,10 @@ class LongByteBuffer(
         return ((byte1.toLong() shl 56) or (byte2.toLong() shl 48) or (byte3.toLong() shl 40) or (byte4.toLong() shl 32) or (byte5.toLong() shl 24) or (byte6.toLong() shl 16) or (byte7.toLong() shl 8) or byte8.toLong())
     }
 
+    fun asSlice(): MemorySegment {
+        return memorySegment.asSlice(position, remaining())
+    }
+
     fun asString(): String {
         val oldPosition = position
         require(remaining() <= Int.MAX_VALUE) { "The buffer is too large" }
@@ -158,7 +162,7 @@ class LongByteBuffer(
         return "LongByteBuffer(position=$position, limit=$limit, capacity=$capacity, memorySegment=$sb)"
     }
 
-    override fun equals(other: Any?): Boolean {
+    fun contentEquals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is LongByteBuffer) return false
 

@@ -252,8 +252,8 @@ class CborArrayTest {
             val readerResult = deferreds[0] as CborArray
             println("Expected: $expectedValue")
             println("Actual: $readerResult")
-            assertEquals(expectedValue, readerResult, "Expected $expectedValue, got $readerResult")
-            assertEquals(expectedValue.hashCode(), readerResult.hashCode(), "Expected hash codes to match")
+            assertTrue(expectedValue.contentEquals(readerResult), "Expected $expectedValue, got $readerResult")
+            println(hex)
             assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")
         }
 

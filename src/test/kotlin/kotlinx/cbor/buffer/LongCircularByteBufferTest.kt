@@ -1,15 +1,8 @@
 package kotlinx.cbor.buffer
 
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.assertThrows
-import java.lang.foreign.Arena
 import java.nio.ByteBuffer
-import java.time.Duration
 import kotlin.test.assertEquals
 
 class LongCircularByteBufferTest {
@@ -24,49 +17,6 @@ class LongCircularByteBufferTest {
             assertEquals(3, buffer.currentSize, "Current size should be 3")
             assertEquals(0, buffer.readPos, "Read position should be 0")
             assertEquals(0, buffer.writePos, "Write position should be 0")
-        }
-
-    @Test
-    fun testPutAndGetTimeout() =
-        runBlocking {
-            val buffer = LongCircularByteBuffer(0, 0, 0, Duration.ofSeconds(1), Arena.ofAuto().allocate(3))
-            buffer.putByte(1)
-            buffer.putByte(-2)
-            buffer.putByte(3)
-            assertEquals(3, buffer.capacity, "Capacity should be 3")
-            assertEquals(3, buffer.currentSize, "Current size should be 3")
-            assertEquals(0, buffer.readPos, "Read position should be 0")
-            assertEquals(0, buffer.writePos, "Write position should be 0")
-            val exception =
-                assertThrows<TimeoutCancellationException> {
-                    buffer.putByte(4)
-                }
-            assertEquals("Timed out waiting for 1000 ms", exception.message)
-        }
-
-    @Test
-    fun testPutAndGetNoTimeout() =
-        runBlocking {
-            val buffer = LongCircularByteBuffer(0, 0, 0, Duration.ofSeconds(1), Arena.ofAuto().allocate(3))
-            buffer.putByte(1)
-            buffer.putByte(-2)
-            buffer.putByte(3)
-            assertEquals(3, buffer.capacity, "Capacity should be 3")
-            assertEquals(3, buffer.currentSize, "Current size should be 3")
-            assertEquals(0, buffer.readPos, "Read position should be 0")
-            assertEquals(0, buffer.writePos, "Write position should be 0")
-            val asyncWriter = async { buffer.putByte(4) }
-            val asyncReader =
-                async {
-                    delay(500)
-                    buffer.getByte()
-                }
-            val deferreds = awaitAll(asyncWriter, asyncReader)
-            assertEquals(3, buffer.capacity, "Capacity should be 3")
-            assertEquals(3, buffer.currentSize, "Current size should be 3")
-            assertEquals(1, buffer.readPos, "Read position should be 1")
-            assertEquals(1, buffer.writePos, "Write position should be 1")
-            assertEquals(1.toByte(), deferreds[1], "Expected 1, got ${deferreds[1]}")
         }
 
     @Test

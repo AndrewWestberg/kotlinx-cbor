@@ -51,12 +51,12 @@ abstract class CborDiscreteNumber(
 
     protected open fun decodeCbor(): ULong {
         cbor?.let { buffer ->
-            log.trace {
-                // dump buffer to log
-                val bytes = ByteArray(buffer.asByteBuffer().remaining())
-                buffer.asByteBuffer().get(bytes)
-                "buffer: ${bytes.toHexString()}"
-            }
+//            log.trace {
+//                // dump buffer to log
+//                val bytes = ByteArray(buffer.asByteBuffer().remaining())
+//                buffer.asByteBuffer().get(bytes)
+//                "buffer: ${bytes.toHexString()}"
+//            }
 
             val initialByte = buffer.readByte(0L)
             val additionalInfo = AdditionalInfo.ofByte(initialByte)
@@ -124,16 +124,12 @@ abstract class CborDiscreteNumber(
         return buf.flip()
     }
 
-    override fun equals(other: Any?): Boolean {
+    override suspend fun contentEquals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is CborDiscreteNumber) return false
         if (ulongValue != other.ulongValue) return false
-        if (!super.equals(other)) return false
+        if (!super.contentEquals(other)) return false
 
         return true
-    }
-
-    override fun hashCode(): Int {
-        return javaClass.hashCode()
     }
 }

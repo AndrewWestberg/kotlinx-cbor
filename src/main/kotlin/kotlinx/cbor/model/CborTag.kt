@@ -10,15 +10,11 @@ class CborTag(
     tag: CborTag? = null,
     cbor: MemorySegment? = null,
 ) : CborDiscreteNumber(value, CborMajorType.TAG, tag, cbor) {
-    override fun equals(other: Any?): Boolean {
+    override suspend fun contentEquals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is CborTag) return false
-        if (!super.equals(other)) return false
+        if (!super.contentEquals(other)) return false
         return true
-    }
-
-    override fun hashCode(): Int {
-        return javaClass.hashCode()
     }
 
     override fun toString(): String {

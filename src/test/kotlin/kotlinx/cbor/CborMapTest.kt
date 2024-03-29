@@ -113,8 +113,7 @@ class CborMapTest {
             assertTrue(deferreds[0] is CborMap, "Expected CborMap, got ${deferreds[0]}")
             assertTrue(deferreds[1] is Unit, "Expected Unit, got ${deferreds[1]}")
             val readerResult = deferreds[0] as CborMap
-            assertEquals(expectedValue, readerResult, "Expected $expectedValue, got $readerResult")
-            assertEquals(expectedValue.hashCode(), readerResult.hashCode(), "Expected hash codes to match")
+            assertTrue(expectedValue.contentEquals(readerResult), "Expected $expectedValue, got $readerResult")
             assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")
         }
 

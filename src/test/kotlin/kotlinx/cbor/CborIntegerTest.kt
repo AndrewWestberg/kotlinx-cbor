@@ -52,7 +52,12 @@ class CborIntegerTest {
                     "db00000000001d15b91a001d15b9",
                     CborInteger(
                         1906105,
-                        tag = CborTag(1906105uL, tag = null, cbor = MemorySegment.ofArray("db00000000001d15b9".hexToByteArray()))
+                        tag =
+                            CborTag(
+                                1906105uL,
+                                tag = null,
+                                cbor = MemorySegment.ofArray("db00000000001d15b9".hexToByteArray())
+                            )
                     )
                 ),
                 // negative integer tests
@@ -88,8 +93,7 @@ class CborIntegerTest {
             assertTrue(deferreds[0] is CborInteger, "Expected CborInteger, got ${deferreds[0]}")
             assertTrue(deferreds[1] is Unit, "Expected Unit, got ${deferreds[1]}")
             val readerResult = deferreds[0] as CborInteger
-            assertEquals(expectedValue, readerResult, "Expected $expectedValue, got $readerResult")
-            assertEquals(expectedValue.hashCode(), readerResult.hashCode(), "Expected hash codes to match")
+            assertTrue(expectedValue.contentEquals(readerResult), "Expected $expectedValue, got $readerResult")
         }
 
     @ParameterizedTest

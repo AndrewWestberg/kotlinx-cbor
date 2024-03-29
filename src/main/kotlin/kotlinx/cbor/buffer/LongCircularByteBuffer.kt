@@ -4,12 +4,10 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.time.withTimeout
 import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
 import java.nio.ByteBuffer
-import java.time.Duration
 
 /**
  * A circular byte buffer that will allow wrapping around to the beginning of the buffer instead of overflowing.
@@ -19,7 +17,6 @@ class LongCircularByteBuffer(
     private var _readPos: Long = 0,
     private var _writePos: Long = 0,
     private var _currentSize: Long = 0,
-    private val readWriteTimeout: Duration = Duration.ofSeconds(30),
     private val memorySegment: MemorySegment,
 ) {
     private val log by lazy { KotlinLogging.logger { } }
@@ -45,11 +42,7 @@ class LongCircularByteBuffer(
                 memorySegment.set(ValueLayout.OfByte.JAVA_BYTE, _writePos, byte)
                 _writePos = (_writePos + 1) % capacity
                 _currentSize++
-                try {
-                    readSemaphore.release()
-                } catch (e: IllegalStateException) {
-                    log.trace { "Read semaphore already released" }
-                }
+                releaseReadSemaphore()
             }
         }
     }
@@ -66,11 +59,7 @@ class LongCircularByteBuffer(
                 memorySegment.set(ValueLayout.OfByte.JAVA_BYTE, _writePos, short.toByte())
                 _writePos = (_writePos + 1) % capacity
                 _currentSize += 2
-                try {
-                    readSemaphore.release()
-                } catch (e: IllegalStateException) {
-                    log.trace { "Read semaphore already released" }
-                }
+                releaseReadSemaphore()
             }
         }
     }
@@ -91,11 +80,7 @@ class LongCircularByteBuffer(
                 memorySegment.set(ValueLayout.OfByte.JAVA_BYTE, _writePos, int.toByte())
                 _writePos = (_writePos + 1) % capacity
                 _currentSize += 4
-                try {
-                    readSemaphore.release()
-                } catch (e: IllegalStateException) {
-                    log.trace { "Read semaphore already released" }
-                }
+                releaseReadSemaphore()
             }
         }
     }
@@ -124,53 +109,73 @@ class LongCircularByteBuffer(
                 memorySegment.set(ValueLayout.OfByte.JAVA_BYTE, _writePos, long.toByte())
                 _writePos = (_writePos + 1) % capacity
                 _currentSize += 8
-                try {
-                    readSemaphore.release()
-                } catch (e: IllegalStateException) {
-                    log.trace { "Read semaphore already released" }
-                }
+                releaseReadSemaphore()
             }
         }
     }
 
     suspend fun put(buffer: ByteBuffer) {
         writeMutex.withLock {
-            awaitWriteBytes(buffer.remaining().toLong())
+            val remaining = buffer.remaining().toLong()
+            awaitWriteBytes(remaining)
             readWriteMutex.withLock {
-                while (buffer.hasRemaining()) {
-                    if (_currentSize == capacity) {
-                        throw IllegalStateException("Buffer is full")
-                    }
-                    memorySegment.set(ValueLayout.OfByte.JAVA_BYTE, _writePos, buffer.get())
-                    _writePos = (_writePos + 1) % capacity
-                    _currentSize++
+                if (_currentSize + remaining > capacity) {
+                    throw IllegalStateException("Buffer is full")
                 }
-                try {
-                    readSemaphore.release()
-                } catch (e: IllegalStateException) {
-                    log.trace { "Read semaphore already released" }
+                if (_writePos + remaining > capacity) {
+                    // write first part
+                    val firstSize = capacity - _writePos
+                    val slice = MemorySegment.ofBuffer(buffer)
+                    val firstSlice = slice.asSlice(0, firstSize)
+                    MemorySegment.copy(firstSlice, 0, memorySegment, _writePos, firstSize)
+                    _writePos = (_writePos + firstSize) % capacity
+                    _currentSize += firstSize
+                    // write second part
+                    val secondSize = remaining - firstSize
+                    val secondSlice = slice.asSlice(firstSize, secondSize)
+                    MemorySegment.copy(secondSlice, 0, memorySegment, _writePos, secondSize)
+                    _writePos = (_writePos + secondSize) % capacity
+                    _currentSize += secondSize
+                } else {
+                    val slice = MemorySegment.ofBuffer(buffer)
+                    MemorySegment.copy(slice, 0, memorySegment, _writePos, remaining)
+                    _writePos = (_writePos + remaining) % capacity
+                    _currentSize += remaining
                 }
+                releaseReadSemaphore()
             }
         }
     }
 
     suspend fun put(buffer: LongByteBuffer) {
         writeMutex.withLock {
-            awaitWriteBytes(buffer.remaining())
+            val remaining = buffer.remaining()
+            awaitWriteBytes(remaining)
             readWriteMutex.withLock {
-                while (buffer.hasRemaining()) {
-                    if (_currentSize == capacity) {
-                        throw IllegalStateException("Buffer is full")
-                    }
-                    memorySegment.set(ValueLayout.OfByte.JAVA_BYTE, _writePos, buffer.get())
-                    _writePos = (_writePos + 1) % capacity
-                    _currentSize++
+                if (_currentSize + remaining > capacity) {
+                    throw IllegalStateException("Buffer is full")
                 }
-                try {
-                    readSemaphore.release()
-                } catch (e: IllegalStateException) {
-                    log.trace { "Read semaphore already released" }
+                if (_writePos + remaining > capacity) {
+                    // write first part
+                    val firstSize = capacity - _writePos
+                    val slice = buffer.asSlice()
+                    val firstSlice = slice.asSlice(0, firstSize)
+                    MemorySegment.copy(firstSlice, 0, memorySegment, _writePos, firstSize)
+                    _writePos = (_writePos + firstSize) % capacity
+                    _currentSize += firstSize
+                    // write second part
+                    val secondSize = remaining - firstSize
+                    val secondSlice = slice.asSlice(firstSize, secondSize)
+                    MemorySegment.copy(secondSlice, 0, memorySegment, _writePos, secondSize)
+                    _writePos = (_writePos + secondSize) % capacity
+                    _currentSize += secondSize
+                } else {
+                    val slice = buffer.asSlice()
+                    MemorySegment.copy(slice, 0, memorySegment, _writePos, remaining)
+                    _writePos = (_writePos + remaining) % capacity
+                    _currentSize += remaining
                 }
+                releaseReadSemaphore()
             }
         }
     }
@@ -185,11 +190,7 @@ class LongCircularByteBuffer(
                 val byte = memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, _readPos)
                 _readPos = (_readPos + 1) % capacity
                 _currentSize--
-                try {
-                    writeSemaphore.release()
-                } catch (e: IllegalStateException) {
-                    log.trace { "Write semaphore already released" }
-                }
+                releaseWriteSemaphore()
                 byte
             }
         }
@@ -207,11 +208,7 @@ class LongCircularByteBuffer(
                 val byte2 = memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, _readPos).toUByte().toInt()
                 _readPos = (_readPos + 1) % capacity
                 _currentSize -= 2
-                try {
-                    writeSemaphore.release()
-                } catch (e: IllegalStateException) {
-                    log.trace { "Write semaphore already released" }
-                }
+                releaseWriteSemaphore()
                 ((byte1 shl 8) or byte2).toShort()
             }
         }
@@ -233,11 +230,7 @@ class LongCircularByteBuffer(
                 val byte4 = memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, _readPos).toUByte().toInt()
                 _readPos = (_readPos + 1) % capacity
                 _currentSize -= 4
-                try {
-                    writeSemaphore.release()
-                } catch (e: IllegalStateException) {
-                    log.trace { "Write semaphore already released" }
-                }
+                releaseWriteSemaphore()
                 ((byte1 shl 24) or (byte2 shl 16) or (byte3 shl 8) or byte4)
             }
         }
@@ -267,11 +260,7 @@ class LongCircularByteBuffer(
                 val byte8 = memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, _readPos).toUByte().toLong()
                 _readPos = (_readPos + 1) % capacity
                 _currentSize -= 8
-                try {
-                    writeSemaphore.release()
-                } catch (e: IllegalStateException) {
-                    log.trace { "Write semaphore already released" }
-                }
+                releaseWriteSemaphore()
                 ((byte1 shl 56) or (byte2 shl 48) or (byte3 shl 40) or (byte4 shl 32) or (byte5 shl 24) or (byte6 shl 16) or (byte7 shl 8) or byte8)
             }
         }
@@ -295,22 +284,18 @@ class LongCircularByteBuffer(
     }
 
     private suspend fun awaitReadBytes(n: Long) {
-        withTimeout(readWriteTimeout) {
-            while (_currentSize < n) {
-                // Not enough bytes available to read. Wait for more.
-                log.trace { "Not enough bytes available to read ($n). Only ($_currentSize) available. Wait for more." }
-                readSemaphore.acquire()
-            }
+        while (_currentSize < n) {
+            // Not enough bytes available to read. Wait for more.
+            log.trace { "Not enough bytes available to read ($n). Only ($_currentSize) available. Wait for more." }
+            readSemaphore.acquire()
         }
     }
 
     private suspend fun awaitWriteBytes(n: Long) {
-        withTimeout(readWriteTimeout) {
-            while (capacity - _currentSize < n) {
-                // Not enough space available to write. Wait for more.
-                log.trace { "Not enough space available to write ($n). Only (${capacity - _currentSize}) available. Wait for more." }
-                writeSemaphore.acquire()
-            }
+        while (capacity - _currentSize < n) {
+            // Not enough space available to write. Wait for more.
+            log.trace { "Not enough space available to write ($n). Only (${capacity - _currentSize}) available. Wait for more." }
+            writeSemaphore.acquire()
         }
     }
 
@@ -323,11 +308,7 @@ class LongCircularByteBuffer(
             val pos = _readPos
             _readPos = (_readPos + n) % capacity
             _currentSize -= n
-            try {
-                writeSemaphore.release()
-            } catch (e: IllegalStateException) {
-                log.trace { "Write semaphore already released" }
-            }
+            releaseWriteSemaphore()
             return pos
         }
     }
@@ -337,6 +318,26 @@ class LongCircularByteBuffer(
             _readPos = 0
             _writePos = 0
             _currentSize = 0
+        }
+    }
+
+    private fun releaseReadSemaphore() {
+        try {
+            if (readSemaphore.availablePermits == 0) {
+                readSemaphore.release()
+            }
+        } catch (e: IllegalStateException) {
+            log.trace { "Read semaphore already released" }
+        }
+    }
+
+    private fun releaseWriteSemaphore() {
+        try {
+            if (writeSemaphore.availablePermits == 0) {
+                writeSemaphore.release()
+            }
+        } catch (e: IllegalStateException) {
+            log.trace { "Write semaphore already released" }
         }
     }
 

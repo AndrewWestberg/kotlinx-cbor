@@ -33,22 +33,15 @@ class CborSimpleValue(
         }
     }
 
-    override fun equals(other: Any?): Boolean {
+    override suspend fun contentEquals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is CborSimpleValue) return false
-        if (!super.equals(other)) return false
+        if (!super.contentEquals(other)) return false
 
         if (value != other.value) return false
         if (cborSimpleValueType != other.cborSimpleValueType) return false
 
         return true
-    }
-
-    override fun hashCode(): Int {
-        var result = super.hashCode()
-        result = 31 * result + value.toInt()
-        result = 31 * result + cborSimpleValueType.hashCode()
-        return result
     }
 
     override fun toString(): String {

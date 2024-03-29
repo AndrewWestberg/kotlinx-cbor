@@ -2,6 +2,7 @@ package kotlinx.cbor.buffer
 
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class LongByteBufferTest {
     @Test
@@ -152,6 +153,6 @@ class LongByteBufferTest {
         buffer2.put(1)
         buffer2.put(-2)
         buffer2.put(3)
-        assertEquals(buffer, buffer2)
+        assertTrue(buffer.contentEquals(buffer2), "Buffers should be equal")
     }
 }

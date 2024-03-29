@@ -170,21 +170,20 @@ class CborByteString(
         return CborByteString(buffer = longByteBuffer.flip(), tag = tag)
     }
 
-    override fun equals(other: Any?): Boolean {
+    override suspend fun contentEquals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is CborByteString) return false
         if (chunked != other.chunked) return false
         if (!chunked) {
-            if (longByteBuffer != other.longByteBuffer) return false
+            if (!longByteBuffer.contentEquals(other.longByteBuffer)) return false
         } else {
-            if (chunks != other.chunks) return false
+            if (chunks.size != other.chunks.size) return false
+            chunks.forEachIndexed { index, chunk ->
+                if (!chunk.contentEquals(other.chunks[index])) return false
+            }
         }
-        if (!super.equals(other)) return false
+        if (!super.contentEquals(other)) return false
         return true
-    }
-
-    override fun hashCode(): Int {
-        return javaClass.hashCode()
     }
 
     override fun toString(): String {
