@@ -93,7 +93,7 @@ class CborIntegerTest {
             assertTrue(deferreds[0] is CborInteger, "Expected CborInteger, got ${deferreds[0]}")
             assertTrue(deferreds[1] is Unit, "Expected Unit, got ${deferreds[1]}")
             val readerResult = deferreds[0] as CborInteger
-            assertTrue(expectedValue.contentEquals(readerResult), "Expected $expectedValue, got $readerResult")
+            assertEquals(expectedValue, readerResult, "Expected $expectedValue, got $readerResult")
         }
 
     @ParameterizedTest

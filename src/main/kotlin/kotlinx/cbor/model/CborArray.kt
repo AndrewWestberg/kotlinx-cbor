@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
 import java.lang.foreign.MemorySegment
 
 class CborArray(
@@ -130,27 +131,48 @@ class CborArray(
         return buf.flip()
     }
 
-    override suspend fun contentEquals(other: Any?): Boolean {
+    override fun equals(other: Any?): Boolean {
         if (this === other) return true
-        if (other !is CborArray) return false
-        if (!super.contentEquals(other)) return false
+        if (javaClass != other?.javaClass) return false
+        if (!super.equals(other)) return false
+
+        other as CborArray
 
         if (chunked != other.chunked) return false
         if (chunked) {
-            val myList = items.ifEmpty { chunkWriterFlow.toList() }
-            val otherList = other.items.ifEmpty { other.chunkWriterFlow.toList() }
+            val myList = items.ifEmpty { runBlocking { chunkWriterFlow.toList().also { items.addAll(it) } } }
+            val otherList = other.items.ifEmpty { runBlocking { other.chunkWriterFlow.toList().also { other.items.addAll(it) } } }
             if (myList.size != otherList.size) return false
             myList.forEachIndexed { index, item ->
-                if (!item.contentEquals(otherList[index])) return false
+                if (item != otherList[index]) return false
             }
         } else {
             if (items.size != other.size) return false
             items.forEachIndexed { index, item ->
-                if (!item.contentEquals(other[index])) return false
+                if (item != other[index]) return false
             }
         }
 
         return true
+    }
+
+    private var hashCode: Int? = null
+
+    override fun hashCode(): Int {
+        if (hashCode != null) return hashCode!!
+        var result = super.hashCode()
+        result = 31 * result + chunked.hashCode()
+        if (chunked) {
+            val myList = items.ifEmpty { runBlocking { chunkWriterFlow.toList().also { items.addAll(it) } } }
+            myList.forEach {
+                result = 31 * result + it.hashCode()
+            }
+        } else {
+            items.forEach {
+                result = 31 * result + it.hashCode()
+            }
+        }
+        return result.also { hashCode = it }
     }
 
     override fun toString(): String {

@@ -10,13 +10,6 @@ class CborTag(
     tag: CborTag? = null,
     cbor: MemorySegment? = null,
 ) : CborDiscreteNumber(value, CborMajorType.TAG, tag, cbor) {
-    override suspend fun contentEquals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is CborTag) return false
-        if (!super.contentEquals(other)) return false
-        return true
-    }
-
     override fun toString(): String {
         return "CborTag(value=$ulongValue, tag=$tag)"
     }

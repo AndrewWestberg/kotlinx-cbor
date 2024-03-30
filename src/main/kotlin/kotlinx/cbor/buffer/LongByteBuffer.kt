@@ -162,7 +162,7 @@ class LongByteBuffer(
         return "LongByteBuffer(position=$position, limit=$limit, capacity=$capacity, memorySegment=$sb)"
     }
 
-    fun contentEquals(other: Any?): Boolean {
+    override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is LongByteBuffer) return false
 
@@ -183,6 +183,18 @@ class LongByteBuffer(
         }
 
         return true
+    }
+
+    private var hashCode: Int? = null
+
+    override fun hashCode(): Int {
+        if (hashCode != null) return hashCode!!
+        var result = mark.hashCode()
+        result = 31 * result + position.hashCode()
+        result = 31 * result + limit.hashCode()
+        result = 31 * result + capacity.hashCode()
+        result = 31 * result + memorySegment.hashCode()
+        return result.also { hashCode = it }
     }
 
     companion object {

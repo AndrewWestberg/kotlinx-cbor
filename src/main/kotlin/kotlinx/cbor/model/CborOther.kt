@@ -4,7 +4,6 @@ import kotlinx.cbor.CborException
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import java.lang.foreign.MemorySegment
-import kotlin.experimental.and
 
 /**
  * Represents a CBOR other value. This includes simple values, floats, and break.
@@ -113,11 +112,23 @@ open class CborOther(
         return buf.flip()
     }
 
-    override suspend fun contentEquals(other: Any?): Boolean {
+    override fun equals(other: Any?): Boolean {
         if (this === other) return true
-        if (other !is CborOther) return false
+        if (javaClass != other?.javaClass) return false
+        if (!super.equals(other)) return false
 
-        return type == other.type && super.contentEquals(other)
+        other as CborOther
+
+        return type == other.type
+    }
+
+    private var hashCode: Int? = null
+
+    override fun hashCode(): Int {
+        if (hashCode != null) return hashCode!!
+        var result = super.hashCode()
+        result = 31 * result + type.hashCode()
+        return result.also { hashCode = it }
     }
 
     private fun fromFloat(floatValue: Float): Int {

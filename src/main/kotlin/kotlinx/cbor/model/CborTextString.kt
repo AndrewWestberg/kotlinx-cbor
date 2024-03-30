@@ -7,6 +7,8 @@ import kotlinx.cbor.ktx.readByte
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
 import java.lang.foreign.MemorySegment
 
 /**
@@ -20,7 +22,7 @@ class CborTextString(
     cbor: MemorySegment? = null,
     val chunked: Boolean = false,
     private val chunkWriterFlow: Flow<CborTextString> = flow {},
-    val chunks: List<CborTextString> = emptyList(),
+    internal val chunks: MutableList<CborTextString> = mutableListOf(),
 ) : CborDataItem(CborMajorType.TEXT_STRING, tag, cbor) {
     /**
      * The unchunked string. This property is lazy and will only be computed if it is accessed.
@@ -183,20 +185,42 @@ class CborTextString(
         return CborTextString(value = String(byteArray, Charsets.UTF_8), tag = tag)
     }
 
-    override suspend fun contentEquals(other: Any?): Boolean {
+    override fun equals(other: Any?): Boolean {
         if (this === other) return true
-        if (other !is CborTextString) return false
+        if (javaClass != other?.javaClass) return false
+        if (!super.equals(other)) return false
+
+        other as CborTextString
+
         if (chunked != other.chunked) return false
         if (!chunked) {
-            if (!longByteBuffer.contentEquals(other.longByteBuffer)) return false
+            if (longByteBuffer != other.longByteBuffer) return false
         } else {
-            if (chunks.size != other.chunks.size) return false
-            chunks.forEachIndexed { index, chunk ->
-                if (!chunk.contentEquals(other.chunks[index])) return false
+            val myChunks = chunks.ifEmpty { runBlocking { chunkWriterFlow.toList().also { chunks.addAll(it) } } }
+            val otherChunks = other.chunks.ifEmpty { runBlocking { other.chunkWriterFlow.toList().also { other.chunks.addAll(it) } } }
+            if (myChunks.size != otherChunks.size) return false
+            myChunks.forEachIndexed { index, chunk ->
+                if (chunk != otherChunks[index]) return false
             }
         }
-        if (!super.contentEquals(other)) return false
         return true
+    }
+
+    private var hashCode: Int? = null
+
+    override fun hashCode(): Int {
+        if (hashCode != null) return hashCode!!
+        var result = super.hashCode()
+        result = 31 * result + chunked.hashCode()
+        if (!chunked) {
+            result = 31 * result + longByteBuffer.hashCode()
+        } else {
+            val myChunks = chunks.ifEmpty { runBlocking { chunkWriterFlow.toList().also { chunks.addAll(it) } } }
+            myChunks.forEach { chunk ->
+                result = 31 * result + chunk.hashCode()
+            }
+        }
+        return result.also { hashCode = it }
     }
 
     override fun toString(): String {

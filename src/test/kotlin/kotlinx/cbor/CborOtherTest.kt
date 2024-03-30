@@ -1,12 +1,7 @@
 package kotlinx.cbor
 
 import kotlinx.cbor.buffer.LongByteBuffer
-import kotlinx.cbor.model.CborFloat
-import kotlinx.cbor.model.CborOther
-import kotlinx.cbor.model.CborOtherType
-import kotlinx.cbor.model.CborSimpleValue
-import kotlinx.cbor.model.CborSimpleValueType
-import kotlinx.cbor.model.CborTag
+import kotlinx.cbor.model.*
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
@@ -112,7 +107,7 @@ class CborOtherTest {
             assertTrue(deferreds[0] is CborOther, "Expected CborOther, got ${deferreds[0]}")
             assertTrue(deferreds[1] is Unit, "Expected Unit, got ${deferreds[1]}")
             val readerResult = deferreds[0] as CborOther
-            assertTrue(expectedValue.contentEquals(readerResult), "Expected $expectedValue, got $readerResult")
+            assertEquals(expectedValue, readerResult, "Expected $expectedValue, got $readerResult")
             println("readerResult: $readerResult, expectedValue: $expectedValue")
         }
 

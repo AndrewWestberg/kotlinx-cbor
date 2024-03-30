@@ -49,7 +49,7 @@ abstract class CborDiscreteNumber(
         }
     }
 
-    protected open fun decodeCbor(): ULong {
+    private fun decodeCbor(): ULong {
         cbor?.let { buffer ->
 //            log.trace {
 //                // dump buffer to log
@@ -124,12 +124,22 @@ abstract class CborDiscreteNumber(
         return buf.flip()
     }
 
-    override suspend fun contentEquals(other: Any?): Boolean {
+    override fun equals(other: Any?): Boolean {
         if (this === other) return true
-        if (other !is CborDiscreteNumber) return false
-        if (ulongValue != other.ulongValue) return false
-        if (!super.contentEquals(other)) return false
+        if (javaClass != other?.javaClass) return false
+        if (!super.equals(other)) return false
 
-        return true
+        other as CborDiscreteNumber
+
+        return ulongValue == other.ulongValue
+    }
+
+    private var hashCode: Int? = null
+
+    override fun hashCode(): Int {
+        if (hashCode != null) return hashCode!!
+        var result = super.hashCode()
+        result = 31 * result + ulongValue.hashCode()
+        return result.also { hashCode = it }
     }
 }

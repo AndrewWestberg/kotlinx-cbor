@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
 import java.lang.foreign.MemorySegment
 
 class CborMap(
@@ -140,29 +141,50 @@ class CborMap(
         return buf.flip()
     }
 
-    override suspend fun contentEquals(other: Any?): Boolean {
+    override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is CborMap) return false
-        if (!super.contentEquals(other)) return false
+        if (!super.equals(other)) return false
 
         if (chunked != other.chunked) return false
         if (chunked) {
-            val myList = items.ifEmpty { chunkWriterFlow.toList().toMap() }
-            val otherList = other.items.ifEmpty { other.chunkWriterFlow.toList().toMap() }
-            if (myList.size != otherList.size) return false
-            myList.keys.forEachIndexed { index, key ->
-                if (!key.contentEquals(otherList.keys.elementAt(index))) return false
-                if (!myList[key]!!.contentEquals(otherList[otherList.keys.elementAt(index)])) return false
+            val myItems = items.ifEmpty { runBlocking { chunkWriterFlow.toList().toMap().also { items.putAll(it) } } }
+            val otherItems = other.items.ifEmpty { runBlocking { other.chunkWriterFlow.toList().toMap().also { other.items.putAll(it) } } }
+            if (myItems.size != otherItems.size) return false
+            myItems.keys.forEachIndexed { index, key ->
+                if (key != otherItems.keys.elementAt(index)) return false
+                if (myItems[key] != otherItems[otherItems.keys.elementAt(index)]) return false
             }
         } else {
             if (items.size != other.size) return false
             items.keys.forEachIndexed { index, key ->
-                if (!key.contentEquals(other.keys.elementAt(index))) return false
-                if (!items[key]!!.contentEquals(other[other.keys.elementAt(index)])) return false
+                if (key != other.keys.elementAt(index)) return false
+                if (items[key] != other[other.keys.elementAt(index)]) return false
             }
         }
 
         return true
+    }
+
+    private var hashCode: Int? = null
+
+    override fun hashCode(): Int {
+        if (hashCode != null) return hashCode!!
+        var result = super.hashCode()
+        result = 31 * result + chunked.hashCode()
+        if (chunked) {
+            val myItems = items.ifEmpty { runBlocking { chunkWriterFlow.toList().toMap().also { items.putAll(it) } } }
+            myItems.forEach {
+                result = 31 * result + it.key.hashCode()
+                result = 31 * result + it.value.hashCode()
+            }
+        } else {
+            items.forEach {
+                result = 31 * result + it.key.hashCode()
+                result = 31 * result + it.value.hashCode()
+            }
+        }
+        return result.also { hashCode = it }
     }
 
     override fun toString(): String {

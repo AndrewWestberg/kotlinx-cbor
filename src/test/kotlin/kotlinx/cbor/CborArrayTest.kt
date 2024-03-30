@@ -2,12 +2,7 @@ package kotlinx.cbor
 
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.ktx.cborArray
-import kotlinx.cbor.model.CborArray
-import kotlinx.cbor.model.CborByteString
-import kotlinx.cbor.model.CborInteger
-import kotlinx.cbor.model.CborMap
-import kotlinx.cbor.model.CborTag
-import kotlinx.cbor.model.CborTextString
+import kotlinx.cbor.model.*
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
@@ -252,7 +247,7 @@ class CborArrayTest {
             val readerResult = deferreds[0] as CborArray
             println("Expected: $expectedValue")
             println("Actual: $readerResult")
-            assertTrue(expectedValue.contentEquals(readerResult), "Expected $expectedValue, got $readerResult")
+            assertEquals(expectedValue, readerResult, "Expected $expectedValue, got $readerResult")
             println(hex)
             assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")
         }

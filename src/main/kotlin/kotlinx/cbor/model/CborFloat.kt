@@ -43,12 +43,23 @@ class CborFloat(
         return Double.fromBits(bits)
     }
 
-    override suspend fun contentEquals(other: Any?): Boolean {
+    override fun equals(other: Any?): Boolean {
         if (this === other) return true
-        if (other !is CborFloat) return false
-        if (!value.equals(other.value)) return false
-        if (!super.contentEquals(other)) return false
-        return true
+        if (javaClass != other?.javaClass) return false
+        if (!super.equals(other)) return false
+
+        other as CborFloat
+
+        return value == other.value
+    }
+
+    private var hashCode: Int? = null
+
+    override fun hashCode(): Int {
+        if (hashCode != null) return hashCode!!
+        var result = super.hashCode()
+        result = 31 * result + value.hashCode()
+        return result.also { hashCode = it }
     }
 
     override fun toString(): String {

@@ -1,6 +1,7 @@
 package kotlinx.cbor.model
 
 import kotlinx.cbor.buffer.LongByteBuffer
+import kotlinx.cbor.ktx.readByte
 import java.lang.foreign.MemorySegment
 
 /**
@@ -9,7 +10,7 @@ import java.lang.foreign.MemorySegment
  */
 abstract class CborDataItem(
     val majorType: CborMajorType,
-    var tag: CborTag? = null,
+    val tag: CborTag? = null,
     protected val cbor: MemorySegment? = null,
 ) {
     /**
@@ -23,7 +24,7 @@ abstract class CborDataItem(
      * Returns the additional information for the data item. This method is used to calculate the additional information
      * in the cbor item header. Usually used to determine how many bytes are needed to encode the length of the data item.
      */
-    abstract val additionalInfo: AdditionalInfo
+    protected abstract val additionalInfo: AdditionalInfo
 
     /**
      * Returns the length of the data item in bytes. This method is used to calculate the length of the data item when
@@ -31,22 +32,35 @@ abstract class CborDataItem(
      */
     abstract fun encodedSize(): ULong
 
-    /**
-     * Compares the content of this data item to another data item. This method is used to compare the content of two
-     * data items to determine if they are equal. This method should be overridden by subclasses to provide a
-     * comparison of the content of the data item. We do not use the standard equals method because we want to
-     * compare the content of the data item, not the object reference.
-     */
-    open suspend fun contentEquals(other: Any?): Boolean {
+    override fun equals(other: Any?): Boolean {
         if (this === other) return true
-        if (other !is CborDataItem) return false
+        if (javaClass != other?.javaClass) return false
+
+        other as CborDataItem
 
         if (majorType != other.majorType) return false
-        if (tag == null && other.tag == null) return true
-        if (tag != null && other.tag == null) return false
-        if (tag == null) return false
-        if (!tag!!.contentEquals(other.tag)) return false
+        if (tag != other.tag) return false
+        if (cbor != null && other.cbor != null) {
+            if (cbor.mismatch(other.cbor) > -1L) return false
+        } else if (cbor != null || other.cbor != null) {
+            return false
+        }
 
         return true
+    }
+
+    private var hashCode: Int? = null
+
+    override fun hashCode(): Int {
+        if (hashCode != null) return hashCode!!
+        var result = majorType.hashCode()
+        result = 31 * result + (tag?.hashCode() ?: 0)
+        val byteSize = cbor?.byteSize() ?: 0L
+        var i = 0L
+        while (i < byteSize) {
+            result = 31 * result + cbor!!.readByte(i).toInt()
+            i++
+        }
+        return result.also { hashCode = it }
     }
 }

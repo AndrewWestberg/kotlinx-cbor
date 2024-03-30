@@ -44,16 +44,27 @@ class CborInteger(
     constructor(value: Long, tag: CborTag? = null, cbor: MemorySegment? = null) : this(value.toBigInteger(), tag, cbor)
     constructor(value: String, tag: CborTag? = null, cbor: MemorySegment? = null) : this(BigInteger(value), tag, cbor)
 
-    override suspend fun contentEquals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is CborInteger) return false
-        if (value != other.value) return false
-        if (!super.contentEquals(other)) return false
-        return true
-    }
-
     override fun toString(): String {
         return "CborInteger(value=$value, tag=$tag)"
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (javaClass != other?.javaClass) return false
+        if (!super.equals(other)) return false
+
+        other as CborInteger
+
+        return value == other.value
+    }
+
+    private var hashCode: Int? = null
+
+    override fun hashCode(): Int {
+        if (hashCode != null) return hashCode!!
+        var result = super.hashCode()
+        result = 31 * result + value.hashCode()
+        return result.also { hashCode = it }
     }
 
     companion object {
