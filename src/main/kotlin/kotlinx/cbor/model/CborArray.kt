@@ -34,20 +34,22 @@ class CborArray(
 
     override fun encodedSize(): ULong {
         val tagLength = tag?.encodedSize() ?: 0uL
-        return cbor?.asLongByteBuffer()?.remaining()?.toULong() ?: run {
-            val headerLength =
-                when (additionalInfo) {
-                    AdditionalInfo.DIRECT -> 1uL
-                    AdditionalInfo.ONE_BYTE -> 2uL
-                    AdditionalInfo.TWO_BYTES -> 3uL
-                    AdditionalInfo.FOUR_BYTES -> 5uL
-                    AdditionalInfo.EIGHT_BYTES -> 9uL
-                    // BREAK character to mark end of the chunks
-                    AdditionalInfo.INDEFINITE -> 2uL
-                    AdditionalInfo.RESERVED -> throw CborException("Reserved additional information")
-                }
-            tagLength + headerLength + items.sumOf { it.encodedSize() }
-        }
+        return (
+            cbor?.asLongByteBuffer()?.remaining()?.toULong() ?: run {
+                val headerLength =
+                    when (additionalInfo) {
+                        AdditionalInfo.DIRECT -> 1uL
+                        AdditionalInfo.ONE_BYTE -> 2uL
+                        AdditionalInfo.TWO_BYTES -> 3uL
+                        AdditionalInfo.FOUR_BYTES -> 5uL
+                        AdditionalInfo.EIGHT_BYTES -> 9uL
+                        // BREAK character to mark end of the chunks
+                        AdditionalInfo.INDEFINITE -> 2uL
+                        AdditionalInfo.RESERVED -> throw CborException("Reserved additional information")
+                    }
+                headerLength + items.sumOf { it.encodedSize() }
+            }
+        ) + tagLength
     }
 
     override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer {
@@ -134,6 +136,10 @@ class CborArray(
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (javaClass != other?.javaClass) return false
+        if (cbor != null && (other as CborArray).cbor != null) {
+            // if both have cbor, compare them directly
+            return cbor.mismatch(other.cbor) < 0L
+        }
         if (!super.equals(other)) return false
 
         other as CborArray

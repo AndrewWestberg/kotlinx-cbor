@@ -109,7 +109,22 @@ class CborMapTest {
             assertTrue(deferreds[0] is CborMap, "Expected CborMap, got ${deferreds[0]}")
             assertTrue(deferreds[1] is Unit, "Expected Unit, got ${deferreds[1]}")
             val readerResult = deferreds[0] as CborMap
-            assertEquals(expectedValue, readerResult, "Expected $expectedValue, got $readerResult")
+            if (hex.startsWith("bf", ignoreCase = true)) {
+                assertTrue(readerResult.chunked, "Expected chunked map, got non-chunked map")
+                val expectedBuf = LongByteBuffer.allocate(128)
+                val readerResultBuf = LongByteBuffer.allocate(128)
+                assertEquals(
+                    expectedValue.encodeCbor(expectedBuf),
+                    readerResult.encodeCbor(readerResultBuf),
+                    "Expected $expectedValue, got $readerResult"
+                )
+            } else {
+                assertEquals(
+                    expectedValue.encodeCbor(),
+                    readerResult.encodeCbor(),
+                    "Expected $expectedValue, got $readerResult"
+                )
+            }
             assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")
         }
 

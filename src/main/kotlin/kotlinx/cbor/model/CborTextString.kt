@@ -70,20 +70,22 @@ class CborTextString(
 
     override fun encodedSize(): ULong {
         val tagLength = tag?.encodedSize() ?: 0uL
-        return cbor?.asLongByteBuffer()?.remaining()?.toULong() ?: run {
-            val headerAndFooterLength =
-                when (additionalInfo) {
-                    AdditionalInfo.DIRECT -> 1uL
-                    AdditionalInfo.ONE_BYTE -> 2uL
-                    AdditionalInfo.TWO_BYTES -> 3uL
-                    AdditionalInfo.FOUR_BYTES -> 5uL
-                    AdditionalInfo.EIGHT_BYTES -> 9uL
-                    // BREAK character to mark end of the chunks
-                    AdditionalInfo.INDEFINITE -> 2uL
-                    AdditionalInfo.RESERVED -> throw CborException("Reserved additional information")
-                }
-            tagLength + headerAndFooterLength + longByteBuffer.remaining().toULong()
-        }
+        return (
+            cbor?.asLongByteBuffer()?.remaining()?.toULong() ?: run {
+                val headerAndFooterLength =
+                    when (additionalInfo) {
+                        AdditionalInfo.DIRECT -> 1uL
+                        AdditionalInfo.ONE_BYTE -> 2uL
+                        AdditionalInfo.TWO_BYTES -> 3uL
+                        AdditionalInfo.FOUR_BYTES -> 5uL
+                        AdditionalInfo.EIGHT_BYTES -> 9uL
+                        // BREAK character to mark end of the chunks
+                        AdditionalInfo.INDEFINITE -> 2uL
+                        AdditionalInfo.RESERVED -> throw CborException("Reserved additional information")
+                    }
+                headerAndFooterLength + longByteBuffer.remaining().toULong()
+            }
+        ) + tagLength
     }
 
     override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer {
@@ -193,15 +195,15 @@ class CborTextString(
         other as CborTextString
 
         if (chunked != other.chunked) return false
-        if (!chunked) {
-            if (longByteBuffer != other.longByteBuffer) return false
-        } else {
+        if (chunked) {
             val myChunks = chunks.ifEmpty { runBlocking { chunkWriterFlow.toList().also { chunks.addAll(it) } } }
             val otherChunks = other.chunks.ifEmpty { runBlocking { other.chunkWriterFlow.toList().also { other.chunks.addAll(it) } } }
             if (myChunks.size != otherChunks.size) return false
             myChunks.forEachIndexed { index, chunk ->
                 if (chunk != otherChunks[index]) return false
             }
+        } else {
+            if (longByteBuffer != other.longByteBuffer) return false
         }
         return true
     }
@@ -212,13 +214,13 @@ class CborTextString(
         if (hashCode != null) return hashCode!!
         var result = super.hashCode()
         result = 31 * result + chunked.hashCode()
-        if (!chunked) {
-            result = 31 * result + longByteBuffer.hashCode()
-        } else {
+        if (chunked) {
             val myChunks = chunks.ifEmpty { runBlocking { chunkWriterFlow.toList().also { chunks.addAll(it) } } }
             myChunks.forEach { chunk ->
                 result = 31 * result + chunk.hashCode()
             }
+        } else {
+            result = 31 * result + longByteBuffer.hashCode()
         }
         return result.also { hashCode = it }
     }

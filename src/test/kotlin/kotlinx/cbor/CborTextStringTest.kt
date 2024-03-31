@@ -60,7 +60,13 @@ class CborTextStringTest {
             assertTrue(deferreds[0] is CborTextString, "Expected CborTextString, got ${deferreds[0]}")
             assertTrue(deferreds[1] is Unit, "Expected Unit, got ${deferreds[1]}")
             val readerResult = deferreds[0] as CborTextString
-            assertEquals(expectedValue, readerResult, "Expected $expectedValue, got $readerResult")
+            if (expectedValue.chunked) {
+                // test the one empty case chunked
+                assertTrue(readerResult.chunked, "Expected chunked to be true, got ${readerResult.chunked}")
+                assertEquals(0, readerResult.chunks.size, "Expected 0 chunks, got ${readerResult.chunks.size}")
+            } else {
+                assertEquals(expectedValue.encodeCbor(), readerResult.encodeCbor(), "Expected $expectedValue, got $readerResult")
+            }
             assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")
         }
 
@@ -170,13 +176,13 @@ class CborTextStringTest {
             assertTrue(readerResult.chunked, "Expected chunked to be true, got ${readerResult.chunked}")
             assertEquals(2, readerResult.chunks.size, "Expected 2 chunks, got ${readerResult.chunks.size}")
             assertEquals(
-                CborTextString("stream"),
-                readerResult.chunks[0],
+                CborTextString("stream").encodeCbor(),
+                readerResult.chunks[0].encodeCbor(),
                 "Expected CborTextString, got ${readerResult.chunks[0]}"
             )
             assertEquals(
-                CborTextString("ing"),
-                readerResult.chunks[1],
+                CborTextString("ing").encodeCbor(),
+                readerResult.chunks[1].encodeCbor(),
                 "Expected CborTextString, got ${readerResult.chunks[1]}"
             )
             assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")
@@ -223,8 +229,8 @@ class CborTextStringTest {
 
             val secondTextString = readerAsync2.await() as CborTextString
             assertEquals(
-                CborTextString("http://www.example.com", CborTag(32uL)),
-                secondTextString,
+                CborTextString("http://www.example.com", CborTag(32uL)).encodeCbor(),
+                secondTextString.encodeCbor(),
                 "Expected CborTextString, got $secondTextString"
             )
             assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")

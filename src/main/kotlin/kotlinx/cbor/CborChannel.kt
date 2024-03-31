@@ -5,26 +5,9 @@ import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import kotlinx.cbor.buffer.LongCircularByteBuffer
 import kotlinx.cbor.ktx.readByte
-import kotlinx.cbor.model.AdditionalInfo
-import kotlinx.cbor.model.CborArray
-import kotlinx.cbor.model.CborByteString
-import kotlinx.cbor.model.CborDataItem
-import kotlinx.cbor.model.CborFloat
-import kotlinx.cbor.model.CborInteger
+import kotlinx.cbor.model.*
 import kotlinx.cbor.model.CborInteger.Companion.MINUS_ONE
-import kotlinx.cbor.model.CborMajorType
-import kotlinx.cbor.model.CborMap
-import kotlinx.cbor.model.CborOther
-import kotlinx.cbor.model.CborOtherType
-import kotlinx.cbor.model.CborSimpleValue
-import kotlinx.cbor.model.CborSimpleValueType
-import kotlinx.cbor.model.CborTag
-import kotlinx.cbor.model.CborTextString
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.*
 import java.nio.ByteBuffer
 import kotlin.experimental.and
 
@@ -75,8 +58,8 @@ class CborChannel(bufferSize: Long) {
             CborMajorType.OTHER -> readOther(startReadPos, initialByte, tag)
             CborMajorType.BYTE_STRING -> readByteString(startReadPos, initialByte, tag)
             CborMajorType.TEXT_STRING -> readTextString(startReadPos, initialByte, tag)
-            CborMajorType.ARRAY -> readArray(initialByte, tag)
-            CborMajorType.MAP -> readMap(initialByte, tag)
+            CborMajorType.ARRAY -> readArray(startReadPos, initialByte, tag)
+            CborMajorType.MAP -> readMap(startReadPos, initialByte, tag)
         }
     }
 
@@ -395,6 +378,7 @@ class CborChannel(bufferSize: Long) {
     }
 
     private suspend fun readArray(
+        startReadPos: Long,
         initialByte: Byte,
         tag: CborTag?
     ): CborArray {
@@ -406,7 +390,13 @@ class CborChannel(bufferSize: Long) {
                 for (i in 0 until length) {
                     items.add(read())
                 }
-                CborArray(items, tag)
+                val newSize =
+                    if (buffer.readPos < startReadPos) {
+                        buffer.currentSize - startReadPos + buffer.readPos
+                    } else {
+                        buffer.readPos - startReadPos
+                    }
+                CborArray(items, tag, buffer.asSlice(startReadPos, newSize))
             }
 
             AdditionalInfo.ONE_BYTE -> {
@@ -415,7 +405,13 @@ class CborChannel(bufferSize: Long) {
                 for (i in 0 until length) {
                     items.add(read())
                 }
-                CborArray(items, tag)
+                val newSize =
+                    if (buffer.readPos < startReadPos) {
+                        buffer.currentSize - startReadPos + buffer.readPos
+                    } else {
+                        buffer.readPos - startReadPos
+                    }
+                CborArray(items, tag, buffer.asSlice(startReadPos, newSize))
             }
 
             AdditionalInfo.TWO_BYTES -> {
@@ -424,7 +420,13 @@ class CborChannel(bufferSize: Long) {
                 for (i in 0 until length) {
                     items.add(read())
                 }
-                CborArray(items, tag)
+                val newSize =
+                    if (buffer.readPos < startReadPos) {
+                        buffer.currentSize - startReadPos + buffer.readPos
+                    } else {
+                        buffer.readPos - startReadPos
+                    }
+                CborArray(items, tag, buffer.asSlice(startReadPos, newSize))
             }
 
             AdditionalInfo.FOUR_BYTES -> {
@@ -433,7 +435,13 @@ class CborChannel(bufferSize: Long) {
                 for (i in 0 until length) {
                     items.add(read())
                 }
-                CborArray(items, tag)
+                val newSize =
+                    if (buffer.readPos < startReadPos) {
+                        buffer.currentSize - startReadPos + buffer.readPos
+                    } else {
+                        buffer.readPos - startReadPos
+                    }
+                CborArray(items, tag, buffer.asSlice(startReadPos, newSize))
             }
 
             AdditionalInfo.EIGHT_BYTES -> {
@@ -442,7 +450,13 @@ class CborChannel(bufferSize: Long) {
                 for (i in 0 until length) {
                     items.add(read())
                 }
-                CborArray(items, tag)
+                val newSize =
+                    if (buffer.readPos < startReadPos) {
+                        buffer.currentSize - startReadPos + buffer.readPos
+                    } else {
+                        buffer.readPos - startReadPos
+                    }
+                CborArray(items, tag, buffer.asSlice(startReadPos, newSize))
             }
 
             AdditionalInfo.INDEFINITE -> {
@@ -454,7 +468,13 @@ class CborChannel(bufferSize: Long) {
                     }
                     items.add(nextItem)
                 }
-                CborArray(items, tag, chunked = true)
+                val newSize =
+                    if (buffer.readPos < startReadPos) {
+                        buffer.currentSize - startReadPos + buffer.readPos
+                    } else {
+                        buffer.readPos - startReadPos
+                    }
+                CborArray(items, tag, buffer.asSlice(startReadPos, newSize), chunked = true)
             }
 
             AdditionalInfo.RESERVED -> {
@@ -464,6 +484,7 @@ class CborChannel(bufferSize: Long) {
     }
 
     private suspend fun readMap(
+        startReadPos: Long,
         initialByte: Byte,
         tag: CborTag?
     ): CborMap {
@@ -477,7 +498,13 @@ class CborChannel(bufferSize: Long) {
                     val value = read()
                     items[key] = value
                 }
-                CborMap(items, tag)
+                val newSize =
+                    if (buffer.readPos < startReadPos) {
+                        buffer.currentSize - startReadPos + buffer.readPos
+                    } else {
+                        buffer.readPos - startReadPos
+                    }
+                CborMap(items, tag, buffer.asSlice(startReadPos, newSize))
             }
 
             AdditionalInfo.ONE_BYTE -> {
@@ -489,6 +516,13 @@ class CborChannel(bufferSize: Long) {
                     items[key] = value
                 }
                 CborMap(items, tag)
+                val newSize =
+                    if (buffer.readPos < startReadPos) {
+                        buffer.currentSize - startReadPos + buffer.readPos
+                    } else {
+                        buffer.readPos - startReadPos
+                    }
+                CborMap(items, tag, buffer.asSlice(startReadPos, newSize))
             }
 
             AdditionalInfo.TWO_BYTES -> {
@@ -499,7 +533,13 @@ class CborChannel(bufferSize: Long) {
                     val value = read()
                     items[key] = value
                 }
-                CborMap(items, tag)
+                val newSize =
+                    if (buffer.readPos < startReadPos) {
+                        buffer.currentSize - startReadPos + buffer.readPos
+                    } else {
+                        buffer.readPos - startReadPos
+                    }
+                CborMap(items, tag, buffer.asSlice(startReadPos, newSize))
             }
 
             AdditionalInfo.FOUR_BYTES -> {
@@ -510,7 +550,13 @@ class CborChannel(bufferSize: Long) {
                     val value = read()
                     items[key] = value
                 }
-                CborMap(items, tag)
+                val newSize =
+                    if (buffer.readPos < startReadPos) {
+                        buffer.currentSize - startReadPos + buffer.readPos
+                    } else {
+                        buffer.readPos - startReadPos
+                    }
+                CborMap(items, tag, buffer.asSlice(startReadPos, newSize))
             }
 
             AdditionalInfo.EIGHT_BYTES -> {
@@ -521,7 +567,13 @@ class CborChannel(bufferSize: Long) {
                     val value = read()
                     items[key] = value
                 }
-                CborMap(items, tag)
+                val newSize =
+                    if (buffer.readPos < startReadPos) {
+                        buffer.currentSize - startReadPos + buffer.readPos
+                    } else {
+                        buffer.readPos - startReadPos
+                    }
+                CborMap(items, tag, buffer.asSlice(startReadPos, newSize))
             }
 
             AdditionalInfo.INDEFINITE -> {
@@ -534,7 +586,13 @@ class CborChannel(bufferSize: Long) {
                     val nextValue = read()
                     items[nextKey] = nextValue
                 }
-                CborMap(items, tag, chunked = true)
+                val newSize =
+                    if (buffer.readPos < startReadPos) {
+                        buffer.currentSize - startReadPos + buffer.readPos
+                    } else {
+                        buffer.readPos - startReadPos
+                    }
+                CborMap(items, tag, buffer.asSlice(startReadPos, newSize), chunked = true)
             }
 
             AdditionalInfo.RESERVED -> {

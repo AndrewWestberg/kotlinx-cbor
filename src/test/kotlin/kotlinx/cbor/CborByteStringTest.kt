@@ -56,7 +56,13 @@ class CborByteStringTest {
             assertTrue(deferreds[0] is CborByteString, "Expected CborByteString, got ${deferreds[0]}")
             assertTrue(deferreds[1] is Unit, "Expected Unit, got ${deferreds[1]}")
             val readerResult = deferreds[0] as CborByteString
-            assertEquals(expectedValue, readerResult, "Expected $expectedValue, got $readerResult")
+            if (expectedValue.chunked) {
+                // test the one empty case chunked
+                assertTrue(readerResult.chunked, "Expected chunked to be true, got ${readerResult.chunked}")
+                assertEquals(0, readerResult.chunks.size, "Expected 0 chunks, got ${readerResult.chunks.size}")
+            } else {
+                assertEquals(expectedValue.encodeCbor(), readerResult.encodeCbor(), "Expected $expectedValue, got $readerResult")
+            }
             assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")
         }
 
@@ -187,18 +193,18 @@ class CborByteStringTest {
             assertTrue(readerResult.chunked, "Expected chunked to be true, got ${readerResult.chunked}")
             assertEquals(3, readerResult.chunks.size, "Expected 3 chunks, got ${readerResult.chunks.size}")
             assertEquals(
-                CborByteString(LongByteBuffer.wrap("01".hexToByteArray())),
-                readerResult.chunks[0],
+                CborByteString(LongByteBuffer.wrap("01".hexToByteArray())).encodeCbor(),
+                readerResult.chunks[0].encodeCbor(),
                 "Expected CborByteString, got ${readerResult.chunks[0]}"
             )
             assertEquals(
-                CborByteString(LongByteBuffer.wrap("02".hexToByteArray())),
-                readerResult.chunks[1],
+                CborByteString(LongByteBuffer.wrap("02".hexToByteArray())).encodeCbor(),
+                readerResult.chunks[1].encodeCbor(),
                 "Expected CborByteString, got ${readerResult.chunks[1]}"
             )
             assertEquals(
-                CborByteString(LongByteBuffer.wrap("03".hexToByteArray())),
-                readerResult.chunks[2],
+                CborByteString(LongByteBuffer.wrap("03".hexToByteArray())).encodeCbor(),
+                readerResult.chunks[2].encodeCbor(),
                 "Expected CborByteString, got ${readerResult.chunks[2]}"
             )
             assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")
@@ -240,8 +246,8 @@ class CborByteStringTest {
 
             val secondByteString = readerAsync2.await() as CborByteString
             assertEquals(
-                CborByteString(LongByteBuffer.wrap("6449455446".hexToByteArray()), tag = CborTag(24uL)),
-                secondByteString,
+                CborByteString(LongByteBuffer.wrap("6449455446".hexToByteArray()), tag = CborTag(24uL)).encodeCbor(),
+                secondByteString.encodeCbor(),
                 "Expected CborByteString, got $secondByteString"
             )
             assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")

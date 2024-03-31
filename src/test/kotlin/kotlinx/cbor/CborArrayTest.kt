@@ -245,9 +245,13 @@ class CborArrayTest {
             assertTrue(deferreds[0] is CborArray, "Expected CborArray, got ${deferreds[0]}")
             assertTrue(deferreds[1] is Unit, "Expected Unit, got ${deferreds[1]}")
             val readerResult = deferreds[0] as CborArray
-            println("Expected: $expectedValue")
-            println("Actual: $readerResult")
-            assertEquals(expectedValue, readerResult, "Expected $expectedValue, got $readerResult")
+            val expectedBuf = LongByteBuffer.allocate(128)
+            val readerResultBuf = LongByteBuffer.allocate(128)
+            assertEquals(
+                expectedValue.encodeCbor(expectedBuf),
+                readerResult.encodeCbor(readerResultBuf),
+                "Expected $expectedValue, got $readerResult"
+            )
             println(hex)
             assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")
         }

@@ -34,19 +34,21 @@ abstract class CborDiscreteNumber(
 
     override fun encodedSize(): ULong {
         val tagLength = tag?.encodedSize() ?: 0uL
-        return cbor?.asLongByteBuffer()?.remaining()?.toULong() ?: run {
-            val headerAndEncodedValueLength =
-                when (additionalInfo) {
-                    AdditionalInfo.DIRECT -> 1uL
-                    AdditionalInfo.ONE_BYTE -> 2uL
-                    AdditionalInfo.TWO_BYTES -> 3uL
-                    AdditionalInfo.FOUR_BYTES -> 5uL
-                    AdditionalInfo.EIGHT_BYTES -> 9uL
-                    AdditionalInfo.INDEFINITE -> throw CborException("Indefinite length not supported for positive integers")
-                    AdditionalInfo.RESERVED -> throw CborException("Reserved additional information")
-                }
-            tagLength + headerAndEncodedValueLength
-        }
+        return (
+            cbor?.asLongByteBuffer()?.remaining()?.toULong() ?: run {
+                val headerAndEncodedValueLength =
+                    when (additionalInfo) {
+                        AdditionalInfo.DIRECT -> 1uL
+                        AdditionalInfo.ONE_BYTE -> 2uL
+                        AdditionalInfo.TWO_BYTES -> 3uL
+                        AdditionalInfo.FOUR_BYTES -> 5uL
+                        AdditionalInfo.EIGHT_BYTES -> 9uL
+                        AdditionalInfo.INDEFINITE -> throw CborException("Indefinite length not supported for positive integers")
+                        AdditionalInfo.RESERVED -> throw CborException("Reserved additional information")
+                    }
+                headerAndEncodedValueLength
+            }
+        ) + tagLength
     }
 
     private fun decodeCbor(): ULong {

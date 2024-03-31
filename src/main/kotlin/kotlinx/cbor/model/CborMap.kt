@@ -34,20 +34,22 @@ class CborMap(
 
     override fun encodedSize(): ULong {
         val tagLength = tag?.encodedSize() ?: 0uL
-        return cbor?.asLongByteBuffer()?.remaining()?.toULong() ?: run {
-            val headerLength =
-                when (additionalInfo) {
-                    AdditionalInfo.DIRECT -> 1uL
-                    AdditionalInfo.ONE_BYTE -> 2uL
-                    AdditionalInfo.TWO_BYTES -> 3uL
-                    AdditionalInfo.FOUR_BYTES -> 5uL
-                    AdditionalInfo.EIGHT_BYTES -> 9uL
-                    // BREAK character to mark end of the chunks
-                    AdditionalInfo.INDEFINITE -> 2uL
-                    AdditionalInfo.RESERVED -> throw CborException("Reserved additional information")
-                }
-            tagLength + headerLength + items.entries.sumOf { (key, value) -> key.encodedSize() + value.encodedSize() }
-        }
+        return (
+            cbor?.asLongByteBuffer()?.remaining()?.toULong() ?: run {
+                val headerLength =
+                    when (additionalInfo) {
+                        AdditionalInfo.DIRECT -> 1uL
+                        AdditionalInfo.ONE_BYTE -> 2uL
+                        AdditionalInfo.TWO_BYTES -> 3uL
+                        AdditionalInfo.FOUR_BYTES -> 5uL
+                        AdditionalInfo.EIGHT_BYTES -> 9uL
+                        // BREAK character to mark end of the chunks
+                        AdditionalInfo.INDEFINITE -> 2uL
+                        AdditionalInfo.RESERVED -> throw CborException("Reserved additional information")
+                    }
+                headerLength + items.entries.sumOf { (key, value) -> key.encodedSize() + value.encodedSize() }
+            }
+        ) + tagLength
     }
 
     override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer {

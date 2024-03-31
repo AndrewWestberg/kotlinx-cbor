@@ -170,19 +170,15 @@ class LongByteBuffer(
         if (position != other.position) return false
         if (limit != other.limit) return false
         if (capacity != other.capacity) return false
-        if (MemorySegment.mismatch(
-                memorySegment,
-                0,
-                memorySegment.byteSize(),
-                other.memorySegment,
-                0,
-                other.memorySegment.byteSize()
-            ) >= 0
-        ) {
-            return false
-        }
-
-        return true
+        if (memorySegment.byteSize() != other.memorySegment.byteSize()) return false
+        return MemorySegment.mismatch(
+            memorySegment,
+            0,
+            memorySegment.byteSize(),
+            other.memorySegment,
+            0,
+            other.memorySegment.byteSize()
+        ) < 0L
     }
 
     private var hashCode: Int? = null
@@ -193,7 +189,11 @@ class LongByteBuffer(
         result = 31 * result + position.hashCode()
         result = 31 * result + limit.hashCode()
         result = 31 * result + capacity.hashCode()
-        result = 31 * result + memorySegment.hashCode()
+        var i = 0L
+        while (i < memorySegment.byteSize()) {
+            result = 31 * result + memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, i).toInt()
+            i++
+        }
         return result.also { hashCode = it }
     }
 

@@ -107,7 +107,7 @@ class CborOtherTest {
             assertTrue(deferreds[0] is CborOther, "Expected CborOther, got ${deferreds[0]}")
             assertTrue(deferreds[1] is Unit, "Expected Unit, got ${deferreds[1]}")
             val readerResult = deferreds[0] as CborOther
-            assertEquals(expectedValue, readerResult, "Expected $expectedValue, got $readerResult")
+            assertEquals(expectedValue.encodeCbor(), readerResult.encodeCbor(), "Expected $expectedValue, got $readerResult")
             println("readerResult: $readerResult, expectedValue: $expectedValue")
         }
 
