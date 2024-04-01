@@ -55,12 +55,13 @@ class CborFloat(
 
     private var hashCode: Int? = null
 
-    override fun hashCode(): Int {
-        if (hashCode != null) return hashCode!!
-        var result = super.hashCode()
-        result = 31 * result + value.hashCode()
-        return result.also { hashCode = it }
-    }
+//    override fun hashCode(): Int {
+//        if (hashCode != null) return hashCode!!
+//        var result = super.hashCode()
+//        result = 31 * result + value.hashCode()
+//        hashCode = result
+//        return result
+//    }
 
     override fun toString(): String {
         return "CborFloat(value=$value, tag=$tag)"

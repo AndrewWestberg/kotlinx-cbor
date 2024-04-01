@@ -17,4 +17,10 @@ object TestDependencies {
 
         const val PARAMS = "org.junit.jupiter:junit-jupiter-params:$VERSION"
     }
+
+    object Google {
+        const val VERSION = "1.1.3"
+
+        const val TRUTH = "com.google.truth:truth:$VERSION"
+    }
 }

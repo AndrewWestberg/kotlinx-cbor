@@ -48,13 +48,14 @@ class CborSimpleValue(
 
     private var hashCode: Int? = null
 
-    override fun hashCode(): Int {
-        if (hashCode != null) return hashCode!!
-        var result = super.hashCode()
-        result = 31 * result + value
-        result = 31 * result + cborSimpleValueType.hashCode()
-        return result.also { hashCode = it }
-    }
+//    override fun hashCode(): Int {
+//        if (hashCode != null) return hashCode!!
+//        var result = super.hashCode()
+//        result = 31 * result + value
+//        result = 31 * result + cborSimpleValueType.hashCode()
+//        hashCode = result
+//        return result
+//    }
 
     override fun toString(): String {
         return "SimpleValue(value=$value, simpleValueType=$cborSimpleValueType, tag=$tag)"

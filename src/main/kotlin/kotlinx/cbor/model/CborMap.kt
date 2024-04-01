@@ -170,24 +170,25 @@ class CborMap(
 
     private var hashCode: Int? = null
 
-    override fun hashCode(): Int {
-        if (hashCode != null) return hashCode!!
-        var result = super.hashCode()
-        result = 31 * result + chunked.hashCode()
-        if (chunked) {
-            val myItems = items.ifEmpty { runBlocking { chunkWriterFlow.toList().toMap().also { items.putAll(it) } } }
-            myItems.forEach {
-                result = 31 * result + it.key.hashCode()
-                result = 31 * result + it.value.hashCode()
-            }
-        } else {
-            items.forEach {
-                result = 31 * result + it.key.hashCode()
-                result = 31 * result + it.value.hashCode()
-            }
-        }
-        return result.also { hashCode = it }
-    }
+//    override fun hashCode(): Int {
+//        if (hashCode != null) return hashCode!!
+//        var result = super.hashCode()
+//        result = 31 * result + chunked.hashCode()
+//        if (chunked) {
+//            val myItems = items.ifEmpty { runBlocking { chunkWriterFlow.toList().toMap().also { items.putAll(it) } } }
+//            myItems.forEach {
+//                result = 31 * result + it.key.hashCode()
+//                result = 31 * result + it.value.hashCode()
+//            }
+//        } else {
+//            items.forEach {
+//                result = 31 * result + it.key.hashCode()
+//                result = 31 * result + it.value.hashCode()
+//            }
+//        }
+//        hashCode = result
+//        return result
+//    }
 
     override fun toString(): String {
         return "CborMap(items=$items, tag=$tag, chunked=$chunked)"

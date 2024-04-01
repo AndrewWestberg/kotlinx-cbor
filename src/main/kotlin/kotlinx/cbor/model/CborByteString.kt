@@ -5,8 +5,6 @@ import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import kotlinx.cbor.ktx.readByte
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.asFlow
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import java.lang.foreign.MemorySegment
@@ -21,8 +19,8 @@ class CborByteString(
     tag: CborTag? = null,
     cbor: MemorySegment? = null,
     val chunked: Boolean = false,
-    private val chunkWriterFlow: Flow<CborByteString> = flow {},
-    val chunks: MutableList<CborByteString> = mutableListOf(),
+    private val chunkWriterFlow: Flow<CborByteString>? = null, // flow {},
+    val chunks: MutableList<CborByteString>? = null, // mutableListOf(),
 ) : CborDataItem(CborMajorType.BYTE_STRING, tag, cbor) {
     /**
      * The unchunked byte string as a [LongByteBuffer]. This property is lazy and will only be computed if it is accessed.
@@ -109,21 +107,21 @@ class CborByteString(
         } ?: run {
             if (chunked) {
                 buf.put(((majorType.value shl 5) or AdditionalInfo.INDEFINITE.value).toByte())
-                val flow =
-                    if (chunks.isEmpty()) {
-                        chunkWriterFlow
-                    } else {
-                        chunks.asFlow()
-                    }
-                flow.collect { cborByteString ->
-                    require(
-                        !cborByteString.chunked
-                    ) { "You cannot nest chunked CborByteStrings. Only top level should be flagged as chunked." }
-                    cborByteString.encodeCbor(buf)
-                    // prepare the buffer for continued writing
-                    buf.position(buf.limit())
-                    buf.limit(buf.capacity())
-                }
+//                val flow =
+//                    if (chunks.isEmpty()) {
+//                        chunkWriterFlow
+//                    } else {
+//                        chunks.asFlow()
+//                    }
+//                flow.collect { cborByteString ->
+//                    require(
+//                        !cborByteString.chunked
+//                    ) { "You cannot nest chunked CborByteStrings. Only top level should be flagged as chunked." }
+//                    cborByteString.encodeCbor(buf)
+//                    // prepare the buffer for continued writing
+//                    buf.position(buf.limit())
+//                    buf.limit(buf.capacity())
+//                }
                 // BREAK character to mark end of the chunks
                 buf.put(((CborMajorType.OTHER.value shl 5) or AdditionalInfo.INDEFINITE.value).toByte())
             } else {
@@ -167,7 +165,7 @@ class CborByteString(
      */
     fun unchunked(): CborByteString {
         require(chunked) { "You cannot unchunk a CborByteString that is not chunked." }
-        val longByteBuffer = LongByteBuffer.allocate(chunks.sumOf { it.longByteBuffer.rewind().remaining() })
+        val longByteBuffer = LongByteBuffer.allocate(chunks!!.sumOf { it.longByteBuffer.rewind().remaining() })
         chunks.forEach {
             longByteBuffer.put(it.longByteBuffer)
         }
@@ -183,9 +181,9 @@ class CborByteString(
 
         if (chunked != other.chunked) return false
         if (chunked) {
-            val myChunks = chunks.ifEmpty { runBlocking { chunkWriterFlow.toList().also { chunks.addAll(it) } } }
-            val otherChunks = other.chunks.ifEmpty { runBlocking { other.chunkWriterFlow.toList().also { other.chunks.addAll(it) } } }
-            if (myChunks.size != otherChunks.size) return false
+            val myChunks = chunks?.ifEmpty { runBlocking { chunkWriterFlow!!.toList().also { chunks.addAll(it) } } }
+            val otherChunks = other.chunks?.ifEmpty { runBlocking { other.chunkWriterFlow!!.toList().also { other.chunks.addAll(it) } } }
+            if (myChunks!!.size != otherChunks!!.size) return false
             myChunks.forEachIndexed { index, chunk ->
                 if (chunk != otherChunks[index]) return false
             }
@@ -197,20 +195,21 @@ class CborByteString(
 
     private var hashCode: Int? = null
 
-    override fun hashCode(): Int {
-        if (hashCode != null) return hashCode!!
-        var result = super.hashCode()
-        result = 31 * result + chunked.hashCode()
-        if (chunked) {
-            val myChunks = chunks.ifEmpty { runBlocking { chunkWriterFlow.toList().also { chunks.addAll(it) } } }
-            myChunks.forEach { chunk ->
-                result = 31 * result + chunk.hashCode()
-            }
-        } else {
-            result = 31 * result + longByteBuffer.hashCode()
-        }
-        return result.also { hashCode = it }
-    }
+//    override fun hashCode(): Int {
+//        if (hashCode != null) return hashCode!!
+//        var result = super.hashCode()
+//        result = 31 * result + chunked.hashCode()
+//        if (chunked) {
+//            val myChunks = chunks.ifEmpty { runBlocking { chunkWriterFlow.toList().also { chunks.addAll(it) } } }
+//            myChunks.forEach { chunk ->
+//                result = 31 * result + chunk.hashCode()
+//            }
+//        } else {
+//            result = 31 * result + longByteBuffer.hashCode()
+//        }
+//        hashCode = result
+//        return result
+//    }
 
     override fun toString(): String {
         val byteBufferString =

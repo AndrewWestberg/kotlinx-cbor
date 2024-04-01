@@ -126,12 +126,13 @@ open class CborOther(
 
     private var hashCode: Int? = null
 
-    override fun hashCode(): Int {
-        if (hashCode != null) return hashCode!!
-        var result = super.hashCode()
-        result = 31 * result + type.hashCode()
-        return result.also { hashCode = it }
-    }
+//    override fun hashCode(): Int {
+//        if (hashCode != null) return hashCode!!
+//        var result = super.hashCode()
+//        result = 31 * result + type.hashCode()
+//        hashCode = result
+//        return result
+//    }
 
     private fun fromFloat(floatValue: Float): Int {
         val floatBits = floatValue.toBits()

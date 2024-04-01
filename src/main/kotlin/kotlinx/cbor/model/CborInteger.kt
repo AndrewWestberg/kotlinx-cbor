@@ -13,7 +13,7 @@ class CborInteger(
     cbor: MemorySegment? = null,
 ) : CborDiscreteNumber(
         value?.let {
-            if (it < BigInteger.ZERO) {
+            if (it.signum() == -1) {
                 require(it >= MIN_VALUE) { "NegativeInteger value must be greater than or equal to -18446744073709551616" }
                 MINUS_ONE.subtract(it).abs().toLong().toULong()
             } else {
@@ -23,7 +23,7 @@ class CborInteger(
             }
         },
         value?.let {
-            if (it < BigInteger.ZERO) CborMajorType.NEGATIVE_INTEGER else CborMajorType.POSITIVE_INTEGER
+            if (it.signum() == -1) CborMajorType.NEGATIVE_INTEGER else CborMajorType.POSITIVE_INTEGER
         } ?: run {
             requireNotNull(cbor) { "value or cbor must be non-null" }
             CborMajorType.fromByte(cbor.readByte(0))
@@ -60,12 +60,13 @@ class CborInteger(
 
     private var hashCode: Int? = null
 
-    override fun hashCode(): Int {
-        if (hashCode != null) return hashCode!!
-        var result = super.hashCode()
-        result = 31 * result + value.hashCode()
-        return result.also { hashCode = it }
-    }
+//    override fun hashCode(): Int {
+//        if (hashCode != null) return hashCode!!
+//        var result = super.hashCode()
+//        result = 31 * result + value.hashCode()
+//        hashCode = result
+//        return result
+//    }
 
     companion object {
         val MINUS_ONE by lazy { "-1".toBigInteger() }

@@ -54,6 +54,7 @@ dependencies {
     testImplementation(TestDependencies.Junit.PARAMS)
     testImplementation(TestDependencies.Kotest.JUNIT5)
     testImplementation(TestDependencies.Kotest.PROPERTY)
+    testImplementation(TestDependencies.Google.TRUTH)
 }
 
 tasks.withType<DependencyUpdatesTask> {

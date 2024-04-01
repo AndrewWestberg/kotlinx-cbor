@@ -1,6 +1,5 @@
 package kotlinx.cbor
 
-import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import kotlinx.cbor.buffer.LongCircularByteBuffer
@@ -17,7 +16,7 @@ import kotlin.experimental.and
  * @param bufferSize the size of the buffer to use for reading and writing CBOR data items.
  */
 class CborChannel(bufferSize: Long) {
-    private val log by lazy { KotlinLogging.logger { } }
+//    private val log by lazy { KotlinLogging.logger { } }
 
     private val buffer: LongCircularByteBuffer = LongCircularByteBuffer.allocate(bufferSize)
     internal val readPos: Long get() = buffer.readPos
@@ -41,16 +40,16 @@ class CborChannel(bufferSize: Long) {
      * Reads a CBOR data item from the channel.
      */
     suspend fun read(tag: CborTag? = null): CborDataItem {
-        log.trace { "readPos: ${buffer.readPos}" }
-        log.trace { "writePos: ${buffer.writePos}" }
-        val now = System.currentTimeMillis()
-        if (now - lastLogTime > 1000) {
-            log.info { "Reading from channel, bytes remaining: ${buffer.currentSize}" }
-            lastLogTime = now
-        }
+//        log.trace { "readPos: ${buffer.readPos}" }
+//        log.trace { "writePos: ${buffer.writePos}" }
+//        val now = System.currentTimeMillis()
+//        if (now - lastLogTime > 1000) {
+//            log.info { "Reading from channel, bytes remaining: ${buffer.currentSize}" }
+//            lastLogTime = now
+//        }
         val startReadPos = buffer.readPos
         val initialByte = buffer.getByte()
-        log.trace { "initialByte: ${initialByte.toHexString()}" }
+//        log.trace { "initialByte: ${initialByte.toHexString()}" }
         return when (CborMajorType.fromByte(initialByte)) {
             CborMajorType.POSITIVE_INTEGER -> readPositiveInteger(startReadPos, initialByte, tag)
             CborMajorType.NEGATIVE_INTEGER -> readNegativeInteger(startReadPos, initialByte, tag)
@@ -609,7 +608,7 @@ class CborChannel(bufferSize: Long) {
         val startWritePos = buffer.writePos
         buffer.put(cbor)
         val longByteBuffer = buffer.asSlice(startWritePos, bytesToWrite).asLongByteBuffer()
-        log.trace { "Wrote $longByteBuffer to channel" }
+//        log.trace { "Wrote $longByteBuffer to channel" }
         byteBufferFlow.emit(longByteBuffer)
     }
 
@@ -621,7 +620,7 @@ class CborChannel(bufferSize: Long) {
         val startWritePos = buffer.writePos
         buffer.put(cbor)
         val longByteBuffer = buffer.asSlice(startWritePos, bytesToWrite).asLongByteBuffer()
-        log.trace { "Wrote $longByteBuffer to channel" }
+//        log.trace { "Wrote $longByteBuffer to channel" }
         byteBufferFlow.emit(longByteBuffer)
     }
 

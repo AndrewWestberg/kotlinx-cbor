@@ -1,6 +1,5 @@
 package kotlinx.cbor.model
 
-import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.cbor.CborException
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
@@ -19,7 +18,7 @@ abstract class CborDiscreteNumber(
     tag: CborTag? = null,
     cbor: MemorySegment? = null,
 ) : CborDataItem(majorType, tag, cbor) {
-    private val log by lazy { KotlinLogging.logger { } }
+//    private val log by lazy { KotlinLogging.logger { } }
     val ulongValue: ULong by lazy { value ?: decodeCbor() }
 
     override val additionalInfo: AdditionalInfo by lazy {
@@ -138,10 +137,11 @@ abstract class CborDiscreteNumber(
 
     private var hashCode: Int? = null
 
-    override fun hashCode(): Int {
-        if (hashCode != null) return hashCode!!
-        var result = super.hashCode()
-        result = 31 * result + ulongValue.hashCode()
-        return result.also { hashCode = it }
-    }
+//    override fun hashCode(): Int {
+//        if (hashCode != null) return hashCode!!
+//        var result = super.hashCode()
+//        result = 31 * result + ulongValue.hashCode()
+//        hashCode = result
+//        return result
+//    }
 }

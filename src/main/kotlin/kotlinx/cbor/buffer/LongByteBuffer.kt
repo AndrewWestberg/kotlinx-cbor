@@ -1,6 +1,5 @@
 package kotlinx.cbor.buffer
 
-import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
 
@@ -194,12 +193,14 @@ class LongByteBuffer(
             result = 31 * result + memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, i).toInt()
             i++
         }
-        return result.also { hashCode = it }
+        hashCode = result
+        return result
     }
 
     companion object {
         fun allocate(capacity: Long): LongByteBuffer {
-            val memorySegment = Arena.ofAuto().allocate(capacity)
+            val memorySegment = MemorySegment.ofArray(ByteArray(capacity.toInt()))
+            // Arena.ofAuto().allocate(capacity)
             return LongByteBuffer(limit = capacity, capacity = capacity, memorySegment = memorySegment)
         }
 

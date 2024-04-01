@@ -164,22 +164,23 @@ class CborArray(
 
     private var hashCode: Int? = null
 
-    override fun hashCode(): Int {
-        if (hashCode != null) return hashCode!!
-        var result = super.hashCode()
-        result = 31 * result + chunked.hashCode()
-        if (chunked) {
-            val myList = items.ifEmpty { runBlocking { chunkWriterFlow.toList().also { items.addAll(it) } } }
-            myList.forEach {
-                result = 31 * result + it.hashCode()
-            }
-        } else {
-            items.forEach {
-                result = 31 * result + it.hashCode()
-            }
-        }
-        return result.also { hashCode = it }
-    }
+//    override fun hashCode(): Int {
+//        if (hashCode != null) return hashCode!!
+//        var result = super.hashCode()
+//        result = 31 * result + chunked.hashCode()
+//        if (chunked) {
+//            val myList = items.ifEmpty { runBlocking { chunkWriterFlow.toList().also { items.addAll(it) } } }
+//            myList.forEach {
+//                result = 31 * result + it.hashCode()
+//            }
+//        } else {
+//            items.forEach {
+//                result = 31 * result + it.hashCode()
+//            }
+//        }
+//        hashCode = result
+//        return result
+//    }
 
     override fun toString(): String {
         return "CborArray(items=$items, tag=$tag, chunked=$chunked)"

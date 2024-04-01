@@ -210,20 +210,21 @@ class CborTextString(
 
     private var hashCode: Int? = null
 
-    override fun hashCode(): Int {
-        if (hashCode != null) return hashCode!!
-        var result = super.hashCode()
-        result = 31 * result + chunked.hashCode()
-        if (chunked) {
-            val myChunks = chunks.ifEmpty { runBlocking { chunkWriterFlow.toList().also { chunks.addAll(it) } } }
-            myChunks.forEach { chunk ->
-                result = 31 * result + chunk.hashCode()
-            }
-        } else {
-            result = 31 * result + longByteBuffer.hashCode()
-        }
-        return result.also { hashCode = it }
-    }
+//    override fun hashCode(): Int {
+//        if (hashCode != null) return hashCode!!
+//        var result = super.hashCode()
+//        result = 31 * result + chunked.hashCode()
+//        if (chunked) {
+//            val myChunks = chunks.ifEmpty { runBlocking { chunkWriterFlow.toList().also { chunks.addAll(it) } } }
+//            myChunks.forEach { chunk ->
+//                result = 31 * result + chunk.hashCode()
+//            }
+//        } else {
+//            result = 31 * result + longByteBuffer.hashCode()
+//        }
+//        hashCode = result
+//        return result
+//    }
 
     override fun toString(): String {
         val valueString =
