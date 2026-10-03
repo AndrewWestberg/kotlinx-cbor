@@ -18,23 +18,22 @@ abstract class CborDiscreteNumber(
     tag: CborTag? = null,
     cbor: MemorySegment? = null,
 ) : CborDataItem(majorType, tag, cbor) {
-//    private val log by lazy { KotlinLogging.logger { } }
-    val ulongValue: ULong by lazy { value ?: decodeCbor() }
+    val ulongValue: ULong = value ?: decodeCbor()
 
-    override val additionalInfo: AdditionalInfo by lazy {
-        when (ulongValue) {
-            in 0uL..23uL -> AdditionalInfo.DIRECT
-            in 24uL..255uL -> AdditionalInfo.ONE_BYTE
-            in 256uL..65535uL -> AdditionalInfo.TWO_BYTES
-            in 65536uL..4294967295uL -> AdditionalInfo.FOUR_BYTES
-            else -> AdditionalInfo.EIGHT_BYTES
-        }
-    }
+    override val additionalInfo: AdditionalInfo
+        get() =
+            when (ulongValue) {
+                in 0uL..23uL -> AdditionalInfo.DIRECT
+                in 24uL..255uL -> AdditionalInfo.ONE_BYTE
+                in 256uL..65535uL -> AdditionalInfo.TWO_BYTES
+                in 65536uL..4294967295uL -> AdditionalInfo.FOUR_BYTES
+                else -> AdditionalInfo.EIGHT_BYTES
+            }
 
     override fun encodedSize(): ULong {
         val tagLength = tag?.encodedSize() ?: 0uL
         return (
-            cbor?.asLongByteBuffer()?.remaining()?.toULong() ?: run {
+            cbor?.byteSize()?.toULong() ?: run {
                 val headerAndEncodedValueLength =
                     when (additionalInfo) {
                         AdditionalInfo.DIRECT -> 1uL
@@ -52,13 +51,6 @@ abstract class CborDiscreteNumber(
 
     private fun decodeCbor(): ULong {
         cbor?.let { buffer ->
-//            log.trace {
-//                // dump buffer to log
-//                val bytes = ByteArray(buffer.asByteBuffer().remaining())
-//                buffer.asByteBuffer().get(bytes)
-//                "buffer: ${bytes.toHexString()}"
-//            }
-
             val initialByte = buffer.readByte(0L)
             val additionalInfo = AdditionalInfo.ofByte(initialByte)
             return when (additionalInfo) {
@@ -76,7 +68,7 @@ abstract class CborDiscreteNumber(
     override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer {
         val encodedTagByteBuffer = tag?.encodeCbor(buffer)
 
-        if (buffer != null && encodedTagByteBuffer == buffer) {
+        if (buffer != null && encodedTagByteBuffer === buffer) {
             // prepare the buffer for writing
             buffer.position(buffer.limit())
             buffer.limit(buffer.capacity())
@@ -85,7 +77,7 @@ abstract class CborDiscreteNumber(
         val buf =
             buffer ?: LongByteBuffer.allocate(encodedSize().toLong())
 
-        if (buf != encodedTagByteBuffer) {
+        if (buf !== encodedTagByteBuffer) {
             // copy/write the value of any tag(s) first if it's not already written (same buffer)
             encodedTagByteBuffer?.let { buf.put(it) }
         }
@@ -135,13 +127,5 @@ abstract class CborDiscreteNumber(
         return ulongValue == other.ulongValue
     }
 
-    private var hashCode: Int? = null
-
-//    override fun hashCode(): Int {
-//        if (hashCode != null) return hashCode!!
-//        var result = super.hashCode()
-//        result = 31 * result + ulongValue.hashCode()
-//        hashCode = result
-//        return result
-//    }
+    override fun hashCode(): Int = 31 * super.hashCode() + ulongValue.hashCode()
 }

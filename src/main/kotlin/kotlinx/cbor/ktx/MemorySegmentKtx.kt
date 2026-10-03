@@ -1,10 +1,7 @@
 package kotlinx.cbor.ktx
 
-import io.github.oshai.kotlinlogging.KotlinLogging
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
-
-private val log by lazy { KotlinLogging.logger { } }
 
 internal fun MemorySegment.readByte(readPos: Long): Byte = get(ValueLayout.OfByte.JAVA_BYTE, readPos)
 
@@ -23,7 +20,7 @@ internal fun MemorySegment.readInt(readPos: Long): ULong {
 }
 
 internal fun MemorySegment.readLong(readPos: Long): ULong {
-    val byte1 = get(ValueLayout.OfByte.JAVA_BYTE, readPos).toULong()
+    val byte1 = get(ValueLayout.OfByte.JAVA_BYTE, readPos).toUByte().toULong()
     val byte2 = get(ValueLayout.OfByte.JAVA_BYTE, readPos + 1).toUByte().toULong()
     val byte3 = get(ValueLayout.OfByte.JAVA_BYTE, readPos + 2).toUByte().toULong()
     val byte4 = get(ValueLayout.OfByte.JAVA_BYTE, readPos + 3).toUByte().toULong()

@@ -109,7 +109,7 @@ class LongByteBuffer(
         val byte1 = memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, position)
         val byte2 = memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, position + 1)
         position += 2
-        return ((byte1.toInt() shl 8) or byte2.toInt()).toShort()
+        return (((byte1.toInt() and 0xff) shl 8) or (byte2.toInt() and 0xff)).toShort()
     }
 
     fun getInt(): Int {
@@ -118,7 +118,7 @@ class LongByteBuffer(
         val byte3 = memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, position + 2)
         val byte4 = memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, position + 3)
         position += 4
-        return ((byte1.toInt() shl 24) or (byte2.toInt() shl 16) or (byte3.toInt() shl 8) or byte4.toInt())
+        return (((byte1.toInt() and 0xff) shl 24) or ((byte2.toInt() and 0xff) shl 16) or ((byte3.toInt() and 0xff) shl 8) or (byte4.toInt() and 0xff))
     }
 
     fun getLong(): Long {
@@ -131,11 +131,23 @@ class LongByteBuffer(
         val byte7 = memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, position + 6)
         val byte8 = memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, position + 7)
         position += 8
-        return ((byte1.toLong() shl 56) or (byte2.toLong() shl 48) or (byte3.toLong() shl 40) or (byte4.toLong() shl 32) or (byte5.toLong() shl 24) or (byte6.toLong() shl 16) or (byte7.toLong() shl 8) or byte8.toLong())
+        return (((byte1.toLong() and 0xff) shl 56) or ((byte2.toLong() and 0xff) shl 48) or ((byte3.toLong() and 0xff) shl 40) or ((byte4.toLong() and 0xff) shl 32) or ((byte5.toLong() and 0xff) shl 24) or ((byte6.toLong() and 0xff) shl 16) or ((byte7.toLong() and 0xff) shl 8) or (byte8.toLong() and 0xff))
     }
 
     fun asSlice(): MemorySegment {
         return memorySegment.asSlice(position, remaining())
+    }
+
+    internal fun contentSlice(): MemorySegment = memorySegment.asSlice(0, limit)
+
+    internal fun contentEquals(other: LongByteBuffer): Boolean =
+        limit == other.limit && MemorySegment.mismatch(memorySegment, 0, limit, other.memorySegment, 0, other.limit) < 0
+
+    internal fun contentHashCode(seed: Int): Int {
+        var result = seed
+        var offset = 0L
+        while (offset < limit) result = 31 * result + memorySegment.get(ValueLayout.JAVA_BYTE, offset++).toInt()
+        return result
     }
 
     fun asString(): String {
@@ -180,10 +192,7 @@ class LongByteBuffer(
         ) < 0L
     }
 
-    private var hashCode: Int? = null
-
     override fun hashCode(): Int {
-        if (hashCode != null) return hashCode!!
         var result = mark.hashCode()
         result = 31 * result + position.hashCode()
         result = 31 * result + limit.hashCode()
@@ -193,12 +202,12 @@ class LongByteBuffer(
             result = 31 * result + memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, i).toInt()
             i++
         }
-        hashCode = result
         return result
     }
 
     companion object {
         fun allocate(capacity: Long): LongByteBuffer {
+            require(capacity in 0..Int.MAX_VALUE.toLong()) { "Capacity must fit a JVM byte array" }
             val memorySegment = MemorySegment.ofArray(ByteArray(capacity.toInt()))
             // Arena.ofAuto().allocate(capacity)
             return LongByteBuffer(limit = capacity, capacity = capacity, memorySegment = memorySegment)

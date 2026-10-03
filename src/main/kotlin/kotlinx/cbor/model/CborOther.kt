@@ -13,21 +13,21 @@ open class CborOther(
     tag: CborTag? = null,
     cbor: MemorySegment? = null,
 ) : CborDataItem(CborMajorType.OTHER, tag, cbor) {
-    override val additionalInfo: AdditionalInfo by lazy {
-        when (type) {
-            CborOtherType.SIMPLE_VALUE -> AdditionalInfo.DIRECT
-            CborOtherType.SIMPLE_VALUE_NEXT_BYTE -> AdditionalInfo.ONE_BYTE
-            CborOtherType.IEEE_754_HALF_PRECISION_FLOAT -> AdditionalInfo.TWO_BYTES
-            CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT -> AdditionalInfo.FOUR_BYTES
-            CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT -> AdditionalInfo.EIGHT_BYTES
-            CborOtherType.BREAK -> AdditionalInfo.DIRECT
-        }
-    }
+    override val additionalInfo: AdditionalInfo
+        get() =
+            when (type) {
+                CborOtherType.SIMPLE_VALUE -> AdditionalInfo.DIRECT
+                CborOtherType.SIMPLE_VALUE_NEXT_BYTE -> AdditionalInfo.ONE_BYTE
+                CborOtherType.IEEE_754_HALF_PRECISION_FLOAT -> AdditionalInfo.TWO_BYTES
+                CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT -> AdditionalInfo.FOUR_BYTES
+                CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT -> AdditionalInfo.EIGHT_BYTES
+                CborOtherType.BREAK -> AdditionalInfo.DIRECT
+            }
 
     override fun encodedSize(): ULong {
         val tagLength = tag?.encodedSize() ?: 0uL
         return (
-            cbor?.asLongByteBuffer()?.remaining()?.toULong() ?: run {
+            cbor?.byteSize()?.toULong() ?: run {
                 val headerAndEncodedValueLength =
                     when (additionalInfo) {
                         AdditionalInfo.DIRECT -> 1uL
@@ -46,7 +46,7 @@ open class CborOther(
     override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer {
         val encodedTagByteBuffer = tag?.encodeCbor(buffer)
 
-        if (buffer != null && encodedTagByteBuffer == buffer) {
+        if (buffer != null && encodedTagByteBuffer === buffer) {
             // prepare the buffer for writing
             buffer.position(buffer.limit())
             buffer.limit(buffer.capacity())
@@ -54,7 +54,7 @@ open class CborOther(
 
         val buf = buffer ?: LongByteBuffer.allocate(encodedSize().toLong())
 
-        if (buf != encodedTagByteBuffer) {
+        if (buf !== encodedTagByteBuffer) {
             // copy/write the value of any tag(s) first if it's not already written (same buffer)
             encodedTagByteBuffer?.let { buf.put(it) }
         }
@@ -80,7 +80,7 @@ open class CborOther(
                 }
                 CborOtherType.IEEE_754_HALF_PRECISION_FLOAT -> {
                     val cborFloat = this as CborFloat
-                    val halfPrecisionFloatBits = fromFloat(cborFloat.value.toFloat())
+                    val halfPrecisionFloatBits = fromDouble(cborFloat.value)
                     buf.put(((7 shl 5) or 25).toByte())
                     buf.put(((halfPrecisionFloatBits ushr 8) and 0xff).toByte())
                     buf.put((halfPrecisionFloatBits and 0xff).toByte())
@@ -121,46 +121,37 @@ open class CborOther(
 
         other as CborOther
 
-        return type == other.type
+        return javaClass != CborOther::class.java || type == other.type
     }
 
-    private var hashCode: Int? = null
+    override fun hashCode(): Int = if (javaClass == CborOther::class.java) 31 * super.hashCode() + type.hashCode() else super.hashCode()
 
-//    override fun hashCode(): Int {
-//        if (hashCode != null) return hashCode!!
-//        var result = super.hashCode()
-//        result = 31 * result + type.hashCode()
-//        hashCode = result
-//        return result
-//    }
-
-    private fun fromFloat(floatValue: Float): Int {
-        val floatBits = floatValue.toBits()
-        val sign = floatBits ushr 16 and 0x8000
-        var roundedValue = 0x1000 + floatBits and 0x7fffffff
-
-        if (roundedValue >= 0x47800000) {
-            if ((floatBits and 0x7fffffff) >= 0x47800000) {
-                if (roundedValue < 0x7f800000) {
-                    return sign or 0x7c00
+    private fun fromDouble(value: Double): Int {
+        val bits = value.toRawBits()
+        val sign = ((bits ushr 48) and 0x8000).toInt()
+        val exponent = ((bits ushr 52) and 0x7ff).toInt() - 1023
+        val fraction = bits and 0x000fffffffffffffL
+        if (exponent == 1024) {
+            return sign or 0x7c00 or
+                if (fraction == 0L) {
+                    0
+                } else {
+                    (fraction ushr 42).toInt().coerceAtLeast(1)
                 }
-                return sign or 0x7c00 or (
-                    (floatBits and 0x007fffff) ushr 13
-                )
+        }
+        if (exponent > 15) return sign or 0x7c00
+        if (exponent < -25) return sign
+        val significand = fraction or (1L shl 52)
+        val shift = if (exponent >= -14) 42 else 28 - exponent
+        var rounded = significand ushr shift
+        val remainder = significand and ((1L shl shift) - 1)
+        val halfway = 1L shl (shift - 1)
+        if (remainder > halfway || (remainder == halfway && (rounded and 1L) != 0L)) rounded++
+        return sign or
+            if (exponent >= -14) {
+                ((exponent + 15) shl 10) + rounded.toInt() - 1024
+            } else {
+                rounded.toInt()
             }
-            return sign or 0x7bff
-        }
-        if (roundedValue >= 0x38800000) {
-            return sign or (roundedValue - 0x38000000 ushr 13)
-        }
-        if (roundedValue < 0x33000000) {
-            return sign
-        }
-        roundedValue = (floatBits and 0x7fffffff) ushr 23
-        return sign or (
-            (floatBits and 0x7fffff or 0x800000) +
-                (0x800000 ushr roundedValue - 102)
-                ushr 126 - roundedValue
-        )
     }
 }

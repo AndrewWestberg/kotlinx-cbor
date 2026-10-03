@@ -45,16 +45,45 @@ repositories {
 dependencies {
     implementation(Dependencies.Coroutines.CORE)
     implementation(Dependencies.Coroutines.JDK8)
-    implementation(Dependencies.KotlinLogging.OSHAI)
-    implementation(Dependencies.KotlinLogging.LOG4J_CORE)
-    implementation(Dependencies.KotlinLogging.LOG4J_API)
-    implementation(Dependencies.KotlinLogging.LOG4J_SLF4J)
 
     testImplementation(TestDependencies.Kotlintest.CORE)
     testImplementation(TestDependencies.Junit.PARAMS)
     testImplementation(TestDependencies.Kotest.JUNIT5)
     testImplementation(TestDependencies.Kotest.PROPERTY)
     testImplementation(TestDependencies.Google.TRUTH)
+}
+
+// The comparison library is opt-in and never enters the published/runtime main classpath.
+val benchmark by sourceSets.creating
+configurations[benchmark.implementationConfigurationName].extendsFrom(configurations["implementation"])
+configurations[benchmark.runtimeOnlyConfigurationName].extendsFrom(configurations["runtimeOnly"])
+dependencies {
+    add(benchmark.implementationConfigurationName, sourceSets["main"].output)
+    providers.gradleProperty("cbortreeJar").orNull?.let {
+        add(benchmark.implementationConfigurationName, files(it))
+        add(benchmark.implementationConfigurationName, "it.unimi.dsi:fastutil:8.5.19")
+        add(benchmark.implementationConfigurationName, "org.json:json:20260814")
+    }
+}
+
+tasks.named("compileBenchmarkKotlin") {
+    doFirst {
+        val jar = providers.gradleProperty("cbortreeJar").orNull
+        require(jar != null && file(jar).isFile) {
+            "Benchmark requires -PcbortreeJar=/path/to/cbortree.jar (comparison-only dependency)"
+        }
+    }
+}
+
+tasks.register<JavaExec>("cborBenchmark") {
+    group = "benchmark"
+    description = "Compare CborChannel and an optional local cbortree jar on identical CBOR inputs"
+    classpath = benchmark.runtimeClasspath
+    mainClass.set("kotlinx.cbor.benchmark.CborBenchmarkKt")
+    javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(21)) })
+    jvmArgs("-Xms2g", "-Xmx2g")
+    providers.gradleProperty("benchmarkJvmArgs").orNull?.let { jvmArgs(it.split(' ').filter(String::isNotBlank)) }
+    providers.gradleProperty("benchmarkArgs").orNull?.let { args(it.split(' ').filter(String::isNotBlank)) }
 }
 
 tasks.withType<DependencyUpdatesTask> {

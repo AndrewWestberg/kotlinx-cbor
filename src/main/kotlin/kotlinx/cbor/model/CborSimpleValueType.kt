@@ -10,7 +10,7 @@ enum class CborSimpleValueType(val value: Int) {
 
     companion object {
         fun ofByte(byte: Byte): CborSimpleValueType {
-            return when (byte.toUByte().toInt() and 0x1f) {
+            return when (byte.toUByte().toInt()) {
                 20 -> FALSE
                 21 -> TRUE
                 22 -> NULL

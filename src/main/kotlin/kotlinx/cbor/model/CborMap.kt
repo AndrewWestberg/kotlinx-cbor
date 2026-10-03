@@ -5,37 +5,40 @@ import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
 import java.lang.foreign.MemorySegment
 
+/**
+ * Mutable map with order-independent semantic equality. Parsed encodings remain
+ * snapshots; mutations affect lookup/equality, not the retained encoded bytes.
+ */
 class CborMap(
     private val items: MutableMap<CborDataItem, CborDataItem> = mutableMapOf(),
     tag: CborTag? = null,
     cbor: MemorySegment? = null,
     val chunked: Boolean = false,
-    private val chunkWriterFlow: Flow<Pair<CborDataItem, CborDataItem>> = flow {},
+    private val chunkWriterFlow: Flow<Pair<CborDataItem, CborDataItem>> = emptyFlow(),
 ) : CborDataItem(CborMajorType.MAP, tag, cbor), MutableMap<CborDataItem, CborDataItem> by items {
-    override val additionalInfo: AdditionalInfo by lazy {
-        if (chunked) {
-            AdditionalInfo.INDEFINITE
-        } else {
-            val length = items.size.toULong()
-            when (length) {
-                in 0uL..23uL -> AdditionalInfo.DIRECT
-                in 24uL..255uL -> AdditionalInfo.ONE_BYTE
-                in 256uL..65535uL -> AdditionalInfo.TWO_BYTES
-                in 65536uL..4294967295uL -> AdditionalInfo.FOUR_BYTES
-                else -> AdditionalInfo.EIGHT_BYTES
+    override val additionalInfo: AdditionalInfo
+        get() =
+            if (chunked) {
+                AdditionalInfo.INDEFINITE
+            } else {
+                val length = items.size.toULong()
+                when (length) {
+                    in 0uL..23uL -> AdditionalInfo.DIRECT
+                    in 24uL..255uL -> AdditionalInfo.ONE_BYTE
+                    in 256uL..65535uL -> AdditionalInfo.TWO_BYTES
+                    in 65536uL..4294967295uL -> AdditionalInfo.FOUR_BYTES
+                    else -> AdditionalInfo.EIGHT_BYTES
+                }
             }
-        }
-    }
 
     override fun encodedSize(): ULong {
         val tagLength = tag?.encodedSize() ?: 0uL
         return (
-            cbor?.asLongByteBuffer()?.remaining()?.toULong() ?: run {
+            cbor?.byteSize()?.toULong() ?: run {
                 val headerLength =
                     when (additionalInfo) {
                         AdditionalInfo.DIRECT -> 1uL
@@ -55,7 +58,7 @@ class CborMap(
     override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer {
         val encodedTagByteBuffer = tag?.encodeCbor(buffer)
 
-        if (buffer != null && encodedTagByteBuffer == buffer) {
+        if (buffer != null && encodedTagByteBuffer === buffer) {
             // prepare the buffer for writing
             buffer.position(buffer.limit())
             buffer.limit(buffer.capacity())
@@ -67,15 +70,12 @@ class CborMap(
 
         val buf = buffer ?: LongByteBuffer.allocate(encodedSize().toLong())
 
-        if (buf != encodedTagByteBuffer) {
+        if (buf !== encodedTagByteBuffer) {
             // copy/write the value of any tag(s) first if it's not already written (same buffer)
             encodedTagByteBuffer?.let { buf.put(it) }
         }
 
-        cbor?.let {
-            // write the encoded cbor value if it already exists
-            buf.put(it.asLongByteBuffer())
-        } ?: run {
+        cbor?.let { buf.put(it.asLongByteBuffer()) } ?: run {
             if (chunked) {
                 buf.put(((majorType.value shl 5) or AdditionalInfo.INDEFINITE.value).toByte())
                 val flow =
@@ -143,52 +143,21 @@ class CborMap(
         return buf.flip()
     }
 
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is CborMap) return false
-        if (!super.equals(other)) return false
+    private var flowCollected = false
 
-        if (chunked != other.chunked) return false
-        if (chunked) {
-            val myItems = items.ifEmpty { runBlocking { chunkWriterFlow.toList().toMap().also { items.putAll(it) } } }
-            val otherItems = other.items.ifEmpty { runBlocking { other.chunkWriterFlow.toList().toMap().also { other.items.putAll(it) } } }
-            if (myItems.size != otherItems.size) return false
-            myItems.keys.forEachIndexed { index, key ->
-                if (key != otherItems.keys.elementAt(index)) return false
-                if (myItems[key] != otherItems[otherItems.keys.elementAt(index)]) return false
-            }
-        } else {
-            if (items.size != other.size) return false
-            items.keys.forEachIndexed { index, key ->
-                if (key != other.keys.elementAt(index)) return false
-                if (items[key] != other[other.keys.elementAt(index)]) return false
-            }
+    internal fun semanticItems(): Map<CborDataItem, CborDataItem> {
+        if (chunked && cbor == null && items.isEmpty() && !flowCollected) {
+            runBlocking { chunkWriterFlow.collect { (key, value) -> items[key] = value } }
+            flowCollected = true
         }
-
-        return true
+        return items
     }
 
-    private var hashCode: Int? = null
+    override fun equals(other: Any?): Boolean =
+        this === other ||
+            (other is CborMap && containerEquals(this, other))
 
-//    override fun hashCode(): Int {
-//        if (hashCode != null) return hashCode!!
-//        var result = super.hashCode()
-//        result = 31 * result + chunked.hashCode()
-//        if (chunked) {
-//            val myItems = items.ifEmpty { runBlocking { chunkWriterFlow.toList().toMap().also { items.putAll(it) } } }
-//            myItems.forEach {
-//                result = 31 * result + it.key.hashCode()
-//                result = 31 * result + it.value.hashCode()
-//            }
-//        } else {
-//            items.forEach {
-//                result = 31 * result + it.key.hashCode()
-//                result = 31 * result + it.value.hashCode()
-//            }
-//        }
-//        hashCode = result
-//        return result
-//    }
+    override fun hashCode(): Int = containerHashCode(this)
 
     override fun toString(): String {
         return "CborMap(items=$items, tag=$tag, chunked=$chunked)"

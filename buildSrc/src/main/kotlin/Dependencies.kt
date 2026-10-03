@@ -13,16 +13,6 @@ object Dependencies {
         const val VERSION = "3.0.4"
     }
 
-    object KotlinLogging {
-        const val OSHAI_VERSION = "6.0.3"
-        const val LOG4J_VERSION = "2.23.1"
-
-        const val OSHAI = "io.github.oshai:kotlin-logging:$OSHAI_VERSION"
-        const val LOG4J_CORE = "org.apache.logging.log4j:log4j-core:$LOG4J_VERSION"
-        const val LOG4J_API = "org.apache.logging.log4j:log4j-api:$LOG4J_VERSION"
-        const val LOG4J_SLF4J = "org.apache.logging.log4j:log4j-slf4j-impl:$LOG4J_VERSION"
-    }
-
     object KotlinPlugin {
         const val VERSION = "1.9.23"
         const val JVM_ID = "jvm"

@@ -27,8 +27,6 @@ class CborOtherTest {
                 "f5" to CborSimpleValue.TRUE,
                 "f6" to CborSimpleValue.NULL,
                 "f7" to CborSimpleValue.UNDEFINED,
-                "f818" to CborSimpleValue(24),
-                "f819" to CborSimpleValue(25),
                 "f8ff" to CborSimpleValue(0xff.toByte()),
                 "d904d2f5" to CborSimpleValue(CborSimpleValueType.TRUE, tag = CborTag(1234u)),
                 "f90000" to CborFloat(0.0, type = CborOtherType.IEEE_754_HALF_PRECISION_FLOAT),

@@ -231,4 +231,18 @@ class LongCircularByteBufferTest {
             assertEquals((-2).toByte(), byte5, "Expected -2, got $byte5")
             assertEquals(3.toByte(), byte6, "Expected 3, got $byte6")
         }
+
+    @Test
+    fun retainedSlicesAndWrappedUnreadDataSurviveReuse() =
+        runBlocking {
+            val buffer = LongCircularByteBuffer.allocate(8)
+            repeat(6) { buffer.putByte(it.toByte()) }
+            buffer.readSkip(2)
+            val published = buffer.asSlice(2, 2)
+            buffer.readSkip(4)
+            for (value in 6..10) buffer.putByte(value.toByte())
+            for (value in 6..10) assertEquals(value.toByte(), buffer.getByte())
+            assertEquals(2.toByte(), published.get(java.lang.foreign.ValueLayout.JAVA_BYTE, 0))
+            assertEquals(3.toByte(), published.get(java.lang.foreign.ValueLayout.JAVA_BYTE, 1))
+        }
 }

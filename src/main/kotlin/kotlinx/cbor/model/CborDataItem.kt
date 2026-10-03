@@ -31,36 +31,29 @@ abstract class CborDataItem(
      */
     abstract fun encodedSize(): ULong
 
-//    override fun equals(other: Any?): Boolean {
-//        if (this === other) return true
-//        if (javaClass != other?.javaClass) return false
-//
-//        other as CborDataItem
-//
-//        if (majorType != other.majorType) return false
-//        if (tag != other.tag) return false
-//        if (cbor != null && other.cbor != null) {
-//            if (cbor.mismatch(other.cbor) > -1L) return false
-//        } else if (cbor != null || other.cbor != null) {
-//            return false
-//        }
-//
-//        return true
-//    }
-//
-//    private var hashCode: Int? = null
-//
-//    override fun hashCode(): Int {
-//        if (hashCode != null) return hashCode!!
-//        var result = majorType.hashCode()
-//        result = 31 * result + (tag?.hashCode() ?: 0)
-//        val byteSize = cbor?.byteSize() ?: 0L
-//        var i = 0L
-//        while (i < byteSize) {
-//            result = 31 * result + cbor!!.readByte(i).toInt()
-//            i++
-//        }
-//        hashCode = result
-//        return result
-//    }
+    override fun equals(other: Any?): Boolean = this === other || (other is CborDataItem && headerEquals(other))
+
+    internal fun headerEquals(other: CborDataItem): Boolean {
+        if (javaClass != other.javaClass || majorType != other.majorType) return false
+        var left = tag
+        var right = other.tag
+        while (left != null && right != null) {
+            if (left.ulongValue != right.ulongValue) return false
+            left = left.tag
+            right = right.tag
+        }
+        return left == null && right == null
+    }
+
+    override fun hashCode(): Int = headerHashCode()
+
+    internal fun headerHashCode(): Int {
+        var result = majorType.value
+        var current = tag
+        while (current != null) {
+            result = 31 * result + current.ulongValue.hashCode()
+            current = current.tag
+        }
+        return result
+    }
 }

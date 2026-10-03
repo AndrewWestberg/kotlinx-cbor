@@ -5,37 +5,40 @@ import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
 import java.lang.foreign.MemorySegment
 
+/**
+ * Mutable array with semantic equality. Parsed encodings remain snapshots: re-encoding
+ * preserves the original bytes even if the exposed item list is subsequently changed.
+ */
 class CborArray(
     private val items: MutableList<CborDataItem> = mutableListOf(),
     tag: CborTag? = null,
     cbor: MemorySegment? = null,
     val chunked: Boolean = false,
-    private val chunkWriterFlow: Flow<CborDataItem> = flow {},
+    private val chunkWriterFlow: Flow<CborDataItem> = emptyFlow(),
 ) : CborDataItem(CborMajorType.ARRAY, tag, cbor), MutableList<CborDataItem> by items {
-    override val additionalInfo: AdditionalInfo by lazy {
-        if (chunked) {
-            AdditionalInfo.INDEFINITE
-        } else {
-            val length = items.size.toULong()
-            when (length) {
-                in 0uL..23uL -> AdditionalInfo.DIRECT
-                in 24uL..255uL -> AdditionalInfo.ONE_BYTE
-                in 256uL..65535uL -> AdditionalInfo.TWO_BYTES
-                in 65536uL..4294967295uL -> AdditionalInfo.FOUR_BYTES
-                else -> AdditionalInfo.EIGHT_BYTES
+    override val additionalInfo: AdditionalInfo
+        get() =
+            if (chunked) {
+                AdditionalInfo.INDEFINITE
+            } else {
+                val length = items.size.toULong()
+                when (length) {
+                    in 0uL..23uL -> AdditionalInfo.DIRECT
+                    in 24uL..255uL -> AdditionalInfo.ONE_BYTE
+                    in 256uL..65535uL -> AdditionalInfo.TWO_BYTES
+                    in 65536uL..4294967295uL -> AdditionalInfo.FOUR_BYTES
+                    else -> AdditionalInfo.EIGHT_BYTES
+                }
             }
-        }
-    }
 
     override fun encodedSize(): ULong {
         val tagLength = tag?.encodedSize() ?: 0uL
         return (
-            cbor?.asLongByteBuffer()?.remaining()?.toULong() ?: run {
+            cbor?.byteSize()?.toULong() ?: run {
                 val headerLength =
                     when (additionalInfo) {
                         AdditionalInfo.DIRECT -> 1uL
@@ -55,7 +58,7 @@ class CborArray(
     override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer {
         val encodedTagByteBuffer = tag?.encodeCbor(buffer)
 
-        if (buffer != null && encodedTagByteBuffer == buffer) {
+        if (buffer != null && encodedTagByteBuffer === buffer) {
             // prepare the buffer for writing
             buffer.position(buffer.limit())
             buffer.limit(buffer.capacity())
@@ -67,15 +70,12 @@ class CborArray(
 
         val buf = buffer ?: LongByteBuffer.allocate(encodedSize().toLong())
 
-        if (buf != encodedTagByteBuffer) {
+        if (buf !== encodedTagByteBuffer) {
             // copy/write the value of any tag(s) first if it's not already written (same buffer)
             encodedTagByteBuffer?.let { buf.put(it) }
         }
 
-        cbor?.let {
-            // write the encoded cbor value if it already exists
-            buf.put(it.asLongByteBuffer())
-        } ?: run {
+        cbor?.let { buf.put(it.asLongByteBuffer()) } ?: run {
             if (chunked) {
                 buf.put(((majorType.value shl 5) or AdditionalInfo.INDEFINITE.value).toByte())
                 val flow =
@@ -133,54 +133,21 @@ class CborArray(
         return buf.flip()
     }
 
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (javaClass != other?.javaClass) return false
-        if (cbor != null && (other as CborArray).cbor != null) {
-            // if both have cbor, compare them directly
-            return cbor.mismatch(other.cbor) < 0L
+    private var flowCollected = false
+
+    internal fun semanticItems(): List<CborDataItem> {
+        if (chunked && cbor == null && items.isEmpty() && !flowCollected) {
+            runBlocking { chunkWriterFlow.collect { items.add(it) } }
+            flowCollected = true
         }
-        if (!super.equals(other)) return false
-
-        other as CborArray
-
-        if (chunked != other.chunked) return false
-        if (chunked) {
-            val myList = items.ifEmpty { runBlocking { chunkWriterFlow.toList().also { items.addAll(it) } } }
-            val otherList = other.items.ifEmpty { runBlocking { other.chunkWriterFlow.toList().also { other.items.addAll(it) } } }
-            if (myList.size != otherList.size) return false
-            myList.forEachIndexed { index, item ->
-                if (item != otherList[index]) return false
-            }
-        } else {
-            if (items.size != other.size) return false
-            items.forEachIndexed { index, item ->
-                if (item != other[index]) return false
-            }
-        }
-
-        return true
+        return items
     }
 
-    private var hashCode: Int? = null
+    override fun equals(other: Any?): Boolean =
+        this === other ||
+            (other is CborArray && containerEquals(this, other))
 
-//    override fun hashCode(): Int {
-//        if (hashCode != null) return hashCode!!
-//        var result = super.hashCode()
-//        result = 31 * result + chunked.hashCode()
-//        if (chunked) {
-//            val myList = items.ifEmpty { runBlocking { chunkWriterFlow.toList().also { items.addAll(it) } } }
-//            myList.forEach {
-//                result = 31 * result + it.hashCode()
-//            }
-//        } else {
-//            items.forEach {
-//                result = 31 * result + it.hashCode()
-//            }
-//        }
-//        hashCode = result
-//        return result
-//    }
+    override fun hashCode(): Int = containerHashCode(this)
 
     override fun toString(): String {
         return "CborArray(items=$items, tag=$tag, chunked=$chunked)"

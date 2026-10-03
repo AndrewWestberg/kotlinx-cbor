@@ -19,19 +19,18 @@ class CborSimpleValue(
         tag,
         cbor,
     ) {
+    init {
+        require(value.toUByte().toInt() !in 24..31) { "Simple values 24 through 31 are reserved" }
+    }
+
+    val unsignedValue: UByte get() = value.toUByte()
     constructor(
         cborSimpleValueType: CborSimpleValueType,
         tag: CborTag? = null,
         cbor: MemorySegment? = null
     ) : this(cborSimpleValueType.value.toByte(), tag, cbor)
 
-    val cborSimpleValueType: CborSimpleValueType by lazy {
-        if (super.type == CborOtherType.SIMPLE_VALUE) {
-            CborSimpleValueType.ofByte(value)
-        } else {
-            CborSimpleValueType.UNALLOCATED
-        }
-    }
+    val cborSimpleValueType: CborSimpleValueType = CborSimpleValueType.ofByte(value)
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -46,16 +45,7 @@ class CborSimpleValue(
         return true
     }
 
-    private var hashCode: Int? = null
-
-//    override fun hashCode(): Int {
-//        if (hashCode != null) return hashCode!!
-//        var result = super.hashCode()
-//        result = 31 * result + value
-//        result = 31 * result + cborSimpleValueType.hashCode()
-//        hashCode = result
-//        return result
-//    }
+    override fun hashCode(): Int = 31 * super.hashCode() + unsignedValue.hashCode()
 
     override fun toString(): String {
         return "SimpleValue(value=$value, simpleValueType=$cborSimpleValueType, tag=$tag)"
