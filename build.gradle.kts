@@ -75,15 +75,23 @@ tasks.named("compileBenchmarkKotlin") {
     }
 }
 
+val benchmarkArgs = providers.gradleProperty("benchmarkArgs").getOrElse("").split(' ').filter(String::isNotBlank)
+val benchmarkMode = benchmarkArgs.lastOrNull { it.startsWith("--mode=") }?.substringAfter('=')
+val fetchBenchmarkFixture by tasks.registering(Exec::class) {
+    onlyIf { benchmarkMode in listOf("guild", "preprod", "mainnet") && benchmarkArgs.none { it.startsWith("--file=") } }
+    commandLine("bash", "scripts/fetch-fixtures.sh", benchmarkMode.orEmpty())
+}
+
 tasks.register<JavaExec>("cborBenchmark") {
     group = "benchmark"
     description = "Compare CborChannel and an optional local cbortree jar on identical CBOR inputs"
+    dependsOn(fetchBenchmarkFixture)
     classpath = benchmark.runtimeClasspath
     mainClass.set("kotlinx.cbor.benchmark.CborBenchmarkKt")
     javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(21)) })
     jvmArgs("-Xms2g", "-Xmx2g")
     providers.gradleProperty("benchmarkJvmArgs").orNull?.let { jvmArgs(it.split(' ').filter(String::isNotBlank)) }
-    providers.gradleProperty("benchmarkArgs").orNull?.let { args(it.split(' ').filter(String::isNotBlank)) }
+    args(benchmarkArgs)
 }
 
 tasks.withType<DependencyUpdatesTask> {
@@ -128,12 +136,38 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile> {
     }
 }
 
+tasks.processTestResources {
+    exclude("guild.cbor", "preprod.cbor", "mainnet.cbor")
+}
+
 tasks.test {
-    useJUnitPlatform()
+    useJUnitPlatform { excludeTags("ledger") }
 }
 
 tasks.withType<Test> {
     maxHeapSize = "8g"
+}
+
+val mainnetFixture = providers.gradleProperty("mainnetFixture").isPresent
+val fetchLedgerFixtures by tasks.registering(Exec::class) {
+    commandLine("bash", "scripts/fetch-fixtures.sh", "guild", "preprod")
+    if (mainnetFixture) args("mainnet")
+}
+tasks.register<Test>("ledgerTest") {
+    group = "verification"
+    description = "Verify the GitHub ledger fixtures; use -PmainnetFixture to include the large mainnet snapshot"
+    dependsOn(fetchLedgerFixtures)
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    useJUnitPlatform {
+        includeTags("ledger")
+        if (!mainnetFixture) excludeTags("mainnet")
+    }
+    inputs.dir(layout.buildDirectory.dir("fixtures"))
+    if (mainnetFixture) {
+        maxHeapSize = "32g"
+        jvmArgs("-XX:MaxDirectMemorySize=8g")
+    }
 }
 
 kotlin {

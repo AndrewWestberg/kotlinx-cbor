@@ -7,5 +7,10 @@
 *.iws
 gradle/wrapper/gradle-wrapper.jar
 *.sh
+!/scripts/fetch-fixtures.sh
 *.json
 *.log
+/src/test/resources/guild.cbor
+/src/test/resources/preprod.cbor
+/src/test/resources/mainnet.cbor
+*.cbor.zst

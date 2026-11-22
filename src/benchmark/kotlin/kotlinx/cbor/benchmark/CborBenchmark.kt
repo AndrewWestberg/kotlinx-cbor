@@ -5,11 +5,17 @@ import com.google.iot.cbor.CborByteString as TreeBytes
 import com.google.iot.cbor.CborReader
 import com.sun.management.ThreadMXBean
 import kotlinx.cbor.CborChannel
+import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import kotlinx.cbor.model.CborArray
 import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.lang.foreign.Arena
+import java.lang.foreign.MemorySegment
+import java.lang.foreign.ValueLayout
 import java.lang.management.ManagementFactory
 import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
@@ -18,7 +24,14 @@ import java.util.Locale
 @Volatile
 private var consumed: Any? = null
 
-private data class Workload(val name: String, val bytes: ByteArray, val rootSize: Int?)
+private data class Workload(val name: String, val bytes: ByteArray?, val rootSize: Int?, val file: Path? = null)
+
+private class SegmentInput(private val source: MemorySegment) : InputStream() {
+    private var position = 0L
+    private val length = source.byteSize()
+
+    override fun read(): Int = if (position == length) -1 else source.get(ValueLayout.JAVA_BYTE, position++).toInt() and 255
+}
 
 private data class Sample(val setup: Long, val copy: Long, val parse: Long, val total: Long, val allocated: Long)
 
@@ -31,7 +44,11 @@ private data class Sample(val setup: Long, val copy: Long, val parse: Long, val 
  * cborBenchmark '-PbenchmarkArgs=--mode=generated --size=10000 --warmup=15 --measurements=9 --iterations=50'
  * '-PbenchmarkJvmArgs=--enable-preview -XX:+UseG1GC'
  *
- * Real ledger: use --mode=guild --warmup=3 --measurements=5 --iterations=1 and add -Xmx6g.
+ * Ledger modes (guild, preprod, mainnet) fetch the pinned fixtures before timing unless --file is supplied.
+ * Mainnet uses mapped memory and Java's InputStream API because it exceeds the JVM byte-array limit.
+ * Use --iterations=1 and add -Xms8g -Xmx64g -XX:MaxDirectMemorySize=16g for mainnet.
+ * Run ./gradlew -PisGithubActions ledgerTest for guild/preprod, or add -PmainnetFixture for all three.
+ * Private release downloads require gh auth login (or GH_TOKEN), zstd, and sha256sum.
  * The sibling jar and its dependencies are benchmark-only, never production dependencies.
  */
 fun main(args: Array<String>) =
@@ -56,6 +73,7 @@ fun main(args: Array<String>) =
         val workloads =
             when (mode) {
                 "generated" -> listOf(integerArray(size), mixedArray(size))
+                "mainnet" -> listOf(Workload("mainnet", null, 7, Path.of(options["file"] ?: "build/fixtures/mainnet.cbor")))
                 "guild", "preprod", "file" -> {
                     val path =
                         options["file"] ?: if (mode == "file") {
@@ -63,7 +81,7 @@ fun main(args: Array<String>) =
                                 "--mode=file requires --file=PATH"
                             )
                         } else {
-                            "src/test/resources/$mode.cbor"
+                            "build/fixtures/$mode.cbor"
                         }
                     val outer = Files.readAllBytes(Path.of(path))
                     val reader = CborReader.createFromByteArray(outer)
@@ -79,13 +97,13 @@ fun main(args: Array<String>) =
                     }
                     result
                 }
-                else -> error("Unknown mode: $mode (generated, guild, preprod, file)")
+                else -> error("Unknown mode: $mode (generated, guild, preprod, mainnet, file)")
             }
         println("java=${System.getProperty("java.runtime.version")} vm=${System.getProperty("java.vm.name")}")
         println("jvmArgs=${ManagementFactory.getRuntimeMXBean().inputArguments}")
         println("warmup=$warmup measurements=$measurements iterations=$iterations threadAllocatedBytes=${allocationBean != null}")
         println(
-            "Channel setup allocates (iterations+1)*input bytes per round, outside operation timers; no wrap, no I/O, no encoding in timed regions."
+            "Channel allocation and input loading are outside operation timers; no I/O or encoding in timed regions."
         )
         println(
             "copy=channel.write or byte-array clone; parse=channel.read or reader creation+read; total includes timing/volatile consumption overhead, excludes setup."
@@ -94,40 +112,54 @@ fun main(args: Array<String>) =
 
         for (workload in workloads) {
             val bytes = workload.bytes
-            val digest = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-            println("input=${workload.name} bytes=${bytes.size} sha256=$digest")
-            // Runnable correctness check before warmup; validates full consumption and root shape.
-            val checkChannel = CborChannel(bytes.size.toLong() + 1)
-            checkChannel.write(ByteBuffer.wrap(bytes))
-            val kotlinRoot = checkChannel.read()
-            val checkReader = CborReader.createFromByteArray(bytes)
-            val treeRoot = checkReader.readDataItem()
-            check(checkReader.bytesParsed() == bytes.size.toLong())
-            check(kotlinRoot.majorType.value == treeRoot.majorType)
-            check(kotlinRoot.encodedSize() == bytes.size.toULong()) { "Kotlin parser did not consume the complete item" }
-            workload.rootSize?.let {
-                check((kotlinRoot as CborArray).size == it)
-                check((treeRoot as TreeArray).size() == it)
+            val mapped =
+                workload.file?.let { path ->
+                    require(iterations == 1) { "Mainnet requires --iterations=1" }
+                    FileChannel.open(path).use { file ->
+                        file.map(FileChannel.MapMode.READ_ONLY, 0, file.size(), Arena.ofAuto()).also { it.load() }
+                    }
+                }
+            val length = mapped?.byteSize() ?: bytes!!.size.toLong()
+            println("input=${workload.name} bytes=$length")
+            if (bytes != null) {
+                val digest = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+                println("sha256=$digest")
+                val checkChannel = CborChannel(length + 1)
+                checkChannel.write(ByteBuffer.wrap(bytes))
+                val kotlinRoot = checkChannel.read()
+                val checkReader = CborReader.createFromByteArray(bytes)
+                val treeRoot = checkReader.readDataItem()
+                check(checkReader.bytesParsed() == length)
+                check(kotlinRoot.majorType.value == treeRoot.majorType)
+                check(kotlinRoot.encodedSize() == length.toULong())
+                workload.rootSize?.let {
+                    check((kotlinRoot as CborArray).size == it)
+                    check((treeRoot as TreeArray).size() == it)
+                }
+            } else {
+                println("Java reads the same mapped input via InputStream; no Java byte-array copy trial.")
             }
-            consumed = kotlinRoot
-            consumed = treeRoot
 
-            val engines = listOf("channel", "cbortree", "cbortree-copy")
+            val engines = if (mapped == null) listOf("channel", "cbortree", "cbortree-copy") else listOf("channel", "cbortree")
             val results = engines.associateWith { mutableListOf<Sample>() }
             for (round in 0 until warmup + measurements) {
                 // Rotate order rather than always allowing one parser the hottest CPU.
                 for (offset in engines.indices) {
                     val engine = engines[(round + offset) % engines.size]
+                    if (mapped != null) {
+                        consumed = null
+                        System.gc()
+                    }
                     val setupStart = System.nanoTime()
                     val channel =
                         if (engine == "channel") {
-                            val capacity = Math.multiplyExact(bytes.size.toLong(), iterations.toLong() + 1)
-                            require(capacity <= Int.MAX_VALUE) { "Channel round exceeds 2 GiB; reduce --iterations" }
+                            val capacity = if (mapped != null) length else Math.multiplyExact(length, iterations.toLong() + 1)
                             CborChannel(capacity)
                         } else {
                             null
                         }
-                    val input = ByteBuffer.wrap(bytes)
+                    val input = bytes?.let(ByteBuffer::wrap)
+                    var streamReader: CborReader? = null
                     val setup = System.nanoTime() - setupStart
                     var copyTime = 0L
                     var parseTime = 0L
@@ -138,20 +170,41 @@ fun main(args: Array<String>) =
                         val parseInput =
                             when (engine) {
                                 "channel" -> {
-                                    input.rewind()
-                                    channel!!.write(input)
+                                    if (mapped != null) {
+                                        channel!!.write(mapped.asLongByteBuffer())
+                                    } else {
+                                        input!!.rewind()
+                                        channel!!.write(input)
+                                    }
                                     bytes
                                 }
-                                "cbortree-copy" -> bytes.clone()
+                                "cbortree-copy" -> bytes!!.clone()
                                 else -> bytes
                             }
                         val parseStart = System.nanoTime()
                         copyTime += parseStart - copyStart
-                        consumed = if (channel != null) channel.read() else CborReader.createFromByteArray(parseInput).readDataItem()
+                        consumed =
+                            when {
+                                channel != null -> channel.read()
+                                mapped != null ->
+                                    CborReader.createFromInputStream(SegmentInput(mapped)).let {
+                                        streamReader = it
+                                        it.readDataItem()
+                                    }
+                                else -> CborReader.createFromByteArray(parseInput!!).readDataItem()
+                            }
                         parseTime += System.nanoTime() - parseStart
                     }
                     val total = System.nanoTime() - totalStart
                     val allocationEnd = allocated()
+                    if (mapped != null) {
+                        if (channel != null) {
+                            val root = consumed as CborArray
+                            check(root.encodedSize() == length.toULong() && root.size == workload.rootSize)
+                        } else {
+                            check(streamReader!!.bytesParsed() == length && (consumed as TreeArray).size() == workload.rootSize)
+                        }
+                    }
                     val sample =
                         Sample(
                             setup,
@@ -163,7 +216,7 @@ fun main(args: Array<String>) =
                     if (round >= warmup) {
                         results.getValue(engine) += sample
                         println(
-                            "${workload.name},$engine,${round - warmup + 1},${bytes.size},${sample.setup},${sample.copy},${sample.parse},${sample.total},${sample.allocated}"
+                            "${workload.name},$engine,${round - warmup + 1},$length,${sample.setup},${sample.copy},${sample.parse},${sample.total},${sample.allocated}"
                         )
                     }
                 }
@@ -173,7 +226,7 @@ fun main(args: Array<String>) =
 
                 fun median(select: (Sample) -> Long): Long = samples.map(select).sorted()[samples.size / 2]
                 val nanos = median { it.total }
-                val mibPerSecond = bytes.size.toDouble() * 1e9 / nanos / (1024 * 1024)
+                val mibPerSecond = length.toDouble() * 1e9 / nanos / (1024 * 1024)
                 println(
                     "summary ${workload.name} $engine medianCopyNs=${median { it.copy }} medianParseNs=${median { it.parse }} medianTotalNs=$nanos minTotalNs=${samples.minOf { it.total }} maxTotalNs=${samples.maxOf { it.total }} medianAllocatedBytes=${median { it.allocated }} MiB/s=${String.format(
                         Locale.ROOT,

@@ -1,20 +1,39 @@
-# We may start running these on docker in the future,
-# but I wanted to put something in place in the meantime
 name: test
 on:
   push:
     branches:
+      - main
       - master
   pull_request:
 
+  workflow_dispatch:
+
+permissions:
+  contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v2
-      - uses: actions/setup-java@v2
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: 'zulu'
           java-version: '21'
       - name: run tests
         run: ./gradlew test -PisGithubActions
+
+  ledger:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '21'
+      - name: Install Zstandard
+        run: sudo apt-get update && sudo apt-get install -y zstd
+      - name: Download fixtures and run ledger tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./gradlew ledgerTest -PisGithubActions
