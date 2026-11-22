@@ -161,11 +161,13 @@ tasks.register<Test>("ledgerTest") {
     classpath = sourceSets["test"].runtimeClasspath
     useJUnitPlatform {
         includeTags("ledger")
+        includeEngines("junit-jupiter")
         if (!mainnetFixture) excludeTags("mainnet")
     }
     inputs.dir(layout.buildDirectory.dir("fixtures"))
     if (mainnetFixture) {
-        maxHeapSize = "32g"
+        minHeapSize = "8g"
+        maxHeapSize = "64g"
         jvmArgs("-XX:MaxDirectMemorySize=8g")
     }
 }
