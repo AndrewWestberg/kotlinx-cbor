@@ -1,5 +1,6 @@
 package kotlinx.cbor.model
 
+import kotlinx.cbor.CborException
 import kotlinx.cbor.ktx.readInt
 import kotlinx.cbor.ktx.readLong
 import kotlinx.cbor.ktx.readShort
@@ -22,7 +23,7 @@ class CborFloat(
 
     val value: Double =
         value ?: run {
-            val encoded = requireNotNull(cbor) { "value or cbor must be non-null" }
+            val encoded = cbor ?: throw CborException("No CBOR slice or value provided for CborFloat")
             when (type) {
                 CborOtherType.IEEE_754_HALF_PRECISION_FLOAT -> {
                     val bits = encoded.readShort(1).toInt()

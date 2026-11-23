@@ -3,9 +3,6 @@ package kotlinx.cbor.model
 import kotlinx.cbor.CborException
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.ktx.readByte
-import kotlinx.cbor.ktx.readInt
-import kotlinx.cbor.ktx.readLong
-import kotlinx.cbor.ktx.readShort
 import java.lang.foreign.MemorySegment
 
 /**
@@ -17,32 +14,37 @@ abstract class CborDiscreteNumber(
     tag: CborTag? = null,
     cbor: MemorySegment? = null,
 ) : CborDataItem(majorType, tag, cbor) {
-    val ulongValue: ULong = value ?: decodeCbor()
+    val ulongValue: ULong = decodeOrValidate(value, cbor)
 
     override val additionalInfo: AdditionalInfo
         get() = AdditionalInfo.ofLength(ulongValue)
 
     override fun encodedSize(): ULong =
         encodedItemSize {
+            val typeName = cborTypeName("CborDiscreteNumber")
             additionalInfo.headerSize(
-                onIndefinite = { throw CborException("Indefinite length not supported for positive integers") }
+                onIndefinite = { throw CborException("Indefinite length not supported for $typeName") }
             )
         }
 
-    private fun decodeCbor(): ULong {
-        cbor?.let { buffer ->
-            val initialByte = buffer.readByte(0L)
-            val additionalInfo = AdditionalInfo.ofByte(initialByte)
-            return when (additionalInfo) {
-                AdditionalInfo.DIRECT -> (initialByte.toUByte().toULong() and 0x1fuL)
-                AdditionalInfo.ONE_BYTE -> buffer.readByte(1L).toUByte().toULong()
-                AdditionalInfo.TWO_BYTES -> buffer.readShort(1L)
-                AdditionalInfo.FOUR_BYTES -> buffer.readInt(1L)
-                AdditionalInfo.EIGHT_BYTES -> buffer.readLong(1L)
-                AdditionalInfo.INDEFINITE -> throw CborException("Indefinite length not supported for positive integers")
-                AdditionalInfo.RESERVED -> throw CborException("Reserved additional information")
+    private fun decodeOrValidate(
+        explicitValue: ULong?,
+        slice: MemorySegment?,
+    ): ULong {
+        val typeName = cborTypeName("CborDiscreteNumber")
+        if (slice != null) {
+            val decoded = validateDiscreteNumberSlice(slice, majorType, typeName)
+            if (explicitValue != null && explicitValue != decoded) {
+                val initial = slice.readByte(0L).toInt() and 0xff
+                throw CborException(
+                    "$typeName value ($explicitValue) does not match CBOR slice value ($decoded)",
+                    offset = 0L,
+                    offendingByte = initial,
+                )
             }
-        } ?: throw CborException("No cbor buffer to read from")
+            return explicitValue ?: decoded
+        }
+        return explicitValue ?: throw CborException("No CBOR slice provided for $typeName")
     }
 
     override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer =

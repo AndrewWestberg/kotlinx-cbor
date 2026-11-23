@@ -29,8 +29,10 @@ class LongCircularByteBuffer(
     ): Long = if (n >= capacity - pos) n - (capacity - pos) else pos + n
 
     private fun prepareWrite(n: Long) {
-        require(n >= 0) { "Negative write length" }
-        check(n <= capacity - _currentSize) { "Buffer is full" }
+        require(n >= 0) { "LongCircularByteBuffer negative write length: $n" }
+        check(n <= capacity - _currentSize) {
+            "LongCircularByteBuffer is full: needed $n bytes, available=${capacity - _currentSize}, unread=$_currentSize, capacity=$capacity"
+        }
         val first = minOf(n, capacity - _writePos)
         val overlaps =
             (_writePos < exposedEnd && _writePos + first > exposedStart) ||
@@ -91,7 +93,7 @@ class LongCircularByteBuffer(
     fun put(buffer: LongByteBuffer) = putSegment(buffer.asSlice())
 
     fun getByte(): Byte {
-        check(_currentSize > 0) { "Buffer is empty" }
+        check(_currentSize > 0) { "LongCircularByteBuffer is empty (needed 1 byte, unread=0, capacity=$capacity)" }
         val value = memorySegment.get(ValueLayout.JAVA_BYTE, _readPos)
         _readPos = advance(_readPos, 1)
         _currentSize--
@@ -99,7 +101,13 @@ class LongCircularByteBuffer(
     }
 
     private fun getNumber(size: Int): Long {
-        check(_currentSize >= size) { "Buffer is empty" }
+        check(_currentSize >= size) {
+            if (_currentSize == 0L) {
+                "LongCircularByteBuffer is empty (needed $size bytes, unread=0, capacity=$capacity)"
+            } else {
+                "LongCircularByteBuffer underflow: needed $size bytes, unread=$_currentSize, capacity=$capacity"
+            }
+        }
         var value = 0L
         repeat(size) { value = (value shl 8) or (getByte().toLong() and 255) }
         return value
@@ -115,7 +123,9 @@ class LongCircularByteBuffer(
         offset: Long,
         newSize: Long
     ): MemorySegment {
-        require(offset in 0 until capacity && newSize in 0..capacity) { "Slice exceeds buffer capacity" }
+        require(offset in 0 until capacity && newSize in 0..capacity) {
+            "LongCircularByteBuffer slice (offset=$offset, size=$newSize) exceeds capacity=$capacity (unread=$_currentSize)"
+        }
         if (newSize <= capacity - offset) {
             if (newSize > 0) {
                 exposedStart = minOf(exposedStart, offset)
@@ -131,8 +141,14 @@ class LongCircularByteBuffer(
     }
 
     fun readSkip(n: Long): Long {
-        require(n >= 0) { "Negative read length" }
-        check(n <= _currentSize) { "Buffer is empty" }
+        require(n >= 0) { "LongCircularByteBuffer negative read length: $n" }
+        check(n <= _currentSize) {
+            if (_currentSize == 0L) {
+                "LongCircularByteBuffer is empty (needed $n bytes, unread=0, capacity=$capacity)"
+            } else {
+                "LongCircularByteBuffer underflow: needed $n bytes, unread=$_currentSize, capacity=$capacity"
+            }
+        }
         val previous = _readPos
         _readPos = advance(_readPos, n)
         _currentSize -= n

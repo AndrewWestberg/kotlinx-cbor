@@ -30,6 +30,7 @@ class CborChannel(bufferSize: Long) {
     private val buffer = LongCircularByteBuffer.allocate(bufferSize)
     internal val readPos: Long get() = buffer.readPos
     internal val writePos: Long get() = buffer.writePos
+    private var totalBytesRead = 0L
     private val dataMutex = Mutex()
     private val readerMutex = Mutex()
     private val changes = MutableStateFlow(0L)
@@ -45,7 +46,15 @@ class CborChannel(bufferSize: Long) {
 
     fun asByteBufferFlow(): Flow<LongByteBuffer> = byteBufferFlow.asSharedFlow()
 
-    suspend fun read(tag: CborTag? = null): CborDataItem = readItem(tag) ?: throw CborException("End of CBOR input")
+    suspend fun read(tag: CborTag? = null): CborDataItem =
+        readItem(tag) ?: run {
+            val (eofOffset, unread) = dataMutex.withLock { totalBytesRead to buffer.currentSize }
+            throw CborException(
+                message = "End of CBOR input at offset $eofOffset (unread=$unread, capacity=${buffer.capacity})",
+                offset = eofOffset,
+                containerPath = "$",
+            )
+        }
 
     private suspend fun readItem(tag: CborTag?): CborDataItem? =
         readerMutex.withLock reader@{
@@ -59,13 +68,33 @@ class CborChannel(bufferSize: Long) {
                             null
                         } else {
                             val input = buffer.asSlice(buffer.readPos, buffer.currentSize)
-                            val reader = parser ?: CborReader(input, tag).also { parser = it }
+                            val reader = parser ?: CborReader(input, tag, baseOffset = totalBytesRead).also { parser = it }
                             reader.updateInput(input)
                             try {
-                                reader.read().also { buffer.readSkip(reader.position) }
+                                reader.read().also {
+                                    val consumed = reader.position
+                                    buffer.readSkip(consumed)
+                                    totalBytesRead += consumed
+                                }
                             } catch (e: CborReader.Incomplete) {
-                                if (closed) throw CborException("Truncated CBOR input")
-                                if (buffer.currentSize == buffer.capacity) throw CborException("Encoded item exceeds channel capacity")
+                                val streamOffset = reader.streamPosition
+                                val unread = buffer.currentSize
+                                val capacity = buffer.capacity
+                                val path = reader.currentContainerPath()
+                                if (closed) {
+                                    throw CborException(
+                                        message = "Truncated CBOR input at offset $streamOffset in $path (unread=$unread, capacity=$capacity)",
+                                        offset = streamOffset,
+                                        containerPath = path,
+                                    )
+                                }
+                                if (unread == capacity) {
+                                    throw CborException(
+                                        message = "Encoded item exceeds channel capacity at offset $streamOffset in $path (unread=$unread, capacity=$capacity)",
+                                        offset = streamOffset,
+                                        containerPath = path,
+                                    )
+                                }
                                 null
                             }
                         }

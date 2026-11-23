@@ -1,6 +1,7 @@
 package kotlinx.cbor.model
 
 import kotlinx.cbor.CborException
+import kotlinx.cbor.formatHexByte
 
 /**
  * Major types are the high-order 3 bits of the initial byte of a CBOR data item.
@@ -58,7 +59,13 @@ enum class CborMajorType(val value: Int) {
                 5 -> MAP
                 6 -> TAG
                 7 -> OTHER
-                else -> throw CborException("Invalid major type: $value")
+                else -> {
+                    val unsigned = value.toInt() and 0xff
+                    throw CborException(
+                        "Invalid major type $majorType in CborMajorType (${formatHexByte(unsigned)})",
+                        offendingByte = unsigned,
+                    )
+                }
             }
         }
     }

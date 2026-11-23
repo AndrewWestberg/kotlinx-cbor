@@ -1,5 +1,6 @@
 package kotlinx.cbor.model
 
+import kotlinx.cbor.CborException
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import java.lang.foreign.MemorySegment
@@ -10,7 +11,11 @@ class CborTag(
     tag: CborTag? = null,
     cbor: MemorySegment? = null,
 ) : CborDiscreteNumber(value, CborMajorType.TAG, tag, cbor) {
-    private fun ownEncodedSize(): ULong = cbor?.byteSize()?.toULong() ?: additionalInfo.headerSize()
+    private fun ownEncodedSize(): ULong =
+        cbor?.byteSize()?.toULong()
+            ?: additionalInfo.headerSize(
+                onIndefinite = { throw CborException("Indefinite length not supported for CborTag") }
+            )
 
     override fun encodedSize(): ULong {
         var length = 0uL

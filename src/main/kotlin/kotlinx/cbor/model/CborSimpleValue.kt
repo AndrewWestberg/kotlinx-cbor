@@ -1,5 +1,8 @@
 package kotlinx.cbor.model
 
+import kotlinx.cbor.CborException
+import kotlinx.cbor.formatHexByte
+import kotlinx.cbor.ktx.readByte
 import java.lang.foreign.MemorySegment
 
 /**
@@ -20,7 +23,25 @@ class CborSimpleValue(
         cbor,
     ) {
     init {
-        require(value.toUByte().toInt() !in 24..31) { "Simple values 24 through 31 are reserved" }
+        val expected = value.toUByte().toInt()
+        require(expected !in 24..31) { "Simple values 24 through 31 are reserved" }
+        if (cbor != null) {
+            val actual =
+                if (expected <= 23) {
+                    cbor.readByte(0L).toInt() and 0x1f
+                } else {
+                    cbor.readByte(1L).toInt() and 0xff
+                }
+            if (actual != expected) {
+                val offendingOffset = if (expected <= 23) 0L else 1L
+                val offending = cbor.readByte(offendingOffset).toInt() and 0xff
+                throw CborException(
+                    "CborSimpleValue ($expected) does not match CBOR slice value ($actual, ${formatHexByte(offending)})",
+                    offset = offendingOffset,
+                    offendingByte = offending,
+                )
+            }
+        }
     }
 
     val unsignedValue: UByte get() = value.toUByte()
