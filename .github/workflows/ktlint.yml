@@ -23,7 +23,7 @@ jobs:
         with:
           distribution: 'zulu'
           java-version: '21'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/main' }}
           cache-cleanup: on-success
