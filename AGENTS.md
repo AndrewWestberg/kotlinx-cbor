@@ -36,3 +36,12 @@ Formatting rules for `*.kt` and `*.kts` files are configured in `.editorconfig` 
   ```bash
   ./gradlew test -PisGithubActions
   ```
+- **Run tests with local Cardano ledger snapshots** (forwards `-Dkotlinx.cbor.ledgerDir`; missing `guild.cbor`, `preprod.cbor`, or `mainnet.cbor` files are skipped via JUnit assumptions before buffer allocation, and blank `-PledgerDir` values fall back to `src/test/resources`):
+  ```bash
+  ./gradlew test -PisGithubActions -PledgerDir=/path/to/ledgers
+  ```
+- **Run dedicated ledger verification tests** (downloads `guild` and `preprod` fixtures from GitHub releases into `build/fixtures` when `-PledgerDir` is omitted; add `-PmainnetFixture` to include the 64 GiB heap `mainnet` run):
+  ```bash
+  ./gradlew ledgerTest -PisGithubActions
+  ./gradlew ledgerTest -PisGithubActions -PledgerDir=/path/to/ledgers
+  ```

@@ -142,10 +142,25 @@ val pomFile = layout.buildDirectory.file("publications/maven/pom-default.xml")
 val mainJar = tasks.named<Jar>("jar").flatMap { it.archiveFile }
 val runtimeArtifacts = configurations.named("runtimeClasspath").flatMap { it.incoming.artifacts.resolvedArtifacts }
 val kotlinCompilerFiles = configurations.named("kotlinCompilerClasspath")
+val ledgerDir =
+    providers
+        .gradleProperty("ledgerDir")
+        .orNull
+        ?.trim()
+        ?.takeIf(String::isNotEmpty)
 
 tasks.test {
     dependsOn("generatePomFileForMavenPublication", mainJar, "sourcesJar", "plainJavadocJar")
-    useJUnitPlatform { excludeTags("ledger") }
+    useJUnitPlatform {
+        if (ledgerDir == null) {
+            excludeTags("ledger")
+        }
+    }
+    ledgerDir?.let {
+        val dir = file(it)
+        inputs.files(fileTree(dir) { include("*.cbor") })
+        systemProperty("kotlinx.cbor.ledgerDir", dir.absolutePath)
+    }
     jvmArgumentProviders.add(
         CommandLineArgumentProvider {
             val sourcesJarFile =
@@ -187,6 +202,7 @@ tasks.withType<Test> {
 
 val mainnetFixture = providers.gradleProperty("mainnetFixture").isPresent
 val fetchLedgerFixtures by tasks.registering(Exec::class) {
+    onlyIf { ledgerDir == null }
     commandLine("bash", "scripts/fetch-fixtures.sh", "guild", "preprod")
     if (mainnetFixture) args("mainnet")
 }
@@ -201,7 +217,19 @@ tasks.register<Test>("ledgerTest") {
         includeEngines("junit-jupiter")
         if (!mainnetFixture) excludeTags("mainnet")
     }
-    inputs.dir(layout.buildDirectory.dir("fixtures"))
+    val configuredLedgerDir = ledgerDir?.let(::file)
+    if (configuredLedgerDir != null) {
+        inputs.files(fileTree(configuredLedgerDir) { include("*.cbor") })
+        systemProperty("kotlinx.cbor.ledgerDir", configuredLedgerDir.absolutePath)
+    } else {
+        val fixturesDir = layout.buildDirectory.dir("fixtures")
+        inputs.dir(fixturesDir)
+        jvmArgumentProviders.add(
+            CommandLineArgumentProvider {
+                listOf("-Dkotlinx.cbor.ledgerDir=${fixturesDir.get().asFile.absolutePath}")
+            }
+        )
+    }
     if (mainnetFixture) {
         minHeapSize = "8g"
         maxHeapSize = "64g"
