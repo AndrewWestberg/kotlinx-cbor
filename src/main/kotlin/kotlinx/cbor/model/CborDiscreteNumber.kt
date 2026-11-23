@@ -2,7 +2,6 @@ package kotlinx.cbor.model
 
 import kotlinx.cbor.CborException
 import kotlinx.cbor.buffer.LongByteBuffer
-import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import kotlinx.cbor.ktx.readByte
 import kotlinx.cbor.ktx.readInt
 import kotlinx.cbor.ktx.readLong
@@ -21,33 +20,14 @@ abstract class CborDiscreteNumber(
     val ulongValue: ULong = value ?: decodeCbor()
 
     override val additionalInfo: AdditionalInfo
-        get() =
-            when (ulongValue) {
-                in 0uL..23uL -> AdditionalInfo.DIRECT
-                in 24uL..255uL -> AdditionalInfo.ONE_BYTE
-                in 256uL..65535uL -> AdditionalInfo.TWO_BYTES
-                in 65536uL..4294967295uL -> AdditionalInfo.FOUR_BYTES
-                else -> AdditionalInfo.EIGHT_BYTES
-            }
+        get() = AdditionalInfo.ofLength(ulongValue)
 
-    override fun encodedSize(): ULong {
-        val tagLength = tag?.encodedSize() ?: 0uL
-        return (
-            cbor?.byteSize()?.toULong() ?: run {
-                val headerAndEncodedValueLength =
-                    when (additionalInfo) {
-                        AdditionalInfo.DIRECT -> 1uL
-                        AdditionalInfo.ONE_BYTE -> 2uL
-                        AdditionalInfo.TWO_BYTES -> 3uL
-                        AdditionalInfo.FOUR_BYTES -> 5uL
-                        AdditionalInfo.EIGHT_BYTES -> 9uL
-                        AdditionalInfo.INDEFINITE -> throw CborException("Indefinite length not supported for positive integers")
-                        AdditionalInfo.RESERVED -> throw CborException("Reserved additional information")
-                    }
-                headerAndEncodedValueLength
-            }
-        ) + tagLength
-    }
+    override fun encodedSize(): ULong =
+        encodedItemSize {
+            additionalInfo.headerSize(
+                onIndefinite = { throw CborException("Indefinite length not supported for positive integers") }
+            )
+        }
 
     private fun decodeCbor(): ULong {
         cbor?.let { buffer ->
@@ -65,57 +45,10 @@ abstract class CborDiscreteNumber(
         } ?: throw CborException("No cbor buffer to read from")
     }
 
-    override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer {
-        val encodedTagByteBuffer = tag?.encodeCbor(buffer)
-
-        if (buffer != null && encodedTagByteBuffer === buffer) {
-            // prepare the buffer for writing
-            buffer.position(buffer.limit())
-            buffer.limit(buffer.capacity())
+    override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer =
+        encodeItem(buffer) { buf ->
+            writeDefiniteHeader(buf, ulongValue)
         }
-
-        val buf =
-            buffer ?: LongByteBuffer.allocate(encodedSize().toLong())
-
-        if (buf !== encodedTagByteBuffer) {
-            // copy/write the value of any tag(s) first if it's not already written (same buffer)
-            encodedTagByteBuffer?.let { buf.put(it) }
-        }
-
-        cbor?.let {
-            // write the encoded cbor value if it already exists
-            buf.put(it.asLongByteBuffer())
-        } ?: run {
-            // create the encoded cbor value if it doesn't exist
-            when (additionalInfo) {
-                AdditionalInfo.DIRECT -> {
-                    buf.put(((majorType.value shl 5) or (ulongValue and 0x1fuL).toInt()).toByte())
-                }
-
-                AdditionalInfo.ONE_BYTE -> {
-                    buf.put(((majorType.value shl 5) or AdditionalInfo.ONE_BYTE.value).toByte())
-                    buf.put(ulongValue.toByte())
-                }
-
-                AdditionalInfo.TWO_BYTES -> {
-                    buf.put(((majorType.value shl 5) or AdditionalInfo.TWO_BYTES.value).toByte())
-                    buf.putShort(ulongValue.toShort())
-                }
-
-                AdditionalInfo.FOUR_BYTES -> {
-                    buf.put(((majorType.value shl 5) or AdditionalInfo.FOUR_BYTES.value).toByte())
-                    buf.putInt(ulongValue.toInt())
-                }
-
-                // AdditionalInfo.EIGHT_BYTES
-                else -> {
-                    buf.put(((majorType.value shl 5) or AdditionalInfo.EIGHT_BYTES.value).toByte())
-                    buf.putLong(ulongValue.toLong())
-                }
-            }
-        }
-        return buf.flip()
-    }
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true

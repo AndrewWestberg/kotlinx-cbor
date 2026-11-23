@@ -1,5 +1,7 @@
 package kotlinx.cbor.model
 
+import kotlinx.cbor.CborException
+
 enum class AdditionalInfo(val value: Int) {
     // 0-23
     DIRECT(0),
@@ -22,6 +24,26 @@ enum class AdditionalInfo(val value: Int) {
     // 31
     INDEFINITE(31), ;
 
+    internal inline fun headerSize(
+        onIndefinite: () -> ULong = { throw CborException("Indefinite length not supported") },
+        onReserved: () -> ULong = { throw CborException("Reserved additional information") },
+    ): ULong =
+        when (this) {
+            DIRECT -> 1uL
+            ONE_BYTE -> 2uL
+            TWO_BYTES -> 3uL
+            FOUR_BYTES -> 5uL
+            EIGHT_BYTES -> 9uL
+            INDEFINITE -> onIndefinite()
+            RESERVED -> onReserved()
+        }
+
+    internal fun definiteHeaderSize(invalidMessage: String): ULong =
+        headerSize(
+            onIndefinite = { throw CborException(invalidMessage) },
+            onReserved = { throw CborException(invalidMessage) },
+        )
+
     companion object {
         fun ofByte(value: Byte): AdditionalInfo {
             val additionalInfo = (value.toInt() and 0x1f)
@@ -35,5 +57,14 @@ enum class AdditionalInfo(val value: Int) {
                 else -> DIRECT
             }
         }
+
+        internal fun ofLength(length: ULong): AdditionalInfo =
+            when (length) {
+                in 0uL..23uL -> DIRECT
+                in 24uL..255uL -> ONE_BYTE
+                in 256uL..65535uL -> TWO_BYTES
+                in 65536uL..4294967295uL -> FOUR_BYTES
+                else -> EIGHT_BYTES
+            }
     }
 }

@@ -1,6 +1,8 @@
 package kotlinx.cbor.model
 
+import kotlinx.cbor.CborException
 import kotlinx.cbor.buffer.LongByteBuffer
+import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import java.lang.foreign.MemorySegment
 
 /**
@@ -30,6 +32,102 @@ abstract class CborDataItem(
      * encoding it to a CBOR byte array.
      */
     abstract fun encodedSize(): ULong
+
+    internal fun cborSnapshot(): MemorySegment? = cbor
+
+    internal inline fun encodedItemSize(bodySize: () -> ULong): ULong {
+        val tagLength = tag?.encodedSize() ?: 0uL
+        return (cborSnapshot()?.byteSize()?.toULong() ?: bodySize()) + tagLength
+    }
+
+    internal suspend inline fun encodeItem(
+        buffer: LongByteBuffer?,
+        requirePreallocatedBuffer: Boolean = false,
+        encodeBody: (LongByteBuffer) -> Unit,
+    ): LongByteBuffer {
+        if (requirePreallocatedBuffer) {
+            requireNotNull(buffer) { "You must provide a pre-allocated buffer for chunked encoding" }
+        }
+        val buf = buffer ?: LongByteBuffer.allocate(encodedSize().toLong())
+        tag?.encodeCbor(buf)?.let { advanceWriteCursor(buf) }
+        val snapshot = cborSnapshot()
+        if (snapshot != null) {
+            buf.put(snapshot.asLongByteBuffer())
+        } else {
+            encodeBody(buf)
+        }
+        return buf.flip()
+    }
+
+    internal fun writeDefiniteHeader(
+        buf: LongByteBuffer,
+        argument: ULong,
+        info: AdditionalInfo = additionalInfo,
+    ) {
+        val majorBits = majorType.value shl 5
+        when (info) {
+            AdditionalInfo.DIRECT -> buf.put((majorBits or (argument.toInt() and 0x1f)).toByte())
+            AdditionalInfo.ONE_BYTE -> {
+                buf.put((majorBits or AdditionalInfo.ONE_BYTE.value).toByte())
+                buf.put(argument.toByte())
+            }
+            AdditionalInfo.TWO_BYTES -> {
+                buf.put((majorBits or AdditionalInfo.TWO_BYTES.value).toByte())
+                buf.putShort(argument.toShort())
+            }
+            AdditionalInfo.FOUR_BYTES -> {
+                buf.put((majorBits or AdditionalInfo.FOUR_BYTES.value).toByte())
+                buf.putInt(argument.toInt())
+            }
+            AdditionalInfo.EIGHT_BYTES -> {
+                buf.put((majorBits or AdditionalInfo.EIGHT_BYTES.value).toByte())
+                buf.putLong(argument.toLong())
+            }
+            AdditionalInfo.INDEFINITE,
+            AdditionalInfo.RESERVED -> {
+                val typeName = javaClass.simpleName.ifEmpty { javaClass.superclass?.simpleName ?: "CborDataItem" }
+                throw CborException("Invalid additional info for $typeName")
+            }
+        }
+    }
+
+    internal fun writeDefiniteBytes(
+        buf: LongByteBuffer,
+        payload: LongByteBuffer,
+    ) {
+        writeDefiniteHeader(buf, payload.limit.toULong())
+        buf.put(payload.contentSlice().asLongByteBuffer())
+    }
+
+    internal fun advanceWriteCursor(buf: LongByteBuffer) {
+        buf.position = buf.limit
+        buf.limit = buf.capacity
+    }
+
+    internal suspend fun encodeChild(
+        buf: LongByteBuffer,
+        child: CborDataItem,
+    ) {
+        child.encodeCbor(buf)
+        advanceWriteCursor(buf)
+    }
+
+    internal fun writeIndefiniteStart(buf: LongByteBuffer) {
+        buf.put(((majorType.value shl 5) or AdditionalInfo.INDEFINITE.value).toByte())
+    }
+
+    internal fun writeBreak(buf: LongByteBuffer) {
+        buf.put(((CborMajorType.OTHER.value shl 5) or AdditionalInfo.INDEFINITE.value).toByte())
+    }
+
+    internal inline fun writeIndefinite(
+        buf: LongByteBuffer,
+        writeItems: () -> Unit,
+    ) {
+        writeIndefiniteStart(buf)
+        writeItems()
+        writeBreak(buf)
+    }
 
     override fun equals(other: Any?): Boolean = this === other || (other is CborDataItem && headerEquals(other))
 

@@ -10,14 +10,7 @@ class CborTag(
     tag: CborTag? = null,
     cbor: MemorySegment? = null,
 ) : CborDiscreteNumber(value, CborMajorType.TAG, tag, cbor) {
-    private fun ownEncodedSize(): ULong =
-        cbor?.byteSize()?.toULong() ?: when (additionalInfo) {
-            AdditionalInfo.DIRECT -> 1uL
-            AdditionalInfo.ONE_BYTE -> 2uL
-            AdditionalInfo.TWO_BYTES -> 3uL
-            AdditionalInfo.FOUR_BYTES -> 5uL
-            else -> 9uL
-        }
+    private fun ownEncodedSize(): ULong = cbor?.byteSize()?.toULong() ?: additionalInfo.headerSize()
 
     override fun encodedSize(): ULong {
         var length = 0uL
@@ -43,26 +36,7 @@ class CborTag(
             if (encoded != null) {
                 buf.put(encoded.asLongByteBuffer())
             } else {
-                val value = item.ulongValue
-                when (item.additionalInfo) {
-                    AdditionalInfo.DIRECT -> buf.put((0xc0 or value.toInt()).toByte())
-                    AdditionalInfo.ONE_BYTE -> {
-                        buf.put(0xd8.toByte())
-                        buf.put(value.toByte())
-                    }
-                    AdditionalInfo.TWO_BYTES -> {
-                        buf.put(0xd9.toByte())
-                        buf.putShort(value.toShort())
-                    }
-                    AdditionalInfo.FOUR_BYTES -> {
-                        buf.put(0xda.toByte())
-                        buf.putInt(value.toInt())
-                    }
-                    else -> {
-                        buf.put(0xdb.toByte())
-                        buf.putLong(value.toLong())
-                    }
-                }
+                item.writeDefiniteHeader(buf, item.ulongValue)
             }
         }
         return buf.flip()
