@@ -9,10 +9,14 @@ import java.util.AbstractSet
 import java.util.function.Function
 
 /**
- * Cardano CDDL `set<T> = #6.258([* T])` and `nonempty_set<T> = #6.258([+ T])` (CIP-0099 / Conway ledger).
+ * Cardano CDDL `set<T> = #6.258([* T]) / [* T]`, `nonempty_set<T> = #6.258([+ T]) / [+ T]`,
+ * and `nonempty_oset<T> = #6.258([+ T]) / [+ T]` (CIP-0099 / Conway & Dijkstra ledgers).
  *
  * - Under [CardanoEra.CONWAY]: strictly requires CBOR Tag `258`, rejects duplicate elements,
  *   and rejects empty sets when `nonEmpty = true` (or via [decodeNonEmpty]).
+ * - Under [CardanoEra.DIJKSTRA]: accepts both Tag `258` and untagged arrays per `dijkstra.cddl`,
+ *   emits Tag `258` on encode by default, strictly rejects duplicate elements, and rejects empty
+ *   sets when `nonEmpty = true`.
  * - Under permissive eras ([CardanoEra.BYRON]..[CardanoEra.BABBAGE]): accepts both untagged arrays
  *   and Tag `258` arrays, deduplicating repeated elements in insertion order.
  */
@@ -50,7 +54,7 @@ class CborSet<T> private constructor(
     @JvmOverloads
     fun encodeToByteArray(
         era: CardanoEra = CardanoEra.CONWAY,
-        includeTag258: Boolean = era.requireSetTag258 || hasTag258,
+        includeTag258: Boolean = era.encodeSetTag258 || hasTag258,
         elementEncoder: Function<in T, out CborDataItem>,
     ): ByteArray = Cbor.encodeToByteArray(toDataItem(includeTag258, elementEncoder), era.encoderConfig)
 

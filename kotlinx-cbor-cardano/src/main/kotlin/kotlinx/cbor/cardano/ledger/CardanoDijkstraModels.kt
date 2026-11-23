@@ -1,0 +1,1313 @@
+package kotlinx.cbor.cardano.ledger
+
+import kotlinx.cbor.Cbor
+import kotlinx.cbor.CborException
+import kotlinx.cbor.buffer.LongByteBuffer
+import kotlinx.cbor.cardano.CardanoEra
+import kotlinx.cbor.cardano.CborOrderedMap
+import kotlinx.cbor.cardano.CborSet
+import kotlinx.cbor.cardano.KeepRaw
+import kotlinx.cbor.cardano.PlutusData
+import kotlinx.cbor.cardano.UnitInterval
+import kotlinx.cbor.model.CborArray
+import kotlinx.cbor.model.CborByteString
+import kotlinx.cbor.model.CborDataItem
+import kotlinx.cbor.model.CborInteger
+import kotlinx.cbor.model.CborMap
+import kotlinx.cbor.model.CborSimpleValue
+import kotlinx.cbor.model.CborSimpleValueType
+import kotlinx.cbor.model.CborTag
+import java.math.BigInteger
+
+/**
+ * Dijkstra `eb_references_announcement = [eb_hash : hash32, eb_size : uint .size 4]` in `header_body`,
+ * plus helpers for `eb_references = nonempty_omap<hash32, uint .size 4>`.
+ */
+class EbReferencesAnnouncement(
+    ebHash: ByteArray,
+    val ebSize: Long,
+) {
+    private val hashBytes = ebHash.copyOf()
+
+    init {
+        checkHashSize(hashBytes, 32, "EbReferencesAnnouncement.ebHash")
+        require(ebSize in 0L..MAX_UINT32) {
+            "EbReferencesAnnouncement.ebSize must fit in uint32 (0..$MAX_UINT32), got $ebSize"
+        }
+    }
+
+    fun ebHash(): ByteArray = hashBytes.copyOf()
+
+    fun ebHashHex(): String = hashBytes.toHexString()
+
+    fun toDataItem(): CborArray =
+        CborArray(
+            mutableListOf(
+                CborByteString(LongByteBuffer.wrap(hashBytes.copyOf())),
+                CborInteger(ebSize),
+            ),
+        )
+
+    override fun equals(other: Any?): Boolean =
+        this === other ||
+            (other is EbReferencesAnnouncement && ebSize == other.ebSize && hashBytes.contentEquals(other.hashBytes))
+
+    override fun hashCode(): Int = 31 * hashBytes.contentHashCode() + ebSize.hashCode()
+
+    override fun toString(): String = "EbReferencesAnnouncement(ebHash=${ebHashHex()}, ebSize=$ebSize)"
+
+    companion object {
+        @JvmStatic
+        fun fromDataItem(item: CborDataItem): EbReferencesAnnouncement {
+            val arr = requireArray(item, "EbReferencesAnnouncement", minSize = 2, maxSize = 2)
+            val hash = requireBytes(arr[0], "EbReferencesAnnouncement.ebHash", expectedSize = 32)
+            val size = requireUint32(arr[1], "EbReferencesAnnouncement.ebSize")
+            return EbReferencesAnnouncement(hash, size)
+        }
+
+        /**
+         * Decodes Dijkstra `eb_references = nonempty_omap<hash32, uint .size 4>`, preserving
+         * exact wire entry order and rejecting empty maps or duplicate transaction hashes.
+         */
+        @JvmStatic
+        @JvmOverloads
+        fun decodeEbReferences(
+            bytes: ByteArray,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): CborOrderedMap<String, Long> =
+            CborOrderedMap.decodeNonEmpty(
+                bytes,
+                era,
+                { keyItem -> requireBytes(keyItem, "eb_references.txHash", expectedSize = 32).toHexString() },
+                { valItem -> requireUint32(valItem, "eb_references.txSize") },
+            )
+
+        /**
+         * Encodes Dijkstra `eb_references = nonempty_omap<hash32, uint .size 4>` while strictly
+         * preserving entry order on the wire.
+         */
+        @JvmStatic
+        fun encodeEbReferences(references: CborOrderedMap<String, Long>): ByteArray {
+            if (references.isEmpty()) {
+                throw CborException("Dijkstra eb_references (nonempty_omap) must not be empty")
+            }
+            return references.encodeToByteArray(
+                { txHashHex ->
+                    val raw = txHashHex.hexToByteArray()
+                    checkHashSize(raw, 32, "eb_references.txHash")
+                    CborByteString(LongByteBuffer.wrap(raw))
+                },
+                { txSize ->
+                    if (txSize !in 0L..MAX_UINT32) {
+                        throw CborException("eb_references.txSize must fit in uint32 (0..$MAX_UINT32), got $txSize")
+                    }
+                    CborInteger(txSize)
+                },
+            )
+        }
+    }
+}
+
+/**
+ * Cardano `credential = [0, addr_keyhash // 1, script_hash]`, used across stake credentials,
+ * governance credentials, native `script_require_guard` (`(6, credential)`), and Dijkstra `guards`.
+ */
+sealed class CardanoCredential {
+    abstract val tag: Int
+
+    abstract fun hash(): ByteArray
+
+    fun hashHex(): String = hash().toHexString()
+
+    fun toDataItem(): CborArray =
+        CborArray(
+            mutableListOf(
+                CborInteger(tag.toLong()),
+                CborByteString(LongByteBuffer.wrap(hash())),
+            ),
+        )
+
+    class KeyHash(
+        hash: ByteArray,
+    ) : CardanoCredential() {
+        private val hashBytes = hash.copyOf()
+
+        init {
+            checkHashSize(hashBytes, 28, "CardanoCredential.KeyHash")
+        }
+
+        override val tag: Int
+            get() = 0
+
+        override fun hash(): ByteArray = hashBytes.copyOf()
+
+        override fun equals(other: Any?): Boolean =
+            this === other || (other is KeyHash && hashBytes.contentEquals(other.hashBytes))
+
+        override fun hashCode(): Int = 31 * 0 + hashBytes.contentHashCode()
+
+        override fun toString(): String = "CardanoCredential.KeyHash(${hashBytes.toHexString()})"
+    }
+
+    class ScriptHash(
+        hash: ByteArray,
+    ) : CardanoCredential() {
+        private val hashBytes = hash.copyOf()
+
+        init {
+            checkHashSize(hashBytes, 28, "CardanoCredential.ScriptHash")
+        }
+
+        override val tag: Int
+            get() = 1
+
+        override fun hash(): ByteArray = hashBytes.copyOf()
+
+        override fun equals(other: Any?): Boolean =
+            this === other || (other is ScriptHash && hashBytes.contentEquals(other.hashBytes))
+
+        override fun hashCode(): Int = 31 * 1 + hashBytes.contentHashCode()
+
+        override fun toString(): String = "CardanoCredential.ScriptHash(${hashBytes.toHexString()})"
+    }
+
+    companion object {
+        @JvmStatic
+        fun fromDataItem(item: CborDataItem): CardanoCredential {
+            val arr = requireArray(item, "CardanoCredential", minSize = 2, maxSize = 2)
+            return when (val kind = requireUint(arr[0], "CardanoCredential.kind").toInt()) {
+                0 -> KeyHash(requireBytes(arr[1], "CardanoCredential.addrKeyHash", expectedSize = 28))
+                1 -> ScriptHash(requireBytes(arr[1], "CardanoCredential.scriptHash", expectedSize = 28))
+                else -> throw CborException("Invalid CardanoCredential kind $kind (expected 0 or 1)")
+            }
+        }
+    }
+}
+
+/**
+ * Dijkstra `account_balance_interval` CDDL (`dijkstra.cddl` keys `26` and `27`):
+ * - `Exact`: `coin`
+ * - `LowerBound`: `[inclusive_lower_bound : coin, nil]`
+ * - `UpperBound`: `[nil, exclusive_upper_bound : coin]`
+ * - `BothBounds`: `[inclusive_lower_bound : coin, exclusive_upper_bound : coin]`
+ *
+ * Rejects `[nil, nil]` per `dijkstra.cddl` and `Cardano.Ledger.Dijkstra.Scripts`.
+ */
+sealed class AccountBalanceInterval {
+    abstract fun toDataItem(): CborDataItem
+
+    class Exact(
+        val coin: BigInteger,
+    ) : AccountBalanceInterval() {
+        init {
+            validateCoin(coin, "AccountBalanceInterval.Exact")
+        }
+
+        constructor(coin: Long) : this(nonNegativeLongToBigInt(coin, "AccountBalanceInterval.Exact"))
+
+        override fun toDataItem(): CborDataItem = CborInteger(coin)
+
+        override fun equals(other: Any?): Boolean = this === other || (other is Exact && coin == other.coin)
+
+        override fun hashCode(): Int = coin.hashCode()
+
+        override fun toString(): String = "AccountBalanceInterval.Exact($coin)"
+    }
+
+    class LowerBound(
+        val inclusiveLower: BigInteger,
+    ) : AccountBalanceInterval() {
+        init {
+            validateCoin(inclusiveLower, "AccountBalanceInterval.LowerBound")
+        }
+
+        constructor(inclusiveLower: Long) : this(nonNegativeLongToBigInt(inclusiveLower, "AccountBalanceInterval.LowerBound"))
+
+        override fun toDataItem(): CborDataItem =
+            CborArray(mutableListOf(CborInteger(inclusiveLower), CborSimpleValue.NULL))
+
+        override fun equals(other: Any?): Boolean =
+            this === other || (other is LowerBound && inclusiveLower == other.inclusiveLower)
+
+        override fun hashCode(): Int = 31 * 1 + inclusiveLower.hashCode()
+
+        override fun toString(): String = "AccountBalanceInterval.LowerBound($inclusiveLower)"
+    }
+
+    class UpperBound(
+        val exclusiveUpper: BigInteger,
+    ) : AccountBalanceInterval() {
+        init {
+            validateCoin(exclusiveUpper, "AccountBalanceInterval.UpperBound")
+        }
+
+        constructor(exclusiveUpper: Long) : this(nonNegativeLongToBigInt(exclusiveUpper, "AccountBalanceInterval.UpperBound"))
+
+        override fun toDataItem(): CborDataItem =
+            CborArray(mutableListOf(CborSimpleValue.NULL, CborInteger(exclusiveUpper)))
+
+        override fun equals(other: Any?): Boolean =
+            this === other || (other is UpperBound && exclusiveUpper == other.exclusiveUpper)
+
+        override fun hashCode(): Int = 31 * 2 + exclusiveUpper.hashCode()
+
+        override fun toString(): String = "AccountBalanceInterval.UpperBound($exclusiveUpper)"
+    }
+
+    class BothBounds(
+        val inclusiveLower: BigInteger,
+        val exclusiveUpper: BigInteger,
+    ) : AccountBalanceInterval() {
+        init {
+            validateCoin(inclusiveLower, "AccountBalanceInterval.BothBounds.lower")
+            validateCoin(exclusiveUpper, "AccountBalanceInterval.BothBounds.upper")
+        }
+
+        constructor(
+            inclusiveLower: Long,
+            exclusiveUpper: Long,
+        ) : this(
+            nonNegativeLongToBigInt(inclusiveLower, "AccountBalanceInterval.BothBounds.lower"),
+            nonNegativeLongToBigInt(exclusiveUpper, "AccountBalanceInterval.BothBounds.upper"),
+        )
+
+        override fun toDataItem(): CborDataItem =
+            CborArray(mutableListOf(CborInteger(inclusiveLower), CborInteger(exclusiveUpper)))
+
+        override fun equals(other: Any?): Boolean =
+            this === other ||
+                (other is BothBounds && inclusiveLower == other.inclusiveLower && exclusiveUpper == other.exclusiveUpper)
+
+        override fun hashCode(): Int = 31 * inclusiveLower.hashCode() + exclusiveUpper.hashCode()
+
+        override fun toString(): String = "AccountBalanceInterval.BothBounds([$inclusiveLower, $exclusiveUpper))"
+    }
+
+    companion object {
+        @JvmStatic
+        fun fromDataItem(item: CborDataItem): AccountBalanceInterval {
+            if (item is CborInteger && item.tag == null) {
+                return Exact(requireCoinBigInt(item, "AccountBalanceInterval.exact"))
+            }
+            val arr = requireArray(item, "AccountBalanceInterval", minSize = 2, maxSize = 2)
+            val lower = if (isCborNull(arr[0])) null else requireCoinBigInt(arr[0], "AccountBalanceInterval.lower")
+            val upper = if (isCborNull(arr[1])) null else requireCoinBigInt(arr[1], "AccountBalanceInterval.upper")
+            return when {
+                lower != null && upper != null -> BothBounds(lower, upper)
+                lower != null -> LowerBound(lower)
+                upper != null -> UpperBound(upper)
+                else -> throw CborException("AccountBalanceInterval bounds cannot both be nil")
+            }
+        }
+
+        private fun validateCoin(
+            coin: BigInteger,
+            context: String,
+        ) {
+            if (coin < BigInteger.ZERO || coin > CborInteger.MAX_VALUE) {
+                throw CborException("$context must be in 0..2^64-1, got $coin")
+            }
+        }
+
+        private fun nonNegativeLongToBigInt(
+            coin: Long,
+            context: String,
+        ): BigInteger {
+            if (coin < 0L) throw CborException("$context must be non-negative, got $coin")
+            return BigInteger.valueOf(coin)
+        }
+    }
+}
+
+/**
+ * Cardano Plutus script language version (`language = 0 .. 3` in `dijkstra.cddl`).
+ */
+enum class PlutusLanguage(
+    val languageId: Int,
+    val scriptHashPrefixByte: Byte,
+    val introducedInEra: CardanoEra,
+) {
+    PLUTUS_V1(0, 0x01, CardanoEra.ALONZO),
+    PLUTUS_V2(1, 0x02, CardanoEra.BABBAGE),
+    PLUTUS_V3(2, 0x03, CardanoEra.CONWAY),
+    PLUTUS_V4(3, 0x04, CardanoEra.DIJKSTRA), ;
+
+    companion object {
+        @JvmStatic
+        @JvmOverloads
+        fun fromLanguageId(
+            languageId: Int,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): PlutusLanguage {
+            val lang =
+                entries.firstOrNull { it.languageId == languageId }
+                    ?: throw CborException("Unknown Plutus language ID: $languageId")
+            if (era < lang.introducedInEra) {
+                throw CborException("$lang (languageId=$languageId) is not supported in $era (introduced in ${lang.introducedInEra})")
+            }
+            return lang
+        }
+    }
+}
+
+/**
+ * Cardano native script AST (`native_script` in `dijkstra.cddl`), supporting Allegra..Conway
+ * variants `0..5` plus Dijkstra's 7th variant `script_require_guard = (6, credential)`.
+ */
+sealed class CardanoNativeScript {
+    abstract fun toDataItem(): CborArray
+
+    class PubKey(
+        keyHash: ByteArray,
+    ) : CardanoNativeScript() {
+        private val hashBytes = keyHash.copyOf()
+
+        init {
+            checkHashSize(hashBytes, 28, "CardanoNativeScript.PubKey")
+        }
+
+        fun keyHash(): ByteArray = hashBytes.copyOf()
+
+        override fun toDataItem(): CborArray =
+            CborArray(mutableListOf(CborInteger(0), CborByteString(LongByteBuffer.wrap(hashBytes.copyOf()))))
+
+        override fun equals(other: Any?): Boolean =
+            this === other || (other is PubKey && hashBytes.contentEquals(other.hashBytes))
+
+        override fun hashCode(): Int = hashBytes.contentHashCode()
+    }
+
+    class All(
+        scripts: List<CardanoNativeScript>,
+    ) : CardanoNativeScript() {
+        val scripts: List<CardanoNativeScript> = scripts.toList()
+
+        override fun toDataItem(): CborArray =
+            CborArray(mutableListOf(CborInteger(1), CborArray(scripts.mapTo(ArrayList(scripts.size)) { it.toDataItem() })))
+
+        override fun equals(other: Any?): Boolean = this === other || (other is All && scripts == other.scripts)
+
+        override fun hashCode(): Int = 31 * 1 + scripts.hashCode()
+    }
+
+    class AnyScript(
+        scripts: List<CardanoNativeScript>,
+    ) : CardanoNativeScript() {
+        val scripts: List<CardanoNativeScript> = scripts.toList()
+
+        override fun toDataItem(): CborArray =
+            CborArray(mutableListOf(CborInteger(2), CborArray(scripts.mapTo(ArrayList(scripts.size)) { it.toDataItem() })))
+
+        override fun equals(other: Any?): Boolean = this === other || (other is AnyScript && scripts == other.scripts)
+
+        override fun hashCode(): Int = 31 * 2 + scripts.hashCode()
+    }
+
+    class NOfK(
+        val requiredCount: Long,
+        scripts: List<CardanoNativeScript>,
+    ) : CardanoNativeScript() {
+        val scripts: List<CardanoNativeScript> = scripts.toList()
+
+        override fun toDataItem(): CborArray =
+            CborArray(
+                mutableListOf(
+                    CborInteger(3),
+                    CborInteger(requiredCount),
+                    CborArray(scripts.mapTo(ArrayList(scripts.size)) { it.toDataItem() }),
+                ),
+            )
+
+        override fun equals(other: Any?): Boolean =
+            this === other || (other is NOfK && requiredCount == other.requiredCount && scripts == other.scripts)
+
+        override fun hashCode(): Int = 31 * requiredCount.hashCode() + scripts.hashCode()
+    }
+
+    class InvalidBefore(
+        val slot: Long,
+    ) : CardanoNativeScript() {
+        override fun toDataItem(): CborArray = CborArray(mutableListOf(CborInteger(4), CborInteger(slot)))
+
+        override fun equals(other: Any?): Boolean = this === other || (other is InvalidBefore && slot == other.slot)
+
+        override fun hashCode(): Int = 31 * 4 + slot.hashCode()
+    }
+
+    class InvalidHereafter(
+        val slot: Long,
+    ) : CardanoNativeScript() {
+        override fun toDataItem(): CborArray = CborArray(mutableListOf(CborInteger(5), CborInteger(slot)))
+
+        override fun equals(other: Any?): Boolean = this === other || (other is InvalidHereafter && slot == other.slot)
+
+        override fun hashCode(): Int = 31 * 5 + slot.hashCode()
+    }
+
+    /**
+     * Dijkstra `script_require_guard = (6, credential)`.
+     */
+    class RequireGuard(
+        val credential: CardanoCredential,
+    ) : CardanoNativeScript() {
+        override fun toDataItem(): CborArray = CborArray(mutableListOf(CborInteger(6), credential.toDataItem()))
+
+        override fun equals(other: Any?): Boolean = this === other || (other is RequireGuard && credential == other.credential)
+
+        override fun hashCode(): Int = 31 * 6 + credential.hashCode()
+    }
+
+    companion object {
+        @JvmStatic
+        @JvmOverloads
+        fun fromDataItem(
+            item: CborDataItem,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): CardanoNativeScript {
+            val arr = requireArray(item, "CardanoNativeScript", minSize = 2, maxSize = 3)
+            return when (val tag = requireUint(arr[0], "CardanoNativeScript.tag").toInt()) {
+                0 -> {
+                    requireArity(arr, 2, "script_pubkey")
+                    PubKey(requireBytes(arr[1], "script_pubkey.addrKeyHash", expectedSize = 28))
+                }
+                1 -> {
+                    requireArity(arr, 2, "script_all")
+                    All(requireArray(arr[1], "script_all.scripts").map { fromDataItem(it, era) })
+                }
+                2 -> {
+                    requireArity(arr, 2, "script_any")
+                    AnyScript(requireArray(arr[1], "script_any.scripts").map { fromDataItem(it, era) })
+                }
+                3 -> {
+                    requireArity(arr, 3, "script_n_of_k")
+                    val nItem = arr[1] as? CborInteger ?: throw CborException("script_n_of_k.n must be int64, got ${arr[1].majorType}")
+                    val nVal = nItem.value
+                    if (nVal < BigInteger.valueOf(Long.MIN_VALUE) || nVal > BigInteger.valueOf(Long.MAX_VALUE)) {
+                        throw CborException("script_n_of_k.n must fit in signed int64, got $nVal")
+                    }
+                    NOfK(nVal.toLong(), requireArray(arr[2], "script_n_of_k.scripts").map { fromDataItem(it, era) })
+                }
+                4 -> {
+                    requireArity(arr, 2, "script_invalid_before")
+                    InvalidBefore(requireUint(arr[1], "script_invalid_before.slot"))
+                }
+                5 -> {
+                    requireArity(arr, 2, "script_invalid_hereafter")
+                    InvalidHereafter(requireUint(arr[1], "script_invalid_hereafter.slot"))
+                }
+                6 -> {
+                    if (era < CardanoEra.DIJKSTRA) {
+                        throw CborException("script_require_guard (tag 6) requires DIJKSTRA era, got $era")
+                    }
+                    requireArity(arr, 2, "script_require_guard")
+                    RequireGuard(CardanoCredential.fromDataItem(arr[1]))
+                }
+                else -> throw CborException("Invalid CardanoNativeScript tag $tag")
+            }
+        }
+
+        private fun requireArity(
+            arr: CborArray,
+            expected: Int,
+            context: String,
+        ) {
+            if (arr.size != expected) {
+                throw CborException("$context expected $expected elements, got ${arr.size}")
+            }
+        }
+    }
+}
+
+/**
+ * Multi-era Cardano `script` union (`script = [0, native_script // 1..4, plutus_v1..v4_script]`),
+ * used inside `script_ref = #6.24(bytes .cbor script)`.
+ */
+sealed class CardanoScript {
+    abstract fun toDataItem(): CborArray
+
+    class Native(
+        val script: CardanoNativeScript,
+    ) : CardanoScript() {
+        override fun toDataItem(): CborArray = CborArray(mutableListOf(CborInteger(0), script.toDataItem()))
+
+        override fun equals(other: Any?): Boolean = this === other || (other is Native && script == other.script)
+
+        override fun hashCode(): Int = script.hashCode()
+    }
+
+    class Plutus(
+        val language: PlutusLanguage,
+        scriptBytes: ByteArray,
+    ) : CardanoScript() {
+        private val rawScriptBytes = scriptBytes.copyOf()
+
+        fun scriptBytes(): ByteArray = rawScriptBytes.copyOf()
+
+        override fun toDataItem(): CborArray =
+            CborArray(
+                mutableListOf(
+                    CborInteger((language.languageId + 1).toLong()),
+                    CborByteString(LongByteBuffer.wrap(rawScriptBytes.copyOf())),
+                ),
+            )
+
+        override fun equals(other: Any?): Boolean =
+            this === other || (other is Plutus && language == other.language && rawScriptBytes.contentEquals(other.rawScriptBytes))
+
+        override fun hashCode(): Int = 31 * language.hashCode() + rawScriptBytes.contentHashCode()
+    }
+
+    companion object {
+        @JvmStatic
+        @JvmOverloads
+        fun decodeScriptRefTag24(
+            item: CborDataItem,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): KeepRaw<CardanoScript> = KeepRaw.decodeEmbeddedTag24(item, era) { fromDataItem(it, era) }
+
+        @JvmStatic
+        @JvmOverloads
+        fun fromDataItem(
+            item: CborDataItem,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): CardanoScript {
+            val arr = requireArray(item, "CardanoScript", minSize = 2, maxSize = 2)
+            return when (val tag = requireUint(arr[0], "CardanoScript.tag").toInt()) {
+                0 -> Native(CardanoNativeScript.fromDataItem(arr[1], era))
+                in 1..4 -> {
+                    val lang = PlutusLanguage.fromLanguageId(tag - 1, era)
+                    Plutus(lang, requireBytes(arr[1], "CardanoScript.${lang.name}"))
+                }
+                else -> throw CborException("Invalid CardanoScript tag $tag (expected 0..4)")
+            }
+        }
+    }
+}
+
+/**
+ * Cardano `redeemer_tag` (`0..5` in Conway; `0..6` in Dijkstra adding `6 = guarding`).
+ */
+enum class RedeemerTag(
+    val tagId: Int,
+) {
+    SPEND(0),
+    MINT(1),
+    CERT(2),
+    REWARD(3),
+    VOTING(4),
+    PROPOSING(5),
+    GUARDING(6), ;
+
+    companion object {
+        @JvmStatic
+        @JvmOverloads
+        fun fromTagId(
+            tagId: Int,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): RedeemerTag {
+            val tag =
+                entries.firstOrNull { it.tagId == tagId }
+                    ?: throw CborException("Unknown redeemer_tag: $tagId")
+            if (tag == GUARDING && era < CardanoEra.DIJKSTRA) {
+                throw CborException("RedeemerTag.GUARDING (6) requires DIJKSTRA era, got $era")
+            }
+            if ((tag == VOTING || tag == PROPOSING) && era < CardanoEra.CONWAY) {
+                throw CborException("$tag (${tag.tagId}) requires CONWAY or later era, got $era")
+            }
+            return tag
+        }
+    }
+}
+
+/**
+ * Plutus execution units `ex_units = [mem : 0 .. max_int64, steps : 0 .. max_int64]`.
+ */
+data class ExUnits(
+    val mem: Long,
+    val steps: Long,
+) {
+    init {
+        require(mem >= 0L) { "ExUnits.mem must be >= 0, got $mem" }
+        require(steps >= 0L) { "ExUnits.steps must be >= 0, got $steps" }
+    }
+
+    fun toDataItem(): CborArray = CborArray(mutableListOf(CborInteger(mem), CborInteger(steps)))
+
+    companion object {
+        @JvmStatic
+        fun fromDataItem(item: CborDataItem): ExUnits {
+            val arr = requireArray(item, "ExUnits", minSize = 2, maxSize = 2)
+            val mem = requireInt64NonNegative(arr[0], "ExUnits.mem")
+            val steps = requireInt64NonNegative(arr[1], "ExUnits.steps")
+            return ExUnits(mem, steps)
+        }
+    }
+}
+
+/**
+ * Single Plutus redeemer entry `(tag, index) -> (data, ex_units)`.
+ */
+data class CardanoRedeemer(
+    val tag: RedeemerTag,
+    val index: Long,
+    val data: PlutusData,
+    val exUnits: ExUnits,
+) {
+    init {
+        require(index in 0L..MAX_UINT32) { "CardanoRedeemer.index must fit in uint32, got $index" }
+    }
+
+    companion object {
+        /**
+         * Decodes `redeemers` under [era] rules:
+         * - `DIJKSTRA`: strictly requires non-empty map format `{ + [tag, index] => [data, ex_units] }`
+         *   (flat array format was removed in `dijkstra.cddl`, and `tag = 6` guarding is enabled).
+         * - `CONWAY`: accepts non-empty map format or non-empty flat array `[ + [tag, index, data, ex_units] ]`.
+         * - `ALONZO..BABBAGE`: accepts flat array `[ * [tag, index, data, ex_units] ]`.
+         */
+        @JvmStatic
+        @JvmOverloads
+        fun decodeRedeemers(
+            item: CborDataItem,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): List<CardanoRedeemer> =
+            when (item) {
+                is CborMap -> {
+                    if (era < CardanoEra.CONWAY) {
+                        throw CborException("Map-encoded redeemers require CONWAY or DIJKSTRA era, got $era")
+                    }
+                    if (item.isEmpty()) {
+                        throw CborException("$era redeemers map must be non-empty")
+                    }
+                    val seenPointers = HashSet<Pair<RedeemerTag, Long>>(item.size)
+                    item.entries.map { (keyItem, valItem) ->
+                        val keyArr = requireArray(keyItem, "redeemer_key", minSize = 2, maxSize = 2)
+                        val rTag = RedeemerTag.fromTagId(requireUint(keyArr[0], "redeemer.tag").toInt(), era)
+                        val rIdx = requireUint32(keyArr[1], "redeemer.index")
+                        if (!seenPointers.add(rTag to rIdx)) {
+                            throw CborException("Duplicate redeemer pointer ($rTag, $rIdx) in $era redeemers map")
+                        }
+                        val valArr = requireArray(valItem, "redeemer_value", minSize = 2, maxSize = 2)
+                        val pData = PlutusData.fromDataItem(valArr[0], era)
+                        val units = ExUnits.fromDataItem(valArr[1])
+                        CardanoRedeemer(rTag, rIdx, pData, units)
+                    }
+                }
+                is CborArray -> {
+                    if (era >= CardanoEra.DIJKSTRA) {
+                        throw CborException("Dijkstra redeemers must use map format; flat array format was removed in dijkstra.cddl")
+                    }
+                    if (era == CardanoEra.CONWAY && item.isEmpty()) {
+                        throw CborException("Conway redeemers array must be non-empty")
+                    }
+                    item.map { elem ->
+                        val arr = requireArray(elem, "redeemer", minSize = 4, maxSize = 4)
+                        val rTag = RedeemerTag.fromTagId(requireUint(arr[0], "redeemer.tag").toInt(), era)
+                        val rIdx = requireUint32(arr[1], "redeemer.index")
+                        val pData = PlutusData.fromDataItem(arr[2], era)
+                        val units = ExUnits.fromDataItem(arr[3])
+                        CardanoRedeemer(rTag, rIdx, pData, units)
+                    }
+                }
+                else -> throw CborException("Expected CBOR map or array for redeemers, got ${item.majorType}")
+            }
+    }
+}
+
+/**
+ * Era-aware `transaction_witness_set` decoder supporting Conway and Dijkstra witness sets
+ * (including Dijkstra key `8 : nonempty_set<plutus_v4_script>`, map-only `redeemers` with `guarding`,
+ * and `nonempty_set` enforcement across keys `0, 1, 2, 3, 4, 6, 7, 8`).
+ */
+class CardanoWitnessSet(
+    val era: CardanoEra,
+    val vkeyWitnessCount: Int = 0,
+    val nativeScripts: CborSet<CardanoNativeScript>? = null,
+    val bootstrapWitnessCount: Int = 0,
+    val plutusV1Scripts: CborSet<PlutusData.Bytes>? = null,
+    val plutusData: CborSet<PlutusData>? = null,
+    val redeemers: List<CardanoRedeemer> = emptyList(),
+    val plutusV2Scripts: CborSet<PlutusData.Bytes>? = null,
+    val plutusV3Scripts: CborSet<PlutusData.Bytes>? = null,
+    val plutusV4Scripts: CborSet<PlutusData.Bytes>? = null,
+) {
+    companion object {
+        @JvmStatic
+        @JvmOverloads
+        fun decode(
+            bytes: ByteArray,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): CardanoWitnessSet = fromDataItem(Cbor.decodeFull(bytes, era.decoderConfig), era)
+
+        @JvmStatic
+        @JvmOverloads
+        fun fromDataItem(
+            item: CborDataItem,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): CardanoWitnessSet {
+            val map =
+                item as? CborMap
+                    ?: throw CborException("$era transaction_witness_set must be a CBOR map, got ${item.majorType}")
+            val enforceNonEmpty = era >= CardanoEra.CONWAY
+
+            val vkeyWits =
+                map[CborInteger(0)]?.let { raw ->
+                    decodeWitnessSetOrList(raw, era, enforceNonEmpty, allowUntaggedInConway = true) { elem ->
+                        val pair = requireArray(elem, "vkeywitness", minSize = 2, maxSize = 2)
+                        val vkey = requireBytes(pair[0], "vkeywitness.vkey", expectedSize = 32)
+                        val sig = requireBytes(pair[1], "vkeywitness.signature", expectedSize = 64)
+                        vkey.toHexString() to sig.toHexString()
+                    }
+                }
+            val nativeScripts =
+                map[CborInteger(1)]?.let { raw ->
+                    decodeWitnessSetOrList(raw, era, enforceNonEmpty, allowUntaggedInConway = true) { elem ->
+                        CardanoNativeScript.fromDataItem(elem, era)
+                    }
+                }
+            val bootstrapWits =
+                map[CborInteger(2)]?.let { raw ->
+                    decodeWitnessSetOrList(raw, era, enforceNonEmpty, allowUntaggedInConway = true) { elem ->
+                        val arr = requireArray(elem, "bootstrap_witness", minSize = 4, maxSize = 4)
+                        val vkey = requireBytes(arr[0], "bootstrap_witness.publicKey", expectedSize = 32)
+                        val sig = requireBytes(arr[1], "bootstrap_witness.signature", expectedSize = 64)
+                        val chainCode =
+                            if (era >= CardanoEra.DIJKSTRA) {
+                                requireBytes(arr[2], "bootstrap_witness.chainCode", expectedSize = 32)
+                            } else {
+                                requireBytes(arr[2], "bootstrap_witness.chainCode")
+                            }
+                        val attrs = requireBytes(arr[3], "bootstrap_witness.attributes")
+                        listOf(vkey.toHexString(), sig.toHexString(), chainCode.toHexString(), attrs.toHexString())
+                    }
+                }
+            val v1Scripts =
+                map[CborInteger(3)]?.let { raw ->
+                    CborSet.fromDataItem(raw, era, nonEmpty = enforceNonEmpty) { PlutusData.Bytes(requireBytes(it, "plutus_v1_script")) }
+                }
+            val datums =
+                map[CborInteger(4)]?.let { raw ->
+                    decodeWitnessSetOrList(raw, era, enforceNonEmpty, allowUntaggedInConway = true) { elem ->
+                        PlutusData.fromDataItem(elem, era)
+                    }
+                }
+            val redeemers = map[CborInteger(5)]?.let { CardanoRedeemer.decodeRedeemers(it, era) } ?: emptyList()
+            val v2Scripts =
+                map[CborInteger(6)]?.let { raw ->
+                    CborSet.fromDataItem(raw, era, nonEmpty = enforceNonEmpty) { PlutusData.Bytes(requireBytes(it, "plutus_v2_script")) }
+                }
+            val v3Scripts =
+                map[CborInteger(7)]?.let { raw ->
+                    if (era < CardanoEra.CONWAY) {
+                        throw CborException("plutus_v3_script witness (key 7) requires CONWAY or later era, got $era")
+                    }
+                    CborSet.fromDataItem(raw, era, nonEmpty = enforceNonEmpty) { PlutusData.Bytes(requireBytes(it, "plutus_v3_script")) }
+                }
+            val v4Scripts =
+                map[CborInteger(8)]?.let { raw ->
+                    if (era < CardanoEra.DIJKSTRA) {
+                        throw CborException("plutus_v4_script witness (key 8) requires DIJKSTRA era, got $era")
+                    }
+                    CborSet.fromDataItem(raw, era, nonEmpty = true) { PlutusData.Bytes(requireBytes(it, "plutus_v4_script")) }
+                }
+
+            return CardanoWitnessSet(
+                era = era,
+                vkeyWitnessCount = vkeyWits?.size ?: 0,
+                nativeScripts = nativeScripts,
+                bootstrapWitnessCount = bootstrapWits?.size ?: 0,
+                plutusV1Scripts = v1Scripts,
+                plutusData = datums,
+                redeemers = redeemers,
+                plutusV2Scripts = v2Scripts,
+                plutusV3Scripts = v3Scripts,
+                plutusV4Scripts = v4Scripts,
+            )
+        }
+
+        private fun <T> decodeWitnessSetOrList(
+            item: CborDataItem,
+            era: CardanoEra,
+            nonEmpty: Boolean,
+            allowUntaggedInConway: Boolean,
+            decoder: (CborDataItem) -> T,
+        ): CborSet<T> {
+            // In Conway CDDL, keys 0, 1, 2, 4 were `nonempty_list<a0> = #6.258([+ a0]) / [+ a0]`;
+            // in Dijkstra CDDL, they were tightened to `nonempty_set<a0> = #6.258([+ a0]) / [+ a0]` (no duplicates).
+            if (era == CardanoEra.CONWAY && allowUntaggedInConway && item.tag == null) {
+                val arr = requireArray(item, "Conway witness nonempty_list")
+                if (nonEmpty && arr.isEmpty()) {
+                    throw CborException("Conway witness nonempty_list must not be empty")
+                }
+                return CborSet.of(arr.map(decoder), nonEmpty = nonEmpty, rejectDuplicates = false)
+            }
+            return CborSet.fromDataItem(item, era, nonEmpty = nonEmpty) { decoder(it) }
+        }
+    }
+}
+
+/**
+ * Cardano `auxiliary_data` supporting Shelley raw `metadata`, Allegra `auxiliary_data_array`,
+ * and Alonzo..Dijkstra `#6.259` `auxiliary_data_map` (including key `5 : [* plutus_v4_script]` in Dijkstra).
+ */
+class CardanoAuxiliaryData(
+    val metadata: CborMap?,
+    val nativeScripts: List<CardanoNativeScript> = emptyList(),
+    val plutusV1ScriptCount: Int = 0,
+    val plutusV2ScriptCount: Int = 0,
+    val plutusV3ScriptCount: Int = 0,
+    val plutusV4ScriptCount: Int = 0,
+) {
+    companion object {
+        const val AUXILIARY_DATA_MAP_TAG: Long = CborTag.EXPLICIT_MAP
+
+        @JvmStatic
+        @JvmOverloads
+        fun fromDataItem(
+            item: CborDataItem,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): CardanoAuxiliaryData {
+            val tag = item.tag
+            if (tag != null) {
+                if (tag.ulongValue != AUXILIARY_DATA_MAP_TAG.toULong() || tag.tag != null) {
+                    throw CborException("Unexpected CBOR tag on auxiliary_data: $tag (expected #6.259)")
+                }
+                val map = item as? CborMap ?: throw CborException("auxiliary_data_map (#6.259) must wrap a CBOR map")
+                val meta = map[CborInteger(0)]?.let { it as? CborMap ?: throw CborException("auxiliary_data_map.metadata must be a map") }
+                val native =
+                    map[CborInteger(1)]?.let { arr ->
+                        requireArray(arr, "auxiliary_data_map.native_scripts").map { CardanoNativeScript.fromDataItem(it, era) }
+                    } ?: emptyList()
+                val v1 = countByteScripts(map[CborInteger(2)], "auxiliary_data_map.plutus_v1_scripts")
+                val v2 = countByteScripts(map[CborInteger(3)], "auxiliary_data_map.plutus_v2_scripts")
+                val v3 =
+                    map[CborInteger(4)]?.let {
+                        if (era < CardanoEra.CONWAY) throw CborException("auxiliary_data_map key 4 (Plutus V3) requires CONWAY+")
+                        countByteScripts(it, "auxiliary_data_map.plutus_v3_scripts")
+                    } ?: 0
+                val v4 =
+                    map[CborInteger(5)]?.let {
+                        if (era < CardanoEra.DIJKSTRA) throw CborException("auxiliary_data_map key 5 (Plutus V4) requires DIJKSTRA")
+                        countByteScripts(it, "auxiliary_data_map.plutus_v4_scripts")
+                    } ?: 0
+                return CardanoAuxiliaryData(meta, native, v1, v2, v3, v4)
+            }
+            return when (item) {
+                is CborMap -> CardanoAuxiliaryData(metadata = item)
+                is CborArray -> {
+                    val arr = requireArray(item, "auxiliary_data_array", minSize = 2, maxSize = 2)
+                    val meta = arr[0] as? CborMap ?: throw CborException("auxiliary_data_array[0] must be metadata map")
+                    val native = requireArray(arr[1], "auxiliary_data_array[1]").map { CardanoNativeScript.fromDataItem(it, era) }
+                    CardanoAuxiliaryData(metadata = meta, nativeScripts = native)
+                }
+                else -> throw CborException("Invalid auxiliary_data CBOR type: ${item.majorType}")
+            }
+        }
+
+        private fun countByteScripts(
+            item: CborDataItem?,
+            context: String,
+        ): Int {
+            if (item == null) return 0
+            val arr = requireArray(item, context)
+            for (elem in arr) {
+                requireBytes(elem, context)
+            }
+            return arr.size
+        }
+    }
+}
+
+/**
+ * Dijkstra `sub_transaction_body` (`dijkstra.cddl` lines 832–852), enforcing that top-level-only fields
+ * (`2` fee, `13/16/17` collateral, `23` nested `sub_transactions`, `27` `starting_account_balance_intervals`)
+ * are absent while supporting `guards`, `required_top_level_guards`, `direct_deposits`, and `account_balance_intervals`.
+ */
+class DijkstraSubTxBody(
+    val inputs: CborSet<CardanoTxInput>,
+    val outputs: List<CardanoTxOutput>,
+    val ttl: Long? = null,
+    val validityIntervalStart: Long? = null,
+    scriptDataHash: ByteArray? = null,
+    val guards: CborSet<CardanoCredential>? = null,
+    val networkId: Int? = null,
+    val referenceInputs: CborSet<CardanoTxInput>? = null,
+    val currentTreasuryValue: BigInteger? = null,
+    val treasuryDonation: BigInteger? = null,
+    val governanceThreshold: UnitInterval? = null,
+    val requiredTopLevelGuards: Map<CardanoCredential, PlutusData?>? = null,
+    val directDeposits: Map<String, BigInteger>? = null,
+    val accountBalanceIntervals: Map<String, AccountBalanceInterval>? = null,
+) {
+    private val scriptDataHashBytes = scriptDataHash?.copyOf()
+
+    fun scriptDataHash(): ByteArray? = scriptDataHashBytes?.copyOf()
+
+    companion object {
+        private val FORBIDDEN_TOP_LEVEL_KEYS = setOf(2L, 13L, 16L, 17L, 23L, 27L)
+
+        @JvmStatic
+        fun fromDataItem(item: CborDataItem): DijkstraSubTxBody {
+            val map =
+                item as? CborMap
+                    ?: throw CborException("Dijkstra sub_transaction_body must be a CBOR map, got ${item.majorType}")
+            for (forbiddenKey in FORBIDDEN_TOP_LEVEL_KEYS) {
+                if (map.containsKey(CborInteger(forbiddenKey))) {
+                    throw CborException("Dijkstra sub_transaction_body forbids top-level key $forbiddenKey")
+                }
+            }
+            val era = CardanoEra.DIJKSTRA
+            val inputsItem = map[CborInteger(0)] ?: throw CborException("sub_transaction_body missing required key 0 (inputs)")
+            val outputsItem = map[CborInteger(1)] ?: throw CborException("sub_transaction_body missing required key 1 (outputs)")
+
+            val inputs = CborSet.fromDataItem(inputsItem, era, nonEmpty = false) { CardanoTxInput.fromDataItem(it) }
+            val outputs = requireArray(outputsItem, "sub_transaction_body.outputs").map { CardanoTxOutput.fromDataItem(it, era) }
+            val ttl = map[CborInteger(3)]?.let { requireUint(it, "sub_transaction_body.ttl") }
+            val validityStart = map[CborInteger(8)]?.let { requireUint(it, "sub_transaction_body.validity_interval_start") }
+            val scriptDataHash = map[CborInteger(11)]?.let { requireBytes(it, "sub_transaction_body.script_data_hash", 32) }
+            val guards = map[CborInteger(14)]?.let { decodeDijkstraGuards(it, era).first }
+            val networkId =
+                map[CborInteger(15)]?.let {
+                    val net = requireUint(it, "sub_transaction_body.network_id").toInt()
+                    if (net != 0 && net != 1) throw CborException("Invalid network_id $net (expected 0 or 1)")
+                    net
+                }
+            val refInputs =
+                map[CborInteger(18)]?.let {
+                    CborSet.fromDataItem(it, era, nonEmpty = true) { elem -> CardanoTxInput.fromDataItem(elem) }
+                }
+            val govThreshold =
+                (map[CborInteger(20)] as? CborArray)
+                    ?.firstOrNull()
+                    ?.let { proposal -> (proposal as? CborArray)?.getOrNull(2) }
+                    ?.takeIf { it.tag?.ulongValue == CborTag.RATIONAL.toULong() }
+                    ?.let { UnitInterval.fromDataItem(it, era) }
+            val currentTreasury = map[CborInteger(21)]?.let { requireCoinBigInt(it, "sub_transaction_body.current_treasury_value") }
+            val treasuryDonation = map[CborInteger(22)]?.let { requirePositiveCoinBigInt(it, "sub_transaction_body.treasury_donation") }
+            val reqTopGuards = map[CborInteger(24)]?.let { decodeRequiredTopLevelGuards(it, era) }
+            val directDeposits = map[CborInteger(25)]?.let { decodeDirectDeposits(it) }
+            val balanceIntervals = map[CborInteger(26)]?.let { decodeAccountBalanceIntervals(it, "sub_transaction_body.account_balance_intervals") }
+
+            return DijkstraSubTxBody(
+                inputs = inputs,
+                outputs = outputs,
+                ttl = ttl,
+                validityIntervalStart = validityStart,
+                scriptDataHash = scriptDataHash,
+                guards = guards,
+                networkId = networkId,
+                referenceInputs = refInputs,
+                currentTreasuryValue = currentTreasury,
+                treasuryDonation = treasuryDonation,
+                governanceThreshold = govThreshold,
+                requiredTopLevelGuards = reqTopGuards,
+                directDeposits = directDeposits,
+                accountBalanceIntervals = balanceIntervals,
+            )
+        }
+    }
+}
+
+/**
+ * Dijkstra `sub_transaction = [sub_transaction_body, transaction_witness_set, auxiliary_data / nil]`.
+ */
+class DijkstraSubTransaction(
+    val body: KeepRaw<DijkstraSubTxBody>,
+    val witnessSet: CardanoWitnessSet,
+    val auxiliaryData: KeepRaw<CardanoAuxiliaryData>?,
+) {
+    override fun equals(other: Any?): Boolean =
+        this === other ||
+            (
+                other is DijkstraSubTransaction &&
+                    body == other.body &&
+                    auxiliaryData == other.auxiliaryData
+            )
+
+    override fun hashCode(): Int = 31 * body.hashCode() + (auxiliaryData?.hashCode() ?: 0)
+
+    companion object {
+        @JvmStatic
+        fun fromDataItem(item: CborDataItem): DijkstraSubTransaction {
+            val arr = requireArray(item, "DijkstraSubTransaction", minSize = 3, maxSize = 3)
+            val era = CardanoEra.DIJKSTRA
+            val bodyKeepRaw = KeepRaw.fromDataItem(arr[0], era) { DijkstraSubTxBody.fromDataItem(it) }
+            val wits = CardanoWitnessSet.fromDataItem(arr[1], era)
+            val aux =
+                if (isCborNull(arr[2])) {
+                    null
+                } else {
+                    KeepRaw.fromDataItem(arr[2], era) { CardanoAuxiliaryData.fromDataItem(it, era) }
+                }
+            return DijkstraSubTransaction(bodyKeepRaw, wits, aux)
+        }
+    }
+}
+
+/**
+ * Dijkstra `leios_certificate = [signers : bytes .size (0 .. 8192), signature : bytes .size 48]`.
+ */
+class LeiosCertificate(
+    signersBitfield: ByteArray,
+    signature: ByteArray,
+) {
+    private val signersBytes = signersBitfield.copyOf()
+    private val signatureBytes = signature.copyOf()
+
+    init {
+        if (signersBytes.size > MAX_SIGNERS_BYTES) {
+            throw CborException("LeiosCertificate.signers exceeds $MAX_SIGNERS_BYTES bytes: ${signersBytes.size}")
+        }
+        checkHashSize(signatureBytes, SIGNATURE_BYTES, "LeiosCertificate.signature")
+    }
+
+    fun signersBitfield(): ByteArray = signersBytes.copyOf()
+
+    fun signature(): ByteArray = signatureBytes.copyOf()
+
+    fun toDataItem(): CborArray =
+        CborArray(
+            mutableListOf(
+                CborByteString(LongByteBuffer.wrap(signersBytes.copyOf())),
+                CborByteString(LongByteBuffer.wrap(signatureBytes.copyOf())),
+            ),
+        )
+
+    override fun equals(other: Any?): Boolean =
+        this === other ||
+            (
+                other is LeiosCertificate &&
+                    signersBytes.contentEquals(other.signersBytes) &&
+                    signatureBytes.contentEquals(other.signatureBytes)
+            )
+
+    override fun hashCode(): Int = 31 * signersBytes.contentHashCode() + signatureBytes.contentHashCode()
+
+    companion object {
+        const val MAX_SIGNERS_BYTES: Int = 8192
+        const val SIGNATURE_BYTES: Int = 48
+
+        @JvmStatic
+        fun fromDataItem(item: CborDataItem): LeiosCertificate {
+            val arr = requireArray(item, "LeiosCertificate", minSize = 2, maxSize = 2)
+            val signers = requireBytes(arr[0], "LeiosCertificate.signers")
+            if (signers.size > MAX_SIGNERS_BYTES) {
+                throw CborException("LeiosCertificate.signers expected 0..$MAX_SIGNERS_BYTES bytes, got ${signers.size}")
+            }
+            val sig = requireBytes(arr[1], "LeiosCertificate.signature", expectedSize = SIGNATURE_BYTES)
+            return LeiosCertificate(signers, sig)
+        }
+    }
+}
+
+/**
+ * Dijkstra top-level transaction supporting both `dijkstra.cddl` wire layouts:
+ * - `block_transaction = [transaction_body, transaction_witness_set, auxiliary_data / nil, bool]`
+ *   (trailing `is_valid` boolean at index 3, set by the block producer; may be `true` or `false`).
+ * - `mempool_transaction = [transaction_body, transaction_witness_set, auxiliary_data / nil]
+ *   / [transaction_body, transaction_witness_set, true, auxiliary_data / nil]`
+ *   (3-element preferred encoding without `is_valid`, or legacy 4-element encoding where `is_valid` MUST be `true`).
+ */
+class DijkstraTransaction(
+    val body: KeepRaw<CardanoTxBody>,
+    val witnessSet: CardanoWitnessSet,
+    val auxiliaryData: KeepRaw<CardanoAuxiliaryData>?,
+    val isValid: Boolean,
+) {
+    companion object {
+        @JvmStatic
+        fun decodeBlockTransaction(bytes: ByteArray): KeepRaw<DijkstraTransaction> =
+            KeepRaw.decodeFull(bytes, CardanoEra.DIJKSTRA) { fromBlockDataItem(it) }
+
+        @JvmStatic
+        fun fromBlockDataItem(item: CborDataItem): DijkstraTransaction {
+            val era = CardanoEra.DIJKSTRA
+            val arr = requireArray(item, "Dijkstra block_transaction", minSize = 4, maxSize = 4)
+            val body = KeepRaw.fromDataItem(arr[0], era) { CardanoTxBody.fromDataItem(it, era) }
+            val wits = CardanoWitnessSet.fromDataItem(arr[1], era)
+            val aux =
+                if (isCborNull(arr[2])) {
+                    null
+                } else {
+                    KeepRaw.fromDataItem(arr[2], era) { CardanoAuxiliaryData.fromDataItem(it, era) }
+                }
+            val isValid = requireBool(arr[3], "Dijkstra block_transaction.isValid")
+            return DijkstraTransaction(body, wits, aux, isValid)
+        }
+
+        @JvmStatic
+        fun decodeMempoolTransaction(bytes: ByteArray): KeepRaw<DijkstraTransaction> =
+            KeepRaw.decodeFull(bytes, CardanoEra.DIJKSTRA) { fromMempoolDataItem(it) }
+
+        @JvmStatic
+        fun fromMempoolDataItem(item: CborDataItem): DijkstraTransaction {
+            val era = CardanoEra.DIJKSTRA
+            val arr = requireArray(item, "Dijkstra mempool_transaction", minSize = 3, maxSize = 4)
+            val body = KeepRaw.fromDataItem(arr[0], era) { CardanoTxBody.fromDataItem(it, era) }
+            val wits = CardanoWitnessSet.fromDataItem(arr[1], era)
+            val auxItem =
+                if (arr.size == 3) {
+                    // Reject 3-element `[body, wits, bool]` where auxiliary_data slot was mistakenly given a bool
+                    if (arr[2] is CborSimpleValue && (arr[2] as CborSimpleValue).cborSimpleValueType != CborSimpleValueType.NULL) {
+                        throw CborException("Dijkstra 3-element mempool_transaction expects auxiliary_data/nil at index 2, got ${arr[2]}")
+                    }
+                    arr[2]
+                } else {
+                    val flag = requireBool(arr[2], "Dijkstra mempool_transaction.isValid")
+                    if (!flag) {
+                        throw CborException("Value `false` is not allowed for `is_valid` in Dijkstra mempool_transaction")
+                    }
+                    arr[3]
+                }
+            val aux =
+                if (isCborNull(auxItem)) {
+                    null
+                } else {
+                    KeepRaw.fromDataItem(auxItem, era) { CardanoAuxiliaryData.fromDataItem(it, era) }
+                }
+            return DijkstraTransaction(body, wits, aux, isValid = true)
+        }
+    }
+}
+
+/**
+ * Dijkstra `block_body = [transactions : [* block_transaction], leios_certificate / nil, peras_certificate / nil]`.
+ */
+class DijkstraBlockBody(
+    val transactions: List<KeepRaw<DijkstraTransaction>>,
+    val leiosCertificate: LeiosCertificate?,
+    perasCertificate: ByteArray?,
+) {
+    private val perasCertBytes = perasCertificate?.copyOf()
+
+    fun perasCertificate(): ByteArray? = perasCertBytes?.copyOf()
+
+    companion object {
+        @JvmStatic
+        fun fromDataItem(item: CborDataItem): DijkstraBlockBody {
+            val era = CardanoEra.DIJKSTRA
+            val arr = requireArray(item, "Dijkstra block_body", minSize = 3, maxSize = 3)
+            val txsArr = requireArray(arr[0], "Dijkstra block_body.transactions")
+            val txs =
+                txsArr.map { txItem ->
+                    KeepRaw.fromDataItem(txItem, era) { DijkstraTransaction.fromBlockDataItem(it) }
+                }
+            val leios = if (isCborNull(arr[1])) null else LeiosCertificate.fromDataItem(arr[1])
+            val peras = if (isCborNull(arr[2])) null else requireBytes(arr[2], "Dijkstra block_body.perasCertificate")
+            return DijkstraBlockBody(txs, leios, peras)
+        }
+    }
+}
+
+/**
+ * Dijkstra `block = [header, block_body]`.
+ */
+class DijkstraBlock(
+    val header: KeepRaw<ShelleyFamilyBlockHeader>,
+    val blockBody: DijkstraBlockBody,
+) {
+    companion object {
+        @JvmStatic
+        fun decode(bytes: ByteArray): KeepRaw<DijkstraBlock> =
+            KeepRaw.decodeFull(bytes, CardanoEra.DIJKSTRA) { fromDataItem(it) }
+
+        @JvmStatic
+        fun fromDataItem(item: CborDataItem): DijkstraBlock {
+            val era = CardanoEra.DIJKSTRA
+            val arr = requireArray(item, "DijkstraBlock", minSize = 2, maxSize = 2)
+            val header = KeepRaw.fromDataItem(arr[0], era) { ShelleyFamilyBlockHeader.fromDataItem(it, era) }
+            val body = DijkstraBlockBody.fromDataItem(arr[1])
+            return DijkstraBlock(header, body)
+        }
+    }
+}
+
+internal fun decodeDijkstraGuards(
+    item: CborDataItem,
+    era: CardanoEra,
+): Pair<CborSet<CardanoCredential>, CborSet<String>?> {
+    val array = item as? CborArray ?: throw CborException("guards requires a CBOR array, got ${item.majorType}")
+    if (array.isEmpty()) {
+        throw CborException("$era guards must be non-empty")
+    }
+    val firstIsCredential = array[0] is CborArray
+    return if (firstIsCredential) {
+        val creds =
+            CborSet.fromDataItem(item, era, nonEmpty = true) { elem ->
+                if (elem !is CborArray) {
+                    throw CborException("Dijkstra guards cannot mix credential tuples and raw addr_keyhash byte strings")
+                }
+                CardanoCredential.fromDataItem(elem)
+            }
+        creds to null
+    } else {
+        val keyHashes =
+            CborSet.fromDataItem(item, era, nonEmpty = true) { elem ->
+                if (elem is CborArray) {
+                    throw CborException("Dijkstra guards cannot mix raw addr_keyhash byte strings and credential tuples")
+                }
+                requireBytes(elem, "guards.addrKeyHash", expectedSize = 28).toHexString()
+            }
+        val creds =
+            CborSet.of<CardanoCredential>(
+                keyHashes.map { CardanoCredential.KeyHash(it.hexToByteArray()) },
+                nonEmpty = true,
+                rejectDuplicates = true,
+            )
+        creds to keyHashes
+    }
+}
+
+internal fun decodeRequiredTopLevelGuards(
+    item: CborDataItem,
+    era: CardanoEra,
+): Map<CardanoCredential, PlutusData?> {
+    val map = item as? CborMap ?: throw CborException("required_top_level_guards must be a CBOR map, got ${item.majorType}")
+    if (map.isEmpty()) {
+        throw CborException("Dijkstra required_top_level_guards ({+ credential => plutus_data / nil}) must be non-empty")
+    }
+    val out = LinkedHashMap<CardanoCredential, PlutusData?>(map.size)
+    for ((k, v) in map) {
+        val cred = CardanoCredential.fromDataItem(k)
+        if (out.containsKey(cred)) {
+            throw CborException("Duplicate credential in required_top_level_guards: $cred")
+        }
+        out[cred] = if (isCborNull(v)) null else PlutusData.fromDataItem(v, era)
+    }
+    return out
+}
+
+internal fun decodeDirectDeposits(item: CborDataItem): Map<String, BigInteger> {
+    val map = item as? CborMap ?: throw CborException("direct_deposits must be a CBOR map, got ${item.majorType}")
+    if (map.isEmpty()) {
+        throw CborException("Dijkstra direct_deposits ({+ reward_account => coin}) must be non-empty")
+    }
+    val out = LinkedHashMap<String, BigInteger>(map.size)
+    for ((k, v) in map) {
+        val rewardAccountHex = requireBytes(k, "direct_deposits.rewardAccount").toHexString()
+        if (out.containsKey(rewardAccountHex)) {
+            throw CborException("Duplicate reward_account in direct_deposits: $rewardAccountHex")
+        }
+        out[rewardAccountHex] = requireCoinBigInt(v, "direct_deposits.coin")
+    }
+    return out
+}
+
+internal fun decodeAccountBalanceIntervals(
+    item: CborDataItem,
+    context: String,
+): Map<String, AccountBalanceInterval> {
+    val map = item as? CborMap ?: throw CborException("$context must be a CBOR map, got ${item.majorType}")
+    if (map.isEmpty()) {
+        throw CborException("Dijkstra $context ({+ reward_account => account_balance_interval}) must be non-empty")
+    }
+    val out = LinkedHashMap<String, AccountBalanceInterval>(map.size)
+    for ((k, v) in map) {
+        val rewardAccountHex = requireBytes(k, "$context.rewardAccount").toHexString()
+        if (out.containsKey(rewardAccountHex)) {
+            throw CborException("Duplicate reward_account in $context: $rewardAccountHex")
+        }
+        out[rewardAccountHex] = AccountBalanceInterval.fromDataItem(v)
+    }
+    return out
+}
