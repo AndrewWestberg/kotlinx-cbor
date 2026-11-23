@@ -1,26 +1,18 @@
 object TestDependencies {
     object Kotest {
-        const val VERSION = "5.8.1"
-
-        const val PROPERTY = "io.kotest:kotest-property:$VERSION"
-        const val JUNIT5 = "io.kotest:kotest-runner-junit5:$VERSION"
+        const val PROPERTY = "io.kotest:kotest-property:${Versions.KOTEST}"
+        const val JUNIT5 = "io.kotest:kotest-runner-junit5:${Versions.KOTEST}"
     }
 
     object Kotlintest {
-        const val VERSION = "1.9.23"
-
-        const val CORE = "org.jetbrains.kotlin:kotlin-test:$VERSION"
+        const val CORE = "org.jetbrains.kotlin:kotlin-test:${Versions.KOTLIN_TEST}"
     }
 
     object Junit {
-        const val VERSION = "5.10.2"
-
-        const val PARAMS = "org.junit.jupiter:junit-jupiter-params:$VERSION"
+        const val PARAMS = "org.junit.jupiter:junit-jupiter-params:${Versions.JUNIT}"
     }
 
     object Google {
-        const val VERSION = "1.1.3"
-
-        const val TRUTH = "com.google.truth:truth:$VERSION"
+        const val TRUTH = "com.google.truth:truth:${Versions.TRUTH}"
     }
 }
