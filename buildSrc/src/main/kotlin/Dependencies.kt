@@ -1,14 +1,15 @@
 object Dependencies {
     object VersionsPlugin {
-        const val ID = "com.github.ben-manes.versions"
+        const val ID = "io.github.ben-manes.versions"
     }
 
     object KtlintPlugin {
         const val ID = "org.jlleitschuh.gradle.ktlint"
     }
 
-    object MavenRepoAuthPlugin {
-        const val ID = "org.hibernate.build.maven-repo-auth"
+    object Signing {
+        const val PGP = "org.bouncycastle:bcpg-jdk18on:${Versions.BOUNCY_CASTLE}"
+        const val PKIX = "org.bouncycastle:bcpkix-jdk18on:${Versions.BOUNCY_CASTLE}"
     }
 
     object KotlinPlugin {
