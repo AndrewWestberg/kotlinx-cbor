@@ -2,14 +2,9 @@ package kotlinx.cbor
 
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.model.*
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
 import kotlin.test.assertEquals
-import kotlin.test.assertTrue
 
 class CborOtherTest {
     companion object {
@@ -91,59 +86,16 @@ class CborOtherTest {
     @ParameterizedTest
     @MethodSource("provideHexAndExpectedValues")
     fun testDecodeCborOther(arguments: Pair<String, CborOther>) =
-        runBlocking {
-            val (hex, expectedValue) = arguments
-            val writerAsync =
-                async {
-                    val bytes = hex.hexToByteArray()
-                    val buffer = LongByteBuffer.wrap(bytes)
-                    cborChannel.write(buffer)
-                }
-            val readerAsync = async { cborChannel.asCborDataItemFlow().first() }
-
-            val deferreds = awaitAll(readerAsync, writerAsync)
-            assertTrue(deferreds[0] is CborOther, "Expected CborOther, got ${deferreds[0]}")
-            assertTrue(deferreds[1] is Unit, "Expected Unit, got ${deferreds[1]}")
-            val readerResult = deferreds[0] as CborOther
+        cborChannel.assertChannelDecode(arguments) { expectedValue, readerResult ->
             assertEquals(expectedValue.encodeCbor(), readerResult.encodeCbor(), "Expected $expectedValue, got $readerResult")
-            println("readerResult: $readerResult, expectedValue: $expectedValue")
         }
 
     @ParameterizedTest
     @MethodSource("provideHexAndExpectedValues")
-    fun testEncodeCborOther(arguments: Pair<String, CborOther>) =
-        runBlocking {
-            val (expectedHex, value) = arguments
-            val writerAsync = async { cborChannel.write(value) }
-            val readerAsync = async { cborChannel.asByteBufferFlow().first() }
-
-            val deferreds = awaitAll(readerAsync, writerAsync)
-            assertTrue(deferreds[0] is LongByteBuffer, "Expected LongByteBuffer, got ${deferreds[0]}")
-            assertTrue(deferreds[1] is Unit, "Expected Unit, got ${deferreds[1]}")
-            val encodedBuffer = deferreds[0] as LongByteBuffer
-            var encodedHex = ""
-            while (encodedBuffer.hasRemaining()) {
-                encodedHex += encodedBuffer.get().toHexString()
-            }
-            assertEquals(expectedHex, encodedHex, "Expected $expectedHex, got $encodedHex")
-        }
+    fun testEncodeCborOther(arguments: Pair<String, CborOther>) = cborChannel.assertChannelEncode(arguments)
 
     @ParameterizedTest
     @MethodSource("provideHexAndExpectedValues")
     fun testEncodeCborOtherPreAllocate(arguments: Pair<String, CborOther>) =
-        runBlocking {
-            val (expectedHex, value) = arguments
-            val writerAsync = async { cborChannel.write(value, LongByteBuffer.allocate(128)) }
-            val readerAsync = async { cborChannel.asByteBufferFlow().first() }
-
-            val deferreds = awaitAll(readerAsync, writerAsync)
-            assertTrue(deferreds[0] is LongByteBuffer, "Expected LongByteBuffer, got ${deferreds[0]}")
-            assertTrue(deferreds[1] is Unit, "Expected Unit, got ${deferreds[1]}")
-            val encodedBuffer = deferreds[0] as LongByteBuffer
-            var encodedHex = ""
-            while (encodedBuffer.hasRemaining()) {
-                encodedHex += encodedBuffer.get().toHexString()
-            }
-            assertEquals(expectedHex, encodedHex, "Expected $expectedHex, got $encodedHex")
-        }
+        cborChannel.assertChannelEncode(arguments, buffer = LongByteBuffer.allocate(128))
 }
