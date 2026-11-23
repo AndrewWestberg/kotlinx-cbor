@@ -9,11 +9,18 @@ import java.lang.foreign.MemorySegment
  * Represents a CBOR data item. This class is the base class for all CBOR data items. It contains the major type and
  * tag of the data item. The [encodeCbor] method is used to encode the data item to a CBOR byte array.
  */
-abstract class CborDataItem(
+abstract class CborDataItem internal constructor(
     val majorType: CborMajorType,
     val tag: CborTag? = null,
-    protected val cbor: MemorySegment? = null,
+    @get:JvmSynthetic
+    internal val cbor: MemorySegment?,
 ) {
+    @JvmOverloads
+    protected constructor(
+        majorType: CborMajorType,
+        tag: CborTag? = null,
+    ) : this(majorType, tag, null)
+
     /**
      * Encodes the data item to a CBOR byte array. If a buffer is provided, the data item will be encoded into
      * that buffer. If no buffer is provided, a new one will be allocated and re-allocated as needed. There

@@ -20,10 +20,18 @@ class CborMap
         private val chunkWriterFlow: Flow<Pair<CborDataItem, CborDataItem>>,
         trustedSlice: Boolean,
     ) : CborDataItem(CborMajorType.MAP, tag, cbor), MutableMap<CborDataItem, CborDataItem> by items {
+        @JvmOverloads
         constructor(
             items: MutableMap<CborDataItem, CborDataItem> = mutableMapOf(),
             tag: CborTag? = null,
-            cbor: MemorySegment? = null,
+            chunked: Boolean = false,
+            chunkWriterFlow: Flow<Pair<CborDataItem, CborDataItem>> = emptyFlow(),
+        ) : this(items, tag, null, chunked, chunkWriterFlow, trustedSlice = false)
+
+        internal constructor(
+            items: MutableMap<CborDataItem, CborDataItem> = mutableMapOf(),
+            tag: CborTag? = null,
+            cbor: MemorySegment?,
             chunked: Boolean = false,
             chunkWriterFlow: Flow<Pair<CborDataItem, CborDataItem>> = emptyFlow(),
         ) : this(items, tag, cbor, chunked, chunkWriterFlow, trustedSlice = false)

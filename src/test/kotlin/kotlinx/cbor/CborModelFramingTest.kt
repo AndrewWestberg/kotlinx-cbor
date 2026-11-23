@@ -155,7 +155,7 @@ class CborModelFramingTest {
             assertFramingParity(CborFloat(1.5, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT), "f93e00")
             assertFramingParity(CborFloat(100000.0, CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT), "fa47c35000")
             assertFramingParity(CborFloat(1.1, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT), "fb3ff199999999999a")
-            assertFramingParity(CborOther(CborOtherType.BREAK), "ff")
+            assertFramingParity(CborOther(CborOtherType.BREAK, cbor = null), "ff")
             assertFailsWith<CborException> { CborSimpleValue.RESERVED.encodeCbor() }
         }
 
@@ -278,7 +278,7 @@ class CborModelFramingTest {
                 .map { it.name }
                 .toSet()
         assertEquals(
-            setOf("getMajorType", "getTag", "getCbor", "encodeCbor", "getAdditionalInfo", "encodedSize-s-VKNKU", "equals", "hashCode"),
+            setOf("getMajorType", "getTag", "encodeCbor", "getAdditionalInfo", "encodedSize-s-VKNKU", "equals", "hashCode"),
             publicDataItemMethods,
         )
 

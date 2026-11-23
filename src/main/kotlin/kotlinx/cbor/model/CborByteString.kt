@@ -18,10 +18,19 @@ class CborByteString
         val chunks: MutableList<CborByteString>?,
         trustedSlice: Boolean,
     ) : CborDataItem(CborMajorType.BYTE_STRING, tag, cbor) {
+        @JvmOverloads
         constructor(
             buffer: LongByteBuffer? = null,
             tag: CborTag? = null,
-            cbor: MemorySegment? = null,
+            chunked: Boolean = false,
+            chunkWriterFlow: Flow<CborByteString>? = null,
+            chunks: MutableList<CborByteString>? = null,
+        ) : this(buffer, tag, null, chunked, chunkWriterFlow, chunks, trustedSlice = false)
+
+        internal constructor(
+            buffer: LongByteBuffer? = null,
+            tag: CborTag? = null,
+            cbor: MemorySegment?,
             chunked: Boolean = false,
             chunkWriterFlow: Flow<CborByteString>? = null,
             chunks: MutableList<CborByteString>? = null,

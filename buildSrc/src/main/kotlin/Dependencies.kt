@@ -16,9 +16,12 @@ object Dependencies {
         const val JVM_ID = "jvm"
     }
 
+    object MavenPublishPlugin {
+        const val ID = "com.vanniktech.maven.publish"
+    }
+
     object Coroutines {
         const val CORE = "org.jetbrains.kotlinx:kotlinx-coroutines-core:${Versions.COROUTINES}"
-        const val JDK8 = "org.jetbrains.kotlinx:kotlinx-coroutines-jdk8:${Versions.COROUTINES}"
     }
 
     object Benchmark {

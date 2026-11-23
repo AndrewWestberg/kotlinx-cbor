@@ -1,24 +1,13 @@
 import com.github.benmanes.gradle.versions.updates.DependencyUpdatesTask
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
-buildscript {
-    repositories {
-        mavenCentral()
-        maven {
-            name = "jitpack.io"
-            url = uri("https://jitpack.io")
-        }
-    }
-}
-
 plugins {
     `java-library`
     id(Dependencies.VersionsPlugin.ID) version Versions.GRADLE_VERSIONS_PLUGIN
     id(Dependencies.KtlintPlugin.ID) version Versions.KTLINT_PLUGIN
     kotlin(Dependencies.KotlinPlugin.JVM_ID) version Versions.KOTLIN_PLUGIN
-
-    id("maven-publish")
     id("signing")
+    id(Dependencies.MavenPublishPlugin.ID) version Versions.MAVEN_PUBLISH_PLUGIN
 }
 
 group = "kotlinx.cbor"
@@ -37,8 +26,7 @@ repositories {
 }
 
 dependencies {
-    implementation(Dependencies.Coroutines.CORE)
-    implementation(Dependencies.Coroutines.JDK8)
+    api(Dependencies.Coroutines.CORE)
 
     testImplementation(TestDependencies.Kotlintest.CORE)
     testImplementation(TestDependencies.Junit.JUPITER)
@@ -55,6 +43,9 @@ configurations.named("kotlinBouncyCastleConfiguration") {
 
 // The comparison library is opt-in and never enters the published/runtime main classpath.
 val benchmark by sourceSets.creating
+kotlin.target.compilations
+    .getByName("benchmark")
+    .associateWith(kotlin.target.compilations.getByName("main"))
 configurations[benchmark.implementationConfigurationName].extendsFrom(configurations["implementation"])
 configurations[benchmark.runtimeOnlyConfigurationName].extendsFrom(configurations["runtimeOnly"])
 dependencies {
@@ -134,8 +125,47 @@ tasks.processTestResources {
     exclude("guild.cbor", "preprod.cbor", "mainnet.cbor")
 }
 
+val pomFile = layout.buildDirectory.file("publications/maven/pom-default.xml")
+val mainJar = tasks.named<Jar>("jar").flatMap { it.archiveFile }
+val runtimeArtifacts = configurations.named("runtimeClasspath").flatMap { it.incoming.artifacts.resolvedArtifacts }
+val kotlinCompilerFiles = configurations.named("kotlinCompilerClasspath")
+
 tasks.test {
+    dependsOn("generatePomFileForMavenPublication", mainJar, "sourcesJar", "plainJavadocJar")
     useJUnitPlatform { excludeTags("ledger") }
+    jvmArgumentProviders.add(
+        CommandLineArgumentProvider {
+            val sourcesJarFile =
+                tasks
+                    .named<AbstractArchiveTask>("sourcesJar")
+                    .get()
+                    .archiveFile
+                    .get()
+                    .asFile
+            val javadocJarFile =
+                tasks
+                    .named<AbstractArchiveTask>("plainJavadocJar")
+                    .get()
+                    .archiveFile
+                    .get()
+                    .asFile
+            val artifactEntries =
+                runtimeArtifacts.get().mapNotNull { artifact ->
+                    val id = artifact.id.componentIdentifier as? org.gradle.api.artifacts.component.ModuleComponentIdentifier
+                    id?.let { "${it.group}:${it.module}:${it.version}=${artifact.file.absolutePath}" }
+                }
+            listOf(
+                "-Dkotlinx.cbor.pomFile=${pomFile.get().asFile.absolutePath}",
+                "-Dkotlinx.cbor.mainJar=${mainJar.get().asFile.absolutePath}",
+                "-Dkotlinx.cbor.sourcesJar=${sourcesJarFile.absolutePath}",
+                "-Dkotlinx.cbor.javadocJar=${javadocJarFile.absolutePath}",
+                "-Dkotlinx.cbor.resolvedArtifacts=${artifactEntries.joinToString("|")}",
+                "-Dkotlinx.cbor.kotlinCompilerClasspath=${kotlinCompilerFiles.get().files.joinToString(
+                    File.pathSeparator
+                ) { it.absolutePath }}",
+            )
+        }
+    )
 }
 
 tasks.withType<Test> {
@@ -170,82 +200,37 @@ kotlin {
     jvmToolchain(Versions.JAVA)
 }
 
-tasks {
-
-    val sourcesJar by registering(Jar::class) {
-        archiveClassifier.set("sources")
-        dependsOn("classes")
-        from(sourceSets["main"].allSource)
-    }
-
-    val javadocJar by registering(Jar::class) {
-        archiveClassifier.set("javadoc")
-        dependsOn("javadoc")
-        from("${layout.buildDirectory}/javadoc")
-    }
-
-    artifacts {
-        archives(javadocJar)
-        archives(sourcesJar)
-    }
-
-    assemble {
-        dependsOn("sourcesJar", "javadocJar")
-    }
-}
-
-publishing {
-    repositories {
-        maven {
-            name = "ossrh"
-            // Gradle reads ossrhUsername and ossrhPassword when publishing.
-            credentials(PasswordCredentials::class)
-            val releasesRepoUrl = "https://s01.oss.sonatype.org/service/local/staging/deploy/maven2/"
-            val snapshotsRepoUrl = "https://s01.oss.sonatype.org/content/repositories/snapshots/"
-            if (project.hasProperty("release")) {
-                setUrl(releasesRepoUrl)
-            } else {
-                setUrl(snapshotsRepoUrl)
-            }
-        }
-    }
-    publications {
-        create<MavenPublication>("mavenKotlin") {
-            from(components["kotlin"])
-            artifact(tasks["sourcesJar"])
-            artifact(tasks["javadocJar"])
-
-            pom {
-                groupId = "kotlinx.cbor"
-                artifactId = "kotlinx-cbor"
-
-                name.set("KotlinX Cbor")
-                description.set("Kotlin Cbor implementation")
-                url.set("https://github.com/AndrewWestberg/kotlinx-cbor")
-                licenses {
-                    license {
-                        name.set("Apache 2.0")
-                        url.set("https://github.com/AndrewWestberg/kotlinx-cbor/blob/master/LICENSE")
-                    }
-                }
-                developers {
-                    developer {
-                        id.set("AndrewWestberg")
-                        name.set("Andrew Westberg")
-                        email.set("andrewwestberg@gmail.com")
-                    }
-                }
-                scm {
-                    connection.set("scm:git:git://github.com/AndrewWestberg/kotlinx-cbor.git")
-                    developerConnection.set("scm:git:ssh://github.com/AndrewWestberg/kotlinx-cbor.git")
-                    url.set("https://github.com/AndrewWestberg/kotlinx-cbor")
-                }
-            }
-        }
-    }
-}
-
 signing {
     useGpgCmd()
-    sign(publishing.publications["mavenKotlin"])
+}
+
+mavenPublishing {
+    publishToMavenCentral()
+    if (providers.gradleProperty("RELEASE_SIGNING_ENABLED").map(String::toBoolean).getOrElse(true)) {
+        signAllPublications()
+    }
+    coordinates("kotlinx.cbor", "kotlinx-cbor", version.toString())
+    pom {
+        name.set("KotlinX Cbor")
+        description.set("Kotlin Cbor implementation")
+        url.set("https://github.com/AndrewWestberg/kotlinx-cbor")
+        licenses {
+            license {
+                name.set("Apache 2.0")
+                url.set("https://github.com/AndrewWestberg/kotlinx-cbor/blob/master/LICENSE")
+            }
+        }
+        developers {
+            developer {
+                id.set("AndrewWestberg")
+                name.set("Andrew Westberg")
+                email.set("andrewwestberg@gmail.com")
+            }
+        }
+        scm {
+            connection.set("scm:git:git://github.com/AndrewWestberg/kotlinx-cbor.git")
+            developerConnection.set("scm:git:ssh://github.com/AndrewWestberg/kotlinx-cbor.git")
+            url.set("https://github.com/AndrewWestberg/kotlinx-cbor")
+        }
+    }
 }

@@ -21,6 +21,8 @@ jobs:
           java-version: '21'
       - name: run tests
         run: ./gradlew test -PisGithubActions
+      - name: verify local publication
+        run: ./gradlew publishToMavenLocal -PRELEASE_SIGNING_ENABLED=false -PisGithubActions
 
   ledger:
     if: github.event_name != 'pull_request'

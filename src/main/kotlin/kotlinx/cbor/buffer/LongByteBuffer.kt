@@ -3,7 +3,7 @@ package kotlinx.cbor.buffer
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
 
-class LongByteBuffer(
+class LongByteBuffer internal constructor(
     var mark: Long = -1,
     var position: Long = 0,
     var limit: Long = 0,
@@ -134,8 +134,14 @@ class LongByteBuffer(
         return (((byte1.toLong() and 0xff) shl 56) or ((byte2.toLong() and 0xff) shl 48) or ((byte3.toLong() and 0xff) shl 40) or ((byte4.toLong() and 0xff) shl 32) or ((byte5.toLong() and 0xff) shl 24) or ((byte6.toLong() and 0xff) shl 16) or ((byte7.toLong() and 0xff) shl 8) or (byte8.toLong() and 0xff))
     }
 
-    fun asSlice(): MemorySegment {
+    @JvmSynthetic
+    internal fun asSlice(): MemorySegment {
         return memorySegment.asSlice(position, remaining())
+    }
+
+    fun toByteArray(): ByteArray {
+        require(remaining() <= Int.MAX_VALUE) { "The buffer is too large" }
+        return asSlice().toArray(ValueLayout.JAVA_BYTE)
     }
 
     internal fun contentSlice(): MemorySegment = memorySegment.asSlice(0, limit)
@@ -206,6 +212,7 @@ class LongByteBuffer(
     }
 
     companion object {
+        @JvmStatic
         fun allocate(capacity: Long): LongByteBuffer {
             require(capacity in 0..Int.MAX_VALUE.toLong()) { "Capacity must fit a JVM byte array" }
             val memorySegment = MemorySegment.ofArray(ByteArray(capacity.toInt()))
@@ -213,12 +220,14 @@ class LongByteBuffer(
             return LongByteBuffer(limit = capacity, capacity = capacity, memorySegment = memorySegment)
         }
 
+        @JvmStatic
         fun wrap(array: ByteArray): LongByteBuffer {
             val memorySegment = MemorySegment.ofArray(array)
             return LongByteBuffer(limit = array.size.toLong(), capacity = array.size.toLong(), memorySegment = memorySegment)
         }
 
-        fun MemorySegment.asLongByteBuffer(): LongByteBuffer {
+        @JvmSynthetic
+        internal fun MemorySegment.asLongByteBuffer(): LongByteBuffer {
             return LongByteBuffer(limit = this.byteSize(), capacity = this.byteSize(), memorySegment = this)
         }
     }
