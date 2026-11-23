@@ -11,51 +11,75 @@ import java.lang.foreign.MemorySegment
  * Mutable array with semantic equality. Parsed encodings remain snapshots: re-encoding
  * preserves the original bytes even if the exposed item list is subsequently changed.
  */
-class CborArray(
-    private val items: MutableList<CborDataItem> = mutableListOf(),
-    tag: CborTag? = null,
-    cbor: MemorySegment? = null,
-    val chunked: Boolean = false,
-    private val chunkWriterFlow: Flow<CborDataItem> = emptyFlow(),
-) : CborDataItem(CborMajorType.ARRAY, tag, cbor), MutableList<CborDataItem> by items {
-    override val additionalInfo: AdditionalInfo
-        get() = if (chunked) AdditionalInfo.INDEFINITE else AdditionalInfo.ofLength(items.size.toULong())
+class CborArray
+    private constructor(
+        private val items: MutableList<CborDataItem>,
+        tag: CborTag?,
+        cbor: MemorySegment?,
+        val chunked: Boolean,
+        private val chunkWriterFlow: Flow<CborDataItem>,
+        trustedSlice: Boolean,
+    ) : CborDataItem(CborMajorType.ARRAY, tag, cbor), MutableList<CborDataItem> by items {
+        constructor(
+            items: MutableList<CborDataItem> = mutableListOf(),
+            tag: CborTag? = null,
+            cbor: MemorySegment? = null,
+            chunked: Boolean = false,
+            chunkWriterFlow: Flow<CborDataItem> = emptyFlow(),
+        ) : this(items, tag, cbor, chunked, chunkWriterFlow, trustedSlice = false)
 
-    override fun encodedSize(): ULong =
-        encodedItemSize {
-            additionalInfo.headerSize(onIndefinite = { 2uL }) + items.sumOf { it.encodedSize() }
-        }
+        internal constructor(
+            trusted: TrustedSlice,
+            items: MutableList<CborDataItem>,
+            tag: CborTag?,
+            cbor: MemorySegment,
+            chunked: Boolean,
+        ) : this(items, tag, cbor, chunked, emptyFlow(), trustedSlice = trusted === TrustedSlice)
 
-    override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer =
-        encodeItem(buffer, requirePreallocatedBuffer = chunked) { buf ->
-            if (chunked) {
-                writeIndefinite(buf) {
-                    val flow = if (items.isEmpty()) chunkWriterFlow else items.asFlow()
-                    flow.collect { cborDataItem -> encodeChild(buf, cborDataItem) }
-                }
-            } else {
-                writeDefiniteHeader(buf, items.size.toULong())
-                items.forEach { encodeChild(buf, it) }
+        init {
+            if (!trustedSlice && cbor != null) {
+                validateContainerSlice(cbor, CborMajorType.ARRAY, chunked, "CborArray")
             }
         }
 
-    private var flowCollected = false
+        override val additionalInfo: AdditionalInfo
+            get() = if (chunked) AdditionalInfo.INDEFINITE else AdditionalInfo.ofLength(items.size.toULong())
 
-    internal fun semanticItems(): List<CborDataItem> {
-        if (chunked && cbor == null && items.isEmpty() && !flowCollected) {
-            runBlocking { chunkWriterFlow.collect { items.add(it) } }
-            flowCollected = true
+        override fun encodedSize(): ULong =
+            encodedItemSize {
+                additionalInfo.headerSize(onIndefinite = { 2uL }) + items.sumOf { it.encodedSize() }
+            }
+
+        override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer =
+            encodeItem(buffer, requirePreallocatedBuffer = chunked) { buf ->
+                if (chunked) {
+                    writeIndefinite(buf) {
+                        val flow = if (items.isEmpty()) chunkWriterFlow else items.asFlow()
+                        flow.collect { cborDataItem -> encodeChild(buf, cborDataItem) }
+                    }
+                } else {
+                    writeDefiniteHeader(buf, items.size.toULong())
+                    items.forEach { encodeChild(buf, it) }
+                }
+            }
+
+        private var flowCollected = false
+
+        internal fun semanticItems(): List<CborDataItem> {
+            if (chunked && cbor == null && items.isEmpty() && !flowCollected) {
+                runBlocking { chunkWriterFlow.collect { items.add(it) } }
+                flowCollected = true
+            }
+            return items
         }
-        return items
+
+        override fun equals(other: Any?): Boolean =
+            this === other ||
+                (other is CborArray && containerEquals(this, other))
+
+        override fun hashCode(): Int = containerHashCode(this)
+
+        override fun toString(): String {
+            return "CborArray(items=$items, tag=$tag, chunked=$chunked)"
+        }
     }
-
-    override fun equals(other: Any?): Boolean =
-        this === other ||
-            (other is CborArray && containerEquals(this, other))
-
-    override fun hashCode(): Int = containerHashCode(this)
-
-    override fun toString(): String {
-        return "CborArray(items=$items, tag=$tag, chunked=$chunked)"
-    }
-}

@@ -12,6 +12,12 @@ open class CborOther(
     tag: CborTag? = null,
     cbor: MemorySegment? = null,
 ) : CborDataItem(CborMajorType.OTHER, tag, cbor) {
+    init {
+        if (cbor != null) {
+            validateOtherSlice(cbor, type, cborTypeName("CborOther"))
+        }
+    }
+
     override val additionalInfo: AdditionalInfo
         get() =
             when (type) {

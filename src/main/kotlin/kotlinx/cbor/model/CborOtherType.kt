@@ -1,6 +1,7 @@
 package kotlinx.cbor.model
 
 import kotlinx.cbor.CborException
+import kotlinx.cbor.formatHexByte
 
 /**
  * Represents a CBOR other value. This includes simple values, floats, and break.
@@ -15,12 +16,18 @@ enum class CborOtherType {
 
     companion object {
         fun fromByte(byte: Byte): CborOtherType {
-            return when (byte.toUByte().toInt() and 0x1f) {
+            val unsigned = byte.toInt() and 0xff
+            val info = unsigned and 0x1f
+            return when (info) {
                 24 -> SIMPLE_VALUE_NEXT_BYTE
                 25 -> IEEE_754_HALF_PRECISION_FLOAT
                 26 -> IEEE_754_SINGLE_PRECISION_FLOAT
                 27 -> IEEE_754_DOUBLE_PRECISION_FLOAT
-                28, 29, 30 -> throw CborException("Not implemented OtherType: $byte")
+                28, 29, 30 ->
+                    throw CborException(
+                        "Reserved additional information $info for CborOtherType (${formatHexByte(unsigned)})",
+                        offendingByte = unsigned,
+                    )
                 31 -> BREAK
                 else -> SIMPLE_VALUE
             }

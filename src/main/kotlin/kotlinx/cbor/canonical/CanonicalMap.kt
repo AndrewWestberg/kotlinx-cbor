@@ -30,9 +30,14 @@ object CanonicalComparator : Comparator<CborDataItem> {
         o1: CborDataItem,
         o2: CborDataItem
     ): Int {
-        val o1Size = o1.encodedSize().toLong()
-        val o2Size = o2.encodedSize().toLong()
-        require(o1Size >= 0 && o2Size >= 0) { "encodedSize() must be less than Long.MAX_LONG. Key too large" }
+        val o1UnsignedSize = o1.encodedSize()
+        val o2UnsignedSize = o2.encodedSize()
+        val o1Size = o1UnsignedSize.toLong()
+        val o2Size = o2UnsignedSize.toLong()
+        require(o1Size >= 0 && o2Size >= 0) {
+            val invalidSize = if (o1Size < 0) o1UnsignedSize else o2UnsignedSize
+            "CanonicalComparator key encodedSize() ($invalidSize) must not exceed Long.MAX_VALUE (${Long.MAX_VALUE})"
+        }
         if (o1Size < o2Size) {
             return -1
         }

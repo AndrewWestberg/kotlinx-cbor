@@ -1,6 +1,6 @@
 package kotlinx.cbor.model
 
-import kotlinx.cbor.ktx.readByte
+import kotlinx.cbor.CborException
 import java.lang.foreign.MemorySegment
 import java.math.BigInteger
 
@@ -14,14 +14,13 @@ class CborInteger(
             require(it >= MIN_VALUE && it <= MAX_VALUE) { "Integer outside CBOR range" }
             if (it.signum() < 0) it.not().toLong().toULong() else it.toLong().toULong()
         },
-        value?.let { if (it.signum() < 0) CborMajorType.NEGATIVE_INTEGER else CborMajorType.POSITIVE_INTEGER }
-            ?: CborMajorType.fromByte(requireNotNull(cbor) { "value or cbor must be non-null" }.readByte(0)),
+        resolveIntegerSliceMajorType(value, cbor),
         tag,
         cbor,
     ) {
     init {
-        require(majorType == CborMajorType.POSITIVE_INTEGER || majorType == CborMajorType.NEGATIVE_INTEGER) {
-            "Expected an integer encoding"
+        if (majorType != CborMajorType.POSITIVE_INTEGER && majorType != CborMajorType.NEGATIVE_INTEGER) {
+            throw CborException("Expected CborInteger major type POSITIVE_INTEGER or NEGATIVE_INTEGER, got $majorType")
         }
     }
 

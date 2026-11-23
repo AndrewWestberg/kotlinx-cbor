@@ -11,63 +11,87 @@ import java.lang.foreign.MemorySegment
  * Mutable map with order-independent semantic equality. Parsed encodings remain
  * snapshots; mutations affect lookup/equality, not the retained encoded bytes.
  */
-class CborMap(
-    private val items: MutableMap<CborDataItem, CborDataItem> = mutableMapOf(),
-    tag: CborTag? = null,
-    cbor: MemorySegment? = null,
-    val chunked: Boolean = false,
-    private val chunkWriterFlow: Flow<Pair<CborDataItem, CborDataItem>> = emptyFlow(),
-) : CborDataItem(CborMajorType.MAP, tag, cbor), MutableMap<CborDataItem, CborDataItem> by items {
-    override val additionalInfo: AdditionalInfo
-        get() = if (chunked) AdditionalInfo.INDEFINITE else AdditionalInfo.ofLength(items.size.toULong())
+class CborMap
+    private constructor(
+        private val items: MutableMap<CborDataItem, CborDataItem>,
+        tag: CborTag?,
+        cbor: MemorySegment?,
+        val chunked: Boolean,
+        private val chunkWriterFlow: Flow<Pair<CborDataItem, CborDataItem>>,
+        trustedSlice: Boolean,
+    ) : CborDataItem(CborMajorType.MAP, tag, cbor), MutableMap<CborDataItem, CborDataItem> by items {
+        constructor(
+            items: MutableMap<CborDataItem, CborDataItem> = mutableMapOf(),
+            tag: CborTag? = null,
+            cbor: MemorySegment? = null,
+            chunked: Boolean = false,
+            chunkWriterFlow: Flow<Pair<CborDataItem, CborDataItem>> = emptyFlow(),
+        ) : this(items, tag, cbor, chunked, chunkWriterFlow, trustedSlice = false)
 
-    override fun encodedSize(): ULong =
-        encodedItemSize {
-            additionalInfo.headerSize(onIndefinite = { 2uL }) +
-                items.entries.sumOf { (key, value) -> key.encodedSize() + value.encodedSize() }
-        }
+        internal constructor(
+            trusted: TrustedSlice,
+            items: MutableMap<CborDataItem, CborDataItem>,
+            tag: CborTag?,
+            cbor: MemorySegment,
+            chunked: Boolean,
+        ) : this(items, tag, cbor, chunked, emptyFlow(), trustedSlice = trusted === TrustedSlice)
 
-    override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer =
-        encodeItem(buffer, requirePreallocatedBuffer = chunked) { buf ->
-            if (chunked) {
-                writeIndefinite(buf) {
-                    val flow =
-                        if (items.isEmpty()) {
-                            chunkWriterFlow
-                        } else {
-                            items.entries.map { it.key to it.value }.asFlow()
-                        }
-                    flow.collect { (cborDataItemKey, cborDataItemValue) ->
-                        encodeChild(buf, cborDataItemKey)
-                        encodeChild(buf, cborDataItemValue)
-                    }
-                }
-            } else {
-                writeDefiniteHeader(buf, items.size.toULong())
-                items.forEach { (key, value) ->
-                    encodeChild(buf, key)
-                    encodeChild(buf, value)
-                }
+        init {
+            if (!trustedSlice && cbor != null) {
+                validateContainerSlice(cbor, CborMajorType.MAP, chunked, "CborMap")
             }
         }
 
-    private var flowCollected = false
+        override val additionalInfo: AdditionalInfo
+            get() = if (chunked) AdditionalInfo.INDEFINITE else AdditionalInfo.ofLength(items.size.toULong())
 
-    internal fun semanticItems(): Map<CborDataItem, CborDataItem> {
-        if (chunked && cbor == null && items.isEmpty() && !flowCollected) {
-            runBlocking { chunkWriterFlow.collect { (key, value) -> items[key] = value } }
-            flowCollected = true
+        override fun encodedSize(): ULong =
+            encodedItemSize {
+                additionalInfo.headerSize(onIndefinite = { 2uL }) +
+                    items.entries.sumOf { (key, value) -> key.encodedSize() + value.encodedSize() }
+            }
+
+        override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer =
+            encodeItem(buffer, requirePreallocatedBuffer = chunked) { buf ->
+                if (chunked) {
+                    writeIndefinite(buf) {
+                        val flow =
+                            if (items.isEmpty()) {
+                                chunkWriterFlow
+                            } else {
+                                items.entries.map { it.key to it.value }.asFlow()
+                            }
+                        flow.collect { (cborDataItemKey, cborDataItemValue) ->
+                            encodeChild(buf, cborDataItemKey)
+                            encodeChild(buf, cborDataItemValue)
+                        }
+                    }
+                } else {
+                    writeDefiniteHeader(buf, items.size.toULong())
+                    items.forEach { (key, value) ->
+                        encodeChild(buf, key)
+                        encodeChild(buf, value)
+                    }
+                }
+            }
+
+        private var flowCollected = false
+
+        internal fun semanticItems(): Map<CborDataItem, CborDataItem> {
+            if (chunked && cbor == null && items.isEmpty() && !flowCollected) {
+                runBlocking { chunkWriterFlow.collect { (key, value) -> items[key] = value } }
+                flowCollected = true
+            }
+            return items
         }
-        return items
+
+        override fun equals(other: Any?): Boolean =
+            this === other ||
+                (other is CborMap && containerEquals(this, other))
+
+        override fun hashCode(): Int = containerHashCode(this)
+
+        override fun toString(): String {
+            return "CborMap(items=$items, tag=$tag, chunked=$chunked)"
+        }
     }
-
-    override fun equals(other: Any?): Boolean =
-        this === other ||
-            (other is CborMap && containerEquals(this, other))
-
-    override fun hashCode(): Int = containerHashCode(this)
-
-    override fun toString(): String {
-        return "CborMap(items=$items, tag=$tag, chunked=$chunked)"
-    }
-}

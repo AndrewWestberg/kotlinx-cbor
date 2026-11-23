@@ -224,20 +224,15 @@ class CborModelFramingTest {
             assertEquals(9uL, chunkedText.encodedSize())
             assertEquals("d8187f6261626163ff", chunkedText.encodeCbor(null).hex())
 
-            // cbor snapshot on CborByteString and CborTextString does not evaluate longByteBuffer
+            // Direct construction on malformed headers is rejected immediately with CborException,
+            // while valid snapshots preserve encodedSize/encodeCbor without eagerly materializing values.
             for (invalidByteHeader in listOf("5f", "5c")) {
-                val rawBytes = CborByteString(cbor = segment(invalidByteHeader))
-                assertEquals(1uL, rawBytes.encodedSize())
-                assertEquals(invalidByteHeader, rawBytes.encodeCbor().hex())
-                val ex = assertFailsWith<CborException> { rawBytes.longByteBuffer }
-                assertEquals("Invalid byte string header", ex.message)
+                val ex = assertFailsWith<CborException> { CborByteString(cbor = segment(invalidByteHeader)) }
+                assertTrue(ex.message!!.contains("CborByteString"))
             }
             for (invalidTextHeader in listOf("7f", "7c")) {
-                val rawText = CborTextString(cbor = segment(invalidTextHeader))
-                assertEquals(1uL, rawText.encodedSize())
-                assertEquals(invalidTextHeader, rawText.encodeCbor().hex())
-                val ex = assertFailsWith<CborException> { rawText.longByteBuffer }
-                assertEquals("Invalid text string header", ex.message)
+                val ex = assertFailsWith<CborException> { CborTextString(cbor = segment(invalidTextHeader)) }
+                assertTrue(ex.message!!.contains("CborTextString"))
             }
 
             // Definite snapshot offsets across all 5 header widths
@@ -260,7 +255,7 @@ class CborModelFramingTest {
             CborDiscreteNumber(0uL, CborMajorType.POSITIVE_INTEGER)
 
         val indefiniteErr = assertFailsWith<CborException> { CustomDiscrete(AdditionalInfo.INDEFINITE).encodedSize() }
-        assertEquals("Indefinite length not supported for positive integers", indefiniteErr.message)
+        assertEquals("Indefinite length not supported for CustomDiscrete", indefiniteErr.message)
 
         val reservedDiscreteErr = assertFailsWith<CborException> { CustomDiscrete(AdditionalInfo.RESERVED).encodedSize() }
         assertEquals("Reserved additional information", reservedDiscreteErr.message)
