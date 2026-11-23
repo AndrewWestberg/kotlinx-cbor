@@ -1,5 +1,6 @@
 import com.github.benmanes.gradle.versions.updates.DependencyUpdatesTask
 import org.hibernate.build.publish.auth.maven.MavenRepoAuthPlugin
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 buildscript {
     repositories {
@@ -13,13 +14,13 @@ buildscript {
 
 plugins {
     `java-library`
-    id(Dependencies.VersionsPlugin.ID) version Dependencies.VersionsPlugin.VERSION
-    id(Dependencies.KtlintPlugin.ID) version Dependencies.KtlintPlugin.VERSION
-    kotlin(Dependencies.KotlinPlugin.JVM_ID) version Dependencies.KotlinPlugin.VERSION
+    id(Dependencies.VersionsPlugin.ID) version Versions.GRADLE_VERSIONS_PLUGIN
+    id(Dependencies.KtlintPlugin.ID) version Versions.KTLINT_PLUGIN
+    kotlin(Dependencies.KotlinPlugin.JVM_ID) version Versions.KOTLIN_PLUGIN
 
     id("maven-publish")
     id("signing")
-    id("org.hibernate.build.maven-repo-auth") version Dependencies.MavenRepoAuthPlugin.VERSION apply false
+    id(Dependencies.MavenRepoAuthPlugin.ID) version Versions.MAVEN_REPO_AUTH_PLUGIN apply false
 }
 
 if (!project.hasProperty("isGithubActions")) {
@@ -28,10 +29,10 @@ if (!project.hasProperty("isGithubActions")) {
 }
 
 group = "kotlinx.cbor"
-version = "0.1.0-SNAPSHOT"
+version = Versions.PROJECT
 
 ktlint {
-    version.set(Dependencies.KtLint.VERSION)
+    version.set(Versions.KTLINT)
 }
 
 repositories {
@@ -61,8 +62,8 @@ dependencies {
     add(benchmark.implementationConfigurationName, sourceSets["main"].output)
     providers.gradleProperty("cbortreeJar").orNull?.let {
         add(benchmark.implementationConfigurationName, files(it))
-        add(benchmark.implementationConfigurationName, "it.unimi.dsi:fastutil:8.5.19")
-        add(benchmark.implementationConfigurationName, "org.json:json:20260814")
+        add(benchmark.implementationConfigurationName, Dependencies.Benchmark.FASTUTIL)
+        add(benchmark.implementationConfigurationName, Dependencies.Benchmark.JSON)
     }
 }
 
@@ -88,7 +89,7 @@ tasks.register<JavaExec>("cborBenchmark") {
     dependsOn(fetchBenchmarkFixture)
     classpath = benchmark.runtimeClasspath
     mainClass.set("kotlinx.cbor.benchmark.CborBenchmarkKt")
-    javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(21)) })
+    javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(Versions.JAVA)) })
     jvmArgs("-Xms2g", "-Xmx2g")
     providers.gradleProperty("benchmarkJvmArgs").orNull?.let { jvmArgs(it.split(' ').filter(String::isNotBlank)) }
     args(benchmarkArgs)
@@ -125,14 +126,15 @@ fun isNonStable(version: String): Boolean {
 }
 
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile> {
-    kotlinOptions {
-        freeCompilerArgs =
+    compilerOptions {
+        freeCompilerArgs.set(
             listOf(
                 "-Xjsr305=strict",
                 "-opt-in=kotlin.RequiresOptIn",
                 "-opt-in=kotlin.ExperimentalStdlibApi",
-            )
-        jvmTarget = "21"
+            ),
+        )
+        jvmTarget.set(JvmTarget.fromTarget(Versions.JAVA.toString()))
     }
 }
 
@@ -173,7 +175,7 @@ tasks.register<Test>("ledgerTest") {
 }
 
 kotlin {
-    jvmToolchain(21)
+    jvmToolchain(Versions.JAVA)
 }
 
 tasks {
