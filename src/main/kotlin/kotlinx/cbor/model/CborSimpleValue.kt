@@ -73,10 +73,7 @@ class CborSimpleValue internal constructor(
 
         other as CborSimpleValue
 
-        if (value != other.value) return false
-        if (cborSimpleValueType != other.cborSimpleValueType) return false
-
-        return true
+        return value == other.value
     }
 
     override fun hashCode(): Int = 31 * super.hashCode() + unsignedValue.hashCode()

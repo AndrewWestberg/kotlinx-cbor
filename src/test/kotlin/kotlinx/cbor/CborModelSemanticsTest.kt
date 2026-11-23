@@ -143,6 +143,32 @@ class CborModelSemanticsTest {
             assertEquals("f8ff", CborSimpleValue(255.toByte()).encodeCbor().hex())
             assertEquals(255.toUByte(), CborSimpleValue(255.toByte()).unsignedValue)
             assertEquals(CborSimpleValueType.UNALLOCATED, CborSimpleValue(255.toByte()).cborSimpleValueType)
-            for (reserved in 24..31) assertFailsWith<IllegalArgumentException> { CborSimpleValue(reserved.toByte()) }
+            assertEquals("e0", CborSimpleValue.RESERVED.encodeCbor().hex())
+            assertEquals(CborSimpleValue(0), CborSimpleValue.RESERVED)
+            assertNotEquals(CborSimpleValue.FALSE, CborSimpleValue.TRUE)
+            assertNotEquals(CborSimpleValue(16), CborSimpleValue(17))
+            assertNotEquals(CborSimpleValue(16), CborSimpleValue(16, CborTag(1uL)))
+            for (reserved in 24..31) {
+                assertEquals(CborSimpleValueType.RESERVED, CborSimpleValueType.ofByte(reserved.toByte()))
+                assertFailsWith<IllegalArgumentException> { CborSimpleValue(reserved.toByte()) }
+            }
+
+            val chunkedTextFromList =
+                CborTextString(
+                    chunked = true,
+                    chunks = mutableListOf(CborTextString("hel"), CborTextString("lo")),
+                )
+            assertEquals("7f6368656c626c6fff", chunkedTextFromList.encodeCbor().hex())
+            val chunkedTextFromFlow =
+                CborTextString(
+                    chunked = true,
+                    chunkWriterFlow = flowOf(CborTextString("hel"), CborTextString("lo")),
+                )
+            assertEquals("7f6368656c626c6fff", chunkedTextFromFlow.encodeCbor(LongByteBuffer.allocate(32)).hex())
+
+            assertEquals(
+                listOf("ulongValue"),
+                CborDiscreteNumber::class.java.declaredFields.map { it.name },
+            )
         }
 }

@@ -9,7 +9,7 @@ import java.lang.foreign.MemorySegment
  * Represents an integer value either positive or negative.
  */
 abstract class CborDiscreteNumber internal constructor(
-    private val value: ULong? = null,
+    value: ULong? = null,
     majorType: CborMajorType,
     tag: CborTag? = null,
     cbor: MemorySegment?,

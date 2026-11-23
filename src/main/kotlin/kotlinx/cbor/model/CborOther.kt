@@ -1,6 +1,5 @@
 package kotlinx.cbor.model
 
-import kotlinx.cbor.CborException
 import kotlinx.cbor.buffer.LongByteBuffer
 import java.lang.foreign.MemorySegment
 
@@ -45,10 +44,7 @@ open class CborOther internal constructor(
             when (type) {
                 CborOtherType.SIMPLE_VALUE -> {
                     val cborSimpleValue = this as CborSimpleValue
-                    when (cborSimpleValue.cborSimpleValueType) {
-                        CborSimpleValueType.RESERVED -> throw CborException("Reserved simple value type")
-                        else -> writeDefiniteHeader(buf, cborSimpleValue.unsignedValue.toULong(), AdditionalInfo.DIRECT)
-                    }
+                    writeDefiniteHeader(buf, cborSimpleValue.unsignedValue.toULong(), AdditionalInfo.DIRECT)
                 }
                 CborOtherType.SIMPLE_VALUE_NEXT_BYTE -> {
                     val cborSimpleValueNextByte = this as CborSimpleValue
