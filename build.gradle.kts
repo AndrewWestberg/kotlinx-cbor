@@ -15,6 +15,14 @@ version = Versions.PROJECT
 
 ktlint {
     version.set(Versions.KTLINT)
+    kotlinScriptAdditionalPaths {
+        include(
+            fileTree("buildSrc") {
+                include("**/*.kt", "**/*.kts")
+                exclude("build/**", ".gradle/**", ".kotlin/**")
+            },
+        )
+    }
 }
 
 if (!project.hasProperty("isGithubActions") && rootProject.file(".git").exists()) {
