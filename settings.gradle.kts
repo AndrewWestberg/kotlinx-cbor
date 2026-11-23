@@ -12,4 +12,5 @@ pluginManagement {
 plugins {
     id("org.gradle.toolchains.foojay-resolver-convention")
 }
-rootProject.name = "kotlinx-cbor"
+rootProject.name = "kotlinx-cbor-root"
+include(":kotlinx-cbor", ":kotlinx-cbor-cardano")
