@@ -22,10 +22,19 @@ class CborTextString
         internal val chunks: MutableList<CborTextString>,
         trustedSlice: Boolean,
     ) : CborDataItem(CborMajorType.TEXT_STRING, tag, cbor) {
+        @JvmOverloads
         constructor(
             value: String? = null,
             tag: CborTag? = null,
-            cbor: MemorySegment? = null,
+            chunked: Boolean = false,
+            chunkWriterFlow: Flow<CborTextString> = emptyFlow(),
+            chunks: MutableList<CborTextString> = mutableListOf(),
+        ) : this(value, tag, null, chunked, chunkWriterFlow, chunks, trustedSlice = false)
+
+        internal constructor(
+            value: String? = null,
+            tag: CborTag? = null,
+            cbor: MemorySegment?,
             chunked: Boolean = false,
             chunkWriterFlow: Flow<CborTextString> = emptyFlow(),
             chunks: MutableList<CborTextString> = mutableListOf(),

@@ -20,10 +20,18 @@ class CborArray
         private val chunkWriterFlow: Flow<CborDataItem>,
         trustedSlice: Boolean,
     ) : CborDataItem(CborMajorType.ARRAY, tag, cbor), MutableList<CborDataItem> by items {
+        @JvmOverloads
         constructor(
             items: MutableList<CborDataItem> = mutableListOf(),
             tag: CborTag? = null,
-            cbor: MemorySegment? = null,
+            chunked: Boolean = false,
+            chunkWriterFlow: Flow<CborDataItem> = emptyFlow(),
+        ) : this(items, tag, null, chunked, chunkWriterFlow, trustedSlice = false)
+
+        internal constructor(
+            items: MutableList<CborDataItem> = mutableListOf(),
+            tag: CborTag? = null,
+            cbor: MemorySegment?,
             chunked: Boolean = false,
             chunkWriterFlow: Flow<CborDataItem> = emptyFlow(),
         ) : this(items, tag, cbor, chunked, chunkWriterFlow, trustedSlice = false)

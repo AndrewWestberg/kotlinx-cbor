@@ -8,12 +8,25 @@ import java.lang.foreign.MemorySegment
 /**
  * Represents an integer value either positive or negative.
  */
-abstract class CborDiscreteNumber(
+abstract class CborDiscreteNumber internal constructor(
     private val value: ULong? = null,
     majorType: CborMajorType,
     tag: CborTag? = null,
-    cbor: MemorySegment? = null,
+    cbor: MemorySegment?,
 ) : CborDataItem(majorType, tag, cbor) {
+    protected constructor(
+        value: ULong?,
+        majorType: CborMajorType,
+        tag: CborTag? = null,
+    ) : this(requireNotNull(value) { "value must be non-null" }, majorType, tag, null)
+
+    @JvmOverloads
+    protected constructor(
+        value: Long,
+        majorType: CborMajorType,
+        tag: CborTag? = null,
+    ) : this(value.toULong(), majorType, tag, null)
+
     val ulongValue: ULong = decodeOrValidate(value, cbor)
 
     override val additionalInfo: AdditionalInfo

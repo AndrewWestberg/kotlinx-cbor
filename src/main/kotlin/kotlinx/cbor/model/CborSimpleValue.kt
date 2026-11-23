@@ -9,10 +9,10 @@ import java.lang.foreign.MemorySegment
  * Represents a CBOR simple value. Simple values are used to represent the values true, false, null, and undefined, as
  * well as a range of unassigned values.
  */
-class CborSimpleValue(
+class CborSimpleValue internal constructor(
     val value: Byte,
     tag: CborTag? = null,
-    cbor: MemorySegment? = null,
+    cbor: MemorySegment?,
 ) : CborOther(
         if (value.toUByte() <= 23.toUByte()) {
             CborOtherType.SIMPLE_VALUE
@@ -45,10 +45,23 @@ class CborSimpleValue(
     }
 
     val unsignedValue: UByte get() = value.toUByte()
+
+    @JvmOverloads
+    constructor(
+        value: Byte,
+        tag: CborTag? = null,
+    ) : this(value, tag, null)
+
+    @JvmOverloads
     constructor(
         cborSimpleValueType: CborSimpleValueType,
         tag: CborTag? = null,
-        cbor: MemorySegment? = null
+    ) : this(cborSimpleValueType.value.toByte(), tag, null)
+
+    internal constructor(
+        cborSimpleValueType: CborSimpleValueType,
+        tag: CborTag? = null,
+        cbor: MemorySegment?,
     ) : this(cborSimpleValueType.value.toByte(), tag, cbor)
 
     val cborSimpleValueType: CborSimpleValueType = CborSimpleValueType.ofByte(value)

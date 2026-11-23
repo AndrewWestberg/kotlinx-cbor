@@ -7,16 +7,22 @@ import java.lang.foreign.MemorySegment
 /**
  * Represents a CBOR other value. This includes simple values, floats, and break.
  */
-open class CborOther(
+open class CborOther internal constructor(
     val type: CborOtherType,
     tag: CborTag? = null,
-    cbor: MemorySegment? = null,
+    cbor: MemorySegment?,
 ) : CborDataItem(CborMajorType.OTHER, tag, cbor) {
     init {
         if (cbor != null) {
             validateOtherSlice(cbor, type, cborTypeName("CborOther"))
         }
     }
+
+    @JvmOverloads
+    protected constructor(
+        type: CborOtherType,
+        tag: CborTag? = null,
+    ) : this(type, tag, null)
 
     override val additionalInfo: AdditionalInfo
         get() =

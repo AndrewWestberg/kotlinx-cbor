@@ -267,7 +267,7 @@ class CborDiagnosticsAndSliceValidationTest {
             val ex = assertFailsWith<CborException>("CborInteger($badHex)") { CborInteger(cbor = segment(badHex)) }
             assertTrue(ex.message!!.contains("CborInteger"), "Expected CborInteger in: ${ex.message}")
         }
-        assertFailsWith<CborException> { CborInteger() }
+        assertFailsWith<CborException> { CborInteger(cbor = null) }
         assertFailsWith<CborException> { CborInteger(1, cbor = segment("20")) }
         assertFailsWith<CborException> { CborInteger(5, cbor = segment("01")) }
 
@@ -277,7 +277,7 @@ class CborDiagnosticsAndSliceValidationTest {
             assertTrue(ex.message!!.contains("CborTag"), "Expected CborTag in: ${ex.message}")
             assertFalse(ex.message!!.contains("positive integers"), "Must not blame positive integers: ${ex.message}")
         }
-        assertFailsWith<CborException> { CborTag() }
+        assertFailsWith<CborException> { CborTag(cbor = null) }
         assertFailsWith<CborException> { CborTag(2uL, cbor = segment("c1")) }
 
         // 3. CborFloat: empty, truncated, trailing, mistyped major, mismatched float width, reserved, missing
@@ -299,7 +299,7 @@ class CborDiagnosticsAndSliceValidationTest {
                 assertFailsWith<CborException>("CborFloat($badHex, $floatType)") { CborFloat(type = floatType, cbor = segment(badHex)) }
             assertTrue(ex.message!!.contains("CborFloat"), "Expected CborFloat in: ${ex.message}")
         }
-        assertFailsWith<CborException> { CborFloat() }
+        assertFailsWith<CborException> { CborFloat(cbor = null) }
 
         // 4. CborByteString: empty, truncated header/payload, trailing, mistyped, reserved, indefinite mismatch
         for (badHex in listOf("", "58", "5900", "5a0001", "5b00010203", "4201", "58040102", "410102", "6161", "00", "5c", "5f")) {

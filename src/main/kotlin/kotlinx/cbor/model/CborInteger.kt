@@ -5,10 +5,10 @@ import java.lang.foreign.MemorySegment
 import java.math.BigInteger
 
 /** An integer in the CBOR range -2^64 through 2^64-1. */
-class CborInteger(
+class CborInteger internal constructor(
     value: BigInteger? = null,
     tag: CborTag? = null,
-    cbor: MemorySegment? = null,
+    cbor: MemorySegment?,
 ) : CborDiscreteNumber(
         value?.let {
             require(it >= MIN_VALUE && it <= MAX_VALUE) { "Integer outside CBOR range" }
@@ -37,8 +37,17 @@ class CborInteger(
                 (if (majorType == CborMajorType.NEGATIVE_INTEGER) unsigned.not() else unsigned).also { cachedValue = it }
             }
 
-    constructor(value: Long, tag: CborTag? = null, cbor: MemorySegment? = null) : this(BigInteger.valueOf(value), tag, cbor)
-    constructor(value: String, tag: CborTag? = null, cbor: MemorySegment? = null) : this(BigInteger(value), tag, cbor)
+    @JvmOverloads
+    constructor(value: BigInteger, tag: CborTag? = null) : this(value, tag, null)
+
+    @JvmOverloads
+    constructor(value: Long, tag: CborTag? = null) : this(BigInteger.valueOf(value), tag, null)
+
+    @JvmOverloads
+    constructor(value: String, tag: CborTag? = null) : this(BigInteger(value), tag, null)
+
+    internal constructor(value: Long, tag: CborTag? = null, cbor: MemorySegment?) : this(BigInteger.valueOf(value), tag, cbor)
+    internal constructor(value: String, tag: CborTag? = null, cbor: MemorySegment?) : this(BigInteger(value), tag, cbor)
 
     override fun toString(): String = "CborInteger(value=$value, tag=$tag)"
 

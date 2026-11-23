@@ -7,12 +7,19 @@ import kotlinx.cbor.ktx.readShort
 import java.lang.foreign.MemorySegment
 
 /** Floating-point values compare across encoding widths; NaN payloads remain distinct. */
-class CborFloat(
+class CborFloat internal constructor(
     value: Double? = null,
     type: CborOtherType = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT,
     tag: CborTag? = null,
-    cbor: MemorySegment? = null,
+    cbor: MemorySegment?,
 ) : CborOther(type, tag, cbor) {
+    @JvmOverloads
+    constructor(
+        value: Double,
+        type: CborOtherType = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT,
+        tag: CborTag? = null,
+    ) : this(value, type, tag, null)
+
     init {
         require(
             type == CborOtherType.IEEE_754_HALF_PRECISION_FLOAT ||
