@@ -2,11 +2,15 @@ package kotlinx.cbor
 
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.model.*
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
+import java.nio.ByteBuffer
 import kotlin.test.*
 
 class CborConformanceTest {
@@ -171,6 +175,82 @@ class CborConformanceTest {
             val items = channel.asCborDataItemFlow().toList()
             assertEquals(listOf(CborInteger(0), CborInteger(1), CborSimpleValue.TRUE), items)
             assertFailsWith<IllegalStateException> { channel.write(LongByteBuffer.wrap(byteArrayOf(0))) }
+            assertFailsWith<IllegalStateException> { channel.write(ByteBuffer.wrap(byteArrayOf(0))) }
+        }
+
+    @Test
+    fun `ByteBuffer and LongByteBuffer writes match across decoding slices and channel errors`(): Unit =
+        runBlocking {
+            withTimeout(5000) {
+                suspend fun exercise(
+                    writeSlice: suspend (CborChannel, ByteArray, Int, Int) -> Unit
+                ): Pair<List<CborDataItem>, List<String>> {
+                    val channel = CborChannel(8)
+                    val published =
+                        async(start = CoroutineStart.UNDISPATCHED) {
+                            channel
+                                .asByteBufferFlow()
+                                .take(4)
+                                .map { it.toByteArray().toHexString() }
+                                .toList()
+                        }
+
+                    val paddedFirst = "ffff6461626364ff".hexToByteArray()
+                    writeSlice(channel, paddedFirst, 2, 5)
+                    assertEquals(CborTextString("abcd"), channel.read())
+
+                    writeSlice(channel, byteArrayOf(0x99.toByte()), 1, 0)
+                    writeSlice(channel, "0182".hexToByteArray(), 0, 2)
+                    writeSlice(channel, "aa1818f5bb".hexToByteArray(), 1, 3)
+
+                    assertFailsWith<IllegalStateException> {
+                        writeSlice(channel, ByteArray(4), 0, 4)
+                    }
+
+                    channel.close()
+                    assertFailsWith<IllegalStateException> {
+                        writeSlice(channel, byteArrayOf(0), 0, 1)
+                    }
+
+                    val remainingItems = channel.asCborDataItemFlow().toList()
+                    return (listOf(CborTextString("abcd")) + remainingItems) to published.await()
+                }
+
+                val viaLongByteBuffer =
+                    exercise { channel, array, offset, length ->
+                        val buf =
+                            LongByteBuffer.wrap(array).apply {
+                                position(offset.toLong())
+                                limit((offset + length).toLong())
+                            }
+                        channel.write(buf)
+                        assertEquals(offset.toLong(), buf.position())
+                        assertEquals((offset + length).toLong(), buf.limit())
+                    }
+
+                val viaByteBuffer =
+                    exercise { channel, array, offset, length ->
+                        val buf =
+                            ByteBuffer.wrap(array).apply {
+                                position(offset)
+                                limit(offset + length)
+                            }
+                        channel.write(buf)
+                        assertEquals(offset, buf.position())
+                        assertEquals(offset + length, buf.limit())
+                    }
+
+                assertEquals(viaLongByteBuffer, viaByteBuffer)
+                assertEquals(
+                    listOf(
+                        CborTextString("abcd"),
+                        CborInteger(1),
+                        CborArray(mutableListOf(CborInteger(24), CborSimpleValue.TRUE)),
+                    ),
+                    viaByteBuffer.first,
+                )
+                assertEquals(listOf("6461626364", "", "0182", "1818f5"), viaByteBuffer.second)
+            }
         }
 
     @Test

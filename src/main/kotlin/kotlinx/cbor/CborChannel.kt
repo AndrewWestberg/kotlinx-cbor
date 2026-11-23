@@ -114,30 +114,28 @@ class CborChannel(bufferSize: Long) {
         }
     }
 
-    suspend fun write(cbor: LongByteBuffer) {
+    private suspend inline fun writeBytes(put: () -> Long) {
         val published =
             dataMutex.withLock {
                 check(!closed) { "Channel is closed" }
                 val start = buffer.writePos
-                val size = cbor.remaining()
-                buffer.put(cbor)
+                val size = put()
                 changes.value++
                 if (byteBufferFlow.subscriptionCount.value > 0) buffer.asSlice(start, size).asLongByteBuffer() else null
             }
         published?.let { byteBufferFlow.emit(it) }
     }
 
+    suspend fun write(cbor: LongByteBuffer) {
+        writeBytes {
+            cbor.remaining().also { buffer.put(cbor) }
+        }
+    }
+
     suspend fun write(cbor: ByteBuffer) {
-        val published =
-            dataMutex.withLock {
-                check(!closed) { "Channel is closed" }
-                val start = buffer.writePos
-                val size = cbor.remaining().toLong()
-                buffer.put(cbor)
-                changes.value++
-                if (byteBufferFlow.subscriptionCount.value > 0) buffer.asSlice(start, size).asLongByteBuffer() else null
-            }
-        published?.let { byteBufferFlow.emit(it) }
+        writeBytes {
+            cbor.remaining().toLong().also { buffer.put(cbor) }
+        }
     }
 
     suspend fun write(
