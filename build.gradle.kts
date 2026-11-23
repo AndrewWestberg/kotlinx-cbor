@@ -34,6 +34,19 @@ ktlint {
     version.set(Dependencies.KtLint.VERSION)
 }
 
+if (!project.hasProperty("isGithubActions") && rootProject.file(".git").exists()) {
+    val addKtlintPreCommitHook = tasks.named("addKtlintCheckGitPreCommitHook")
+    tasks.named("compileKotlin") {
+        dependsOn(addKtlintPreCommitHook)
+    }
+    tasks.named("check") {
+        dependsOn(addKtlintPreCommitHook)
+    }
+    tasks.matching { it.name == "prepareKotlinBuildScriptModel" }.configureEach {
+        dependsOn(addKtlintPreCommitHook)
+    }
+}
+
 repositories {
     mavenCentral()
     maven {
