@@ -1,0 +1,512 @@
+package kotlinx.cbor
+
+import kotlinx.cbor.buffer.LongByteBuffer
+import kotlinx.cbor.canonical.CanonicalComparator
+import kotlinx.cbor.canonical.CanonicalMap
+import kotlinx.cbor.canonical.CoreDeterministicComparator
+import kotlinx.cbor.canonical.canonicalMapOf
+import kotlinx.cbor.canonical.coreDeterministicMapOf
+import kotlinx.cbor.ktx.cborMap
+import kotlinx.cbor.model.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.Test
+import java.math.BigInteger
+import java.nio.ByteBuffer
+import kotlin.test.*
+
+class Rfc8949AppendixAndConfigTest {
+    private data class AppendixAVector(
+        val hex: String,
+        val deterministicHex: String,
+        val diagnostic: String,
+    )
+
+    private val appendixAVectors: List<AppendixAVector> =
+        listOf(
+            AppendixAVector("00", "00", "0"),
+            AppendixAVector("01", "01", "1"),
+            AppendixAVector("0a", "0a", "10"),
+            AppendixAVector("17", "17", "23"),
+            AppendixAVector("1818", "1818", "24"),
+            AppendixAVector("1819", "1819", "25"),
+            AppendixAVector("1864", "1864", "100"),
+            AppendixAVector("1903e8", "1903e8", "1000"),
+            AppendixAVector("1a000f4240", "1a000f4240", "1000000"),
+            AppendixAVector("1b000000e8d4a51000", "1b000000e8d4a51000", "1000000000000"),
+            AppendixAVector("1bffffffffffffffff", "1bffffffffffffffff", "18446744073709551615"),
+            AppendixAVector("c249010000000000000000", "c249010000000000000000", "18446744073709551616"),
+            AppendixAVector("3bffffffffffffffff", "3bffffffffffffffff", "-18446744073709551616"),
+            AppendixAVector("c349010000000000000000", "c349010000000000000000", "-18446744073709551617"),
+            AppendixAVector("20", "20", "-1"),
+            AppendixAVector("29", "29", "-10"),
+            AppendixAVector("3863", "3863", "-100"),
+            AppendixAVector("3903e7", "3903e7", "-1000"),
+            AppendixAVector("f90000", "f90000", "0.0"),
+            AppendixAVector("f98000", "f98000", "-0.0"),
+            AppendixAVector("f93c00", "f93c00", "1.0"),
+            AppendixAVector("fb3ff199999999999a", "fb3ff199999999999a", "1.1"),
+            AppendixAVector("f93e00", "f93e00", "1.5"),
+            AppendixAVector("f97bff", "f97bff", "65504.0"),
+            AppendixAVector("fa47c35000", "fa47c35000", "100000.0"),
+            AppendixAVector("fa7f7fffff", "fa7f7fffff", "3.4028234663852886e+38"),
+            AppendixAVector("fb7e37e43c8800759c", "fb7e37e43c8800759c", "1.0e+300"),
+            AppendixAVector("f90001", "f90001", "5.960464477539063e-8"),
+            AppendixAVector("f90400", "f90400", "0.00006103515625"),
+            AppendixAVector("f9c400", "f9c400", "-4.0"),
+            AppendixAVector("fbc010666666666666", "fbc010666666666666", "-4.1"),
+            AppendixAVector("f97c00", "f97c00", "Infinity"),
+            AppendixAVector("f97e00", "f97e00", "NaN"),
+            AppendixAVector("f9fc00", "f9fc00", "-Infinity"),
+            AppendixAVector("fa7f800000", "f97c00", "Infinity"),
+            AppendixAVector("fa7fc00000", "f97e00", "NaN"),
+            AppendixAVector("faff800000", "f9fc00", "-Infinity"),
+            AppendixAVector("fb7ff0000000000000", "f97c00", "Infinity"),
+            AppendixAVector("fb7ff8000000000000", "f97e00", "NaN"),
+            AppendixAVector("fbfff0000000000000", "f9fc00", "-Infinity"),
+            AppendixAVector("f4", "f4", "false"),
+            AppendixAVector("f5", "f5", "true"),
+            AppendixAVector("f6", "f6", "null"),
+            AppendixAVector("f7", "f7", "undefined"),
+            AppendixAVector("f0", "f0", "simple(16)"),
+            AppendixAVector("f8ff", "f8ff", "simple(255)"),
+            AppendixAVector(
+                "c074323031332d30332d32315432303a30343a30305a",
+                "c074323031332d30332d32315432303a30343a30305a",
+                "0(\"2013-03-21T20:04:00Z\")",
+            ),
+            AppendixAVector("c11a514b67b0", "c11a514b67b0", "1(1363896240)"),
+            AppendixAVector("c1fb41d452d9ec200000", "c1fb41d452d9ec200000", "1(1363896240.5)"),
+            AppendixAVector("d74401020304", "d74401020304", "23(h'01020304')"),
+            AppendixAVector("d818456449455446", "d818456449455446", "24(h'6449455446')"),
+            AppendixAVector(
+                "d82076687474703a2f2f7777772e6578616d706c652e636f6d",
+                "d8207668747474703a2f2f7777772e6578616d706c652e636f6d".replace("74747470", "747470"),
+                "32(\"http://www.example.com\")",
+            ),
+            AppendixAVector("40", "40", "h''"),
+            AppendixAVector("4401020304", "4401020304", "h'01020304'"),
+            AppendixAVector("60", "60", "\"\""),
+            AppendixAVector("6161", "6161", "\"a\""),
+            AppendixAVector("6449455446", "6449455446", "\"IETF\""),
+            AppendixAVector("62225c", "62225c", "\"\\\"\\\\\""),
+            AppendixAVector("62c3bc", "62c3bc", "\"\u00fc\""),
+            AppendixAVector("63e6b0b4", "63e6b0b4", "\"\u6c34\""),
+            AppendixAVector("64f0908591", "64f0908591", "\"\ud800\udd51\""),
+            AppendixAVector("80", "80", "[]"),
+            AppendixAVector("83010203", "83010203", "[1, 2, 3]"),
+            AppendixAVector("8301820203820405", "8301820203820405", "[1, [2, 3], [4, 5]]"),
+            AppendixAVector(
+                "98190102030405060708090a0b0c0d0e0f101112131415161718181819",
+                "98190102030405060708090a0b0c0d0e0f101112131415161718181819",
+                "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]",
+            ),
+            AppendixAVector("a0", "a0", "{}"),
+            AppendixAVector("a201020304", "a201020304", "{1: 2, 3: 4}"),
+            AppendixAVector("a26161016162820203", "a26161016162820203", "{\"a\": 1, \"b\": [2, 3]}"),
+            AppendixAVector("826161a161626163", "826161a161626163", "[\"a\", {\"b\": \"c\"}]"),
+            AppendixAVector(
+                "a56161614161626142616361436164614461656145",
+                "a56161614161626142616361436164614461656145",
+                "{\"a\": \"A\", \"b\": \"B\", \"c\": \"C\", \"d\": \"D\", \"e\": \"E\"}",
+            ),
+            AppendixAVector("5f42010243030405ff", "450102030405", "(_ h'0102', h'030405')"),
+            AppendixAVector("7f657374726561646d696e67ff", "6973747265616d696e67", "(_ \"strea\", \"ming\")"),
+            AppendixAVector("9fff", "80", "[_ ]"),
+            AppendixAVector("9f018202039f0405ffff", "8301820203820405", "[_ 1, [2, 3], [_ 4, 5]]"),
+            AppendixAVector("9f01820203820405ff", "8301820203820405", "[_ 1, [2, 3], [4, 5]]"),
+            AppendixAVector("83018202039f0405ff", "8301820203820405", "[1, [2, 3], [_ 4, 5]]"),
+            AppendixAVector("83019f0203ff820405", "8301820203820405", "[1, [_ 2, 3], [4, 5]]"),
+            AppendixAVector(
+                "9f0102030405060708090a0b0c0d0e0f101112131415161718181819ff",
+                "98190102030405060708090a0b0c0d0e0f101112131415161718181819",
+                "[_ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]",
+            ),
+            AppendixAVector("bf61610161629f0203ffff", "a26161016162820203", "{_ \"a\": 1, \"b\": [_ 2, 3]}"),
+            AppendixAVector("826161bf61626163ff", "826161a161626163", "[\"a\", {_ \"b\": \"c\"}]"),
+            AppendixAVector("bf6346756ef563416d7421ff", "a263416d74216346756ef5", "{_ \"Fun\": true, \"Amt\": -2}"),
+        )
+
+    @Test
+    fun `RFC 8949 Appendix A all diagnostic examples round-trip and canonicalize`() =
+        runBlocking {
+            assertEquals(81, appendixAVectors.size)
+            for (vector in appendixAVectors) {
+                val rawBytes = vector.hex.hexToByteArray()
+
+                // 1. Synchronous decodeFull matches streaming CborChannel
+                val item = Cbor.decodeFull(rawBytes)
+                val channel = CborChannel(maxOf(rawBytes.size.toLong(), 1L))
+                channel.write(LongByteBuffer.wrap(rawBytes))
+                channel.close()
+                val streamedItem = channel.read()
+                assertEquals(streamedItem, item, "Sync vs channel mismatch for ${vector.hex}")
+
+                // 2. Wire-preserving default re-encoding
+                assertEquals(vector.hex, Cbor.encodeToByteArray(item, CborEncoderConfig.DEFAULT).toHexString())
+                assertEquals(vector.hex, Cbor.rawBytesOrNull(item)?.toHexString())
+
+                // 3. Diagnostic notation formatting
+                assertEquals(vector.diagnostic, item.toDiagnosticNotation(), "Diagnostic mismatch for ${vector.hex}")
+
+                // 4. Core Deterministic encoding (RFC 8949 Section 4.2.1)
+                val deterministicBytes = Cbor.CORE_DETERMINISTIC.encodeToByteArray(item)
+                assertEquals(
+                    vector.deterministicHex,
+                    deterministicBytes.toHexString(),
+                    "Core deterministic mismatch for ${vector.hex}",
+                )
+
+                // 5. Core Deterministic output passes CORE_DETERMINISTIC strict decoder validation
+                val strictDecoded = Cbor.CORE_DETERMINISTIC.decodeFull(deterministicBytes)
+                assertEquals(
+                    vector.deterministicHex,
+                    Cbor.CORE_DETERMINISTIC.encodeToByteArray(strictDecoded).toHexString(),
+                )
+            }
+        }
+
+    @Test
+    fun `RFC 8949 Appendix F1 too much data rejected by decodeFull and prefix-decoded by decodeFirst`() {
+        val tooMuchDataVectors =
+            listOf(
+                "0000" to 1L,
+                "0102" to 1L,
+                "1818ff" to 2L,
+                "4000" to 1L,
+                "616100" to 2L,
+                "8000" to 1L,
+                "a001" to 1L,
+                "9fff00" to 2L,
+                "bfff00" to 2L,
+                "c074323031332d30332d32315432303a30343a30305a00" to 22L,
+            )
+        for ((hex, expectedPrefixLen) in tooMuchDataVectors) {
+            val bytes = hex.hexToByteArray()
+            val ex =
+                assertFailsWith<CborException>("Expected trailing byte failure for $hex") {
+                    Cbor.decodeFull(bytes)
+                }
+            assertEquals(expectedPrefixLen, ex.offset)
+
+            val firstResult = Cbor.decodeFirst(bytes)
+            assertEquals(expectedPrefixLen, firstResult.bytesConsumed)
+
+            val lbb = LongByteBuffer.wrap(bytes)
+            val lbbItem = Cbor.decodeFirst(lbb)
+            assertEquals(firstResult.item, lbbItem)
+            assertEquals(expectedPrefixLen, lbb.position())
+            assertTrue(lbb.hasRemaining())
+
+            val bb = ByteBuffer.wrap(bytes)
+            val bbItem = Cbor.decodeFirst(bb)
+            assertEquals(firstResult.item, bbItem)
+            assertEquals(expectedPrefixLen.toInt(), bb.position())
+            assertTrue(bb.hasRemaining())
+        }
+    }
+
+    @Test
+    fun `RFC 8949 Appendix F2 and F3 truncated and syntax error vectors are rejected`() {
+        val truncatedF2 =
+            listOf(
+                "",
+                "18",
+                "1901",
+                "1a010203",
+                "1b01020304050607",
+                "38",
+                "4201",
+                "6261",
+                "81",
+                "8201",
+                "a101",
+                "a2010203",
+                "c2",
+                "d818",
+                "5f4100",
+                "7f6161",
+                "9f01",
+                "bf616101",
+                "f8",
+                "f900",
+                "fa0000",
+                "fb000000",
+            )
+        for (hex in truncatedF2) {
+            assertFailsWith<CborException>("Expected truncation failure for '$hex'") {
+                Cbor.decodeFull(if (hex.isEmpty()) ByteArray(0) else hex.hexToByteArray())
+            }
+        }
+
+        // All 32 reserved two-byte simple value encodings f800..f81f plus reserved additional info
+        val reservedSimpleTwoByte = (0..31).map { "f8" + it.toByte().toHexString() }
+        val syntaxF3 =
+            reservedSimpleTwoByte +
+                listOf(
+                    "1c",
+                    "1d",
+                    "1e",
+                    "1f",
+                    "3c",
+                    "3d",
+                    "3e",
+                    "3f",
+                    "5c",
+                    "5d",
+                    "5e",
+                    "7c",
+                    "7d",
+                    "7e",
+                    "9c",
+                    "9d",
+                    "9e",
+                    "bc",
+                    "bd",
+                    "be",
+                    "dc",
+                    "dd",
+                    "de",
+                    "df",
+                    "fc",
+                    "fd",
+                    "fe",
+                    "ff",
+                    "5f6161ff",
+                    "7f4100ff",
+                    "5f5f4100ffff",
+                    "7f7f6161ffff",
+                    "bf01ff",
+                    "bf6161016162ff",
+                )
+        for (hex in syntaxF3) {
+            assertFailsWith<CborException>("Expected syntax failure for '$hex'") {
+                Cbor.decodeFull(hex.hexToByteArray())
+            }
+        }
+    }
+
+    @Test
+    fun `Tag 2 and Tag 3 bignums round-trip canonicalize and enforce strictness`() {
+        val twoPow64 = BigInteger.ONE.shiftLeft(64)
+        val negBoundary = twoPow64.negate().subtract(BigInteger.ONE) // -2^64 - 1
+        val hugePos = BigInteger.ONE.shiftLeft(512).add(BigInteger("12345678901234567890"))
+        val hugeNeg = BigInteger.ONE.shiftLeft(520).negate().subtract(BigInteger("987654321"))
+
+        for ((value, expectedHexPrefix) in listOf(
+            twoPow64 to "c249010000000000000000",
+            negBoundary to "c349010000000000000000",
+            hugePos to "c2",
+            hugeNeg to "c3",
+        )) {
+            val encodedItem = CborBignum.encode(value, preferBasicInteger = true)
+            assertTrue(CborBignum.isBignum(encodedItem))
+            val wire = Cbor.encodeToByteArray(encodedItem)
+            assertTrue(wire.toHexString().startsWith(expectedHexPrefix))
+            val decoded = Cbor.CORE_DETERMINISTIC.decodeFull(wire)
+            assertEquals(value, decoded.toBigInteger())
+            assertEquals(value, CborBignum.decode(decoded))
+        }
+
+        // Basic 64-bit integers via CborInteger.fromBigInteger and CborBignum.encode(preferBasicInteger=true)
+        assertIs<CborInteger>(CborInteger.fromBigInteger(BigInteger.valueOf(42)))
+        assertIs<CborByteString>(CborInteger.fromBigInteger(twoPow64))
+        assertEquals(twoPow64, CborInteger.fromBigInteger(twoPow64).toBigInteger())
+
+        // Non-minimal bignum (leading zero byte or fits in 64-bit integer)
+        val leadingZeroBignum = "c24a00010000000000000000".hexToByteArray()
+        val smallValueBignum = "c24105".hexToByteArray() // 2(h'05') == 5, fits in Major Type 0
+        val emptyZeroBignum = "c240".hexToByteArray() // 2(h'') == 0
+
+        // Generic default decoder accepts non-minimal bignum tags, while strict/deterministic decoders reject or collapse
+        val looseSmall = Cbor.DEFAULT.decodeFull(smallValueBignum)
+        assertEquals(BigInteger.valueOf(5), CborBignum.decode(looseSmall, requireMinimal = false))
+        assertFailsWith<CborException> { CborBignum.decode(looseSmall, requireMinimal = true) }
+        assertFailsWith<CborException> { Cbor.decodeFull(leadingZeroBignum, CborDecoderConfig.STRICT) }
+        assertFailsWith<CborException> { Cbor.decodeFull(emptyZeroBignum, CborDecoderConfig.CORE_DETERMINISTIC) }
+
+        // Deterministic encoder collapses small Tag 2/Tag 3 bignums to basic integers and strips leading zeros on >64-bit bignums
+        assertEquals("05", Cbor.CORE_DETERMINISTIC.encodeToByteArray(looseSmall).toHexString())
+        assertEquals("00", Cbor.CORE_DETERMINISTIC.encodeToByteArray(Cbor.DEFAULT.decodeFull(emptyZeroBignum)).toHexString())
+        assertEquals(
+            "c249010000000000000000",
+            Cbor.CORE_DETERMINISTIC.encodeToByteArray(Cbor.DEFAULT.decodeFull(leadingZeroBignum)).toHexString(),
+        )
+
+        // Tag 2 applied to wrong major type is rejected when validateBignumTags = true
+        assertFailsWith<CborException> {
+            Cbor.decodeFull("c200".hexToByteArray(), CborDecoderConfig.STRICT)
+        }
+    }
+
+    @Test
+    fun `Core Deterministic vs Length-First Canonical map ordering matches RFC 8949 sections 4_2_1 and 4_2_3`() {
+        val entries: List<CborDataItem> =
+            listOf(
+                CborSimpleValue.FALSE,
+                CborArray(mutableListOf(CborInteger(-1))),
+                CborArray(mutableListOf(CborInteger(100))),
+                CborTextString("aa"),
+                CborTextString("z"),
+                CborInteger(-1),
+                CborInteger(100),
+                CborInteger(10),
+            )
+
+        val rawMap = LinkedHashMap<CborDataItem, CborDataItem>()
+        for ((idx, key) in entries.withIndex()) {
+            rawMap[key] = CborInteger(idx.toLong())
+        }
+        val mapItem = CborMap(rawMap)
+
+        val coreBytes = Cbor.CORE_DETERMINISTIC.encodeToByteArray(mapItem)
+        val coreDecoded = Cbor.CORE_DETERMINISTIC.decodeFull(coreBytes) as CborMap
+        assertEquals(
+            listOf(
+                CborInteger(10),
+                CborInteger(100),
+                CborInteger(-1),
+                CborTextString("z"),
+                CborTextString("aa"),
+                CborArray(mutableListOf(CborInteger(100))),
+                CborArray(mutableListOf(CborInteger(-1))),
+                CborSimpleValue.FALSE,
+            ),
+            coreDecoded.keys.toList(),
+        )
+
+        val lengthFirstBytes = Cbor.LENGTH_FIRST_CANONICAL.encodeToByteArray(mapItem)
+        val lengthFirstDecoded = Cbor.LENGTH_FIRST_CANONICAL.decodeFull(lengthFirstBytes) as CborMap
+        assertEquals(
+            listOf(
+                CborInteger(10),
+                CborInteger(-1),
+                CborSimpleValue.FALSE,
+                CborInteger(100),
+                CborTextString("z"),
+                CborArray(mutableListOf(CborInteger(-1))),
+                CborTextString("aa"),
+                CborArray(mutableListOf(CborInteger(100))),
+            ),
+            lengthFirstDecoded.keys.toList(),
+        )
+
+        // Cross-mode map order validation rejects out-of-order encodings
+        assertFailsWith<CborException> {
+            Cbor.CORE_DETERMINISTIC.decodeFull(lengthFirstBytes)
+        }
+        assertFailsWith<CborException> {
+            Cbor.LENGTH_FIRST_CANONICAL.decodeFull(coreBytes)
+        }
+
+        // CanonicalMap and KTX helpers match both orders
+        val coreTree = coreDeterministicMapOf(*entries.map { it to CborInteger(1) }.toTypedArray())
+        assertEquals(coreDecoded.keys.toList(), coreTree.keys.toList())
+        val lenTree = canonicalMapOf(*entries.map { it to CborInteger(1) }.toTypedArray())
+        assertEquals(lengthFirstDecoded.keys.toList(), lenTree.keys.toList())
+        val ktxCore =
+            cborMap(sortOrder = CanonicalSortOrder.CORE_DETERMINISTIC) {
+                for (k in entries) add(k to CborInteger(1))
+            }
+        assertEquals(coreDecoded.keys.toList(), ktxCore.keys.toList())
+    }
+
+    @Test
+    fun `CborDecoderConfig enforces duplicate key policies preferred widths indefinite policy and max nesting`() {
+        // Map with duplicate semantic key: { 0: "first", 0x18 0x00: "second" }
+        val dupMapBytes = "a2006566697273741800667365636f6e64".hexToByteArray()
+
+        assertFailsWith<CborException> {
+            Cbor.decodeFull(dupMapBytes, CborDecoderConfig(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT))
+        }
+
+        val keepFirst =
+            Cbor.decodeFull(
+                dupMapBytes,
+                CborDecoderConfig(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_FIRST),
+            ) as CborMap
+        assertEquals("first", (keepFirst[CborInteger(0)] as CborTextString).value)
+
+        val overwriteLast =
+            Cbor.decodeFull(
+                dupMapBytes,
+                CborDecoderConfig(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST),
+            ) as CborMap
+        assertEquals("second", (overwriteLast[CborInteger(0)] as CborTextString).value)
+
+        // Preferred width enforcement rejects non-minimal integer/length/float
+        val strictPreferred = CborDecoderConfig(requirePreferredSerialization = true)
+        for (nonPreferredHex in listOf(
+            "1800", // 0 in 1 byte
+            "190018", // 24 in 2 bytes
+            "1a0000ffff", // 65535 in 4 bytes
+            "1b00000000ffffffff", // 2^32-1 in 8 bytes
+            "3817", // -24 in 1 byte
+            "5800", // h'' with 1-byte length
+            "fa3fc00000", // 1.5 as float32 instead of float16 f93e00
+            "fb3ff8000000000000", // 1.5 as float64 instead of float16 f93e00
+            "fb7ff8000000000000", // canonical NaN as float64 instead of float16 f97e00
+        )) {
+            assertFailsWith<CborException>("Expected preferred-width rejection for $nonPreferredHex") {
+                Cbor.decodeFull(nonPreferredHex.hexToByteArray(), strictPreferred)
+            }
+        }
+
+        // Indefinite-length rejection
+        val noIndefinite = CborDecoderConfig(allowIndefiniteLength = false)
+        for (indefHex in listOf("5f4100ff", "7f6161ff", "9f01ff", "bf616101ff")) {
+            assertFailsWith<CborException>("Expected indefinite rejection for $indefHex") {
+                Cbor.decodeFull(indefHex.hexToByteArray(), noIndefinite)
+            }
+        }
+
+        // Max nesting depth enforcement (applies to both containers and tag chains)
+        val depth3Config = CborDecoderConfig(maxNestingDepth = 3)
+        assertEquals(
+            CborArray(mutableListOf(CborArray(mutableListOf(CborArray(mutableListOf(CborInteger(0))))))),
+            Cbor.decodeFull("81818100".hexToByteArray(), depth3Config),
+        )
+        assertFailsWith<CborException> {
+            Cbor.decodeFull("8181818100".hexToByteArray(), depth3Config)
+        }
+        assertFailsWith<CborException> {
+            Cbor.decodeFull("c1c1c1c100".hexToByteArray(), depth3Config)
+        }
+    }
+
+    @Test
+    fun `CanonicalComparator and CoreDeterministicComparator are safe under concurrent multithreaded sorting`() =
+        runBlocking(Dispatchers.Default) {
+            val sampleKeys =
+                (0 until 64).map { idx ->
+                    when (idx % 4) {
+                        0 -> CborInteger(idx.toLong() * 17L - 100L)
+                        1 -> CborTextString("key-$idx-" + "x".repeat(idx % 7))
+                        2 -> CborArray(mutableListOf(CborInteger(idx.toLong()), CborTextString("v$idx")))
+                        else -> CborFloat(idx * 0.5)
+                    }
+                }
+            val expectedLengthFirst = CanonicalMap(CanonicalComparator).apply { sampleKeys.forEach { put(it, CborInteger(1)) } }.keys.toList()
+            val expectedCore = CanonicalMap(CoreDeterministicComparator).apply { sampleKeys.forEach { put(it, CborInteger(1)) } }.keys.toList()
+
+            val jobs =
+                (0 until 24).map { worker ->
+                    async {
+                        repeat(25) { round ->
+                            val shuffled = sampleKeys.shuffled(java.util.Random((worker * 1000 + round).toLong()))
+                            val m1 = CanonicalMap(CanonicalComparator)
+                            val m2 = CanonicalMap(CoreDeterministicComparator)
+                            for (k in shuffled) {
+                                m1[k] = CborInteger(1)
+                                m2[k] = CborInteger(1)
+                            }
+                            assertEquals(expectedLengthFirst, m1.keys.toList())
+                            assertEquals(expectedCore, m2.keys.toList())
+                        }
+                    }
+                }
+            jobs.awaitAll()
+        }
+}
