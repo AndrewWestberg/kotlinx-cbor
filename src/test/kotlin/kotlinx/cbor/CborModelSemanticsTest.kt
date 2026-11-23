@@ -1,10 +1,15 @@
 package kotlinx.cbor
 
 import kotlinx.cbor.buffer.LongByteBuffer
+import kotlinx.cbor.ktx.readByte
+import kotlinx.cbor.ktx.readInt
+import kotlinx.cbor.ktx.readLong
+import kotlinx.cbor.ktx.readShort
 import kotlinx.cbor.model.*
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
+import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
 import kotlin.test.*
 
@@ -58,6 +63,17 @@ class CborModelSemanticsTest {
         assertEquals(0x80ff.toShort(), LongByteBuffer.wrap("80ff".hexToByteArray()).getShort())
         assertEquals(0x80ff80ff.toInt(), LongByteBuffer.wrap("80ff80ff".hexToByteArray()).getInt())
         assertEquals(0x80ff80ff80ff80ffuL.toLong(), LongByteBuffer.wrap("80ff80ff80ff80ff".hexToByteArray()).getLong())
+
+        Arena.ofConfined().use { arena ->
+            val heap = segment("1b80ff80ff80ff80ff80ff80ff80ff")
+            val native = arena.allocate(heap.byteSize()).copyFrom(heap)
+            for (seg in listOf(heap, native)) {
+                assertEquals(0x1b.toByte(), seg.readByte(0L))
+                assertEquals(0x80ffuL, seg.readShort(1L))
+                assertEquals(0x80ff80ffuL, seg.readInt(3L))
+                assertEquals(0x80ff80ff80ff80ffuL, seg.readLong(7L))
+            }
+        }
     }
 
     @Test
