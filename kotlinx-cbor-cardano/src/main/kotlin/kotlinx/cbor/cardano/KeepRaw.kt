@@ -41,7 +41,7 @@ class KeepRaw<out T> private constructor(
 
     /**
      * Wraps the exact retained CBOR bytes inside CBOR Tag 24 (`#6.24(bstr .cbor T)`), as used by
-     * Byron headers/payloads and Babbage/Conway inline `datum_option` and `script_ref` fields.
+     * Byron headers/payloads and Babbage/Conway/Dijkstra inline `datum_option` and `script_ref` fields.
      */
     fun toEmbeddedCborTag24(): CborByteString =
         CborByteString(LongByteBuffer.wrap(retainedBytes.copyOf()), tag = CborTag(CborTag.ENCODED_CBOR))

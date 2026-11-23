@@ -70,6 +70,8 @@ class CborTag internal constructor(
         const val ENCODED_CBOR: Long = 24L
         const val RATIONAL: Long = 30L
         const val URI: Long = 32L
+        const val FINITE_SET: Long = 258L
+        const val EXPLICIT_MAP: Long = 259L
         const val SELF_DESCRIBED_CBOR: Long = 55799L
     }
 }

@@ -7,7 +7,8 @@ import kotlinx.cbor.model.*
 import java.math.BigInteger
 
 /**
- * Era-typed Cardano block header hierarchy spanning Byron, TPraos (Shelley..Alonzo), and Praos (Babbage..Conway).
+ * Era-typed Cardano block header hierarchy spanning Byron, TPraos (Shelley..Alonzo), Praos (Babbage..Conway),
+ * and Dijkstra (Praos + Leios/EB announcement).
  */
 sealed class CardanoBlockHeader {
     abstract val era: CardanoEra
@@ -94,118 +95,169 @@ class ByronBlockHeader(
 }
 
 /**
- * Common header-body fields shared by TPraos (Shelley..Alonzo, 15-field tuple) and Praos (Babbage..Conway, 10-field tuple).
+ * Common header-body fields shared by TPraos (Shelley..Alonzo, 15-field tuple), Praos (Babbage..Conway, 10-field tuple),
+ * and Dijkstra (12-field tuple adding `header_version_info`, `block_body_contains_leios_cert`, and `eb_references_announcement`).
  */
-class ShelleyFamilyHeaderBody(
-    val era: CardanoEra,
-    val blockNumber: Long,
-    val slot: Long,
-    prevHash: ByteArray?,
-    issuerVkey: ByteArray,
-    vrfVkey: ByteArray,
-    val blockBodySize: Long,
-    blockBodyHash: ByteArray,
-    val protocolMajor: Int,
-    val protocolMinor: Int,
-) {
-    private val prevHashBytes = prevHash?.copyOf()
-    private val issuerBytes = issuerVkey.copyOf()
-    private val vrfBytes = vrfVkey.copyOf()
-    private val bodyHashBytes = blockBodyHash.copyOf()
+class ShelleyFamilyHeaderBody
+    @JvmOverloads
+    constructor(
+        val era: CardanoEra,
+        val blockNumber: Long,
+        val slot: Long,
+        prevHash: ByteArray?,
+        issuerVkey: ByteArray,
+        vrfVkey: ByteArray,
+        val blockBodySize: Long,
+        blockBodyHash: ByteArray,
+        val protocolMajor: Int,
+        val protocolMinor: Int,
+        val containsLeiosCert: Boolean? = null,
+        val ebReferencesAnnouncement: EbReferencesAnnouncement? = null,
+    ) {
+        private val prevHashBytes = prevHash?.copyOf()
+        private val issuerBytes = issuerVkey.copyOf()
+        private val vrfBytes = vrfVkey.copyOf()
+        private val bodyHashBytes = blockBodyHash.copyOf()
 
-    fun prevHash(): ByteArray? = prevHashBytes?.copyOf()
+        /** Unsigned 32-bit view of `self_reported_software_tag` (Dijkstra `header_version_info[1]`) or `protocolMinor`. */
+        val softwareTag: Long
+            get() = protocolMinor.toLong() and 0xffffffffL
 
-    fun issuerVkey(): ByteArray = issuerBytes.copyOf()
+        fun prevHash(): ByteArray? = prevHashBytes?.copyOf()
 
-    fun vrfVkey(): ByteArray = vrfBytes.copyOf()
+        fun issuerVkey(): ByteArray = issuerBytes.copyOf()
 
-    fun blockBodyHash(): ByteArray = bodyHashBytes.copyOf()
+        fun vrfVkey(): ByteArray = vrfBytes.copyOf()
 
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is ShelleyFamilyHeaderBody) return false
-        val prevMatches =
-            when {
-                prevHashBytes == null && other.prevHashBytes == null -> true
-                prevHashBytes != null && other.prevHashBytes != null -> prevHashBytes.contentEquals(other.prevHashBytes)
-                else -> false
-            }
-        return era == other.era &&
-            blockNumber == other.blockNumber &&
-            slot == other.slot &&
-            prevMatches &&
-            issuerBytes.contentEquals(other.issuerBytes) &&
-            vrfBytes.contentEquals(other.vrfBytes) &&
-            blockBodySize == other.blockBodySize &&
-            bodyHashBytes.contentEquals(other.bodyHashBytes) &&
-            protocolMajor == other.protocolMajor &&
-            protocolMinor == other.protocolMinor
-    }
+        fun blockBodyHash(): ByteArray = bodyHashBytes.copyOf()
 
-    override fun hashCode(): Int {
-        var result = era.hashCode()
-        result = 31 * result + blockNumber.hashCode()
-        result = 31 * result + slot.hashCode()
-        result = 31 * result + (prevHashBytes?.contentHashCode() ?: 0)
-        result = 31 * result + issuerBytes.contentHashCode()
-        result = 31 * result + vrfBytes.contentHashCode()
-        result = 31 * result + blockBodySize.hashCode()
-        result = 31 * result + bodyHashBytes.contentHashCode()
-        result = 31 * result + protocolMajor
-        result = 31 * result + protocolMinor
-        return result
-    }
-
-    companion object {
-        @JvmStatic
-        fun fromDataItem(
-            item: CborDataItem,
-            era: CardanoEra,
-        ): ShelleyFamilyHeaderBody {
-            require(era != CardanoEra.BYRON) { "Use ByronBlockHeader for BYRON era" }
-            val expectedArity = if (era >= CardanoEra.BABBAGE) 10 else 15
-            val arr = requireArray(item, "$era HeaderBody", minSize = expectedArity, maxSize = expectedArity)
-            val blockNo = requireUint(arr[0], "HeaderBody.blockNumber")
-            val slot = requireUint(arr[1], "HeaderBody.slot")
-            val prevHash =
-                when (val prev = arr[2]) {
-                    is CborSimpleValue -> {
-                        if (prev.cborSimpleValueType != CborSimpleValueType.NULL) {
-                            throw CborException("HeaderBody.prevHash simple value must be null, got $prev")
-                        }
-                        null
-                    }
-                    is CborByteString -> {
-                        val bytes = requireBytes(prev, "HeaderBody.prevHash")
-                        if (bytes.isEmpty()) null else bytes.also { checkHashSize(it, 32, "HeaderBody.prevHash") }
-                    }
-                    else -> throw CborException("Invalid HeaderBody.prevHash: $prev")
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is ShelleyFamilyHeaderBody) return false
+            val prevMatches =
+                when {
+                    prevHashBytes == null && other.prevHashBytes == null -> true
+                    prevHashBytes != null && other.prevHashBytes != null -> prevHashBytes.contentEquals(other.prevHashBytes)
+                    else -> false
                 }
-            val issuerVkey = requireBytes(arr[3], "HeaderBody.issuerVkey", expectedSize = 32)
-            val vrfVkey = requireBytes(arr[4], "HeaderBody.vrfVkey", expectedSize = 32)
-            return if (era >= CardanoEra.BABBAGE) {
-                // Praos (Babbage / Conway): [blockNo, slot, prevHash, issuerVkey, vrfVkey, vrfResult, bodySize, bodyHash, opCert, protoVersion]
-                requireArray(arr[5], "PraosHeaderBody.vrfResult", minSize = 2, maxSize = 2)
-                val bodySize = requireUint(arr[6], "PraosHeaderBody.blockBodySize")
-                val bodyHash = requireBytes(arr[7], "PraosHeaderBody.blockBodyHash", expectedSize = 32)
-                requireArray(arr[8], "PraosHeaderBody.operationalCert", minSize = 4, maxSize = 4)
-                val protoVer = requireArray(arr[9], "PraosHeaderBody.protocolVersion", minSize = 2, maxSize = 2)
-                val major = requireUint(protoVer[0], "PraosHeaderBody.protoMajor").toInt()
-                val minor = requireUint(protoVer[1], "PraosHeaderBody.protoMinor").toInt()
-                ShelleyFamilyHeaderBody(era, blockNo, slot, prevHash, issuerVkey, vrfVkey, bodySize, bodyHash, major, minor)
-            } else {
-                // TPraos (Shelley..Alonzo): 15-element flat tuple
-                requireArray(arr[5], "TpraosHeaderBody.nonceVrf", minSize = 2, maxSize = 2)
-                requireArray(arr[6], "TpraosHeaderBody.leaderVrf", minSize = 2, maxSize = 2)
-                val bodySize = requireUint(arr[7], "TpraosHeaderBody.blockBodySize")
-                val bodyHash = requireBytes(arr[8], "TpraosHeaderBody.blockBodyHash", expectedSize = 32)
-                val major = requireUint(arr[13], "TpraosHeaderBody.protoMajor").toInt()
-                val minor = requireUint(arr[14], "TpraosHeaderBody.protoMinor").toInt()
-                ShelleyFamilyHeaderBody(era, blockNo, slot, prevHash, issuerVkey, vrfVkey, bodySize, bodyHash, major, minor)
+            return era == other.era &&
+                blockNumber == other.blockNumber &&
+                slot == other.slot &&
+                prevMatches &&
+                issuerBytes.contentEquals(other.issuerBytes) &&
+                vrfBytes.contentEquals(other.vrfBytes) &&
+                blockBodySize == other.blockBodySize &&
+                bodyHashBytes.contentEquals(other.bodyHashBytes) &&
+                protocolMajor == other.protocolMajor &&
+                protocolMinor == other.protocolMinor &&
+                containsLeiosCert == other.containsLeiosCert &&
+                ebReferencesAnnouncement == other.ebReferencesAnnouncement
+        }
+
+        override fun hashCode(): Int {
+            var result = era.hashCode()
+            result = 31 * result + blockNumber.hashCode()
+            result = 31 * result + slot.hashCode()
+            result = 31 * result + (prevHashBytes?.contentHashCode() ?: 0)
+            result = 31 * result + issuerBytes.contentHashCode()
+            result = 31 * result + vrfBytes.contentHashCode()
+            result = 31 * result + blockBodySize.hashCode()
+            result = 31 * result + bodyHashBytes.contentHashCode()
+            result = 31 * result + protocolMajor
+            result = 31 * result + protocolMinor
+            result = 31 * result + (containsLeiosCert?.hashCode() ?: 0)
+            result = 31 * result + (ebReferencesAnnouncement?.hashCode() ?: 0)
+            return result
+        }
+
+        companion object {
+            @JvmStatic
+            fun fromDataItem(
+                item: CborDataItem,
+                era: CardanoEra,
+            ): ShelleyFamilyHeaderBody {
+                require(era != CardanoEra.BYRON) { "Use ByronBlockHeader for BYRON era" }
+                val expectedArity =
+                    when {
+                        era >= CardanoEra.DIJKSTRA -> 12
+                        era >= CardanoEra.BABBAGE -> 10
+                        else -> 15
+                    }
+                val arr = requireArray(item, "$era HeaderBody", minSize = expectedArity, maxSize = expectedArity)
+                val blockNo = requireUint(arr[0], "HeaderBody.blockNumber")
+                val slot = requireUint(arr[1], "HeaderBody.slot")
+                val prevHash =
+                    when (val prev = arr[2]) {
+                        is CborSimpleValue -> {
+                            if (prev.cborSimpleValueType != CborSimpleValueType.NULL) {
+                                throw CborException("HeaderBody.prevHash simple value must be null, got $prev")
+                            }
+                            null
+                        }
+                        is CborByteString -> {
+                            val bytes = requireBytes(prev, "HeaderBody.prevHash")
+                            if (bytes.isEmpty()) null else bytes.also { checkHashSize(it, 32, "HeaderBody.prevHash") }
+                        }
+                        else -> throw CborException("Invalid HeaderBody.prevHash: $prev")
+                    }
+                val issuerVkey = requireBytes(arr[3], "HeaderBody.issuerVkey", expectedSize = 32)
+                val vrfVkey = requireBytes(arr[4], "HeaderBody.vrfVkey", expectedSize = 32)
+                return when {
+                    era >= CardanoEra.DIJKSTRA -> {
+                        // Dijkstra: [blockNo, slot, prevHash, issuerVkey, vrfVkey, vrfResult, bodySize, bodyHash, opCert, versionInfo, containsLeiosCert, ebAnnouncement]
+                        val vrfCert = requireArray(arr[5], "DijkstraHeaderBody.vrfResult", minSize = 2, maxSize = 2)
+                        requireBytes(vrfCert[0], "DijkstraHeaderBody.vrfResult.output", expectedSize = 64)
+                        requireBytes(vrfCert[1], "DijkstraHeaderBody.vrfResult.proof", expectedSize = 80)
+                        val bodySize = requireUint32(arr[6], "DijkstraHeaderBody.blockBodySize")
+                        val bodyHash = requireBytes(arr[7], "DijkstraHeaderBody.blockBodyHash", expectedSize = 32)
+                        requireArray(arr[8], "DijkstraHeaderBody.operationalCert", minSize = 4, maxSize = 4)
+                        val verInfo = requireArray(arr[9], "DijkstraHeaderBody.headerVersionInfo", minSize = 2, maxSize = 2)
+                        val highestMajor = requireUint32(verInfo[0], "DijkstraHeaderBody.highestSupportedMajorVersion").toInt()
+                        val softwareTag = requireUint32(verInfo[1], "DijkstraHeaderBody.selfReportedSoftwareTag").toInt()
+                        val hasLeiosCert = requireBool(arr[10], "DijkstraHeaderBody.blockBodyContainsLeiosCert")
+                        val ebAnn = if (isCborNull(arr[11])) null else EbReferencesAnnouncement.fromDataItem(arr[11])
+                        ShelleyFamilyHeaderBody(
+                            era = era,
+                            blockNumber = blockNo,
+                            slot = slot,
+                            prevHash = prevHash,
+                            issuerVkey = issuerVkey,
+                            vrfVkey = vrfVkey,
+                            blockBodySize = bodySize,
+                            blockBodyHash = bodyHash,
+                            protocolMajor = highestMajor,
+                            protocolMinor = softwareTag,
+                            containsLeiosCert = hasLeiosCert,
+                            ebReferencesAnnouncement = ebAnn,
+                        )
+                    }
+                    era >= CardanoEra.BABBAGE -> {
+                        // Praos (Babbage / Conway): [blockNo, slot, prevHash, issuerVkey, vrfVkey, vrfResult, bodySize, bodyHash, opCert, protoVersion]
+                        val vrfCert = requireArray(arr[5], "PraosHeaderBody.vrfResult", minSize = 2, maxSize = 2)
+                        requireBytes(vrfCert[0], "PraosHeaderBody.vrfResult.output")
+                        requireBytes(vrfCert[1], "PraosHeaderBody.vrfResult.proof", expectedSize = 80)
+                        val bodySize = requireUint(arr[6], "PraosHeaderBody.blockBodySize")
+                        val bodyHash = requireBytes(arr[7], "PraosHeaderBody.blockBodyHash", expectedSize = 32)
+                        requireArray(arr[8], "PraosHeaderBody.operationalCert", minSize = 4, maxSize = 4)
+                        val protoVer = requireArray(arr[9], "PraosHeaderBody.protocolVersion", minSize = 2, maxSize = 2)
+                        val major = requireUint(protoVer[0], "PraosHeaderBody.protoMajor").toInt()
+                        val minor = requireUint(protoVer[1], "PraosHeaderBody.protoMinor").toInt()
+                        ShelleyFamilyHeaderBody(era, blockNo, slot, prevHash, issuerVkey, vrfVkey, bodySize, bodyHash, major, minor)
+                    }
+                    else -> {
+                        // TPraos (Shelley..Alonzo): 15-element flat tuple
+                        requireArray(arr[5], "TpraosHeaderBody.nonceVrf", minSize = 2, maxSize = 2)
+                        requireArray(arr[6], "TpraosHeaderBody.leaderVrf", minSize = 2, maxSize = 2)
+                        val bodySize = requireUint(arr[7], "TpraosHeaderBody.blockBodySize")
+                        val bodyHash = requireBytes(arr[8], "TpraosHeaderBody.blockBodyHash", expectedSize = 32)
+                        val major = requireUint(arr[13], "TpraosHeaderBody.protoMajor").toInt()
+                        val minor = requireUint(arr[14], "TpraosHeaderBody.protoMinor").toInt()
+                        ShelleyFamilyHeaderBody(era, blockNo, slot, prevHash, issuerVkey, vrfVkey, bodySize, bodyHash, major, minor)
+                    }
+                }
             }
         }
     }
-}
 
 /**
  * Shelley..Conway block header `[header_body, body_signature]` retaining the exact [KeepRaw] slice of `header_body`
@@ -434,132 +486,202 @@ class CardanoTxOutput(
 }
 
 /**
- * Era-aware Shelley..Conway transaction body (`transaction_body` CDDL map) and Byron transaction helper.
+ * Era-aware Shelley..Dijkstra transaction body (`transaction_body` CDDL map) and Byron transaction helper.
  */
-class CardanoTxBody(
-    val era: CardanoEra,
-    val inputs: CborSet<CardanoTxInput>,
-    val outputs: List<CardanoTxOutput>,
-    val fee: Long,
-    val ttl: Long? = null,
-    val validityIntervalStart: Long? = null,
-    scriptDataHash: ByteArray? = null,
-    val collateralInputs: CborSet<CardanoTxInput>? = null,
-    val requiredSigners: CborSet<String>? = null,
-    val referenceInputs: CborSet<CardanoTxInput>? = null,
-    val currentTreasuryValue: Long? = null,
-    val treasuryDonation: Long? = null,
-    val governanceThreshold: UnitInterval? = null,
-) {
-    private val scriptDataHashBytes = scriptDataHash?.copyOf()
+class CardanoTxBody
+    @JvmOverloads
+    constructor(
+        val era: CardanoEra,
+        val inputs: CborSet<CardanoTxInput>,
+        val outputs: List<CardanoTxOutput>,
+        val fee: Long,
+        val ttl: Long? = null,
+        val validityIntervalStart: Long? = null,
+        scriptDataHash: ByteArray? = null,
+        val collateralInputs: CborSet<CardanoTxInput>? = null,
+        val requiredSigners: CborSet<String>? = null,
+        val referenceInputs: CborSet<CardanoTxInput>? = null,
+        val currentTreasuryValue: Long? = null,
+        val treasuryDonation: Long? = null,
+        val governanceThreshold: UnitInterval? = null,
+        val guards: CborSet<CardanoCredential>? = null,
+        val subTransactions: CborSet<KeepRaw<DijkstraSubTransaction>>? = null,
+        val requiredTopLevelGuards: Map<CardanoCredential, PlutusData?>? = null,
+        val directDeposits: Map<String, BigInteger>? = null,
+        val accountBalanceIntervals: Map<String, AccountBalanceInterval>? = null,
+        val startingAccountBalanceIntervals: Map<String, AccountBalanceInterval>? = null,
+    ) {
+        private val scriptDataHashBytes = scriptDataHash?.copyOf()
 
-    fun scriptDataHash(): ByteArray? = scriptDataHashBytes?.copyOf()
+        fun scriptDataHash(): ByteArray? = scriptDataHashBytes?.copyOf()
 
-    companion object {
-        /**
-         * Decodes a Shelley..Conway map-based transaction body or Byron `[inputs, outputs, attributes]` tx body
-         * while retaining the exact wire slice in [KeepRaw] for `Blake2b-256` TxId calculation.
-         */
-        @JvmStatic
-        fun decodeKeepRaw(
-            bytes: ByteArray,
-            era: CardanoEra = CardanoEra.CONWAY,
-        ): KeepRaw<CardanoTxBody> = KeepRaw.decodeFull(bytes, era) { fromDataItem(it, era) }
+        companion object {
+            private val DIJKSTRA_ONLY_KEYS = setOf(23L, 24L, 25L, 26L, 27L)
 
-        @JvmStatic
-        fun fromDataItem(
-            item: CborDataItem,
-            era: CardanoEra = CardanoEra.CONWAY,
-        ): CardanoTxBody {
-            if (era == CardanoEra.BYRON) {
-                val arr = requireArray(item, "ByronTxBody", minSize = 3, maxSize = 3)
-                val rawIn = requireArray(arr[0], "ByronTxBody.inputs")
-                if (rawIn.isEmpty()) throw CborException("Byron transaction inputs must not be empty")
-                val inputs =
-                    CborSet.of(
-                        rawIn.map { inEntry ->
-                            val pair = requireArray(inEntry, "ByronTxIn", minSize = 2, maxSize = 2)
-                            val ptr = KeepRaw.decodeEmbeddedTag24(pair[1], CardanoEra.BYRON) { CardanoTxInput.fromDataItem(it) }
-                            ptr.value
-                        },
-                        nonEmpty = true,
-                        rejectDuplicates = false,
-                    )
-                val rawOut = requireArray(arr[1], "ByronTxBody.outputs")
-                val outputs =
-                    rawOut.map { outEntry ->
-                        val outArr = requireArray(outEntry, "ByronTxOut", minSize = 2, maxSize = 2)
-                        val addrBytes = Cbor.rawBytesOrNull(outArr[0]) ?: Cbor.encodeToByteArray(outArr[0])
-                        val coin = requireUint(outArr[1], "ByronTxOut.coin")
-                        CardanoTxOutput(addrBytes, coin)
+            /**
+             * Decodes a Shelley..Dijkstra map-based transaction body or Byron `[inputs, outputs, attributes]` tx body
+             * while retaining the exact wire slice in [KeepRaw] for `Blake2b-256` TxId calculation.
+             */
+            @JvmStatic
+            fun decodeKeepRaw(
+                bytes: ByteArray,
+                era: CardanoEra = CardanoEra.CONWAY,
+            ): KeepRaw<CardanoTxBody> = KeepRaw.decodeFull(bytes, era) { fromDataItem(it, era) }
+
+            @JvmStatic
+            fun fromDataItem(
+                item: CborDataItem,
+                era: CardanoEra = CardanoEra.CONWAY,
+            ): CardanoTxBody {
+                if (era == CardanoEra.BYRON) {
+                    val arr = requireArray(item, "ByronTxBody", minSize = 3, maxSize = 3)
+                    val rawIn = requireArray(arr[0], "ByronTxBody.inputs")
+                    if (rawIn.isEmpty()) throw CborException("Byron transaction inputs must not be empty")
+                    val inputs =
+                        CborSet.of(
+                            rawIn.map { inEntry ->
+                                val pair = requireArray(inEntry, "ByronTxIn", minSize = 2, maxSize = 2)
+                                val ptr = KeepRaw.decodeEmbeddedTag24(pair[1], CardanoEra.BYRON) { CardanoTxInput.fromDataItem(it) }
+                                ptr.value
+                            },
+                            nonEmpty = true,
+                            rejectDuplicates = false,
+                        )
+                    val rawOut = requireArray(arr[1], "ByronTxBody.outputs")
+                    val outputs =
+                        rawOut.map { outEntry ->
+                            val outArr = requireArray(outEntry, "ByronTxOut", minSize = 2, maxSize = 2)
+                            val addrBytes = Cbor.rawBytesOrNull(outArr[0]) ?: Cbor.encodeToByteArray(outArr[0])
+                            val coin = requireUint(outArr[1], "ByronTxOut.coin")
+                            CardanoTxOutput(addrBytes, coin)
+                        }
+                    return CardanoTxBody(era = CardanoEra.BYRON, inputs = inputs, outputs = outputs, fee = 0L)
+                }
+
+                val map =
+                    item as? CborMap
+                        ?: throw CborException("$era transaction_body must be a CBOR map, got ${item.majorType}")
+                if (era < CardanoEra.DIJKSTRA) {
+                    for (dijkstraKey in DIJKSTRA_ONLY_KEYS) {
+                        if (map.containsKey(CborInteger(dijkstraKey))) {
+                            throw CborException("transaction_body key $dijkstraKey requires DIJKSTRA era, got $era")
+                        }
                     }
-                return CardanoTxBody(era = CardanoEra.BYRON, inputs = inputs, outputs = outputs, fee = 0L)
+                }
+                val inputsItem = map[CborInteger(0)] ?: throw CborException("$era transaction_body missing required key 0 (inputs)")
+                val outputsItem = map[CborInteger(1)] ?: throw CborException("$era transaction_body missing required key 1 (outputs)")
+                val feeItem = map[CborInteger(2)] ?: throw CborException("$era transaction_body missing required key 2 (fee)")
+
+                // In Conway inputs is enforced non-empty; in Dijkstra `0 : set<transaction_input>` may be empty when sub_transactions supply inputs.
+                val nonEmptyInputs = era == CardanoEra.CONWAY
+                val enforceNonEmptySets = era >= CardanoEra.CONWAY
+                val inputs = CborSet.fromDataItem(inputsItem, era, nonEmpty = nonEmptyInputs) { CardanoTxInput.fromDataItem(it) }
+                val outputsArr = requireArray(outputsItem, "$era transaction_body.outputs")
+                val outputs = outputsArr.map { CardanoTxOutput.fromDataItem(it, era) }
+                val fee = requireUint(feeItem, "$era transaction_body.fee")
+                val ttl = map[CborInteger(3)]?.let { requireUint(it, "transaction_body.ttl") }
+                val validityStart = map[CborInteger(8)]?.let { requireUint(it, "transaction_body.validity_interval_start") }
+                val scriptDataHash = map[CborInteger(11)]?.let { requireBytes(it, "transaction_body.script_data_hash", 32) }
+                val collateral =
+                    map[CborInteger(13)]?.let {
+                        CborSet.fromDataItem(it, era, nonEmpty = enforceNonEmptySets) { elem -> CardanoTxInput.fromDataItem(elem) }
+                    }
+
+                val (guards, signers) =
+                    map[CborInteger(14)]?.let { rawField14 ->
+                        if (era >= CardanoEra.DIJKSTRA) {
+                            decodeDijkstraGuards(rawField14, era)
+                        } else {
+                            val reqSigners =
+                                CborSet.fromDataItem(rawField14, era, nonEmpty = era == CardanoEra.CONWAY) { elem ->
+                                    requireBytes(elem, "required_signer", 28).toHexString()
+                                }
+                            val asCreds =
+                                CborSet.of<CardanoCredential>(
+                                    reqSigners.map { CardanoCredential.KeyHash(it.hexToByteArray()) },
+                                    nonEmpty = false,
+                                    rejectDuplicates = false,
+                                )
+                            asCreds to reqSigners
+                        }
+                    } ?: (null to null)
+
+                val refInputs =
+                    map[CborInteger(18)]?.let {
+                        CborSet.fromDataItem(it, era, nonEmpty = enforceNonEmptySets) { elem -> CardanoTxInput.fromDataItem(elem) }
+                    }
+                val currentTreasury = map[CborInteger(21)]?.let { requireUint(it, "transaction_body.current_treasury_value") }
+                val treasuryDonation =
+                    map[CborInteger(22)]?.let {
+                        requirePositiveCoinBigInt(it, "transaction_body.treasury_donation").toLong()
+                    }
+                // Optional Conway/Dijkstra governance proposal parameter threshold under key 20 if present
+                val govThreshold =
+                    (map[CborInteger(20)] as? CborArray)
+                        ?.firstOrNull()
+                        ?.let { proposal -> (proposal as? CborArray)?.getOrNull(2) }
+                        ?.takeIf { it.tag?.ulongValue == CborTag.RATIONAL.toULong() }
+                        ?.let { UnitInterval.fromDataItem(it, era) }
+
+                val subTransactions =
+                    map[CborInteger(23)]?.let { rawSubs ->
+                        CborSet.fromDataItem(rawSubs, era, nonEmpty = true) { subElem ->
+                            KeepRaw.fromDataItem(subElem, era) { DijkstraSubTransaction.fromDataItem(it) }
+                        }
+                    }
+                val reqTopLevelGuards = map[CborInteger(24)]?.let { decodeRequiredTopLevelGuards(it, era) }
+                val directDeposits = map[CborInteger(25)]?.let { decodeDirectDeposits(it) }
+                val accountIntervals =
+                    map[CborInteger(26)]?.let { decodeAccountBalanceIntervals(it, "transaction_body.account_balance_intervals") }
+                val startingAccountIntervals =
+                    map[CborInteger(27)]?.let { decodeAccountBalanceIntervals(it, "transaction_body.starting_account_balance_intervals") }
+
+                return CardanoTxBody(
+                    era = era,
+                    inputs = inputs,
+                    outputs = outputs,
+                    fee = fee,
+                    ttl = ttl,
+                    validityIntervalStart = validityStart,
+                    scriptDataHash = scriptDataHash,
+                    collateralInputs = collateral,
+                    requiredSigners = signers,
+                    referenceInputs = refInputs,
+                    currentTreasuryValue = currentTreasury,
+                    treasuryDonation = treasuryDonation,
+                    governanceThreshold = govThreshold,
+                    guards = guards,
+                    subTransactions = subTransactions,
+                    requiredTopLevelGuards = reqTopLevelGuards,
+                    directDeposits = directDeposits,
+                    accountBalanceIntervals = accountIntervals,
+                    startingAccountBalanceIntervals = startingAccountIntervals,
+                )
             }
-
-            val map =
-                item as? CborMap
-                    ?: throw CborException("$era transaction_body must be a CBOR map, got ${item.majorType}")
-            val inputsItem = map[CborInteger(0)] ?: throw CborException("$era transaction_body missing required key 0 (inputs)")
-            val outputsItem = map[CborInteger(1)] ?: throw CborException("$era transaction_body missing required key 1 (outputs)")
-            val feeItem = map[CborInteger(2)] ?: throw CborException("$era transaction_body missing required key 2 (fee)")
-
-            val nonEmptyInputs = era == CardanoEra.CONWAY
-            val inputs = CborSet.fromDataItem(inputsItem, era, nonEmpty = nonEmptyInputs) { CardanoTxInput.fromDataItem(it) }
-            val outputsArr = requireArray(outputsItem, "$era transaction_body.outputs")
-            val outputs = outputsArr.map { CardanoTxOutput.fromDataItem(it, era) }
-            val fee = requireUint(feeItem, "$era transaction_body.fee")
-            val ttl = map[CborInteger(3)]?.let { requireUint(it, "transaction_body.ttl") }
-            val validityStart = map[CborInteger(8)]?.let { requireUint(it, "transaction_body.validity_interval_start") }
-            val scriptDataHash = map[CborInteger(11)]?.let { requireBytes(it, "transaction_body.script_data_hash", 32) }
-            val collateral =
-                map[CborInteger(13)]?.let {
-                    CborSet.fromDataItem(it, era, nonEmpty = era == CardanoEra.CONWAY) { elem -> CardanoTxInput.fromDataItem(elem) }
-                }
-            val signers =
-                map[CborInteger(14)]?.let {
-                    CborSet.fromDataItem(it, era, nonEmpty = era == CardanoEra.CONWAY) { elem ->
-                        requireBytes(elem, "required_signer", 28).toHexString()
-                    }
-                }
-            val refInputs =
-                map[CborInteger(18)]?.let {
-                    CborSet.fromDataItem(it, era, nonEmpty = era == CardanoEra.CONWAY) { elem -> CardanoTxInput.fromDataItem(elem) }
-                }
-            val currentTreasury = map[CborInteger(21)]?.let { requireUint(it, "transaction_body.current_treasury_value") }
-            val treasuryDonation =
-                map[CborInteger(22)]?.let {
-                    val coin = requireUint(it, "transaction_body.treasury_donation")
-                    if (coin <= 0L) throw CborException("Conway positive_coin treasury_donation must be > 0, got $coin")
-                    coin
-                }
-            // Optional Conway governance proposal parameter threshold example under key 20 if present
-            val govThreshold =
-                (map[CborInteger(20)] as? CborArray)
-                    ?.firstOrNull()
-                    ?.let { proposal -> (proposal as? CborArray)?.getOrNull(2) }
-                    ?.takeIf { it.tag?.ulongValue == CborTag.RATIONAL.toULong() }
-                    ?.let { UnitInterval.fromDataItem(it, era) }
-
-            return CardanoTxBody(
-                era = era,
-                inputs = inputs,
-                outputs = outputs,
-                fee = fee,
-                ttl = ttl,
-                validityIntervalStart = validityStart,
-                scriptDataHash = scriptDataHash,
-                collateralInputs = collateral,
-                requiredSigners = signers,
-                referenceInputs = refInputs,
-                currentTreasuryValue = currentTreasury,
-                treasuryDonation = treasuryDonation,
-                governanceThreshold = govThreshold,
-            )
         }
+    }
+
+internal const val MAX_UINT32: Long = 0xffffffffL
+
+internal fun isCborNull(item: CborDataItem): Boolean =
+    item is CborSimpleValue && item.tag == null && item.cborSimpleValueType == CborSimpleValueType.NULL
+
+internal fun requireBool(
+    item: CborDataItem,
+    context: String,
+): Boolean {
+    val simple = item as? CborSimpleValue ?: throw CborException("$context expected CBOR boolean, got ${item.majorType}")
+    if (simple.tag != null) {
+        throw CborException("$context expected untagged CBOR boolean, got tag ${simple.tag}")
+    }
+    return when (simple.cborSimpleValueType) {
+        CborSimpleValueType.TRUE -> true
+        CborSimpleValueType.FALSE -> false
+        else -> throw CborException("$context expected CBOR boolean, got $simple")
     }
 }
 
-private fun requireArray(
+internal fun requireArray(
     item: CborDataItem,
     context: String,
     minSize: Int = 0,
@@ -572,22 +694,56 @@ private fun requireArray(
     return arr
 }
 
-private fun requireUint(
+internal fun requireCoinBigInt(
+    item: CborDataItem,
+    context: String,
+): BigInteger {
+    val intItem = item as? CborInteger ?: throw CborException("$context expected CBOR integer, got ${item.majorType}")
+    if (intItem.tag != null || intItem.majorType != CborMajorType.POSITIVE_INTEGER) {
+        throw CborException("$context expected untagged unsigned 64-bit integer, got $intItem")
+    }
+    return intItem.value
+}
+
+internal fun requirePositiveCoinBigInt(
+    item: CborDataItem,
+    context: String,
+): BigInteger {
+    val coin = requireCoinBigInt(item, context)
+    if (coin <= BigInteger.ZERO) {
+        throw CborException("$context positive_coin must be > 0, got $coin")
+    }
+    return coin
+}
+
+internal fun requireUint(
+    item: CborDataItem,
+    context: String,
+): Long = requireCoinBigInt(item, context).toLong()
+
+internal fun requireUint32(
     item: CborDataItem,
     context: String,
 ): Long {
-    val intItem = item as? CborInteger ?: throw CborException("$context expected CBOR integer, got ${item.majorType}")
-    if (intItem.majorType != CborMajorType.POSITIVE_INTEGER) {
-        throw CborException("$context expected unsigned CBOR integer, got ${intItem.value}")
-    }
-    val value = intItem.value
-    if (value > BigInteger.valueOf(Long.MAX_VALUE)) {
-        return value.toLong()
+    val value = requireCoinBigInt(item, context)
+    if (value > BigInteger.valueOf(MAX_UINT32)) {
+        throw CborException("$context expected uint32 (0..$MAX_UINT32), got $value")
     }
     return value.toLong()
 }
 
-private fun requireBytes(
+internal fun requireInt64NonNegative(
+    item: CborDataItem,
+    context: String,
+): Long {
+    val value = requireCoinBigInt(item, context)
+    if (value > BigInteger.valueOf(Long.MAX_VALUE)) {
+        throw CborException("$context expected 0..${Long.MAX_VALUE}, got $value")
+    }
+    return value.toLong()
+}
+
+internal fun requireBytes(
     item: CborDataItem,
     context: String,
     expectedSize: Int? = null,
@@ -600,7 +756,7 @@ private fun requireBytes(
     return bytes
 }
 
-private fun checkHashSize(
+internal fun checkHashSize(
     bytes: ByteArray,
     expectedSize: Int,
     context: String,

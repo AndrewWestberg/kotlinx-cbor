@@ -8,7 +8,8 @@ import java.util.function.Function
 
 /**
  * Era-configured Cardano CBOR codec combining [Cbor] with [CardanoEra] rules and domain helpers
- * for [PlutusData], [KeepRaw], [CborSet], [CborRational], and [UnitInterval].
+ * for [PlutusData], [KeepRaw], [CborSet], [CborOrderedMap], [CborRational], [UnitInterval],
+ * [NonNegativeInterval], and [PositiveInterval].
  */
 class CardanoCbor
     @JvmOverloads
@@ -54,9 +55,27 @@ class CardanoCbor
             elementDecoder: Function<CborDataItem, T>,
         ): CborSet<T> = CborSet.decodeNonEmpty(bytes, era, elementDecoder)
 
+        @JvmOverloads
+        fun <K, V> decodeOrderedMap(
+            bytes: ByteArray,
+            nonEmpty: Boolean = false,
+            keyDecoder: Function<CborDataItem, K>,
+            valueDecoder: Function<CborDataItem, V>,
+        ): CborOrderedMap<K, V> = CborOrderedMap.decode(bytes, era, nonEmpty, keyDecoder, valueDecoder)
+
+        fun <K, V> decodeNonEmptyOrderedMap(
+            bytes: ByteArray,
+            keyDecoder: Function<CborDataItem, K>,
+            valueDecoder: Function<CborDataItem, V>,
+        ): CborOrderedMap<K, V> = CborOrderedMap.decodeNonEmpty(bytes, era, keyDecoder, valueDecoder)
+
         fun decodeRational(bytes: ByteArray): CborRational = CborRational.decode(bytes, era)
 
         fun decodeUnitInterval(bytes: ByteArray): UnitInterval = UnitInterval.decode(bytes, era)
+
+        fun decodeNonNegativeInterval(bytes: ByteArray): NonNegativeInterval = NonNegativeInterval.decode(bytes, era)
+
+        fun decodePositiveInterval(bytes: ByteArray): PositiveInterval = PositiveInterval.decode(bytes, era)
 
         companion object {
             @JvmField
@@ -66,6 +85,12 @@ class CardanoCbor
             val SHELLEY = CardanoCbor(CardanoEra.SHELLEY)
 
             @JvmField
+            val ALLEGRA = CardanoCbor(CardanoEra.ALLEGRA)
+
+            @JvmField
+            val MARY = CardanoCbor(CardanoEra.MARY)
+
+            @JvmField
             val ALONZO = CardanoCbor(CardanoEra.ALONZO)
 
             @JvmField
@@ -73,5 +98,8 @@ class CardanoCbor
 
             @JvmField
             val CONWAY = CardanoCbor(CardanoEra.CONWAY)
+
+            @JvmField
+            val DIJKSTRA = CardanoCbor(CardanoEra.DIJKSTRA)
         }
     }

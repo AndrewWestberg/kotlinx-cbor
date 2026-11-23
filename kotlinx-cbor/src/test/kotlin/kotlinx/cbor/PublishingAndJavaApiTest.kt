@@ -507,8 +507,10 @@ class PublishingAndJavaApiTest {
             assertTrue("kotlinx/cbor/cardano/PlutusData.kt" in entries)
             assertTrue("kotlinx/cbor/cardano/KeepRaw.kt" in entries)
             assertTrue("kotlinx/cbor/cardano/CborSet.kt" in entries)
+            assertTrue("kotlinx/cbor/cardano/CborOrderedMap.kt" in entries)
             assertTrue("kotlinx/cbor/cardano/CborRational.kt" in entries)
             assertTrue("kotlinx/cbor/cardano/CardanoEra.kt" in entries)
+            assertTrue("kotlinx/cbor/cardano/ledger/CardanoDijkstraModels.kt" in entries)
             assertTrue("kotlinx/cbor/cardano/ouroboros/OuroborosMux.kt" in entries)
         }
         JarFile(cardanoJavadocJar).use { jar ->
@@ -580,6 +582,14 @@ class PublishingAndJavaApiTest {
                         throw new AssertionError("UnitInterval round-trip failed");
                     }
 
+                    PositiveInterval posInterval = PositiveInterval.of(3L, 2L);
+                    if (!posInterval.equals(CardanoCbor.DIJKSTRA.decodePositiveInterval(posInterval.encodeToByteArray()))) {
+                        throw new AssertionError("PositiveInterval round-trip failed");
+                    }
+                    if (CardanoEra.fromEraId(7) != CardanoEra.DIJKSTRA) {
+                        throw new AssertionError("Expected DIJKSTRA era ID 7");
+                    }
+
                     byte[] msg = Cbor.encodeToByteArray(new CborInteger(7L), CborEncoderConfig.CORE_DETERMINISTIC);
                     OuroborosMuxSegment seg = new OuroborosMuxSegment(
                         new OuroborosMuxHeader(100L, OuroborosMiniProtocol.N2N_CHAIN_SYNC, false, msg.length),
@@ -633,8 +643,16 @@ class PublishingAndJavaApiTest {
 
             fun main() {
                 val p = PlutusData.constrOf(8L, PlutusData.I(99L))
-                val roundTrip = PlutusData.decode(p.encodeToByteArray(), CardanoEra.CONWAY)
+                val roundTrip = PlutusData.decode(p.encodeToByteArray(), CardanoEra.DIJKSTRA)
                 check(p == roundTrip)
+                val omap = CborOrderedMap.ofNonEmpty(listOf("b" to 1L, "a" to 2L))
+                val omapBytes = omap.encodeToByteArray({ kotlinx.cbor.model.CborTextString(it) }, { kotlinx.cbor.model.CborInteger(it) })
+                val decodedOmap = CardanoCbor.DIJKSTRA.decodeNonEmptyOrderedMap(
+                    omapBytes,
+                    { (it as kotlinx.cbor.model.CborTextString).value },
+                    { (it as kotlinx.cbor.model.CborInteger).value.longValueExact() },
+                )
+                check(decodedOmap.toEntryList() == listOf("b" to 1L, "a" to 2L))
             }
             """.trimIndent(),
         )
