@@ -1,7 +1,11 @@
 package kotlinx.cbor.buffer
 
+import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import org.junit.jupiter.api.Test
+import java.lang.foreign.Arena
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 
 class LongByteBufferTest {
     @Test
@@ -153,5 +157,102 @@ class LongByteBufferTest {
         buffer2.put(-2)
         buffer2.put(3)
         assertEquals(buffer, buffer2, "Buffers should be equal")
+    }
+
+    @Test
+    fun testOddOffsetBigEndianHeapAndNativeSegments() {
+        val expectedBytes = "aa80ff80ff010280ff010203040506".hexToByteArray()
+
+        val heap = LongByteBuffer.allocate(15)
+        heap.put(0xaa.toByte())
+        heap.putShort(0x80ff.toShort())
+        heap.putInt(0x80ff0102.toInt())
+        heap.putLong(0x80ff010203040506uL.toLong())
+        heap.flip()
+        assertContentEquals(expectedBytes, heap.toByteArray())
+        assertEquals(0xaa.toByte(), heap.get())
+        assertEquals(1L, heap.position)
+        assertEquals(0x80ff.toShort(), heap.getShort())
+        assertEquals(3L, heap.position)
+        assertEquals(0x80ff0102.toInt(), heap.getInt())
+        assertEquals(7L, heap.position)
+        assertEquals(0x80ff010203040506uL.toLong(), heap.getLong())
+        assertEquals(15L, heap.position)
+
+        Arena.ofConfined().use { arena ->
+            val native = arena.allocate(15).asLongByteBuffer()
+            native.put(0xaa.toByte())
+            native.putShort(0x80ff.toShort())
+            native.putInt(0x80ff0102.toInt())
+            native.putLong(0x80ff010203040506uL.toLong())
+            native.flip()
+            assertContentEquals(expectedBytes, native.toByteArray())
+            assertEquals(0xaa.toByte(), native.get())
+            assertEquals(1L, native.position)
+            assertEquals(0x80ff.toShort(), native.getShort())
+            assertEquals(3L, native.position)
+            assertEquals(0x80ff0102.toInt(), native.getInt())
+            assertEquals(7L, native.position)
+            assertEquals(0x80ff010203040506uL.toLong(), native.getLong())
+            assertEquals(15L, native.position)
+        }
+    }
+
+    @Test
+    fun testOutOfBoundsPreservesPosition() {
+        val buffer = LongByteBuffer.allocate(5)
+        buffer.position(4L)
+        assertFailsWith<IndexOutOfBoundsException> { buffer.putShort(1) }
+        assertEquals(4L, buffer.position)
+        assertFailsWith<IndexOutOfBoundsException> { buffer.getShort() }
+        assertEquals(4L, buffer.position)
+
+        buffer.position(2L)
+        assertFailsWith<IndexOutOfBoundsException> { buffer.putInt(1) }
+        assertEquals(2L, buffer.position)
+        assertFailsWith<IndexOutOfBoundsException> { buffer.getInt() }
+        assertEquals(2L, buffer.position)
+
+        buffer.position(1L)
+        assertFailsWith<IndexOutOfBoundsException> { buffer.putLong(1L) }
+        assertEquals(1L, buffer.position)
+        assertFailsWith<IndexOutOfBoundsException> { buffer.getLong() }
+        assertEquals(1L, buffer.position)
+    }
+
+    @Test
+    fun testAsStringDecodesSliceWithoutMutatingPosition() {
+        val prefix = "xx".encodeToByteArray()
+        val middle = "héllo 🌍".encodeToByteArray()
+        val suffix = "zz".encodeToByteArray()
+        val full = prefix + middle + suffix
+
+        val heap = LongByteBuffer.wrap(full)
+        heap.position(prefix.size.toLong())
+        heap.limit((prefix.size + middle.size).toLong())
+        heap.mark()
+        assertEquals("héllo 🌍", heap.asString())
+        assertEquals(prefix.size.toLong(), heap.position)
+        assertEquals((prefix.size + middle.size).toLong(), heap.limit)
+        assertEquals(prefix.size.toLong(), heap.mark)
+
+        heap.position(heap.limit)
+        assertEquals("", heap.asString())
+        assertEquals(heap.limit, heap.position)
+
+        Arena.ofConfined().use { arena ->
+            val segment = arena.allocate(full.size.toLong())
+            val native = segment.asLongByteBuffer()
+            for (b in full) native.put(b)
+            native.position(prefix.size.toLong())
+            native.limit((prefix.size + middle.size).toLong())
+            assertEquals("héllo 🌍", native.asString())
+            assertEquals(prefix.size.toLong(), native.position)
+            assertEquals((prefix.size + middle.size).toLong(), native.limit)
+        }
+
+        val oversized = LongByteBuffer.allocate(0)
+        oversized.limit(Int.MAX_VALUE.toLong() + 1L)
+        assertFailsWith<IllegalArgumentException> { oversized.asString() }
     }
 }

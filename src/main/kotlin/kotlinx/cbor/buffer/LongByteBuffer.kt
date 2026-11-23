@@ -2,6 +2,7 @@ package kotlinx.cbor.buffer
 
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
+import java.nio.ByteOrder
 
 class LongByteBuffer internal constructor(
     var mark: Long = -1,
@@ -58,36 +59,25 @@ class LongByteBuffer internal constructor(
     }
 
     fun put(b: Byte): LongByteBuffer {
-        memorySegment.set(ValueLayout.OfByte.JAVA_BYTE, position, b)
+        memorySegment.set(ValueLayout.JAVA_BYTE, position, b)
         position++
         return this
     }
 
     fun putShort(s: Short): LongByteBuffer {
-        memorySegment.set(ValueLayout.OfByte.JAVA_BYTE, position, ((s.toInt() shr 8) and 0xFF).toByte())
-        memorySegment.set(ValueLayout.OfByte.JAVA_BYTE, position + 1, (s.toInt() and 0xFF).toByte())
+        memorySegment.set(SHORT_BE_UNALIGNED, position, s)
         position += 2
         return this
     }
 
     fun putInt(i: Int): LongByteBuffer {
-        memorySegment.set(ValueLayout.OfByte.JAVA_BYTE, position, ((i shr 24) and 0xFF).toByte())
-        memorySegment.set(ValueLayout.OfByte.JAVA_BYTE, position + 1, ((i shr 16) and 0xFF).toByte())
-        memorySegment.set(ValueLayout.OfByte.JAVA_BYTE, position + 2, ((i shr 8) and 0xFF).toByte())
-        memorySegment.set(ValueLayout.OfByte.JAVA_BYTE, position + 3, (i and 0xFF).toByte())
+        memorySegment.set(INT_BE_UNALIGNED, position, i)
         position += 4
         return this
     }
 
     fun putLong(l: Long): LongByteBuffer {
-        memorySegment.set(ValueLayout.OfByte.JAVA_BYTE, position, ((l shr 56) and 0xFF).toByte())
-        memorySegment.set(ValueLayout.OfByte.JAVA_BYTE, position + 1, ((l shr 48) and 0xFF).toByte())
-        memorySegment.set(ValueLayout.OfByte.JAVA_BYTE, position + 2, ((l shr 40) and 0xFF).toByte())
-        memorySegment.set(ValueLayout.OfByte.JAVA_BYTE, position + 3, ((l shr 32) and 0xFF).toByte())
-        memorySegment.set(ValueLayout.OfByte.JAVA_BYTE, position + 4, ((l shr 24) and 0xFF).toByte())
-        memorySegment.set(ValueLayout.OfByte.JAVA_BYTE, position + 5, ((l shr 16) and 0xFF).toByte())
-        memorySegment.set(ValueLayout.OfByte.JAVA_BYTE, position + 6, ((l shr 8) and 0xFF).toByte())
-        memorySegment.set(ValueLayout.OfByte.JAVA_BYTE, position + 7, (l and 0xFF).toByte())
+        memorySegment.set(LONG_BE_UNALIGNED, position, l)
         position += 8
         return this
     }
@@ -100,38 +90,27 @@ class LongByteBuffer internal constructor(
     }
 
     fun get(): Byte {
-        val b = memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, position)
+        val b = memorySegment.get(ValueLayout.JAVA_BYTE, position)
         position++
         return b
     }
 
     fun getShort(): Short {
-        val byte1 = memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, position)
-        val byte2 = memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, position + 1)
+        val s = memorySegment.get(SHORT_BE_UNALIGNED, position)
         position += 2
-        return (((byte1.toInt() and 0xff) shl 8) or (byte2.toInt() and 0xff)).toShort()
+        return s
     }
 
     fun getInt(): Int {
-        val byte1 = memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, position)
-        val byte2 = memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, position + 1)
-        val byte3 = memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, position + 2)
-        val byte4 = memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, position + 3)
+        val i = memorySegment.get(INT_BE_UNALIGNED, position)
         position += 4
-        return (((byte1.toInt() and 0xff) shl 24) or ((byte2.toInt() and 0xff) shl 16) or ((byte3.toInt() and 0xff) shl 8) or (byte4.toInt() and 0xff))
+        return i
     }
 
     fun getLong(): Long {
-        val byte1 = memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, position)
-        val byte2 = memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, position + 1)
-        val byte3 = memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, position + 2)
-        val byte4 = memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, position + 3)
-        val byte5 = memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, position + 4)
-        val byte6 = memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, position + 5)
-        val byte7 = memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, position + 6)
-        val byte8 = memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, position + 7)
+        val l = memorySegment.get(LONG_BE_UNALIGNED, position)
         position += 8
-        return (((byte1.toLong() and 0xff) shl 56) or ((byte2.toLong() and 0xff) shl 48) or ((byte3.toLong() and 0xff) shl 40) or ((byte4.toLong() and 0xff) shl 32) or ((byte5.toLong() and 0xff) shl 24) or ((byte6.toLong() and 0xff) shl 16) or ((byte7.toLong() and 0xff) shl 8) or (byte8.toLong() and 0xff))
+        return l
     }
 
     @JvmSynthetic
@@ -157,20 +136,14 @@ class LongByteBuffer internal constructor(
     }
 
     fun asString(): String {
-        val oldPosition = position
         require(remaining() <= Int.MAX_VALUE) { "The buffer is too large" }
-        val byteArray = ByteArray(remaining().toInt())
-        for (i in 0 until remaining().toInt()) {
-            byteArray[i] = get()
-        }
-        position = oldPosition
-        return String(byteArray, Charsets.UTF_8)
+        return String(asSlice().toArray(ValueLayout.JAVA_BYTE), Charsets.UTF_8)
     }
 
     override fun toString(): String {
         val sb = StringBuilder()
         for (i in 0 until capacity) {
-            sb.append(memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, i).toHexString())
+            sb.append(memorySegment.get(ValueLayout.JAVA_BYTE, i).toHexString())
             if (i == 15L) {
                 sb.append("...")
                 break
@@ -205,13 +178,20 @@ class LongByteBuffer internal constructor(
         result = 31 * result + capacity.hashCode()
         var i = 0L
         while (i < memorySegment.byteSize()) {
-            result = 31 * result + memorySegment.get(ValueLayout.OfByte.JAVA_BYTE, i).toInt()
+            result = 31 * result + memorySegment.get(ValueLayout.JAVA_BYTE, i).toInt()
             i++
         }
         return result
     }
 
     companion object {
+        private val SHORT_BE_UNALIGNED: ValueLayout.OfShort =
+            ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(ByteOrder.BIG_ENDIAN)
+        private val INT_BE_UNALIGNED: ValueLayout.OfInt =
+            ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.BIG_ENDIAN)
+        private val LONG_BE_UNALIGNED: ValueLayout.OfLong =
+            ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.BIG_ENDIAN)
+
         @JvmStatic
         fun allocate(capacity: Long): LongByteBuffer {
             require(capacity in 0..Int.MAX_VALUE.toLong()) { "Capacity must fit a JVM byte array" }
