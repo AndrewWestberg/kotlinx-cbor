@@ -2,15 +2,9 @@ package kotlinx.cbor
 
 import kotlinx.cbor.model.CborMajorType
 import org.junit.jupiter.api.Test
-import java.math.BigInteger
 import kotlin.test.assertEquals
 
 class BigIntegerConversionTest {
-    companion object {
-        private val MINUS_ONE: BigInteger = BigInteger.valueOf(-1)
-        private val UINT64_MAX_PLUS_ONE = BigInteger("18446744073709551616")
-    }
-
     @Test
     fun testBigIntegerToMinNegativeIntegerConversion() {
         val majorType = CborMajorType.NEGATIVE_INTEGER
