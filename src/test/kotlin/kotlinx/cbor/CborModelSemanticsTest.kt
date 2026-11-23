@@ -18,11 +18,6 @@ class CborModelSemanticsTest {
         type: CborOtherType
     ) = CborFloat(type = type, cbor = segment(hex))
 
-    private fun LongByteBuffer.hex(): String =
-        buildString {
-            while (hasRemaining()) append(get().toHexString())
-        }
-
     @Test
     fun decodedKeysUseSemanticEquality() {
         val map =
