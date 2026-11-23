@@ -1,5 +1,4 @@
 import com.github.benmanes.gradle.versions.updates.DependencyUpdatesTask
-import org.hibernate.build.publish.auth.maven.MavenRepoAuthPlugin
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 buildscript {
@@ -20,12 +19,6 @@ plugins {
 
     id("maven-publish")
     id("signing")
-    id(Dependencies.MavenRepoAuthPlugin.ID) version Versions.MAVEN_REPO_AUTH_PLUGIN apply false
-}
-
-if (!project.hasProperty("isGithubActions")) {
-    // only use this plugin if we're running locally, not on github.
-    apply<MavenRepoAuthPlugin>()
 }
 
 group = "kotlinx.cbor"
@@ -48,10 +41,16 @@ dependencies {
     implementation(Dependencies.Coroutines.JDK8)
 
     testImplementation(TestDependencies.Kotlintest.CORE)
-    testImplementation(TestDependencies.Junit.PARAMS)
+    testImplementation(TestDependencies.Junit.JUPITER)
     testImplementation(TestDependencies.Kotest.JUNIT5)
     testImplementation(TestDependencies.Kotest.PROPERTY)
     testImplementation(TestDependencies.Google.TRUTH)
+    testRuntimeOnly(TestDependencies.Junit.LAUNCHER)
+}
+
+// Kotlin's publishing helpers use this classpath; it does not affect the library.
+configurations.named("kotlinBouncyCastleConfiguration") {
+    resolutionStrategy.force(Dependencies.Signing.PGP, Dependencies.Signing.PKIX)
 }
 
 // The comparison library is opt-in and never enters the published/runtime main classpath.
@@ -62,9 +61,9 @@ dependencies {
     add(benchmark.implementationConfigurationName, sourceSets["main"].output)
     providers.gradleProperty("cbortreeJar").orNull?.let {
         add(benchmark.implementationConfigurationName, files(it))
-        add(benchmark.implementationConfigurationName, Dependencies.Benchmark.FASTUTIL)
-        add(benchmark.implementationConfigurationName, Dependencies.Benchmark.JSON)
     }
+    add(benchmark.implementationConfigurationName, Dependencies.Benchmark.FASTUTIL)
+    add(benchmark.implementationConfigurationName, Dependencies.Benchmark.JSON)
 }
 
 tasks.named("compileBenchmarkKotlin") {
@@ -76,7 +75,12 @@ tasks.named("compileBenchmarkKotlin") {
     }
 }
 
-val benchmarkArgs = providers.gradleProperty("benchmarkArgs").getOrElse("").split(' ').filter(String::isNotBlank)
+val benchmarkArgs =
+    providers
+        .gradleProperty("benchmarkArgs")
+        .getOrElse("")
+        .split(' ')
+        .filter(String::isNotBlank)
 val benchmarkMode = benchmarkArgs.lastOrNull { it.startsWith("--mode=") }?.substringAfter('=')
 val fetchBenchmarkFixture by tasks.registering(Exec::class) {
     onlyIf { benchmarkMode in listOf("guild", "preprod", "mainnet") && benchmarkArgs.none { it.startsWith("--file=") } }
@@ -96,26 +100,14 @@ tasks.register<JavaExec>("cborBenchmark") {
 }
 
 tasks.withType<DependencyUpdatesTask> {
-    // Example 1: reject all non stable versions
-    rejectVersionIf {
-        isNonStable(candidate.version)
-    }
-
-    // Example 2: disallow release candidates as upgradable versions from stable versions
     rejectVersionIf {
         isNonStable(candidate.version) && !isNonStable(currentVersion)
     }
 
-    // Example 3: using the full syntax
-    resolutionStrategy {
-        componentSelection {
-            all {
-                if (isNonStable(candidate.version) && !isNonStable(currentVersion)) {
-                    reject("Release candidate")
-                }
-            }
+    filterConfigurations =
+        Spec<Configuration> {
+            !it.name.contains("ktlint", ignoreCase = true)
         }
-    }
 }
 
 fun isNonStable(version: String): Boolean {
@@ -206,6 +198,8 @@ publishing {
     repositories {
         maven {
             name = "ossrh"
+            // Gradle reads ossrhUsername and ossrhPassword when publishing.
+            credentials(PasswordCredentials::class)
             val releasesRepoUrl = "https://s01.oss.sonatype.org/service/local/staging/deploy/maven2/"
             val snapshotsRepoUrl = "https://s01.oss.sonatype.org/content/repositories/snapshots/"
             if (project.hasProperty("release")) {
