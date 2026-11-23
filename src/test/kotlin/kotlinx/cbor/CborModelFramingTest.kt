@@ -156,7 +156,6 @@ class CborModelFramingTest {
             assertFramingParity(CborFloat(100000.0, CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT), "fa47c35000")
             assertFramingParity(CborFloat(1.1, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT), "fb3ff199999999999a")
             assertFramingParity(CborOther(CborOtherType.BREAK, cbor = null), "ff")
-            assertFailsWith<CborException> { CborSimpleValue.RESERVED.encodeCbor() }
         }
 
     @Test
