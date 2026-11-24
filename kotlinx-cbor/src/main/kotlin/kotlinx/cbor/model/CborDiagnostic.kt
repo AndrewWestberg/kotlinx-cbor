@@ -115,7 +115,12 @@ internal fun formatCborDiagnostic(
                         }
                     }
                 }
-                else -> {
+                is CborInteger,
+                is CborByteString,
+                is CborTextString,
+                is CborSimpleValue,
+                is CborFloat,
+                -> {
                     appendScalarItem(sb, item, includeEncodingIndicators)
                     repeat(outerTagCount) { sb.append(')') }
                 }
@@ -245,6 +250,21 @@ private fun appendTagChainPrefix(
     return count
 }
 
+internal fun formatCborTagDiagnostic(
+    tag: CborTag,
+    includeEncodingIndicators: Boolean = true,
+): String {
+    val sb = StringBuilder()
+    val outerCount = appendTagChainPrefix(sb, tag.tag, includeEncodingIndicators)
+    sb.append(tag.ulongValue)
+    if (includeEncodingIndicators) {
+        nonPreferredWidthSuffix(tag, tag.ulongValue)?.let(sb::append)
+    }
+    sb.append("()")
+    repeat(outerCount) { sb.append(')') }
+    return sb.toString()
+}
+
 private fun appendScalarItem(
     sb: StringBuilder,
     item: CborDataItem,
@@ -252,7 +272,7 @@ private fun appendScalarItem(
 ) {
     when (item) {
         is CborInteger -> {
-            sb.append(item.value)
+            sb.append(item.toDecimalString())
             if (includeEncodingIndicators) {
                 nonPreferredWidthSuffix(item, item.ulongValue)?.let(sb::append)
             }
@@ -318,36 +338,9 @@ private fun appendScalarItem(
                 }
             }
         }
-        is CborTag -> {
-            sb.append(item.ulongValue)
-            if (includeEncodingIndicators) {
-                nonPreferredWidthSuffix(item, item.ulongValue)?.let(sb::append)
-            }
-            sb.append("()")
-        }
-        is CborDiscreteNumber -> {
-            if (item.majorType == CborMajorType.NEGATIVE_INTEGER) {
-                val unsigned =
-                    if (item.ulongValue <= Long.MAX_VALUE.toULong()) {
-                        BigInteger.valueOf(item.ulongValue.toLong())
-                    } else {
-                        BigInteger.valueOf(item.ulongValue.toLong() and Long.MAX_VALUE).setBit(63)
-                    }
-                sb.append(unsigned.not())
-            } else {
-                sb.append(item.ulongValue)
-            }
-            if (includeEncodingIndicators) {
-                nonPreferredWidthSuffix(item, item.ulongValue)?.let(sb::append)
-            }
-        }
-        is CborOther -> {
-            when (item.type) {
-                CborOtherType.BREAK -> sb.append("break")
-                else -> sb.append(item.type.name.lowercase())
-            }
-        }
-        else -> sb.append(item.cborTypeName("CborDataItem"))
+        is CborArray,
+        is CborMap,
+        -> error("Containers handled by formatCborDiagnostic stack")
     }
 }
 
@@ -391,6 +384,21 @@ private fun nonPreferredWidthSuffix(
             AdditionalInfo.ofByte(encoded.readByte(0L))
         } else {
             item.headerAdditionalInfo()
+        }
+    return widthIndicatorFor(actual, preferred)
+}
+
+private fun nonPreferredWidthSuffix(
+    tag: CborTag,
+    argument: ULong,
+): String? {
+    val preferred = AdditionalInfo.ofLength(argument)
+    val encoded = tag.cbor
+    val actual =
+        if (encoded != null && encoded.byteSize() > 0L) {
+            AdditionalInfo.ofByte(encoded.readByte(0L))
+        } else {
+            tag.additionalInfo
         }
     return widthIndicatorFor(actual, preferred)
 }

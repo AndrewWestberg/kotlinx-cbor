@@ -675,26 +675,9 @@ class CborGenerator internal constructor(
                         }
                     }
 
-                    if (item !is CborInteger &&
-                        item !is CborByteString &&
-                        item !is CborTextString &&
-                        item !is CborArray &&
-                        item !is CborMap &&
-                        item !is CborSimpleValue &&
-                        item !is CborFloat &&
-                        item !is CborTag &&
-                        !(item is CborOther && item.type == CborOtherType.BREAK)
-                    ) {
-                        val encoded = item.encodeCbor()
-                        writeSegmentChunked(encoded.asSlice())
-                        continue
-                    }
+                    writeTagChainSegmentsOrHeaders(item.tag, retainSlices = config.retainParsedSlices)
 
-                    if (item !is CborTag) {
-                        writeTagChainSegmentsOrHeaders(item.tag, retainSlices = config.retainParsedSlices)
-                    }
-
-                    if (config.retainParsedSlices && item !is CborTag && item.cbor != null) {
+                    if (config.retainParsedSlices && item.cbor != null) {
                         writeSegmentChunked(item.cbor)
                         continue
                     }
@@ -885,15 +868,6 @@ class CborGenerator internal constructor(
                                         writeHeaderWithFixedWidth(0xfb, item.value.toRawBits().toULong(), 8)
                                     }
                                 }
-                            }
-                        }
-                        is CborTag -> writeTagChainSegmentsOrHeaders(item, retainSlices = config.retainParsedSlices)
-                        is CborOther -> {
-                            if (item.type == CborOtherType.BREAK) {
-                                writeByte(0xff)
-                            } else {
-                                val encoded = item.encodeCbor()
-                                writeSegmentChunked(encoded.asSlice())
                             }
                         }
                     }

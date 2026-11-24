@@ -73,6 +73,15 @@ class CborSimpleValue private constructor(
 
     @JvmOverloads
     constructor(
+        value: Boolean,
+        tag: CborTag? = null,
+    ) : this(
+        cborSimpleValueType = if (value) CborSimpleValueType.TRUE else CborSimpleValueType.FALSE,
+        tag = tag,
+    )
+
+    @JvmOverloads
+    constructor(
         value: Byte,
         tag: CborTag? = null,
     ) : this(
@@ -112,6 +121,21 @@ class CborSimpleValue private constructor(
 
     val cborSimpleValueType: CborSimpleValueType = CborSimpleValueType.ofByte(value)
 
+    /** Returns `true` for [CborSimpleValueType.TRUE], `false` for [CborSimpleValueType.FALSE], or `null` otherwise. */
+    val booleanValueOrNull: Boolean?
+        get() =
+            when (cborSimpleValueType) {
+                CborSimpleValueType.TRUE -> true
+                CborSimpleValueType.FALSE -> false
+                else -> null
+            }
+
+    /** Returns the boolean value of this simple value, or throws [CborException] if not `false` (20) or `true` (21). */
+    val booleanValue: Boolean
+        get() =
+            booleanValueOrNull
+                ?: throw CborException("Expected CBOR boolean simple value (false or true), got $this")
+
     internal fun copyWithTag(newTag: CborTag?): CborSimpleValue =
         CborSimpleValue(
             value = value,
@@ -135,6 +159,11 @@ class CborSimpleValue private constructor(
     override fun hashCode(): Int = 31 * super.hashCode() + unsignedValue.hashCode()
 
     companion object {
+        operator fun invoke(
+            value: UByte,
+            tag: CborTag? = null,
+        ): CborSimpleValue = CborSimpleValue(value.toByte(), tag)
+
         private fun otherTypeFor(value: Byte): CborOtherType =
             if (value.toUByte() <= 23u) {
                 CborOtherType.SIMPLE_VALUE

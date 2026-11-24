@@ -30,6 +30,12 @@ class CborByteString
             chunks: MutableList<CborByteString>? = null,
         ) : this(buffer, tag, null, chunked, chunkWriterFlow, chunks, trustedSlice = false)
 
+        @JvmOverloads
+        constructor(
+            bytes: ByteArray,
+            tag: CborTag? = null,
+        ) : this(LongByteBuffer.wrap(bytes.copyOf()), tag, null, false, null, null, trustedSlice = false)
+
         internal constructor(
             buffer: LongByteBuffer? = null,
             tag: CborTag? = null,

@@ -100,7 +100,8 @@ class CborModelFramingTest {
                     ),
                 )
             val expectedTagHex = "c2d818d90100da00010000db0000000100000000"
-            assertFramingParity(tagChain, expectedTagHex)
+            assertEquals((expectedTagHex.length / 2).toULong(), tagChain.encodedSize())
+            assertEquals(expectedTagHex, tagChain.encodeCbor().hex())
             assertFramingParity(CborInteger(1, tagChain), expectedTagHex + "01")
 
             // 3. CborByteString across direct, 1-byte, and 2-byte lengths
@@ -149,13 +150,13 @@ class CborModelFramingTest {
             assertEquals(3uL + 24uL * 2uL + (256uL - 24uL) * 3uL, map256.encodedSize())
             assertEquals("b90100", map256.encodeCbor().hex().take(6))
 
-            // 7. CborOther (simple values, floats, break, and tags)
+            // 7. CborOther (simple values, floats, and tags)
             assertFramingParity(CborSimpleValue.FALSE, "f4")
+            assertFramingParity(CborSimpleValue(true), "f5")
             assertFramingParity(CborSimpleValue(32, tag = CborTag(1uL)), "c1f820")
             assertFramingParity(CborFloat(1.5, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT), "f93e00")
-            assertFramingParity(CborFloat(100000.0, CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT), "fa47c35000")
+            assertFramingParity(CborFloat(100000.0f), "fa47c35000")
             assertFramingParity(CborFloat(1.1, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT), "fb3ff199999999999a")
-            assertFramingParity(CborOther(CborOtherType.BREAK, cbor = null), "ff")
         }
 
     @Test
@@ -249,21 +250,28 @@ class CborModelFramingTest {
         }
 
     @Test
-    fun discreteNumberAndOtherSubclassAdditionalInfoContractsArePreserved() {
-        class CustomDiscrete(override val additionalInfo: AdditionalInfo) :
-            CborDiscreteNumber(0uL, CborMajorType.POSITIVE_INTEGER)
+    fun sealedHierarchyAndAdditionalInfoHeaderSizeContractsArePreserved() {
+        assertTrue(CborDataItem::class.java.isSealed)
+        assertTrue(CborDiscreteNumber::class.java.isSealed)
+        assertTrue(CborOther::class.java.isSealed)
+        assertFalse(CborDataItem::class.java.isAssignableFrom(CborTag::class.java))
+        assertEquals(listOf<Class<*>>(CborInteger::class.java), CborDiscreteNumber::class.java.permittedSubclasses.toList())
+        assertEquals(
+            setOf<Class<*>>(CborSimpleValue::class.java, CborFloat::class.java),
+            CborOther::class.java.permittedSubclasses.toSet(),
+        )
 
-        val indefiniteErr = assertFailsWith<CborException> { CustomDiscrete(AdditionalInfo.INDEFINITE).encodedSize() }
-        assertEquals("Indefinite length not supported for CustomDiscrete", indefiniteErr.message)
+        val indefiniteErr =
+            assertFailsWith<CborException> {
+                AdditionalInfo.INDEFINITE.headerSize(
+                    onIndefinite = { throw CborException("Indefinite length not supported for CborDiscreteNumber") },
+                )
+            }
+        assertEquals("Indefinite length not supported for CborDiscreteNumber", indefiniteErr.message)
 
-        val reservedDiscreteErr = assertFailsWith<CborException> { CustomDiscrete(AdditionalInfo.RESERVED).encodedSize() }
-        assertEquals("Reserved additional information", reservedDiscreteErr.message)
-
-        class CustomOther(override val additionalInfo: AdditionalInfo) : CborOther(CborOtherType.SIMPLE_VALUE)
-
-        assertEquals(1uL, CustomOther(AdditionalInfo.INDEFINITE).encodedSize())
-        val reservedOtherErr = assertFailsWith<CborException> { CustomOther(AdditionalInfo.RESERVED).encodedSize() }
-        assertEquals("Reserved additional information", reservedOtherErr.message)
+        val reservedErr = assertFailsWith<CborException> { AdditionalInfo.RESERVED.headerSize() }
+        assertEquals("Reserved additional information", reservedErr.message)
+        assertEquals(1uL, AdditionalInfo.INDEFINITE.headerSize(onIndefinite = { 1uL }))
     }
 
     @Test

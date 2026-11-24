@@ -356,7 +356,8 @@ class CborDiagnosticsAndSliceValidationTest {
         assertFailsWith<CborException> { CborSimpleValue(20, cbor = segment("f5")) }
         assertFailsWith<CborException> { CborSimpleValue(32, cbor = segment("f8")) }
         assertFailsWith<CborException> { CborSimpleValue(32, cbor = segment("f81f")) }
-        assertFailsWith<CborException> { CborOther(CborOtherType.BREAK, cbor = segment("00")) }
+        assertFailsWith<CborException> { CborSimpleValue(20, cbor = segment("ff")) }
+        assertFailsWith<CborException> { CborFloat(type = CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT, cbor = segment("00")) }
         assertFailsWith<CborException> { CborArray(cbor = segment("a0")) }
         assertFailsWith<CborException> { CborArray(cbor = segment("8201")) }
         assertFailsWith<CborException> { CborMap(cbor = segment("80")) }
@@ -390,14 +391,7 @@ class CborDiagnosticsAndSliceValidationTest {
             assertFalse(tagReserved.message!!.contains("positive integers"))
 
             // 3. CanonicalComparator cites CanonicalComparator and Long.MAX_VALUE (not Long.MAX_LONG)
-            val oversizedItem =
-                object : CborDataItem(CborMajorType.BYTE_STRING) {
-                    override val additionalInfo: AdditionalInfo = AdditionalInfo.EIGHT_BYTES
-
-                    override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer = error("unused")
-
-                    override fun encodedSize(): ULong = Long.MAX_VALUE.toULong() + 1uL
-                }
+            val oversizedItem = CborByteString(LongByteBuffer.allocate(0).apply { limit = Long.MAX_VALUE })
             val cmpEx =
                 assertFailsWith<IllegalArgumentException> {
                     CanonicalComparator.compare(oversizedItem, CborInteger(0))

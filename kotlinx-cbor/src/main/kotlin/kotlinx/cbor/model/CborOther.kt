@@ -5,38 +5,19 @@ import kotlinx.cbor.buffer.LongByteBuffer
 import java.lang.foreign.MemorySegment
 
 /**
- * Represents a CBOR other value. This includes simple values, floats, and break.
+ * Sealed base class for CBOR major-type-7 data items ([CborSimpleValue] and [CborFloat]).
  */
-open class CborOther internal constructor(
+sealed class CborOther protected constructor(
     val type: CborOtherType,
     tag: CborTag?,
     cbor: MemorySegment?,
     trustedSlice: Boolean,
 ) : CborDataItem(CborMajorType.OTHER, tag, cbor) {
-    internal constructor(
-        type: CborOtherType,
-        tag: CborTag? = null,
-        cbor: MemorySegment?,
-    ) : this(type, tag, cbor, trustedSlice = false)
-
-    internal constructor(
-        trusted: TrustedSlice,
-        type: CborOtherType,
-        tag: CborTag?,
-        cbor: MemorySegment,
-    ) : this(type, tag, cbor, trustedSlice = trusted === TrustedSlice)
-
     init {
         if (!trustedSlice && cbor != null) {
             validateOtherSlice(cbor, type, cborTypeName("CborOther"))
         }
     }
-
-    @JvmOverloads
-    protected constructor(
-        type: CborOtherType,
-        tag: CborTag? = null,
-    ) : this(type, tag, null, trustedSlice = true)
 
     override val additionalInfo: AdditionalInfo
         get() =
@@ -56,48 +37,40 @@ open class CborOther internal constructor(
 
     override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer =
         encodeItem(buffer) { buf ->
-            when (type) {
-                CborOtherType.SIMPLE_VALUE -> {
-                    val cborSimpleValue = this as CborSimpleValue
-                    if (cborSimpleValue.cborSimpleValueType == CborSimpleValueType.RESERVED) {
+            when (val self = this) {
+                is CborSimpleValue -> {
+                    if (self.cborSimpleValueType == CborSimpleValueType.RESERVED) {
                         throw CborException("Reserved simple value type")
                     }
-                    writeDefiniteHeader(buf, cborSimpleValue.unsignedValue.toULong(), AdditionalInfo.DIRECT)
+                    val info =
+                        when (self.type) {
+                            CborOtherType.SIMPLE_VALUE -> AdditionalInfo.DIRECT
+                            CborOtherType.SIMPLE_VALUE_NEXT_BYTE -> AdditionalInfo.ONE_BYTE
+                            else -> throw CborException("Invalid simple value encoding type: ${self.type}")
+                        }
+                    writeDefiniteHeader(buf, self.unsignedValue.toULong(), info)
                 }
-                CborOtherType.SIMPLE_VALUE_NEXT_BYTE -> {
-                    val cborSimpleValueNextByte = this as CborSimpleValue
-                    if (cborSimpleValueNextByte.cborSimpleValueType == CborSimpleValueType.RESERVED) {
-                        throw CborException("Reserved simple value type")
+                is CborFloat -> {
+                    when (self.type) {
+                        CborOtherType.IEEE_754_HALF_PRECISION_FLOAT ->
+                            writeDefiniteHeader(buf, fromDouble(self.value).toULong(), AdditionalInfo.TWO_BYTES)
+                        CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT ->
+                            writeDefiniteHeader(buf, self.floatRawBits().toUInt().toULong(), AdditionalInfo.FOUR_BYTES)
+                        CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT ->
+                            writeDefiniteHeader(buf, self.value.toRawBits().toULong(), AdditionalInfo.EIGHT_BYTES)
+                        else -> throw CborException("Invalid float encoding type: ${self.type}")
                     }
-                    writeDefiniteHeader(buf, cborSimpleValueNextByte.unsignedValue.toULong(), AdditionalInfo.ONE_BYTE)
                 }
-                CborOtherType.IEEE_754_HALF_PRECISION_FLOAT -> {
-                    val cborFloat = this as CborFloat
-                    writeDefiniteHeader(buf, fromDouble(cborFloat.value).toULong(), AdditionalInfo.TWO_BYTES)
-                }
-                CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT -> {
-                    val cborFloat = this as CborFloat
-                    writeDefiniteHeader(buf, cborFloat.value.toFloat().toRawBits().toUInt().toULong(), AdditionalInfo.FOUR_BYTES)
-                }
-                CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT -> {
-                    val cborFloat = this as CborFloat
-                    writeDefiniteHeader(buf, cborFloat.value.toRawBits().toULong(), AdditionalInfo.EIGHT_BYTES)
-                }
-                CborOtherType.BREAK -> writeBreak(buf)
             }
         }
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (javaClass != other?.javaClass) return false
-        if (!super.equals(other)) return false
-
-        other as CborOther
-
-        return javaClass != CborOther::class.java || type == other.type
+        return super.equals(other)
     }
 
-    override fun hashCode(): Int = if (javaClass == CborOther::class.java) 31 * super.hashCode() + type.hashCode() else super.hashCode()
+    override fun hashCode(): Int = super.hashCode()
 
     private fun fromDouble(value: Double): Int {
         val bits = value.toRawBits()
