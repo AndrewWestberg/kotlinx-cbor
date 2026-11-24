@@ -47,9 +47,9 @@ internal fun CborChannel.assertChannelEncode(
             return@runBlocking
         }
 
+        val readerAsync = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { asByteBufferFlow().first() }
+        val readerAsync2 = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { asCborDataItemFlow().first() }
         val writerAsync = async { write(value, buffer) }
-        val readerAsync = async { asByteBufferFlow().first() }
-        val readerAsync2 = async { asCborDataItemFlow().first() }
 
         val deferreds = awaitAll(readerAsync, writerAsync, readerAsync2)
         assertTrue(deferreds[0] is LongByteBuffer, "Expected LongByteBuffer, got ${deferreds[0]}")

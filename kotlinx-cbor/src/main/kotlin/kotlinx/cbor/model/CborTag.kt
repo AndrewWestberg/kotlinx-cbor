@@ -6,21 +6,30 @@ import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import java.lang.foreign.MemorySegment
 
 /** [tag] is the enclosing tag; encoding therefore visits it first. */
-class CborTag internal constructor(
-    value: ULong? = null,
-    tag: CborTag? = null,
-    cbor: MemorySegment?,
-) : CborDiscreteNumber(value, CborMajorType.TAG, tag, cbor) {
+class CborTag : CborDiscreteNumber {
+    internal constructor(
+        value: ULong? = null,
+        tag: CborTag? = null,
+        cbor: MemorySegment?,
+    ) : super(value, CborMajorType.TAG, tag, cbor)
+
+    internal constructor(
+        trusted: TrustedSlice,
+        ulongValue: ULong,
+        tag: CborTag?,
+        cbor: MemorySegment,
+    ) : super(trusted, ulongValue, CborMajorType.TAG, tag, cbor)
+
     constructor(
         value: ULong?,
         tag: CborTag? = null,
-    ) : this(requireNotNull(value) { "value must be non-null" }, tag, null)
+    ) : super(requireNotNull(value) { "value must be non-null" }, CborMajorType.TAG, tag)
 
     @JvmOverloads
     constructor(
         value: Long,
         tag: CborTag? = null,
-    ) : this(value.toULong(), tag, null)
+    ) : super(value.toULong(), CborMajorType.TAG, tag)
 
     private fun ownEncodedSize(): ULong =
         cbor?.byteSize()?.toULong()

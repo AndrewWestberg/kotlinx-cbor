@@ -46,6 +46,20 @@ enum class CanonicalMode {
 }
 
 /**
+ * Policy governing how [CborParser] tracks map keys for duplicate detection during streaming token traversal.
+ */
+enum class MapKeyTracking {
+    /** Track all keys within each open map to enforce full RFC 8949 semantic duplicate-key detection. */
+    FULL,
+
+    /** Track up to [CborDecoderConfig.maxTrackedMapKeys] keys per open map so giant maps stay bounded in memory. */
+    BOUNDED,
+
+    /** Skip duplicate-key set storage during token traversal for strictly O(1) constant-memory map streaming. */
+    NONE,
+}
+
+/**
  * Configuration controlling CBOR decoding behavior, strictness, duplicate map key handling, and structural limits.
  */
 class CborDecoderConfig
@@ -57,9 +71,12 @@ class CborDecoderConfig
         val mapOrderValidation: CanonicalSortOrder? = null,
         val validateBignumTags: Boolean = false,
         val maxNestingDepth: Int = Int.MAX_VALUE,
+        val mapKeyTracking: MapKeyTracking = MapKeyTracking.FULL,
+        val maxTrackedMapKeys: Int = DEFAULT_MAX_TRACKED_MAP_KEYS,
     ) {
         init {
             require(maxNestingDepth >= 0) { "maxNestingDepth must be non-negative, got $maxNestingDepth" }
+            require(maxTrackedMapKeys >= 0) { "maxTrackedMapKeys must be non-negative, got $maxTrackedMapKeys" }
         }
 
         @JvmOverloads
@@ -70,6 +87,8 @@ class CborDecoderConfig
             mapOrderValidation: CanonicalSortOrder? = this.mapOrderValidation,
             validateBignumTags: Boolean = this.validateBignumTags,
             maxNestingDepth: Int = this.maxNestingDepth,
+            mapKeyTracking: MapKeyTracking = this.mapKeyTracking,
+            maxTrackedMapKeys: Int = this.maxTrackedMapKeys,
         ): CborDecoderConfig =
             CborDecoderConfig(
                 duplicateMapKeyPolicy = duplicateMapKeyPolicy,
@@ -78,6 +97,8 @@ class CborDecoderConfig
                 mapOrderValidation = mapOrderValidation,
                 validateBignumTags = validateBignumTags,
                 maxNestingDepth = maxNestingDepth,
+                mapKeyTracking = mapKeyTracking,
+                maxTrackedMapKeys = maxTrackedMapKeys,
             )
 
         override fun equals(other: Any?): Boolean {
@@ -88,7 +109,9 @@ class CborDecoderConfig
                 requirePreferredSerialization == other.requirePreferredSerialization &&
                 mapOrderValidation == other.mapOrderValidation &&
                 validateBignumTags == other.validateBignumTags &&
-                maxNestingDepth == other.maxNestingDepth
+                maxNestingDepth == other.maxNestingDepth &&
+                mapKeyTracking == other.mapKeyTracking &&
+                maxTrackedMapKeys == other.maxTrackedMapKeys
         }
 
         override fun hashCode(): Int {
@@ -98,15 +121,20 @@ class CborDecoderConfig
             result = 31 * result + (mapOrderValidation?.hashCode() ?: 0)
             result = 31 * result + validateBignumTags.hashCode()
             result = 31 * result + maxNestingDepth
+            result = 31 * result + mapKeyTracking.hashCode()
+            result = 31 * result + maxTrackedMapKeys
             return result
         }
 
         override fun toString(): String =
             "CborDecoderConfig(duplicateMapKeyPolicy=$duplicateMapKeyPolicy, allowIndefiniteLength=$allowIndefiniteLength, " +
                 "requirePreferredSerialization=$requirePreferredSerialization, mapOrderValidation=$mapOrderValidation, " +
-                "validateBignumTags=$validateBignumTags, maxNestingDepth=$maxNestingDepth)"
+                "validateBignumTags=$validateBignumTags, maxNestingDepth=$maxNestingDepth, " +
+                "mapKeyTracking=$mapKeyTracking, maxTrackedMapKeys=$maxTrackedMapKeys)"
 
         companion object {
+            const val DEFAULT_MAX_TRACKED_MAP_KEYS: Int = 4096
+
             /** Default RFC 8949 generic data model decoder configuration. */
             @JvmField
             val DEFAULT = CborDecoderConfig()

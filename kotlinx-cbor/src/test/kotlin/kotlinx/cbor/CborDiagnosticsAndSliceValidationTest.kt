@@ -4,6 +4,8 @@ import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.buffer.LongCircularByteBuffer
 import kotlinx.cbor.canonical.CanonicalComparator
 import kotlinx.cbor.model.*
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import java.io.IOException
@@ -245,19 +247,22 @@ class CborDiagnosticsAndSliceValidationTest {
             assertTrue(truncEx.message!!.contains("unread=4"), "Truncated message: ${truncEx.message}")
             assertTrue(truncEx.message!!.contains("capacity=8"), "Truncated message: ${truncEx.message}")
 
-            // 3. Capacity overflow after prior reads (channel open, full 8-byte buffer of 10-byte text string)
+            // 3. Oversized item streams across refills on bounded 8-byte channel with writer backpressure
             val capChannel = CborChannel(8)
             repeat(3) {
                 capChannel.write(LongByteBuffer.wrap("63616263".hexToByteArray())) // 12 bytes consumed
                 capChannel.read()
             }
-            capChannel.write(LongByteBuffer.wrap("6a61626364656667".hexToByteArray())) // 8 bytes, header 0x6a declares 10 payload bytes
-            val capEx = assertFailsWith<CborException> { capChannel.read() }
-            assertEquals(12L, capEx.offset)
-            assertEquals("$", capEx.containerPath)
-            assertTrue(capEx.message!!.contains("offset 12"), "Capacity message: ${capEx.message}")
-            assertTrue(capEx.message!!.contains("unread=8"), "Capacity message: ${capEx.message}")
-            assertTrue(capEx.message!!.contains("capacity=8"), "Capacity message: ${capEx.message}")
+            val writerJob =
+                this.async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                    capChannel.write(LongByteBuffer.wrap("6a6162636465666768696a".hexToByteArray())) // 11 bytes > capacity=8
+                    capChannel.close()
+                }
+            assertFalse(writerJob.isCompleted, "Writer should suspend when 8-byte pipe fills")
+            assertEquals("abcdefghij", (capChannel.read() as CborTextString).value)
+            writerJob.await()
+            val afterStreamEof = assertFailsWith<CborException> { capChannel.read() }
+            assertEquals(23L, afterStreamEof.offset)
         }
 
     @Test

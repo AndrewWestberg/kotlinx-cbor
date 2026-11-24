@@ -1,0 +1,820 @@
+package kotlinx.cbor
+
+import kotlinx.cbor.buffer.LongByteBuffer
+import kotlinx.cbor.model.CborArray
+import kotlinx.cbor.model.CborBignum
+import kotlinx.cbor.model.CborByteString
+import kotlinx.cbor.model.CborDataItem
+import kotlinx.cbor.model.CborFloat
+import kotlinx.cbor.model.CborInteger
+import kotlinx.cbor.model.CborMap
+import kotlinx.cbor.model.CborSimpleValue
+import kotlinx.cbor.model.CborSimpleValueType
+import kotlinx.cbor.model.CborTextString
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.Test
+import java.math.BigInteger
+import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class CborStreamingPipeAndTokenTest {
+    @Test
+    fun `failure mode 1 - item writes succeed without byte subscriber and byte-only collection never fills parser storage`(): Unit =
+        runBlocking {
+            // Part A: Item writes succeed without any asByteBufferFlow() subscriber
+            withTimeout(5_000L) {
+                val channel = CborChannel(bufferSize = 64L)
+                val producer =
+                    launch {
+                        for (i in 0 until 50) {
+                            channel.write(
+                                CborMap(
+                                    linkedMapOf<CborDataItem, CborDataItem>(
+                                        CborTextString("idx") to CborInteger(i.toLong()),
+                                        CborTextString("payload") to CborTextString("value-$i-padding-across-bounded-64b-pipe"),
+                                    ),
+                                ),
+                            )
+                        }
+                        channel.close()
+                    }
+                val items = channel.asCborDataItemFlow().toList()
+                producer.join()
+                assertEquals(50, items.size)
+                assertEquals(
+                    CborInteger(49L),
+                    (items.last() as CborMap)[CborTextString("idx")],
+                )
+            }
+
+            // Part B: Byte-only collection streams megabytes through tiny channel without filling parser bytePipe
+            withTimeout(10_000L) {
+                val channel = CborChannel(bufferSize = 64L)
+                val collectedBytes = java.io.ByteArrayOutputStream()
+                val collector =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        channel.asByteBufferFlow().collect { chunk ->
+                            val bytes = chunk.toByteArray()
+                            collectedBytes.write(bytes)
+                        }
+                    }
+
+                val totalItems = 200
+                val payload = ByteArray(1_024) { (it and 0xff).toByte() }
+                for (i in 0 until totalItems) {
+                    channel.write(
+                        CborArray(
+                            mutableListOf<CborDataItem>(
+                                CborInteger(i.toLong()),
+                                CborByteString(LongByteBuffer.wrap(payload.copyOf())),
+                            ),
+                        ),
+                    )
+                    assertEquals(
+                        0L,
+                        channel.bytePipe.unreadBytes,
+                        "Byte-only collection must not accumulate unread bytes in parser storage",
+                    )
+                }
+                channel.close()
+                collector.await()
+                assertEquals(0L, channel.bytePipe.unreadBytes)
+
+                // Verify streamed bytes decode cleanly back to all 200 items
+                val verifyBuf = LongByteBuffer.wrap(collectedBytes.toByteArray())
+                for (i in 0 until totalItems) {
+                    val decoded = Cbor.decodeFirst(verifyBuf) as CborArray
+                    assertEquals(CborInteger(i.toLong()), decoded[0])
+                    assertContentEquals(payload, (decoded[1] as CborByteString).longByteBuffer.toByteArray())
+                }
+                assertFalse(verifyBuf.hasRemaining())
+            }
+        }
+
+    @Test
+    fun `failure mode 2 - flow-backed items and oversized structures stream through tiny 64-byte channel`(): Unit =
+        runBlocking {
+            withTimeout(10_000L) {
+                val channel = CborChannel(bufferSize = 64L)
+                val streamedArray =
+                    CborArray(
+                        chunked = true,
+                        chunkWriterFlow =
+                            flow {
+                                for (i in 0 until 120) {
+                                    emit(
+                                        CborMap(
+                                            chunked = true,
+                                            chunkWriterFlow =
+                                                flow {
+                                                    emit(CborTextString("id") to CborInteger(i.toLong()))
+                                                    emit(
+                                                        CborTextString("blob") to
+                                                            CborByteString(
+                                                                chunked = true,
+                                                                chunkWriterFlow =
+                                                                    flow {
+                                                                        emit(
+                                                                            CborByteString(
+                                                                                LongByteBuffer.wrap(
+                                                                                    ByteArray(41) { (i + it).toByte() },
+                                                                                ),
+                                                                            ),
+                                                                        )
+                                                                        emit(
+                                                                            CborByteString(
+                                                                                LongByteBuffer.wrap(
+                                                                                    ByteArray(37) { (i xor it).toByte() },
+                                                                                ),
+                                                                            ),
+                                                                        )
+                                                                    },
+                                                            ),
+                                                    )
+                                                    emit(
+                                                        CborTextString("txt") to
+                                                            CborTextString(
+                                                                chunked = true,
+                                                                chunkWriterFlow =
+                                                                    flow {
+                                                                        emit(CborTextString("chunk-$i-"))
+                                                                        emit(CborTextString("λ-水-\uD83D\uDE80"))
+                                                                    },
+                                                            ),
+                                                    )
+                                                },
+                                        ),
+                                    )
+                                }
+                            },
+                    )
+
+                val writer =
+                    launch(Dispatchers.Default) {
+                        channel.write(streamedArray)
+                        channel.close()
+                    }
+
+                val parser = channel.parser()
+                assertEquals(CborTokenType.START_ARRAY, parser.nextToken())
+                assertTrue(parser.isCurrentIndefinite)
+                var count = 0
+                while (true) {
+                    val tok = parser.nextToken() ?: error("Unexpected EOF")
+                    if (tok == CborTokenType.END_ARRAY) break
+                    assertEquals(CborTokenType.START_MAP, tok)
+                    val entry = parser.readCurrentDataItem() as CborMap
+                    assertEquals(CborInteger(count.toLong()), entry[CborTextString("id")])
+                    val bstr = (entry[CborTextString("blob")] as CborByteString).unchunked().longByteBuffer.toByteArray()
+                    assertEquals(78, bstr.size)
+                    val tstr = (entry[CborTextString("txt")] as CborTextString).value
+                    assertEquals("chunk-$count-λ-水-\uD83D\uDE80", tstr)
+                    count++
+                }
+                assertEquals(120, count)
+                assertNull(parser.nextToken())
+                writer.join()
+            }
+        }
+
+    @Test
+    fun `failure mode 3 - close delivers remaining buffered chunks and completes byte and item flows deterministically`(): Unit =
+        runBlocking {
+            withTimeout(5_000L) {
+                val pipe = CborBytePipe(capacity = 32L)
+                val collected = ArrayList<ByteArray>()
+                val readerJob =
+                    async(Dispatchers.Default) {
+                        pipe.asByteBufferFlow(maxChunkBytes = 11).collect { buf ->
+                            collected.add(buf.toByteArray())
+                        }
+                    }
+
+                val source = ByteArray(105) { (it * 3 + 1).toByte() }
+                pipe.write(source)
+                pipe.close()
+                readerJob.await()
+
+                val joined = ByteArray(collected.sumOf { it.size })
+                var offset = 0
+                for (part in collected) {
+                    part.copyInto(joined, offset)
+                    offset += part.size
+                }
+                assertContentEquals(source, joined)
+
+                // Also verify CborChannel.close() completes both asByteBufferFlow() and asCborDataItemFlow()
+                val channel = CborChannel(bufferSize = 48L)
+                val byteFlowCollector =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        channel.asByteBufferFlow().toList()
+                    }
+                val itemFlowCollector =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        channel.asCborDataItemFlow().toList()
+                    }
+
+                for (i in 1..5) {
+                    channel.write(CborTextString("message-$i-across-48b-ring"))
+                }
+                channel.close()
+
+                val items = itemFlowCollector.await()
+                val rawChunks = byteFlowCollector.await()
+                assertEquals(5, items.size)
+                assertTrue(rawChunks.isNotEmpty())
+            }
+        }
+
+    @Test
+    fun `failure mode 4 - ByteBuffer and LongByteBuffer writes advance cursors and suspend under backpressure`(): Unit =
+        runBlocking {
+            withTimeout(5_000L) {
+                val pipe = CborBytePipe(capacity = 16L)
+                val writerCompleted = AtomicBoolean(false)
+
+                // Heap ByteBuffer with non-zero initial position & custom limit
+                val backing = ByteArray(80) { it.toByte() }
+                val heapBuf = ByteBuffer.wrap(backing, 10, 50) // 50 bytes [10..60)
+                val writerJob =
+                    launch {
+                        pipe.write(heapBuf)
+                        writerCompleted.set(true)
+                    }
+
+                delay(30L)
+                // Pipe capacity is 16 bytes, so 50-byte write must have transferred 16 bytes and suspended!
+                assertFalse(writerCompleted.get(), "Writer must suspend when 16-byte pipe is full")
+                assertEquals(26, heapBuf.position(), "Caller ByteBuffer cursor must advance by 16 transferred bytes")
+
+                val out = ByteArray(50)
+                var readTotal = 0
+                while (readTotal < 50) {
+                    val n = pipe.readAvailable(out, readTotal, minOf(13, 50 - readTotal))
+                    assertTrue(n > 0)
+                    readTotal += n
+                }
+                writerJob.join()
+                assertTrue(writerCompleted.get())
+                assertEquals(60, heapBuf.position())
+                assertEquals(0, heapBuf.remaining())
+                assertContentEquals(backing.copyOfRange(10, 60), out)
+
+                // Direct ByteBuffer + LongByteBuffer cursor advancement
+                val direct = ByteBuffer.allocateDirect(40)
+                for (i in 0 until 40) direct.put((100 + i).toByte())
+                direct.position(5)
+                direct.limit(35) // 30 bytes
+
+                val lbbBytes = ByteArray(36) { (200 + it).toByte() }
+                val lbb =
+                    LongByteBuffer.wrap(lbbBytes).apply {
+                        position(4L)
+                        limit(32L) // 28 bytes
+                    }
+
+                val drainJob =
+                    async(Dispatchers.Default) {
+                        val acc = ByteArray(58)
+                        var p = 0
+                        while (p < 58) {
+                            val n = pipe.readAvailable(acc, p, 58 - p)
+                            if (n < 0) break
+                            p += n
+                        }
+                        acc
+                    }
+
+                pipe.write(direct)
+                assertEquals(35, direct.position())
+                assertEquals(0, direct.remaining())
+
+                pipe.write(lbb)
+                assertEquals(32L, lbb.position())
+                assertEquals(0L, lbb.remaining())
+
+                pipe.close()
+                val combined = drainJob.await()
+                val expectedDirect = ByteArray(30) { (105 + it).toByte() }
+                val expectedLbb = lbbBytes.copyOfRange(4, 32)
+                assertContentEquals(expectedDirect + expectedLbb, combined)
+            }
+        }
+
+    @Test
+    fun `multi-gigabyte CBOR container traverses fixed 16 KiB pipe in constant memory past Int MAX_VALUE offset`(): Unit =
+        runBlocking {
+            // Stream > 2.16 GiB (> Int.MAX_VALUE = 2,147,483,647 bytes) through a 16 KiB CborBytePipe
+            val chunkPayloadSize = 1_048_576 // 1 MiB per byte-string element
+            val elementCount = 2_065L // 2,065 MiB = 2,165,309,440 payload bytes > Int.MAX_VALUE
+            val pipe = CborBytePipe(capacity = CborBytePipe.DEFAULT_CAPACITY) // 16 KiB
+
+            val runtime = Runtime.getRuntime()
+            System.gc()
+            val baselineUsedBytes = runtime.totalMemory() - runtime.freeMemory()
+
+            val producer =
+                launch(Dispatchers.Default) {
+                    val sharedChunk = ByteArray(16_384) { (it and 0xff).toByte() }
+                    CborGenerator(
+                        pipe = pipe,
+                        config = CborEncoderConfig.DEFAULT,
+                        chunkSize = 16_384,
+                        closePipeOnClose = true,
+                    ).use { gen ->
+                        gen.writeStartArray(elementCount)
+                        for (i in 0L until elementCount) {
+                            gen.writeByteStringHeader(chunkPayloadSize.toLong())
+                            repeat(chunkPayloadSize / sharedChunk.size) {
+                                gen.writeRawPayload(sharedChunk)
+                            }
+                        }
+                        gen.writeEndArray()
+                    }
+                }
+
+            val parser =
+                CborParser(
+                    pipe = pipe,
+                    config = CborDecoderConfig(mapKeyTracking = MapKeyTracking.NONE),
+                )
+            assertEquals(CborTokenType.START_ARRAY, parser.nextToken())
+            assertEquals(elementCount, parser.currentLength)
+
+            var traversedItems = 0L
+            var peakHeapDeltaBytes = 0L
+            while (true) {
+                val tok = parser.nextToken() ?: error("Unexpected EOF")
+                if (tok == CborTokenType.END_ARRAY) break
+                assertEquals(CborTokenType.BYTE_STRING, tok)
+                assertEquals(chunkPayloadSize.toLong(), parser.currentLength)
+                parser.skipChildren()
+                traversedItems++
+                if (traversedItems % 512L == 0L) {
+                    System.gc()
+                    val usedNow = runtime.totalMemory() - runtime.freeMemory()
+                    peakHeapDeltaBytes = maxOf(peakHeapDeltaBytes, usedNow - baselineUsedBytes)
+                }
+            }
+            assertNull(parser.nextToken())
+            producer.join()
+
+            assertEquals(elementCount, traversedItems)
+            assertTrue(
+                parser.streamOffset > Int.MAX_VALUE.toLong(),
+                "Expected streamOffset (${parser.streamOffset}) > Int.MAX_VALUE (${Int.MAX_VALUE})",
+            )
+            assertTrue(
+                peakHeapDeltaBytes < 96L * 1024L * 1024L,
+                "Expected bounded constant heap during >2.16 GiB traversal, peak delta was ${peakHeapDeltaBytes / (1024 * 1024)} MiB",
+            )
+        }
+
+    @Test
+    fun `UTF-8 multi-byte code points split across pipe chunks succeed while UTF-8 split across CBOR indefinite chunks fails`(): Unit =
+        runBlocking {
+            val complexText = "ASCII-äöü-水漢-\uD83D\uDE80\uD83E\uDD80-end"
+            val encoded = Cbor.encodeToByteArray(CborTextString(complexText))
+
+            // Feed 1 byte at a time and 2 bytes at a time so every 2-, 3-, and 4-byte UTF-8 sequence straddles pipe refills
+            for (step in listOf(1, 2, 3, 5)) {
+                val pipe = CborBytePipe(capacity = 16L)
+                val feeder =
+                    launch {
+                        var pos = 0
+                        while (pos < encoded.size) {
+                            val n = minOf(step, encoded.size - pos)
+                            pipe.write(encoded, pos, n)
+                            pos += n
+                        }
+                        pipe.close()
+                    }
+                val parser = CborParser(pipe)
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextToken())
+                assertEquals(complexText, parser.readText())
+                assertNull(parser.nextToken())
+                feeder.join()
+
+                // Also verify skipChildren() validates UTF-8 across 1-byte chunks
+                val skipPipe = CborBytePipe(capacity = 16L)
+                val skipFeeder =
+                    launch {
+                        for (b in encoded) {
+                            skipPipe.write(byteArrayOf(b))
+                        }
+                        skipPipe.close()
+                    }
+                val skipParser = CborParser(skipPipe)
+                assertEquals(CborTokenType.TEXT_STRING, skipParser.nextToken())
+                skipParser.skipChildren()
+                assertNull(skipParser.nextToken())
+                skipFeeder.join()
+            }
+
+            // Indefinite CBOR text string where a 3-byte UTF-8 character (e6 b0 b4 = '水') is split across two CBOR chunks:
+            // 7f (start indef tstr) + 61 e6 (1-byte tstr chunk with truncated lead byte) + 62 b0 b4 + ff -> MUST FAIL per RFC 8949!
+            val invalidIndefSplit = "7f61e662b0b4ff".hexToByteArray()
+            val badPipe = CborBytePipe(capacity = 16L)
+            badPipe.write(invalidIndefSplit)
+            badPipe.close()
+            val badParser = CborParser(badPipe)
+            assertEquals(CborTokenType.START_INDEFINITE_TEXT_STRING, badParser.nextToken())
+            val ex =
+                assertFailsWith<CborException> {
+                    badParser.readText()
+                }
+            assertEquals(2L, ex.offset)
+            assertEquals(0xe6, ex.offendingByte)
+        }
+
+    @Test
+    fun `CborParser enforces CborDecoderConfig across 1-byte and 3-byte chunk boundaries with accurate CborException diagnostics`(): Unit =
+        runBlocking {
+            suspend fun feedChunked(
+                bytes: ByteArray,
+                chunkSize: Int = 2,
+                config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+            ): CborParser {
+                val pipe = CborBytePipe(capacity = 16L)
+                CoroutineScopeLoop.feedAsync(this, pipe, bytes, chunkSize)
+                return CborParser(pipe, config)
+            }
+
+            // 1. Non-preferred integer width rejected in CORE_DETERMINISTIC
+            val nonPreferredInt = "82011805".hexToByteArray() // [1, 5 encoded with 1-byte extra arg]
+            val detParser = feedChunked(nonPreferredInt, chunkSize = 1, config = CborDecoderConfig.CORE_DETERMINISTIC)
+            assertEquals(CborTokenType.START_ARRAY, detParser.nextToken())
+            assertEquals(CborTokenType.UNSIGNED_INTEGER, detParser.nextToken())
+            val intEx = assertFailsWith<CborException> { detParser.nextToken() }
+            assertEquals(2L, intEx.offset)
+            assertEquals(0x18, intEx.offendingByte)
+            assertEquals("$[1]", intEx.containerPath)
+
+            // 2. Canonical map key order violation across chunks
+            // {"bb": 1, "a": 2} -> valid in CORE_DETERMINISTIC? Wait: "a" = 6161, "bb" = 626262 -> 6161 < 626262 in BOTH orders!
+            // So {"bb": 1, "a": 2} (a2 62 62 62 01 61 61 02) violates CORE_DETERMINISTIC at second key offset 5!
+            val outOfOrderMap = "a262626201616102".hexToByteArray()
+            val orderParser = feedChunked(outOfOrderMap, chunkSize = 2, config = CborDecoderConfig.CORE_DETERMINISTIC)
+            assertEquals(CborTokenType.START_MAP, orderParser.nextToken())
+            assertEquals(CborTokenType.TEXT_STRING, orderParser.nextToken())
+            assertEquals("bb", orderParser.readText())
+            assertEquals(CborTokenType.UNSIGNED_INTEGER, orderParser.nextToken())
+            assertEquals(1L, orderParser.longValue)
+            val keyEx =
+                assertFailsWith<CborException> {
+                    assertEquals(CborTokenType.TEXT_STRING, orderParser.nextToken())
+                    orderParser.readText()
+                }
+            assertEquals(5L, keyEx.offset)
+
+            // 3. Tag 2 bignum validation: leading zero & fits in 64-bit unsigned integer rejected in STRICT
+            val leadingZeroBignum = "c249000102030405060708".hexToByteArray()
+            val bignumParser = feedChunked(leadingZeroBignum, chunkSize = 2, config = CborDecoderConfig.STRICT)
+            assertEquals(CborTokenType.TAG, bignumParser.nextToken())
+            assertEquals(2uL, bignumParser.tagValue)
+            assertFailsWith<CborException> {
+                bignumParser.nextToken()
+            }
+
+            // 4. maxNestingDepth enforced across chunks
+            val deepArray = "81818100".hexToByteArray()
+            val depthParser =
+                feedChunked(
+                    deepArray,
+                    chunkSize = 1,
+                    config = CborDecoderConfig(maxNestingDepth = 2),
+                )
+            assertEquals(CborTokenType.START_ARRAY, depthParser.nextToken())
+            assertEquals(CborTokenType.START_ARRAY, depthParser.nextToken())
+            val depthEx = assertFailsWith<CborException> { depthParser.nextToken() }
+            assertEquals(2L, depthEx.offset)
+            assertEquals("$[0][0]", depthEx.containerPath)
+        }
+
+    @Test
+    fun `MapKeyTracking FULL BOUNDED and NONE behave as configured during token traversal and materialization`(): Unit =
+        runBlocking {
+            // Build map with 6 keys where key #0 ("key-0") is duplicated at the end:
+            // keys: "key-0", "key-1", "key-2", "key-3", "key-4", "key-0"
+            val dupPipeFull = CborBytePipe(capacity = 32L)
+            val rawMapWithLateDup = buildRawMapWithKeys(listOf("key-0", "key-1", "key-2", "key-3", "key-4", "key-0"))
+
+            // 1. FULL tracking catches the duplicate at index 5
+            CoroutineScopeLoop.feedAsync(this, dupPipeFull, rawMapWithLateDup, chunkSize = 5)
+            val fullParser =
+                CborParser(
+                    dupPipeFull,
+                    CborDecoderConfig(
+                        duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
+                        mapKeyTracking = MapKeyTracking.FULL,
+                    ),
+                )
+            assertFailsWith<CborException> {
+                while (fullParser.nextToken() != null) {
+                    // drain all tokens
+                }
+            }
+
+            // 2. BOUNDED tracking with maxTrackedMapKeys = 3 catches adjacent/recent duplicates within window
+            val nearDupBytes = buildRawMapWithKeys(listOf("key-0", "key-1", "key-2", "key-1"))
+            val nearDupPipe = CborBytePipe(capacity = 32L)
+            CoroutineScopeLoop.feedAsync(this, nearDupPipe, nearDupBytes, chunkSize = 5)
+            val boundedNearParser =
+                CborParser(
+                    nearDupPipe,
+                    CborDecoderConfig(
+                        duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
+                        mapKeyTracking = MapKeyTracking.BOUNDED,
+                        maxTrackedMapKeys = 3,
+                    ),
+                )
+            assertFailsWith<CborException> {
+                while (boundedNearParser.nextToken() != null) {
+                    // drain
+                }
+            }
+
+            // And BOUNDED tracking evicts oldest keys beyond maxTrackedMapKeys = 2 during pure token streaming
+            val evictedDupPipe = CborBytePipe(capacity = 32L)
+            CoroutineScopeLoop.feedAsync(this, evictedDupPipe, rawMapWithLateDup, chunkSize = 7)
+            val boundedEvictedParser =
+                CborParser(
+                    evictedDupPipe,
+                    CborDecoderConfig(
+                        duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
+                        mapKeyTracking = MapKeyTracking.BOUNDED,
+                        maxTrackedMapKeys = 2,
+                    ),
+                )
+            while (boundedEvictedParser.nextToken() != null) {
+                // succeeds in bounded memory after key-0 was evicted
+            }
+
+            // 3. NONE tracking skips duplicate key allocation during token traversal,
+            // YET materialized readDataItem() STILL enforces DuplicateMapKeyPolicy.REJECT!
+            val noneTokenPipe = CborBytePipe(capacity = 32L)
+            CoroutineScopeLoop.feedAsync(this, noneTokenPipe, rawMapWithLateDup, chunkSize = 7)
+            val noneTokenParser =
+                CborParser(
+                    noneTokenPipe,
+                    CborDecoderConfig(
+                        duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
+                        mapKeyTracking = MapKeyTracking.NONE,
+                    ),
+                )
+            while (noneTokenParser.nextToken() != null) {
+                // O(1) token traversal succeeds
+            }
+
+            val noneMaterializePipe = CborBytePipe(capacity = 32L)
+            CoroutineScopeLoop.feedAsync(this, noneMaterializePipe, rawMapWithLateDup, chunkSize = 7)
+            val noneMaterializeParser =
+                CborParser(
+                    noneMaterializePipe,
+                    CborDecoderConfig(
+                        duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
+                        mapKeyTracking = MapKeyTracking.NONE,
+                    ),
+                )
+            assertFailsWith<CborException> {
+                noneMaterializeParser.readDataItem()
+            }
+        }
+
+    @Test
+    fun `CborGenerator honors CborEncoderConfig presets float narrowing bignum normalization and copyCurrentStructure`(): Unit =
+        runBlocking {
+            // Construct non-canonical item:
+            // - Map with unsorted keys "bb" and "a"
+            // - Indefinite byte string
+            // - Float64 carrying exact 1.5 (narrows to float16 f93e00)
+            // - Tag 2 bignum carrying value 42 (normalizes to unsigned int 182a)
+            val nonPreferredBignum = Cbor.decodeFull("c2412a".hexToByteArray()) // 2(h'2a') == 42
+            val indefBytes = Cbor.decodeFull("5f4201024103ff".hexToByteArray())
+            val item =
+                CborMap(
+                    linkedMapOf<CborDataItem, CborDataItem>(
+                        CborTextString("bb") to CborFloat(1.5),
+                        CborTextString("a") to CborArray(mutableListOf(nonPreferredBignum, indefBytes)),
+                    ),
+                )
+
+            suspend fun encodeViaGenerator(config: CborEncoderConfig): ByteArray {
+                val pipe = CborBytePipe(capacity = 32L)
+                val out = java.io.ByteArrayOutputStream()
+                val reader =
+                    async {
+                        val buf = ByteArray(19)
+                        while (true) {
+                            val n = pipe.readAvailable(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                        }
+                    }
+                CborGenerator(pipe, config = config, chunkSize = 16, closePipeOnClose = true).use { gen ->
+                    gen.writeDataItem(item)
+                }
+                reader.await()
+                return out.toByteArray()
+            }
+
+            val coreDetStreamed = encodeViaGenerator(CborEncoderConfig.CORE_DETERMINISTIC)
+            val coreDetExpected = Cbor.CORE_DETERMINISTIC.encodeToByteArray(item)
+            assertContentEquals(coreDetExpected, coreDetStreamed)
+
+            val lengthFirstStreamed = encodeViaGenerator(CborEncoderConfig.LENGTH_FIRST_CANONICAL)
+            val lengthFirstExpected = Cbor.LENGTH_FIRST_CANONICAL.encodeToByteArray(item)
+            assertContentEquals(lengthFirstExpected, lengthFirstStreamed)
+
+            val defaultStreamed = encodeViaGenerator(CborEncoderConfig.DEFAULT)
+            val defaultExpected = Cbor.DEFAULT.encodeToByteArray(item)
+            assertContentEquals(defaultExpected, defaultStreamed)
+
+            // Verify copyCurrentStructure across small pipes preserves structure and converts when configured
+            val srcPipe = CborBytePipe(capacity = 24L)
+            val dstPipe = CborBytePipe(capacity = 24L)
+            CoroutineScopeLoop.feedAsync(this, srcPipe, defaultExpected, chunkSize = 5)
+            val collectedCopy =
+                async {
+                    val bos = java.io.ByteArrayOutputStream()
+                    val tmp = ByteArray(11)
+                    while (true) {
+                        val n = dstPipe.readAvailable(tmp)
+                        if (n < 0) break
+                        bos.write(tmp, 0, n)
+                    }
+                    bos.toByteArray()
+                }
+            val srcParser = CborParser(srcPipe)
+            assertNotNull(srcParser.nextToken())
+            CborGenerator(
+                dstPipe,
+                config = CborEncoderConfig.CORE_DETERMINISTIC,
+                chunkSize = 16,
+                closePipeOnClose = true,
+            ).use { dstGen ->
+                dstGen.copyCurrentStructure(srcParser)
+            }
+            assertContentEquals(coreDetExpected, collectedCopy.await())
+        }
+
+    @Test
+    fun `readCurrentDataItem detaches wire snapshots across pipe window refills so rawSliceOrNull stays lossless`(): Unit =
+        runBlocking {
+            // Outer array of 20 items where each item has non-preferred encodings (e.g., 0x18 0x05 for integer 5)
+            // Stream through a small 32-byte pipe so the ring buffer wraps and overwrites dozens of times!
+            val rawElements =
+                (0 until 20).map { idx ->
+                    // Non-preferred array header 98 02 + non-preferred uint 18 idx + text string
+                    val txt = "item-$idx-wire-snapshot-test".encodeToByteArray()
+                    byteArrayOf(0x98.toByte(), 0x02, 0x18, idx.toByte(), (0x78).toByte(), txt.size.toByte()) + txt
+                }
+            val outerHeader = byteArrayOf(0x98.toByte(), rawElements.size.toByte())
+            val fullWire =
+                java.io.ByteArrayOutputStream().apply {
+                    write(outerHeader)
+                    rawElements.forEach { write(it) }
+                }.toByteArray()
+
+            val pipe = CborBytePipe(capacity = 32L)
+            CoroutineScopeLoop.feedAsync(this, pipe, fullWire, chunkSize = 7)
+
+            val parser = CborParser(pipe)
+            assertEquals(CborTokenType.START_ARRAY, parser.nextToken())
+
+            val retainedSelected = ArrayList<Pair<Int, CborDataItem>>()
+            for (idx in 0 until 20) {
+                val tok = parser.nextToken()
+                assertEquals(CborTokenType.START_ARRAY, tok)
+                if (idx % 3 == 0) {
+                    // Selectively materialize every 3rd subtree
+                    val subtree = parser.readCurrentDataItem()
+                    retainedSelected.add(idx to subtree)
+                } else {
+                    // Skip others in constant memory, overwriting ring buffer windows repeatedly
+                    parser.skipChildren()
+                }
+            }
+            assertEquals(CborTokenType.END_ARRAY, parser.nextToken())
+            assertNull(parser.nextToken())
+
+            // Verify every retained subtree STILL has its exact original non-preferred wire bytes intact!
+            for ((idx, item) in retainedSelected) {
+                val rawSlice = Cbor.rawSliceOrNull(item)
+                assertNotNull(rawSlice, "Materialized subtree $idx must retain raw wire slice after pipe refills")
+                assertContentEquals(rawElements[idx], rawSlice.toByteArray())
+                assertContentEquals(rawElements[idx], Cbor.encodeToByteArray(item))
+            }
+        }
+
+    @Test
+    fun `token parser and generator round-trip diverse scalar types including BigInteger half-float simple values and tags`(): Unit =
+        runBlocking {
+            val pipe = CborBytePipe(capacity = 48L)
+            val bigPos = BigInteger.ONE.shiftLeft(80).add(BigInteger.valueOf(12345L))
+            val bigNeg = BigInteger.ONE.shiftLeft(95).negate().subtract(BigInteger.valueOf(99L))
+
+            val writer =
+                launch {
+                    CborGenerator(pipe, chunkSize = 16, closePipeOnClose = true).use { gen ->
+                        gen.writeStartArray(9L)
+                        gen.writeUnsignedInteger(ULong.MAX_VALUE)
+                        gen.writeNegativeInteger(ULong.MAX_VALUE)
+                        gen.writeBigInteger(bigPos)
+                        gen.writeBigInteger(bigNeg)
+                        gen.writeFloat16(1.5)
+                        gen.writeFloat32(3.25f)
+                        gen.writeFloat64(Double.NEGATIVE_INFINITY)
+                        gen.writeSimpleValue(200u)
+                        gen.writeNull()
+                        gen.writeEndArray()
+                    }
+                }
+
+            val parser = CborParser(pipe, CborDecoderConfig.STRICT)
+            assertEquals(CborTokenType.START_ARRAY, parser.nextToken())
+            assertEquals(9L, parser.currentLength)
+
+            assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextToken())
+            assertEquals(ULong.MAX_VALUE, parser.ulongValue)
+
+            assertEquals(CborTokenType.NEGATIVE_INTEGER, parser.nextToken())
+            assertEquals(BigInteger("-18446744073709551616"), parser.bigIntegerValue)
+
+            assertEquals(CborTokenType.TAG, parser.nextToken())
+            assertEquals(2uL, parser.tagValue)
+            val decodedBigPos = CborBignum.decode(parser.readCurrentDataItem())
+            assertEquals(bigPos, decodedBigPos)
+
+            assertEquals(CborTokenType.TAG, parser.nextToken())
+            assertEquals(3uL, parser.tagValue)
+            val decodedBigNeg = CborBignum.decode(parser.readCurrentDataItem())
+            assertEquals(bigNeg, decodedBigNeg)
+
+            assertEquals(CborTokenType.FLOAT, parser.nextToken())
+            assertEquals(1.5, parser.floatValue)
+            assertEquals(2, parser.floatWidthBytes)
+
+            assertEquals(CborTokenType.FLOAT, parser.nextToken())
+            assertEquals(3.25, parser.floatValue)
+            assertEquals(4, parser.floatWidthBytes)
+
+            assertEquals(CborTokenType.FLOAT, parser.nextToken())
+            assertEquals(Double.NEGATIVE_INFINITY, parser.floatValue)
+            assertEquals(8, parser.floatWidthBytes)
+
+            assertEquals(CborTokenType.SIMPLE_VALUE, parser.nextToken())
+            assertEquals(200u.toUByte(), parser.simpleValue)
+
+            assertEquals(CborTokenType.SIMPLE_VALUE, parser.nextToken())
+            assertEquals(CborSimpleValue(CborSimpleValueType.NULL), parser.readCurrentDataItem())
+
+            assertEquals(CborTokenType.END_ARRAY, parser.nextToken())
+            assertNull(parser.nextToken())
+            writer.join()
+        }
+
+    private fun buildRawMapWithKeys(keys: List<String>): ByteArray {
+        val bos = java.io.ByteArrayOutputStream()
+        bos.write(0xa0 or keys.size)
+        for ((idx, key) in keys.withIndex()) {
+            val kb = key.encodeToByteArray()
+            bos.write(0x60 or kb.size)
+            bos.write(kb)
+            bos.write(idx and 0x17)
+        }
+        return bos.toByteArray()
+    }
+
+    private object CoroutineScopeLoop {
+        fun feedAsync(
+            scope: kotlinx.coroutines.CoroutineScope,
+            pipe: CborBytePipe,
+            bytes: ByteArray,
+            chunkSize: Int,
+        ) = scope.launch(Dispatchers.Default) {
+            var offset = 0
+            while (offset < bytes.size) {
+                val n = minOf(chunkSize, bytes.size - offset)
+                pipe.write(bytes, offset, n)
+                offset += n
+            }
+            pipe.close()
+        }
+    }
+}

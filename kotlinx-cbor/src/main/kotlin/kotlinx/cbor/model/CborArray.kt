@@ -73,6 +73,10 @@ class CborArray
 
         private var flowCollected = false
 
+        @JvmSynthetic
+        internal fun streamingFlowOrNull(): Flow<CborDataItem>? =
+            if (chunked && cbor == null && items.isEmpty() && !flowCollected) chunkWriterFlow else null
+
         internal fun semanticItems(): List<CborDataItem> {
             if (chunked && cbor == null && items.isEmpty() && !flowCollected) {
                 runBlocking { chunkWriterFlow.collect { items.add(it) } }

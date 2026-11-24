@@ -71,6 +71,14 @@ class CborByteString
 
         private var collectedChunks: MutableList<CborByteString>? = null
 
+        @JvmSynthetic
+        internal fun streamingFlowOrNull(): Flow<CborByteString>? =
+            if (chunked && cbor == null && (chunks == null || chunks.isEmpty()) && collectedChunks == null) {
+                chunkWriterFlow
+            } else {
+                null
+            }
+
         private fun semanticChunks(): List<CborByteString> {
             if (chunks != null && (chunks.isNotEmpty() || chunkWriterFlow == null)) return chunks
             return collectedChunks ?: mutableListOf<CborByteString>().also { result ->

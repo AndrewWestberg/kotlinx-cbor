@@ -217,8 +217,15 @@ class PublishingAndJavaApiTest {
             import java.util.Arrays;
             import java.util.LinkedHashMap;
             import kotlinx.cbor.Cbor;
+            import kotlinx.cbor.CborBytePipe;
             import kotlinx.cbor.CborChannel;
             import kotlinx.cbor.CborDecoderConfig;
+            import kotlinx.cbor.CborEncoderConfig;
+            import kotlinx.cbor.CborGenerator;
+            import kotlinx.cbor.CborParser;
+            import kotlinx.cbor.CborTokenType;
+            import kotlinx.cbor.DuplicateMapKeyPolicy;
+            import kotlinx.cbor.MapKeyTracking;
             import kotlinx.cbor.buffer.LongByteBuffer;
             import kotlinx.cbor.buffer.LongCircularByteBuffer;
             import kotlinx.cbor.canonical.CanonicalMap;
@@ -334,6 +341,56 @@ class PublishingAndJavaApiTest {
                     CborRational r = CborRational.of(1L, 3L);
                     if (!CborRational.decode(r.encodeToByteArray()).equals(r)) {
                         throw new AssertionError("CborRational Java round-trip failed");
+                    }
+
+                    // Exercise bounded streaming pipe, generator, and pull parser from Java 21
+                    try (CborBytePipe pipe = new CborBytePipe(256L)) {
+                        try (CborGenerator gen = new CborGenerator(pipe, CborEncoderConfig.DEFAULT, 64, true)) {
+                            gen.writeStartMapBlocking(2L);
+                            gen.writeTextStringBlocking("nums");
+                            gen.writeStartArrayBlocking(2L);
+                            gen.writeLongBlocking(100L);
+                            gen.writeLongBlocking(-7L);
+                            gen.writeEndArrayBlocking();
+                            gen.writeTextStringBlocking("ok");
+                            gen.writeBooleanBlocking(true);
+                            gen.writeEndMapBlocking();
+                            gen.flushBlocking();
+                        }
+                        CborDecoderConfig streamCfg =
+                            new CborDecoderConfig(
+                                DuplicateMapKeyPolicy.REJECT,
+                                true,
+                                false,
+                                null,
+                                true,
+                                512,
+                                MapKeyTracking.BOUNDED,
+                                128
+                            );
+                        CborParser parser = new CborParser(pipe, streamCfg);
+                        if (parser.nextTokenBlocking() != CborTokenType.START_MAP) {
+                            throw new AssertionError("Expected START_MAP");
+                        }
+                        if (parser.nextTokenBlocking() != CborTokenType.TEXT_STRING || !"nums".equals(parser.readTextBlocking())) {
+                            throw new AssertionError("Expected nums key");
+                        }
+                        if (parser.nextTokenBlocking() != CborTokenType.START_ARRAY) {
+                            throw new AssertionError("Expected START_ARRAY");
+                        }
+                        CborDataItem subArray = parser.readCurrentDataItemBlocking();
+                        if (!(subArray instanceof CborArray) || ((CborArray) subArray).size() != 2) {
+                            throw new AssertionError("Subtree materialization failed in Java");
+                        }
+                        if (parser.nextTokenBlocking() != CborTokenType.TEXT_STRING || !"ok".equals(parser.readTextBlocking())) {
+                            throw new AssertionError("Expected ok key");
+                        }
+                        if (parser.nextTokenBlocking() != CborTokenType.SIMPLE_VALUE || !parser.getBooleanValue()) {
+                            throw new AssertionError("Expected boolean true");
+                        }
+                        if (parser.nextTokenBlocking() != CborTokenType.END_MAP || parser.nextTokenBlocking() != null) {
+                            throw new AssertionError("Expected END_MAP then EOF");
+                        }
                     }
                 }
             }
