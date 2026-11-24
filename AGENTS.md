@@ -43,15 +43,15 @@ Formatting rules for `*.kt` and `*.kts` files are configured in `.editorconfig` 
 
 - **Run unit and property tests** (matches `.github/workflows/test.yml` on pull requests):
   ```bash
-  ./gradlew test -PisGithubActions
+  ./gradlew test -PisGithubActions --continue
   ```
 - **Run tests with local Cardano ledger snapshots** (forwards `-Dkotlinx.cbor.ledgerDir`; missing `guild.cbor`, `preprod.cbor`, or `mainnet.cbor` files are skipped via JUnit assumptions before buffer allocation, and blank `-PledgerDir` values fall back to `src/test/resources`):
   ```bash
-  ./gradlew test -PisGithubActions -PledgerDir=/path/to/ledgers
+  ./gradlew test -PisGithubActions -PledgerDir=/path/to/ledgers --continue
   ```
 - **Run dedicated ledger verification tests** (downloads `guild` and `preprod` fixtures from GitHub releases into `build/fixtures` when `-PledgerDir` is omitted; add `-PmainnetFixture` to include the 64 GiB heap `mainnet` run):
   ```bash
-  ./gradlew ledgerTest -PisGithubActions
-  ./gradlew ledgerTest -PisGithubActions -PledgerDir=/path/to/ledgers
+  ./gradlew ledgerTest -PisGithubActions --continue
+  ./gradlew ledgerTest -PisGithubActions -PledgerDir=/path/to/ledgers --continue
   ```
 - **Strict JUnit discovery**: All Gradle `Test` tasks (`test` and `ledgerTest`) configure `-Djunit.platform.discovery.issue.severity.critical=WARNING` in `build.gradle.kts` and fail on JUnit Platform discovery warnings or errors. `@Test` methods must return `Unit` (declare an explicit `: Unit` return type on expression-bodied tests such as `= runBlocking { ... }` when the trailing expression returns a non-`Unit` value).

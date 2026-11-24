@@ -28,7 +28,16 @@ jobs:
           cache-read-only: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/main' }}
           cache-cleanup: on-success
       - name: run tests
-        run: ./gradlew test -PisGithubActions --build-cache
+        run: ./gradlew test -PisGithubActions --build-cache --continue
+      - name: upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-build
+          path: |
+            **/build/reports/tests/
+            **/build/test-results/
+          if-no-files-found: ignore
       - name: verify local publication
         run: ./gradlew publishToMavenLocal -PRELEASE_SIGNING_ENABLED=false -PisGithubActions --build-cache
 
@@ -49,4 +58,13 @@ jobs:
       - name: Download fixtures and run ledger tests
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./gradlew ledgerTest -PisGithubActions --build-cache
+        run: ./gradlew ledgerTest -PisGithubActions --build-cache --continue
+      - name: Upload ledger test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-ledger
+          path: |
+            **/build/reports/tests/
+            **/build/test-results/
+          if-no-files-found: ignore
