@@ -38,6 +38,10 @@ Formatting rules for `*.kt` and `*.kts` files are configured in `.editorconfig` 
   ```bash
   ./gradlew ktlintFormat
   ```
+- **Clear cached ktlint reports and intermediate outputs** (in `kotlinx-cbor-root` and subprojects):
+  ```bash
+  ./gradlew clean
+  ```
 
 ## Testing
 

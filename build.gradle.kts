@@ -11,8 +11,11 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 import org.jlleitschuh.gradle.ktlint.KtlintExtension
+import org.jlleitschuh.gradle.ktlint.tasks.BaseKtLintCheckTask
+import org.jlleitschuh.gradle.ktlint.tasks.GenerateReportsTask
 
 plugins {
+    id("base")
     id(Dependencies.VersionsPlugin.ID) version Versions.GRADLE_VERSIONS_PLUGIN
     id(Dependencies.KtlintPlugin.ID) version Versions.KTLINT_PLUGIN
     kotlin(Dependencies.KotlinPlugin.JVM_ID) version Versions.KOTLIN_PLUGIN apply false
@@ -28,6 +31,44 @@ allprojects {
         maven {
             name = "jitpack.io"
             url = uri("https://jitpack.io")
+        }
+    }
+
+    val internalKtlintGitFilter = providers.gradleProperty("internalKtlintGitFilter")
+    tasks.withType<BaseKtLintCheckTask>().configureEach {
+        inputs.property("internalKtlintGitFilter", internalKtlintGitFilter).optional(true)
+        outputs.upToDateWhen { !internalKtlintGitFilter.isPresent }
+        doFirst {
+            if (internalKtlintGitFilter.isPresent) {
+                outputs.files.files
+                    .filter { it.name.endsWith("_errors.bin") }
+                    .forEach(File::delete)
+            }
+        }
+    }
+
+    val sourceSetReportTaskPattern = Regex("^ktlint(.+SourceSet)(Check|Format)$")
+    tasks.withType<GenerateReportsTask>().configureEach {
+        val lintTaskName =
+            when {
+                name == "ktlintKotlinScriptCheck" -> {
+                    "runKtlintCheckOverKotlinScripts"
+                }
+
+                name == "ktlintKotlinScriptFormat" -> {
+                    "runKtlintFormatOverKotlinScripts"
+                }
+
+                else -> {
+                    sourceSetReportTaskPattern.matchEntire(name)?.let { match ->
+                        val (sourceSetTarget, lintType) = match.destructured
+                        "runKtlint${lintType}Over$sourceSetTarget"
+                    }
+                }
+            }
+        if (lintTaskName != null) {
+            val lintSource = files(tasks.named<BaseKtLintCheckTask>(lintTaskName).map { it.source })
+            onlyIf { !lintSource.isEmpty }
         }
     }
 }
@@ -46,6 +87,9 @@ ktlint {
 
 if (!project.hasProperty("isGithubActions") && rootProject.file(".git").exists()) {
     val addKtlintPreCommitHook = tasks.named("addKtlintCheckGitPreCommitHook")
+    tasks.named("check") {
+        dependsOn(addKtlintPreCommitHook)
+    }
     tasks.matching { it.name == "prepareKotlinBuildScriptModel" }.configureEach {
         dependsOn(addKtlintPreCommitHook)
     }
