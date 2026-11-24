@@ -15,11 +15,12 @@ class CborSimpleValue private constructor(
     tag: CborTag?,
     cbor: MemorySegment?,
     trustedSlice: Boolean,
+    allowReserved: Boolean,
 ) : CborOther(type, tag, cbor, trustedSlice) {
     init {
         if (!trustedSlice) {
             val expected = value.toUByte().toInt()
-            require(expected !in 24..31) { "Simple values 24 through 31 are reserved" }
+            require(allowReserved || expected !in 24..31) { "Simple values 24 through 31 are reserved" }
             if (cbor != null) {
                 val actual =
                     if (expected <= 23) {
@@ -48,15 +49,11 @@ class CborSimpleValue private constructor(
         cbor: MemorySegment?,
     ) : this(
         value = value,
-        type =
-            if (value.toUByte() <= 23u) {
-                CborOtherType.SIMPLE_VALUE
-            } else {
-                CborOtherType.SIMPLE_VALUE_NEXT_BYTE
-            },
+        type = otherTypeFor(value),
         tag = tag,
         cbor = cbor,
         trustedSlice = false,
+        allowReserved = false,
     )
 
     internal constructor(
@@ -71,25 +68,47 @@ class CborSimpleValue private constructor(
         tag = tag,
         cbor = cbor,
         trustedSlice = trusted === TrustedSlice,
+        allowReserved = false,
     )
 
     @JvmOverloads
     constructor(
         value: Byte,
         tag: CborTag? = null,
-    ) : this(value, tag, null)
+    ) : this(
+        value = value,
+        type = otherTypeFor(value),
+        tag = tag,
+        cbor = null,
+        trustedSlice = false,
+        allowReserved = false,
+    )
 
     @JvmOverloads
     constructor(
         cborSimpleValueType: CborSimpleValueType,
         tag: CborTag? = null,
-    ) : this(cborSimpleValueType.value.toByte(), tag, null)
+    ) : this(
+        value = cborSimpleValueType.value.toByte(),
+        type = otherTypeFor(cborSimpleValueType.value.toByte()),
+        tag = tag,
+        cbor = null,
+        trustedSlice = false,
+        allowReserved = cborSimpleValueType == CborSimpleValueType.RESERVED,
+    )
 
     internal constructor(
         cborSimpleValueType: CborSimpleValueType,
         tag: CborTag? = null,
         cbor: MemorySegment?,
-    ) : this(cborSimpleValueType.value.toByte(), tag, cbor)
+    ) : this(
+        value = cborSimpleValueType.value.toByte(),
+        type = otherTypeFor(cborSimpleValueType.value.toByte()),
+        tag = tag,
+        cbor = cbor,
+        trustedSlice = false,
+        allowReserved = cborSimpleValueType == CborSimpleValueType.RESERVED && cbor == null,
+    )
 
     val cborSimpleValueType: CborSimpleValueType = CborSimpleValueType.ofByte(value)
 
@@ -105,15 +124,27 @@ class CborSimpleValue private constructor(
 
     override fun hashCode(): Int = 31 * super.hashCode() + unsignedValue.hashCode()
 
-    override fun toString(): String {
-        return "SimpleValue(value=$value, simpleValueType=$cborSimpleValueType, tag=$tag)"
-    }
-
     companion object {
+        private fun otherTypeFor(value: Byte): CborOtherType =
+            if (value.toUByte() <= 23u) {
+                CborOtherType.SIMPLE_VALUE
+            } else {
+                CborOtherType.SIMPLE_VALUE_NEXT_BYTE
+            }
+
         val FALSE by lazy { CborSimpleValue(CborSimpleValueType.FALSE) }
         val TRUE by lazy { CborSimpleValue(CborSimpleValueType.TRUE) }
         val NULL by lazy { CborSimpleValue(CborSimpleValueType.NULL) }
         val UNDEFINED by lazy { CborSimpleValue(CborSimpleValueType.UNDEFINED) }
-        val RESERVED by lazy { CborSimpleValue(CborSimpleValueType.RESERVED) }
+        val RESERVED by lazy {
+            CborSimpleValue(
+                value = CborSimpleValueType.RESERVED.value.toByte(),
+                type = CborOtherType.SIMPLE_VALUE_NEXT_BYTE,
+                tag = null,
+                cbor = null,
+                trustedSlice = false,
+                allowReserved = true,
+            )
+        }
     }
 }

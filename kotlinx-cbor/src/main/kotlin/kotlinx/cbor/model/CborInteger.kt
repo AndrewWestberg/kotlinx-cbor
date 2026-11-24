@@ -63,8 +63,6 @@ class CborInteger : CborDiscreteNumber {
     internal constructor(value: Long, tag: CborTag? = null, cbor: MemorySegment?) : this(BigInteger.valueOf(value), tag, cbor)
     internal constructor(value: String, tag: CborTag? = null, cbor: MemorySegment?) : this(BigInteger(value), tag, cbor)
 
-    override fun toString(): String = "CborInteger(value=$value, tag=$tag)"
-
     companion object {
         val MINUS_ONE: BigInteger = BigInteger.valueOf(-1)
         val MIN_VALUE: BigInteger = BigInteger.ONE.shiftLeft(64).negate()

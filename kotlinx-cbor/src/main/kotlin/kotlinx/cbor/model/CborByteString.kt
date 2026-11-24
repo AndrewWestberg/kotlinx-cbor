@@ -89,6 +89,8 @@ class CborByteString
             }
         }
 
+        internal fun previewChunks(): List<CborByteString> = semanticChunks()
+
         internal fun previewSegments(): Sequence<MemorySegment> =
             if (chunked) {
                 semanticChunks().asSequence().map { it.longByteBuffer.contentSlice() }
@@ -185,7 +187,4 @@ class CborByteString
             }
             return result
         }
-
-        override fun toString(): String =
-            "CborByteString(byteBuffer=${if (chunked) chunks else longByteBuffer}, tag=$tag, chunked=$chunked)"
     }

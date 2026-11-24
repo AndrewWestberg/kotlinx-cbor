@@ -546,6 +546,9 @@ internal fun writeConfiguredItem(
             }
         }
         is CborSimpleValue -> {
+            if (item.cborSimpleValueType == CborSimpleValueType.RESERVED) {
+                throw CborException("Reserved simple value type")
+            }
             val u = item.unsignedValue.toInt()
             if (u <= 23) {
                 out.write(0xe0 or u)

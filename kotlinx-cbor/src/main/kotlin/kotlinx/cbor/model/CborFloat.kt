@@ -95,6 +95,4 @@ class CborFloat private constructor(
             )
 
     override fun hashCode(): Int = 31 * super.hashCode() + equalityBits().hashCode()
-
-    override fun toString(): String = "CborFloat(value=$value, tag=$tag)"
 }

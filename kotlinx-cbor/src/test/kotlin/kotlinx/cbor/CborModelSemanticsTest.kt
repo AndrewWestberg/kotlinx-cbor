@@ -159,8 +159,10 @@ class CborModelSemanticsTest {
             assertEquals("f8ff", CborSimpleValue(255.toByte()).encodeCbor().hex())
             assertEquals(255.toUByte(), CborSimpleValue(255.toByte()).unsignedValue)
             assertEquals(CborSimpleValueType.UNALLOCATED, CborSimpleValue(255.toByte()).cborSimpleValueType)
-            assertEquals("e0", CborSimpleValue.RESERVED.encodeCbor().hex())
-            assertEquals(CborSimpleValue(0), CborSimpleValue.RESERVED)
+            assertEquals(CborSimpleValueType.UNALLOCATED, CborSimpleValueType.ofByte(0))
+            assertEquals(CborSimpleValueType.RESERVED, CborSimpleValue.RESERVED.cborSimpleValueType)
+            assertNotEquals(CborSimpleValue(0), CborSimpleValue.RESERVED)
+            assertFailsWith<CborException> { CborSimpleValue.RESERVED.encodeCbor() }
             assertNotEquals(CborSimpleValue.FALSE, CborSimpleValue.TRUE)
             assertNotEquals(CborSimpleValue(16), CborSimpleValue(17))
             assertNotEquals(CborSimpleValue(16), CborSimpleValue(16, CborTag(1uL)))

@@ -5,7 +5,7 @@ enum class CborSimpleValueType(val value: Int) {
     TRUE(21),
     NULL(22),
     UNDEFINED(23),
-    RESERVED(0),
+    RESERVED(24),
     UNALLOCATED(0);
 
     companion object {

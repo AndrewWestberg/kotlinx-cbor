@@ -42,6 +42,8 @@ abstract class CborDataItem internal constructor(
 
     internal fun cborSnapshot(): MemorySegment? = cbor
 
+    internal fun headerAdditionalInfo(): AdditionalInfo = additionalInfo
+
     internal inline fun encodedItemSize(bodySize: () -> ULong): ULong {
         val tagLength = tag?.encodedSize() ?: 0uL
         return (cborSnapshot()?.byteSize()?.toULong() ?: bodySize()) + tagLength
@@ -151,6 +153,18 @@ abstract class CborDataItem internal constructor(
     }
 
     override fun hashCode(): Int = headerHashCode()
+
+    /**
+     * Formats this CBOR data item in RFC 8949 Section 8 diagnostic notation.
+     *
+     * When [includeEncodingIndicators] is `true`, emits RFC 8949 Section 8.1 encoding indicators
+     * (`_0`..`_3` for non-preferred definite widths and `_1`..`_3` for IEEE 754 float widths).
+     */
+    @JvmOverloads
+    fun toDiagnosticString(includeEncodingIndicators: Boolean = true): String =
+        formatCborDiagnostic(this, includeEncodingIndicators = includeEncodingIndicators)
+
+    override fun toString(): String = toDiagnosticString(includeEncodingIndicators = true)
 
     internal fun headerHashCode(): Int {
         var result = majorType.value

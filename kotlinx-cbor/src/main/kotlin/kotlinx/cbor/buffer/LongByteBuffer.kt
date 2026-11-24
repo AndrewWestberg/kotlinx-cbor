@@ -159,12 +159,13 @@ class LongByteBuffer internal constructor(
 
     override fun toString(): String {
         val sb = StringBuilder()
-        for (i in 0 until capacity) {
+        val maxPreviewBytes = 16L
+        val end = minOf(limit, position + maxPreviewBytes)
+        for (i in position until end) {
             sb.append(memorySegment.get(ValueLayout.JAVA_BYTE, i).toHexString())
-            if (i == 15L) {
-                sb.append("...")
-                break
-            }
+        }
+        if (limit - position > maxPreviewBytes) {
+            sb.append("...")
         }
         return "LongByteBuffer(position=$position, limit=$limit, capacity=$capacity, memorySegment=$sb)"
     }

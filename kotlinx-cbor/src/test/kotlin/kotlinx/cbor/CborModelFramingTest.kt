@@ -277,7 +277,17 @@ class CborModelFramingTest {
                 .map { it.name }
                 .toSet()
         assertEquals(
-            setOf("getMajorType", "getTag", "encodeCbor", "getAdditionalInfo", "encodedSize-s-VKNKU", "equals", "hashCode"),
+            setOf(
+                "getMajorType",
+                "getTag",
+                "encodeCbor",
+                "getAdditionalInfo",
+                "encodedSize-s-VKNKU",
+                "equals",
+                "hashCode",
+                "toDiagnosticString",
+                "toString",
+            ),
             publicDataItemMethods,
         )
 
