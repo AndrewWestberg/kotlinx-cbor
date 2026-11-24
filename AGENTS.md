@@ -54,3 +54,4 @@ Formatting rules for `*.kt` and `*.kts` files are configured in `.editorconfig` 
   ./gradlew ledgerTest -PisGithubActions
   ./gradlew ledgerTest -PisGithubActions -PledgerDir=/path/to/ledgers
   ```
+- **Strict JUnit discovery**: All Gradle `Test` tasks (`test` and `ledgerTest`) configure `-Djunit.platform.discovery.issue.severity.critical=WARNING` in `build.gradle.kts` and fail on JUnit Platform discovery warnings or errors. `@Test` methods must return `Unit` (declare an explicit `: Unit` return type on expression-bodied tests such as `= runBlocking { ... }` when the trailing expression returns a non-`Unit` value).
