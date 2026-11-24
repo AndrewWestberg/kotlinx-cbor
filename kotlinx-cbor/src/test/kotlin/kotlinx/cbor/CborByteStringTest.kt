@@ -75,9 +75,9 @@ class CborByteStringTest {
                 return@runBlocking
             }
 
+            val readerAsync = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { cborChannel.asByteBufferFlow().first() }
+            val readerAsync2 = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { cborChannel.asCborDataItemFlow().first() }
             val writerAsync = async { cborChannel.write(value) }
-            val readerAsync = async { cborChannel.asByteBufferFlow().first() }
-            val readerAsync2 = async { cborChannel.asCborDataItemFlow().first() }
 
             val deferreds = awaitAll(readerAsync, writerAsync, readerAsync2)
             assertTrue(deferreds[0] is LongByteBuffer, "Expected LongByteBuffer, got ${deferreds[0]}")
@@ -96,9 +96,9 @@ class CborByteStringTest {
     fun testEncodeCborByteStringPreAllocate(arguments: Pair<String, CborByteString>) =
         runBlocking {
             val (expectedHex, value) = arguments
+            val readerAsync = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { cborChannel.asByteBufferFlow().first() }
+            val readerAsync2 = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { cborChannel.asCborDataItemFlow().first() }
             val writerAsync = async { cborChannel.write(value, LongByteBuffer.allocate(128)) }
-            val readerAsync = async { cborChannel.asByteBufferFlow().first() }
-            val readerAsync2 = async { cborChannel.asCborDataItemFlow().first() }
 
             val deferreds = awaitAll(readerAsync, writerAsync, readerAsync2)
             assertTrue(deferreds[0] is LongByteBuffer, "Expected LongByteBuffer, got ${deferreds[0]}")
@@ -115,6 +115,8 @@ class CborByteStringTest {
     @Test
     fun testStreamingByteStringWrite() =
         runBlocking {
+            val readerAsync = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { cborChannel.asByteBufferFlow().first() }
+            val readerAsync2 = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { cborChannel.asCborDataItemFlow().first() }
             val writerAsync =
                 async {
                     val chunkedCborByteString =
@@ -128,11 +130,8 @@ class CborByteStringTest {
                                 }
                         )
 
-                    cborChannel.write(chunkedCborByteString, LongByteBuffer.allocate(128))
+                    cborChannel.write(chunkedCborByteString)
                 }
-
-            val readerAsync = async { cborChannel.asByteBufferFlow().first() }
-            val readerAsync2 = async { cborChannel.asCborDataItemFlow().first() }
 
             val deferreds = awaitAll(readerAsync, writerAsync, readerAsync2)
             assertTrue(deferreds[0] is LongByteBuffer, "Expected LongByteBuffer, got ${deferreds[0]}")

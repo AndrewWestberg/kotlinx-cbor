@@ -1,12 +1,19 @@
 package cardano
 
 import com.google.common.truth.Truth.assertThat
+import kotlinx.cbor.CborBytePipe
 import kotlinx.cbor.CborChannel
+import kotlinx.cbor.CborDecoderConfig
 import kotlinx.cbor.CborException
+import kotlinx.cbor.CborParser
+import kotlinx.cbor.CborTokenType
+import kotlinx.cbor.MapKeyTracking
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.model.CborArray
 import kotlinx.cbor.model.CborByteString
 import kotlinx.cbor.model.CborInteger
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.api.Tag
@@ -14,45 +21,69 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.api.io.TempDir
 import org.opentest4j.TestAbortedException
+import java.math.BigInteger
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 
 class KotlinXCborParseLedgerTest {
+    internal data class LedgerStreamSummary(
+        val elementCount: Long,
+        val firstElementInt: BigInteger?,
+        val secondArrayFirstEmbeddedBytes: Long?,
+        val bytesConsumed: Long,
+    )
+
     @Tag("ledger")
     @Test
-    fun `test parse ledger guild`() =
+    fun `test parse ledger guild`(): Unit =
         runBlocking {
+            val path = resolveLedgerPath("guild")
+            val summary = streamLedgerSummary(path, inspectEmbeddedFirstBlock = true)
+            assertThat(summary.elementCount).isEqualTo(2L)
+            assertThat(summary.firstElementInt).isEqualTo(4.toBigInteger())
+            assertThat(summary.secondArrayFirstEmbeddedBytes).isEqualTo(59_304_292L)
+
             val ledger = readLedger("guild")
             assertThat(ledger.size).isEqualTo(2)
             assertThat((ledger[0] as CborInteger).value).isEqualTo(4.toBigInteger())
             val embedded = ((ledger[1] as CborArray)[0] as CborByteString).longByteBuffer
             val size = embedded.remaining()
             assertThat(size).isEqualTo(59_304_292L)
-            val channel = CborChannel(size)
-            channel.write(embedded)
-            channel.close()
-            val inner = channel.read()
-            assertThat(inner).isInstanceOf(CborArray::class.java)
-            assertThat(inner.encodedSize()).isEqualTo(size.toULong())
+
+            val pipe = CborBytePipe(BOUNDED_PIPE_BYTES)
+            val parser = CborParser(pipe, CborDecoderConfig(mapKeyTracking = MapKeyTracking.NONE))
+            coroutineScope {
+                launch {
+                    pipe.write(embedded)
+                    pipe.close()
+                }
+                assertThat(parser.nextToken()).isEqualTo(CborTokenType.START_ARRAY)
+                parser.skipChildren()
+                assertThat(parser.nextToken()).isNull()
+            }
+            assertThat(parser.streamOffset).isEqualTo(size)
         }
 
     @Tag("ledger")
     @Test
-    fun `test parse ledger preprod`() =
+    fun `test parse ledger preprod`(): Unit =
         runBlocking {
-            val ledger = readLedger("preprod")
-            assertThat(ledger.size).isEqualTo(7)
-            assertThat((ledger[0] as CborInteger).value).isEqualTo(133.toBigInteger())
+            val summary = streamLedgerSummary(resolveLedgerPath("preprod"))
+            assertThat(summary.elementCount).isEqualTo(7L)
+            assertThat(summary.firstElementInt).isEqualTo(133.toBigInteger())
         }
 
     @Tag("ledger")
     @Tag("mainnet")
     @Test
-    fun `test parse ledger mainnet`() =
+    fun `test parse ledger mainnet`(): Unit =
         runBlocking {
-            val ledger = readLedger("mainnet")
-            assertThat(ledger.size).isEqualTo(7)
-            assertThat((ledger[0] as CborInteger).value).isEqualTo(475.toBigInteger())
+            val summary = streamLedgerSummary(resolveLedgerPath("mainnet"))
+            assertThat(summary.elementCount).isEqualTo(7L)
+            assertThat(summary.firstElementInt).isEqualTo(475.toBigInteger())
         }
 
     @Test
@@ -141,14 +172,111 @@ class KotlinXCborParseLedgerTest {
             Files.isRegularFile(path),
             "Skipping ledger test because snapshot file was not found: $path"
         )
-        return LongByteBuffer.mapReadOnly(path).use { mapped ->
-            val size = mapped.buffer.remaining()
-            val channel = CborChannel(maxOf(size, 1L))
-            channel.write(mapped.buffer)
-            channel.close()
-            val ledger = channel.read() as CborArray
-            assertThat(ledger.encodedSize()).isEqualTo(size.toULong())
-            ledger
+        val fileSize = Files.size(path)
+        val channel = CborChannel(BOUNDED_PIPE_BYTES)
+        val ledger =
+            coroutineScope {
+                launch {
+                    FileChannel.open(path, StandardOpenOption.READ).use { fc ->
+                        val chunk = ByteBuffer.allocate(BOUNDED_PIPE_BYTES.toInt())
+                        while (true) {
+                            chunk.clear()
+                            val n = fc.read(chunk)
+                            if (n < 0) break
+                            if (n > 0) {
+                                chunk.flip()
+                                channel.write(chunk)
+                            }
+                        }
+                    }
+                    channel.close()
+                }
+                channel.read() as CborArray
+            }
+        assertThat(ledger.encodedSize()).isEqualTo(fileSize.toULong())
+        return ledger
+    }
+
+    internal suspend fun streamLedgerSummary(
+        path: Path,
+        inspectEmbeddedFirstBlock: Boolean = false,
+    ): LedgerStreamSummary {
+        Assumptions.assumeTrue(
+            Files.isRegularFile(path),
+            "Skipping ledger test because snapshot file was not found: $path"
+        )
+        val fileSize = Files.size(path)
+        val pipe = CborBytePipe(BOUNDED_PIPE_BYTES)
+        val parser = CborParser(pipe, CborDecoderConfig(mapKeyTracking = MapKeyTracking.NONE))
+        return coroutineScope {
+            launch {
+                FileChannel.open(path, StandardOpenOption.READ).use { fc ->
+                    val chunk = ByteBuffer.allocate(BOUNDED_PIPE_BYTES.toInt())
+                    while (true) {
+                        chunk.clear()
+                        val n = fc.read(chunk)
+                        if (n < 0) break
+                        if (n > 0) {
+                            chunk.flip()
+                            pipe.write(chunk)
+                        }
+                    }
+                }
+                pipe.close()
+            }
+
+            val rootTok =
+                parser.nextToken()
+                    ?: throw CborException("Empty ledger CBOR stream: $path", offset = 0L, containerPath = "$")
+            if (rootTok != CborTokenType.START_ARRAY) {
+                throw CborException("Expected ledger root array, got $rootTok", offset = parser.currentOffset)
+            }
+
+            var elementCount = 0L
+            var firstInt: BigInteger? = null
+            var embeddedFirstBlockLen: Long? = null
+
+            while (true) {
+                var tok = parser.nextToken() ?: throw CborException("Truncated ledger root array: $path")
+                if (tok == CborTokenType.END_ARRAY) break
+                while (tok == CborTokenType.TAG) {
+                    tok = parser.nextToken() ?: throw CborException("Truncated tagged ledger element: $path")
+                }
+                when {
+                    elementCount == 0L && (tok == CborTokenType.UNSIGNED_INTEGER || tok == CborTokenType.NEGATIVE_INTEGER) -> {
+                        firstInt = parser.bigIntegerValue
+                    }
+                    elementCount == 1L && inspectEmbeddedFirstBlock && tok == CborTokenType.START_ARRAY -> {
+                        var innerTok = parser.nextToken() ?: throw CborException("Truncated inner array")
+                        if (innerTok != CborTokenType.END_ARRAY) {
+                            while (innerTok == CborTokenType.TAG) {
+                                innerTok = parser.nextToken() ?: throw CborException("Truncated inner tag")
+                            }
+                            if (innerTok == CborTokenType.BYTE_STRING) {
+                                embeddedFirstBlockLen = parser.remainingPayloadBytes
+                            }
+                            parser.skipChildren()
+                            // Drain remaining elements of element[1] array
+                            while (parser.nestingDepth > 1) {
+                                val remTok = parser.nextToken() ?: throw CborException("Truncated inner array")
+                                if (remTok != CborTokenType.END_ARRAY) {
+                                    parser.skipChildren()
+                                }
+                            }
+                        }
+                    }
+                    else -> parser.skipChildren()
+                }
+                elementCount++
+            }
+            assertThat(parser.nextToken()).isNull()
+            assertThat(parser.streamOffset).isEqualTo(fileSize)
+            LedgerStreamSummary(
+                elementCount = elementCount,
+                firstElementInt = firstInt,
+                secondArrayFirstEmbeddedBytes = embeddedFirstBlockLen,
+                bytesConsumed = parser.streamOffset,
+            )
         }
     }
 
@@ -175,6 +303,7 @@ class KotlinXCborParseLedgerTest {
 
     companion object {
         internal const val LEDGER_DIR_PROPERTY = "kotlinx.cbor.ledgerDir"
+        private const val BOUNDED_PIPE_BYTES = 16_384L
         private val DEFAULT_LEDGER_DIR = Path.of("src/test/resources")
 
         internal fun resolveLedgerPath(

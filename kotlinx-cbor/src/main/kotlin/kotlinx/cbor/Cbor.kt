@@ -676,6 +676,16 @@ internal fun compareEncodedSlices(
     rightStart: Long,
     rightEnd: Long,
     order: CanonicalSortOrder,
+): Int = compareEncodedSlices(segment, leftStart, leftEnd, segment, rightStart, rightEnd, order)
+
+internal fun compareEncodedSlices(
+    leftSegment: MemorySegment,
+    leftStart: Long,
+    leftEnd: Long,
+    rightSegment: MemorySegment,
+    rightStart: Long,
+    rightEnd: Long,
+    order: CanonicalSortOrder,
 ): Int {
     val leftLen = leftEnd - leftStart
     val rightLen = rightEnd - rightStart
@@ -683,14 +693,25 @@ internal fun compareEncodedSlices(
         return leftLen.compareTo(rightLen)
     }
     val minLen = minOf(leftLen, rightLen)
-    val mismatch = MemorySegment.mismatch(segment, leftStart, leftStart + minLen, segment, rightStart, rightStart + minLen)
+    val mismatch =
+        MemorySegment.mismatch(leftSegment, leftStart, leftStart + minLen, rightSegment, rightStart, rightStart + minLen)
     if (mismatch >= 0L) {
-        val a = segment.get(ValueLayout.JAVA_BYTE, leftStart + mismatch).toInt() and 0xff
-        val b = segment.get(ValueLayout.JAVA_BYTE, rightStart + mismatch).toInt() and 0xff
+        val a = leftSegment.get(ValueLayout.JAVA_BYTE, leftStart + mismatch).toInt() and 0xff
+        val b = rightSegment.get(ValueLayout.JAVA_BYTE, rightStart + mismatch).toInt() and 0xff
         return a.compareTo(b)
     }
     return leftLen.compareTo(rightLen)
 }
+
+internal fun singleBitsToDoublePreservingNaN(bits: Int): Double =
+    if ((bits and 0x7fffffff) > 0x7f800000) {
+        Double.fromBits(
+            ((bits.toLong() and 0x80000000L) shl 32) or
+                0x7ff0000000000000L or ((bits.toLong() and 0x7fffffL) shl 29),
+        )
+    } else {
+        Float.fromBits(bits).toDouble()
+    }
 
 /**
  * Returns the shortest lossless IEEE 754 byte width (`2`, `4`, or `8`) for [value]

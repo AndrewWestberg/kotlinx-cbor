@@ -72,6 +72,8 @@ class CborTextStringTest {
     @Test
     fun testStreamingTextStringWrite() =
         runBlocking {
+            val readerAsync = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { cborChannel.asByteBufferFlow().first() }
+            val readerAsync2 = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { cborChannel.asCborDataItemFlow().first() }
             val writerAsync =
                 async {
                     val chunkedCborTextString =
@@ -84,11 +86,8 @@ class CborTextStringTest {
                                 }
                         )
 
-                    cborChannel.write(chunkedCborTextString, LongByteBuffer.allocate(128))
+                    cborChannel.write(chunkedCborTextString)
                 }
-
-            val readerAsync = async { cborChannel.asByteBufferFlow().first() }
-            val readerAsync2 = async { cborChannel.asCborDataItemFlow().first() }
 
             val deferreds = awaitAll(readerAsync, writerAsync, readerAsync2)
             assertTrue(deferreds[0] is LongByteBuffer, "Expected LongByteBuffer, got ${deferreds[0]}")

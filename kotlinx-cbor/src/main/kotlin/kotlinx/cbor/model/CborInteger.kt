@@ -5,11 +5,14 @@ import java.lang.foreign.MemorySegment
 import java.math.BigInteger
 
 /** An integer in the CBOR range -2^64 through 2^64-1. */
-class CborInteger internal constructor(
-    value: BigInteger? = null,
-    tag: CborTag? = null,
-    cbor: MemorySegment?,
-) : CborDiscreteNumber(
+class CborInteger : CborDiscreteNumber {
+    private var cachedValue: BigInteger?
+
+    internal constructor(
+        value: BigInteger? = null,
+        tag: CborTag? = null,
+        cbor: MemorySegment?,
+    ) : super(
         value?.let {
             require(it >= MIN_VALUE && it <= MAX_VALUE) {
                 "Integer outside 64-bit CBOR range [-2^64, 2^64-1]; use CborInteger.fromBigInteger or CborBignum for Tag 2/3 bignums"
@@ -20,13 +23,22 @@ class CborInteger internal constructor(
         tag,
         cbor,
     ) {
-    init {
         if (majorType != CborMajorType.POSITIVE_INTEGER && majorType != CborMajorType.NEGATIVE_INTEGER) {
             throw CborException("Expected CborInteger major type POSITIVE_INTEGER or NEGATIVE_INTEGER, got $majorType")
         }
+        cachedValue = value
     }
 
-    private var cachedValue: BigInteger? = value
+    internal constructor(
+        trusted: TrustedSlice,
+        ulongValue: ULong,
+        majorType: CborMajorType,
+        tag: CborTag?,
+        cbor: MemorySegment,
+    ) : super(trusted, ulongValue, majorType, tag, cbor) {
+        cachedValue = null
+    }
+
     val value: BigInteger
         get() =
             cachedValue ?: run {

@@ -67,9 +67,7 @@ tasks.register<Test>("ledgerTest") {
         )
     }
     if (mainnetFixture) {
-        minHeapSize = "8g"
-        maxHeapSize = "64g"
-        jvmArgs("-XX:MaxDirectMemorySize=8g")
+        maxHeapSize = "512m"
     }
 }
 

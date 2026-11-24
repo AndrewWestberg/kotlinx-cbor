@@ -8,11 +8,25 @@ import java.lang.foreign.MemorySegment
  */
 open class CborOther internal constructor(
     val type: CborOtherType,
-    tag: CborTag? = null,
+    tag: CborTag?,
     cbor: MemorySegment?,
+    trustedSlice: Boolean,
 ) : CborDataItem(CborMajorType.OTHER, tag, cbor) {
+    internal constructor(
+        type: CborOtherType,
+        tag: CborTag? = null,
+        cbor: MemorySegment?,
+    ) : this(type, tag, cbor, trustedSlice = false)
+
+    internal constructor(
+        trusted: TrustedSlice,
+        type: CborOtherType,
+        tag: CborTag?,
+        cbor: MemorySegment,
+    ) : this(type, tag, cbor, trustedSlice = trusted === TrustedSlice)
+
     init {
-        if (cbor != null) {
+        if (!trustedSlice && cbor != null) {
             validateOtherSlice(cbor, type, cborTypeName("CborOther"))
         }
     }
@@ -21,7 +35,7 @@ open class CborOther internal constructor(
     protected constructor(
         type: CborOtherType,
         tag: CborTag? = null,
-    ) : this(type, tag, null)
+    ) : this(type, tag, null, trustedSlice = true)
 
     override val additionalInfo: AdditionalInfo
         get() =

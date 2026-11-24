@@ -94,6 +94,10 @@ class CborTextString
 
         private var flowCollected = false
 
+        @JvmSynthetic
+        internal fun streamingFlowOrNull(): Flow<CborTextString>? =
+            if (chunked && cbor == null && chunks.isEmpty() && !flowCollected) chunkWriterFlow else null
+
         private fun semanticChunks(): List<CborTextString> {
             if (chunks.isEmpty() && cbor == null && !flowCollected) {
                 runBlocking { chunkWriterFlow.collect { chunks.add(it) } }

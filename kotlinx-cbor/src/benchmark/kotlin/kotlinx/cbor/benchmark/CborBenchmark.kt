@@ -4,9 +4,17 @@ import com.google.iot.cbor.CborArray as TreeArray
 import com.google.iot.cbor.CborByteString as TreeBytes
 import com.google.iot.cbor.CborReader
 import com.sun.management.ThreadMXBean
+import kotlinx.cbor.CborBytePipe
 import kotlinx.cbor.CborChannel
+import kotlinx.cbor.CborDecoderConfig
+import kotlinx.cbor.CborParser
+import kotlinx.cbor.CborTokenType
+import kotlinx.cbor.MapKeyTracking
 import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import kotlinx.cbor.model.CborArray
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -140,7 +148,12 @@ fun main(args: Array<String>) =
                 println("Java reads the same mapped input via InputStream; no Java byte-array copy trial.")
             }
 
-            val engines = if (mapped == null) listOf("channel", "cbortree", "cbortree-copy") else listOf("channel", "cbortree")
+            val engines =
+                if (mapped == null) {
+                    listOf("channel", "channel-bounded", "token-stream", "cbortree", "cbortree-copy")
+                } else {
+                    listOf("channel", "token-stream", "cbortree")
+                }
             val results = engines.associateWith { mutableListOf<Sample>() }
             for (round in 0 until warmup + measurements) {
                 // Rotate order rather than always allowing one parser the hottest CPU.
@@ -152,11 +165,18 @@ fun main(args: Array<String>) =
                     }
                     val setupStart = System.nanoTime()
                     val channel =
-                        if (engine == "channel") {
-                            val capacity = if (mapped != null) length else Math.multiplyExact(length, iterations.toLong() + 1)
-                            CborChannel(capacity)
-                        } else {
-                            null
+                        when (engine) {
+                            "channel" -> {
+                                val capacity = if (mapped != null) length else Math.multiplyExact(length, iterations.toLong() + 1)
+                                CborChannel(capacity)
+                            }
+                            "channel-bounded" -> CborChannel(CborBytePipe.DEFAULT_CAPACITY)
+                            else -> null
+                        }
+                    val tokenPipe = if (engine == "token-stream") CborBytePipe(CborBytePipe.DEFAULT_CAPACITY) else null
+                    val tokenParser =
+                        tokenPipe?.let {
+                            CborParser(it, CborDecoderConfig(mapKeyTracking = MapKeyTracking.NONE))
                         }
                     val input = bytes?.let(ByteBuffer::wrap)
                     var streamReader: CborReader? = null
@@ -165,44 +185,147 @@ fun main(args: Array<String>) =
                     var parseTime = 0L
                     val allocationStart = allocated()
                     val totalStart = System.nanoTime()
-                    repeat(iterations) {
-                        val copyStart = System.nanoTime()
-                        val parseInput =
-                            when (engine) {
-                                "channel" -> {
-                                    if (mapped != null) {
-                                        channel!!.write(mapped.asLongByteBuffer())
-                                    } else {
-                                        input!!.rewind()
-                                        channel!!.write(input)
-                                    }
-                                    bytes
+                    when (engine) {
+                        "channel-bounded" -> {
+                            repeat(iterations) {
+                                coroutineScope {
+                                    val writer =
+                                        launch(start = CoroutineStart.UNDISPATCHED) {
+                                            val pipe = channel!!.bytePipe
+                                            if (mapped != null) {
+                                                val src = mapped.asLongByteBuffer()
+                                                while (src.hasRemaining()) {
+                                                    val t0 = System.nanoTime()
+                                                    val wrote = pipe.tryWriteAvailable(src)
+                                                    if (wrote > 0L) {
+                                                        copyTime += System.nanoTime() - t0
+                                                    } else {
+                                                        pipe.awaitWritableOrClosed()
+                                                    }
+                                                }
+                                            } else {
+                                                input!!.rewind()
+                                                while (input.hasRemaining()) {
+                                                    val t0 = System.nanoTime()
+                                                    val wrote = pipe.tryWriteAvailable(input)
+                                                    if (wrote > 0) {
+                                                        copyTime += System.nanoTime() - t0
+                                                    } else {
+                                                        pipe.awaitWritableOrClosed()
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    val copyBeforeRead = copyTime
+                                    val p0 = System.nanoTime()
+                                    consumed = channel!!.read()
+                                    val elapsedRead = System.nanoTime() - p0
+                                    parseTime += maxOf(0L, elapsedRead - (copyTime - copyBeforeRead))
+                                    writer.join()
                                 }
-                                "cbortree-copy" -> bytes!!.clone()
-                                else -> bytes
                             }
-                        val parseStart = System.nanoTime()
-                        copyTime += parseStart - copyStart
-                        consumed =
-                            when {
-                                channel != null -> channel.read()
-                                mapped != null ->
-                                    CborReader.createFromInputStream(SegmentInput(mapped)).let {
-                                        streamReader = it
-                                        it.readDataItem()
+                        }
+                        "token-stream" -> {
+                            repeat(iterations) {
+                                coroutineScope {
+                                    val writer =
+                                        launch(start = CoroutineStart.UNDISPATCHED) {
+                                            val pipe = tokenPipe!!
+                                            if (mapped != null) {
+                                                val src = mapped.asLongByteBuffer()
+                                                while (src.hasRemaining()) {
+                                                    val t0 = System.nanoTime()
+                                                    val wrote = pipe.tryWriteAvailable(src)
+                                                    if (wrote > 0L) {
+                                                        copyTime += System.nanoTime() - t0
+                                                    } else {
+                                                        pipe.awaitWritableOrClosed()
+                                                    }
+                                                }
+                                            } else {
+                                                input!!.rewind()
+                                                while (input.hasRemaining()) {
+                                                    val t0 = System.nanoTime()
+                                                    val wrote = pipe.tryWriteAvailable(input)
+                                                    if (wrote > 0) {
+                                                        copyTime += System.nanoTime() - t0
+                                                    } else {
+                                                        pipe.awaitWritableOrClosed()
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    val copyBeforeRead = copyTime
+                                    val p0 = System.nanoTime()
+                                    var tokCount = 0L
+                                    var tok = tokenParser!!.nextToken() ?: error("Unexpected EOF in token-stream")
+                                    tokCount++
+                                    while (tok == CborTokenType.TAG) {
+                                        tok = tokenParser.nextToken() ?: error("Unexpected EOF after tag")
+                                        tokCount++
                                     }
-                                else -> CborReader.createFromByteArray(parseInput!!).readDataItem()
+                                    if (tok.isStructureStart) {
+                                        while (tokenParser.nestingDepth > 0) {
+                                            tokenParser.nextToken() ?: error("Unexpected EOF in container")
+                                            tokCount++
+                                        }
+                                    } else if (tok == CborTokenType.BYTE_STRING || tok == CborTokenType.TEXT_STRING) {
+                                        tokenParser.skipChildren()
+                                    }
+                                    consumed = tokCount
+                                    val elapsedRead = System.nanoTime() - p0
+                                    parseTime += maxOf(0L, elapsedRead - (copyTime - copyBeforeRead))
+                                    writer.join()
+                                }
                             }
-                        parseTime += System.nanoTime() - parseStart
+                        }
+                        else -> {
+                            repeat(iterations) {
+                                val copyStart = System.nanoTime()
+                                val parseInput =
+                                    when (engine) {
+                                        "channel" -> {
+                                            if (mapped != null) {
+                                                channel!!.write(mapped.asLongByteBuffer())
+                                            } else {
+                                                input!!.rewind()
+                                                channel!!.write(input)
+                                            }
+                                            bytes
+                                        }
+                                        "cbortree-copy" -> bytes!!.clone()
+                                        else -> bytes
+                                    }
+                                val parseStart = System.nanoTime()
+                                copyTime += parseStart - copyStart
+                                consumed =
+                                    when {
+                                        channel != null -> channel.read()
+                                        mapped != null ->
+                                            CborReader.createFromInputStream(SegmentInput(mapped)).let {
+                                                streamReader = it
+                                                it.readDataItem()
+                                            }
+                                        else -> CborReader.createFromByteArray(parseInput!!).readDataItem()
+                                    }
+                                parseTime += System.nanoTime() - parseStart
+                            }
+                        }
                     }
                     val total = System.nanoTime() - totalStart
                     val allocationEnd = allocated()
                     if (mapped != null) {
-                        if (channel != null) {
-                            val root = consumed as CborArray
-                            check(root.encodedSize() == length.toULong() && root.size == workload.rootSize)
-                        } else {
-                            check(streamReader!!.bytesParsed() == length && (consumed as TreeArray).size() == workload.rootSize)
+                        when (engine) {
+                            "channel" -> {
+                                val root = consumed as CborArray
+                                check(root.encodedSize() == length.toULong() && root.size == workload.rootSize)
+                            }
+                            "token-stream" -> {
+                                check(tokenParser!!.streamOffset == length && (consumed as Long) > 0L)
+                            }
+                            else -> {
+                                check(streamReader!!.bytesParsed() == length && (consumed as TreeArray).size() == workload.rootSize)
+                            }
                         }
                     }
                     val sample =

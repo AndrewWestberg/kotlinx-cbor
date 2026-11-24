@@ -165,6 +165,71 @@ class Rfc8949AppendixAndConfigTest {
                     vector.deterministicHex,
                     Cbor.CORE_DETERMINISTIC.encodeToByteArray(strictDecoded).toHexString(),
                 )
+
+                // 6. 1-byte bounded pipe CborParser + CborGenerator round-trip (item + token streaming)
+                val inPipe = CborBytePipe(capacity = 1L)
+                val writer =
+                    async {
+                        inPipe.write(rawBytes)
+                        inPipe.close()
+                    }
+                val itemParser = CborParser(inPipe)
+                val pipedItem = itemParser.readDataItem()
+                assertNull(itemParser.nextToken())
+                writer.await()
+                assertEquals(item, pipedItem, "1-byte pipe readDataItem mismatch for ${vector.hex}")
+                assertEquals(vector.hex, Cbor.rawBytesOrNull(pipedItem)?.toHexString())
+
+                val tokenInPipe = CborBytePipe(capacity = 1L)
+                val tokenOutPipe = CborBytePipe(capacity = 2L)
+                val tokenProducer =
+                    async {
+                        tokenInPipe.write(rawBytes)
+                        tokenInPipe.close()
+                    }
+                val tokenCopier =
+                    async {
+                        val p = CborParser(tokenInPipe)
+                        val g =
+                            CborGenerator(
+                                pipe = tokenOutPipe,
+                                config = CborEncoderConfig.DEFAULT,
+                                closePipeOnClose = true,
+                            )
+                        assertNotNull(p.nextToken())
+                        g.copyCurrentStructure(p)
+                        assertNull(p.nextToken())
+                        g.close()
+                    }
+                val copiedOut = java.io.ByteArrayOutputStream()
+                tokenOutPipe.asByteBufferFlow().collect { chunk -> copiedOut.write(chunk.toByteArray()) }
+                tokenProducer.await()
+                tokenCopier.await()
+                val copiedBytes = copiedOut.toByteArray()
+                // Note: copyCurrentStructure copies event-by-event structure; re-decoding matches item value
+                assertEquals(item, Cbor.decodeFull(copiedBytes), "Token copyCurrentStructure mismatch for ${vector.hex}")
+
+                val genPipe = CborBytePipe(capacity = 2L)
+                val genJob =
+                    async {
+                        val g =
+                            CborGenerator(
+                                pipe = genPipe,
+                                config = CborEncoderConfig.CORE_DETERMINISTIC,
+                                closePipeOnClose = true,
+                            )
+                        g.writeDataItem(item)
+                        g.close()
+                    }
+                val genOut = java.io.ByteArrayOutputStream()
+                genPipe.asByteBufferFlow().collect { chunk -> genOut.write(chunk.toByteArray()) }
+                genJob.await()
+                val genDeterministicBytes = genOut.toByteArray()
+                assertEquals(
+                    vector.deterministicHex,
+                    genDeterministicBytes.toHexString(),
+                    "Bounded CborGenerator CORE_DETERMINISTIC mismatch for ${vector.hex}",
+                )
             }
         }
 

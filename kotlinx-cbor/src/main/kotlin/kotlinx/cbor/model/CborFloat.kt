@@ -7,25 +7,43 @@ import kotlinx.cbor.ktx.readShort
 import java.lang.foreign.MemorySegment
 
 /** Floating-point values compare across encoding widths; NaN payloads remain distinct. */
-class CborFloat internal constructor(
-    value: Double? = null,
-    type: CborOtherType = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT,
-    tag: CborTag? = null,
+class CborFloat private constructor(
+    value: Double?,
+    type: CborOtherType,
+    tag: CborTag?,
     cbor: MemorySegment?,
-) : CborOther(type, tag, cbor) {
+    trustedSlice: Boolean,
+) : CborOther(type, tag, cbor, trustedSlice) {
+    internal constructor(
+        value: Double? = null,
+        type: CborOtherType = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT,
+        tag: CborTag? = null,
+        cbor: MemorySegment?,
+    ) : this(value, type, tag, cbor, trustedSlice = false)
+
+    internal constructor(
+        trusted: TrustedSlice,
+        value: Double?,
+        type: CborOtherType,
+        tag: CborTag?,
+        cbor: MemorySegment?,
+    ) : this(value, type, tag, cbor, trustedSlice = trusted === TrustedSlice)
+
     @JvmOverloads
     constructor(
         value: Double,
         type: CborOtherType = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT,
         tag: CborTag? = null,
-    ) : this(value, type, tag, null)
+    ) : this(value, type, tag, null, trustedSlice = false)
 
     init {
-        require(
-            type == CborOtherType.IEEE_754_HALF_PRECISION_FLOAT ||
-                type == CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT ||
-                type == CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT
-        ) { "Invalid float type: $type" }
+        if (!trustedSlice) {
+            require(
+                type == CborOtherType.IEEE_754_HALF_PRECISION_FLOAT ||
+                    type == CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT ||
+                    type == CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT
+            ) { "Invalid float type: $type" }
+        }
     }
 
     val value: Double =

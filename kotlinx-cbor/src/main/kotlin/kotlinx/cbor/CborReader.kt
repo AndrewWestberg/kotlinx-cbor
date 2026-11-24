@@ -125,13 +125,18 @@ internal class CborReader(
             }
         if (input.byteSize() - position < count) throw Incomplete()
         val mustDecode = decode || (config.requirePreferredSerialization && major != 7)
-        // Scalar models decode their slices once; the cursor only needs lengths, extended simple values, or preferred checks.
         if (!mustDecode) {
             position += count
             return 0
         }
-        var result = 0L
-        repeat(count) { result = (result shl 8) or byte().toLong() }
+        val result =
+            when (count) {
+                1 -> input.get(ValueLayout.JAVA_BYTE, position).toLong() and 0xffL
+                2 -> java.lang.Short.reverseBytes(input.get(ValueLayout.JAVA_SHORT_UNALIGNED, position)).toLong() and 0xffffL
+                4 -> Integer.reverseBytes(input.get(ValueLayout.JAVA_INT_UNALIGNED, position)).toLong() and 0xffffffffL
+                else -> java.lang.Long.reverseBytes(input.get(ValueLayout.JAVA_LONG_UNALIGNED, position))
+            }
+        position += count
         if (config.requirePreferredSerialization && major != 7) {
             val unsigned = result.toULong()
             val preferred =
@@ -252,13 +257,13 @@ internal class CborReader(
                         if (info == 31) {
                             -1L
                         } else {
-                            argument(info, major in 2..5 || (major == 7 && info == 24), start, initial, major)
+                            argument(info, major != 7 || info == 24, start, initial, major)
                         }
                     if (major == 6) {
                         if (frames.size + pendingTagDepth + 1 > config.maxNestingDepth) {
                             fail("CBOR tag nesting depth exceeds maxNestingDepth (${config.maxNestingDepth})", start, initial)
                         }
-                        pendingTag = CborTag(null, pendingTag, slice(start))
+                        pendingTag = CborTag(TrustedSlice, value.toULong(), pendingTag, slice(start))
                         pendingTagDepth++
                         continue
                     }
@@ -274,7 +279,8 @@ internal class CborReader(
                     }
                     completed =
                         when (major) {
-                            0, 1 -> CborInteger(null, itemTag, slice(start))
+                            0 -> CborInteger(TrustedSlice, value.toULong(), CborMajorType.POSITIVE_INTEGER, itemTag, slice(start))
+                            1 -> CborInteger(TrustedSlice, value.toULong(), CborMajorType.NEGATIVE_INTEGER, itemTag, slice(start))
                             2, 3 -> {
                                 if (info == 31) {
                                     if (frames.size + 1 > config.maxNestingDepth) {
@@ -343,7 +349,14 @@ internal class CborReader(
                             }
                             else ->
                                 when (info) {
-                                    in 0..23 -> CborSimpleValue(value.toByte(), itemTag, slice(start))
+                                    in 0..23 ->
+                                        CborSimpleValue(
+                                            TrustedSlice,
+                                            value.toByte(),
+                                            CborOtherType.SIMPLE_VALUE,
+                                            itemTag,
+                                            slice(start),
+                                        )
                                     24 -> {
                                         if (value < 32) {
                                             fail(
@@ -352,18 +365,24 @@ internal class CborReader(
                                                 value.toInt(),
                                             )
                                         }
-                                        CborSimpleValue(value.toByte(), itemTag, slice(start))
+                                        CborSimpleValue(
+                                            TrustedSlice,
+                                            value.toByte(),
+                                            CborOtherType.SIMPLE_VALUE_NEXT_BYTE,
+                                            itemTag,
+                                            slice(start),
+                                        )
                                     }
-                                    25 -> CborFloat(null, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT, itemTag, slice(start))
+                                    25 -> CborFloat(TrustedSlice, null, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT, itemTag, slice(start))
                                     26 -> {
-                                        val flt = CborFloat(null, CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT, itemTag, slice(start))
+                                        val flt = CborFloat(TrustedSlice, null, CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT, itemTag, slice(start))
                                         if (config.requirePreferredSerialization && shortestFloatByteWidth(flt.value) < 4) {
                                             fail("Non-preferred float32 encoding for ${flt.value}", start, initial)
                                         }
                                         flt
                                     }
                                     27 -> {
-                                        val dbl = CborFloat(null, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT, itemTag, slice(start))
+                                        val dbl = CborFloat(TrustedSlice, null, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT, itemTag, slice(start))
                                         if (config.requirePreferredSerialization && shortestFloatByteWidth(dbl.value) < 8) {
                                             fail("Non-preferred float64 encoding for ${dbl.value}", start, initial)
                                         }

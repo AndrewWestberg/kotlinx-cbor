@@ -16,6 +16,7 @@ class LongCircularByteBuffer internal constructor(
     val readPos: Long get() = _readPos
     val writePos: Long get() = _writePos
     val currentSize: Long get() = _currentSize
+    val availableSpace: Long get() = capacity - _currentSize
     private var exposedStart = capacity
     private var exposedEnd = 0L
 
@@ -78,19 +79,159 @@ class LongCircularByteBuffer internal constructor(
 
     fun putLong(long: Long) = putNumber(long, 8)
 
-    private fun putSegment(source: MemorySegment) {
-        val size = source.byteSize()
+    private fun putSegment(
+        source: MemorySegment,
+        offset: Long = 0L,
+        size: Long = source.byteSize() - offset,
+    ) {
         prepareWrite(size)
+        if (size == 0L) return
         val first = minOf(size, capacity - _writePos)
-        MemorySegment.copy(source, 0, memorySegment, _writePos, first)
-        if (first < size) MemorySegment.copy(source, first, memorySegment, 0, size - first)
+        MemorySegment.copy(source, offset, memorySegment, _writePos, first)
+        if (first < size) MemorySegment.copy(source, offset + first, memorySegment, 0, size - first)
         _writePos = advance(_writePos, size)
         _currentSize += size
     }
 
-    fun put(buffer: ByteBuffer) = putSegment(MemorySegment.ofBuffer(buffer))
+    fun put(buffer: ByteBuffer) {
+        if (!buffer.hasRemaining()) return
+        if (buffer.hasArray()) {
+            val len = buffer.remaining()
+            val seg = MemorySegment.ofArray(buffer.array())
+            putSegment(seg, (buffer.arrayOffset() + buffer.position()).toLong(), len.toLong())
+            buffer.position(buffer.limit())
+        } else {
+            putSegment(MemorySegment.ofBuffer(buffer))
+            buffer.position(buffer.limit())
+        }
+    }
 
-    fun put(buffer: LongByteBuffer) = putSegment(buffer.asSlice())
+    fun put(buffer: LongByteBuffer) {
+        val rem = buffer.remaining()
+        if (rem == 0L) return
+        putSegment(buffer.asSlice(), 0L, rem)
+        buffer.position(buffer.limit())
+    }
+
+    fun putAvailable(buffer: ByteBuffer): Int {
+        val rem = buffer.remaining()
+        if (rem == 0 || _currentSize == capacity) return 0
+        val count = minOf(rem.toLong(), capacity - _currentSize).toInt()
+        if (buffer.hasArray()) {
+            val seg = MemorySegment.ofArray(buffer.array())
+            putSegment(seg, (buffer.arrayOffset() + buffer.position()).toLong(), count.toLong())
+        } else {
+            val slice = buffer.duplicate().apply { limit(position() + count) }
+            putSegment(MemorySegment.ofBuffer(slice), 0L, count.toLong())
+        }
+        buffer.position(buffer.position() + count)
+        return count
+    }
+
+    fun putAvailable(buffer: LongByteBuffer): Long {
+        val rem = buffer.remaining()
+        if (rem == 0L || _currentSize == capacity) return 0L
+        val count = minOf(rem, capacity - _currentSize)
+        putSegment(buffer.asSlice(), 0L, count)
+        buffer.position(buffer.position() + count)
+        return count
+    }
+
+    @JvmOverloads
+    fun putAvailable(
+        source: ByteArray,
+        offset: Int = 0,
+        length: Int = source.size - offset,
+    ): Int {
+        require(offset >= 0 && length >= 0 && offset <= source.size - length) {
+            "Slice (offset=$offset, length=$length) out of bounds for array of size ${source.size}"
+        }
+        if (length == 0 || _currentSize == capacity) return 0
+        val count = minOf(length.toLong(), capacity - _currentSize).toInt()
+        putSegment(MemorySegment.ofArray(source), offset.toLong(), count.toLong())
+        return count
+    }
+
+    @JvmOverloads
+    fun readAvailable(
+        dst: ByteArray,
+        offset: Int = 0,
+        maxLength: Int = dst.size - offset,
+    ): Int {
+        require(offset >= 0 && maxLength >= 0 && offset <= dst.size - maxLength) {
+            "Slice (offset=$offset, length=$maxLength) out of bounds for array of size ${dst.size}"
+        }
+        if (maxLength == 0 || _currentSize == 0L) return 0
+        val count = minOf(maxLength.toLong(), _currentSize)
+        val dstSeg = MemorySegment.ofArray(dst)
+        val first = minOf(count, capacity - _readPos)
+        MemorySegment.copy(memorySegment, _readPos, dstSeg, offset.toLong(), first)
+        if (first < count) {
+            MemorySegment.copy(memorySegment, 0L, dstSeg, offset.toLong() + first, count - first)
+        }
+        _readPos = advance(_readPos, count)
+        _currentSize -= count
+        return count.toInt()
+    }
+
+    fun readAvailable(dst: ByteBuffer): Int {
+        val rem = dst.remaining()
+        if (rem == 0 || _currentSize == 0L) return 0
+        val count = minOf(rem.toLong(), _currentSize)
+        val dstSeg =
+            if (dst.hasArray()) {
+                MemorySegment.ofArray(dst.array()).asSlice((dst.arrayOffset() + dst.position()).toLong(), count)
+            } else {
+                MemorySegment.ofBuffer(dst.duplicate().apply { limit(position() + count.toInt()) })
+            }
+        val first = minOf(count, capacity - _readPos)
+        MemorySegment.copy(memorySegment, _readPos, dstSeg, 0L, first)
+        if (first < count) {
+            MemorySegment.copy(memorySegment, 0L, dstSeg, first, count - first)
+        }
+        _readPos = advance(_readPos, count)
+        _currentSize -= count
+        dst.position(dst.position() + count.toInt())
+        return count.toInt()
+    }
+
+    fun readAvailable(dst: LongByteBuffer): Long {
+        val rem = dst.remaining()
+        if (rem == 0L || _currentSize == 0L) return 0L
+        val count = minOf(rem, _currentSize)
+        val dstSeg = dst.asSlice()
+        val first = minOf(count, capacity - _readPos)
+        MemorySegment.copy(memorySegment, _readPos, dstSeg, 0L, first)
+        if (first < count) {
+            MemorySegment.copy(memorySegment, 0L, dstSeg, first, count - first)
+        }
+        _readPos = advance(_readPos, count)
+        _currentSize -= count
+        dst.position(dst.position() + count)
+        return count
+    }
+
+    @JvmSynthetic
+    internal fun peekContiguousUnread(retainSlice: Boolean): MemorySegment {
+        val count = minOf(_currentSize, capacity - _readPos)
+        if (retainSlice && count > 0L) {
+            exposedStart = minOf(exposedStart, _readPos)
+            exposedEnd = maxOf(exposedEnd, _readPos + count)
+        }
+        return memorySegment.asSlice(_readPos, count)
+    }
+
+    @JvmSynthetic
+    internal fun retainAndReadSkip(count: Long) {
+        if (count == 0L) return
+        require(count > 0L && count <= minOf(_currentSize, capacity - _readPos)) {
+            "Cannot retain contiguous range of $count bytes at readPos=$_readPos (unread=$_currentSize, capacity=$capacity)"
+        }
+        exposedStart = minOf(exposedStart, _readPos)
+        exposedEnd = maxOf(exposedEnd, _readPos + count)
+        _readPos = advance(_readPos, count)
+        _currentSize -= count
+    }
 
     fun getByte(): Byte {
         check(_currentSize > 0) { "LongCircularByteBuffer is empty (needed 1 byte, unread=0, capacity=$capacity)" }

@@ -203,9 +203,14 @@ class CborConformanceTest {
                     writeSlice(channel, "0182".hexToByteArray(), 0, 2)
                     writeSlice(channel, "aa1818f5bb".hexToByteArray(), 1, 3)
 
-                    assertFailsWith<IllegalStateException> {
-                        writeSlice(channel, ByteArray(4), 0, 4)
-                    }
+                    // 5 unread bytes buffered in 8-byte channel; writing 4 more bytes suspends on backpressure until read() drains
+                    val blockedWrite =
+                        async(start = CoroutineStart.UNDISPATCHED) {
+                            writeSlice(channel, "02030405".hexToByteArray(), 0, 4)
+                        }
+                    assertFalse(blockedWrite.isCompleted)
+                    assertEquals(CborInteger(1), channel.read())
+                    blockedWrite.await()
 
                     channel.close()
                     assertFailsWith<IllegalStateException> {
@@ -213,7 +218,7 @@ class CborConformanceTest {
                     }
 
                     val remainingItems = channel.asCborDataItemFlow().toList()
-                    return (listOf(CborTextString("abcd")) + remainingItems) to published.await()
+                    return (listOf(CborTextString("abcd"), CborInteger(1)) + remainingItems) to published.await()
                 }
 
                 val viaLongByteBuffer =
@@ -224,7 +229,7 @@ class CborConformanceTest {
                                 limit((offset + length).toLong())
                             }
                         channel.write(buf)
-                        assertEquals(offset.toLong(), buf.position())
+                        assertEquals((offset + length).toLong(), buf.position())
                         assertEquals((offset + length).toLong(), buf.limit())
                     }
 
@@ -236,7 +241,7 @@ class CborConformanceTest {
                                 limit(offset + length)
                             }
                         channel.write(buf)
-                        assertEquals(offset, buf.position())
+                        assertEquals(offset + length, buf.position())
                         assertEquals(offset + length, buf.limit())
                     }
 
@@ -246,6 +251,10 @@ class CborConformanceTest {
                         CborTextString("abcd"),
                         CborInteger(1),
                         CborArray(mutableListOf(CborInteger(24), CborSimpleValue.TRUE)),
+                        CborInteger(2),
+                        CborInteger(3),
+                        CborInteger(4),
+                        CborInteger(5),
                     ),
                     viaByteBuffer.first,
                 )
