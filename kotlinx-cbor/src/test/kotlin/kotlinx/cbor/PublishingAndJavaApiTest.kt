@@ -331,6 +331,10 @@ class PublishingAndJavaApiTest {
                     if (!CborBignum.decode(Cbor.DEFAULT.decodeFull(Cbor.DEFAULT.encodeToByteArray(bigItem))).equals(bigVal)) {
                         throw new AssertionError("Bignum Java round-trip failed");
                     }
+                    CborRational r = CborRational.of(1L, 3L);
+                    if (!CborRational.decode(r.encodeToByteArray()).equals(r)) {
+                        throw new AssertionError("CborRational Java round-trip failed");
+                    }
                 }
             }
             """.trimIndent()
@@ -508,7 +512,7 @@ class PublishingAndJavaApiTest {
             assertTrue("kotlinx/cbor/cardano/KeepRaw.kt" in entries)
             assertTrue("kotlinx/cbor/cardano/CborSet.kt" in entries)
             assertTrue("kotlinx/cbor/cardano/CborOrderedMap.kt" in entries)
-            assertTrue("kotlinx/cbor/cardano/CborRational.kt" in entries)
+            assertTrue("kotlinx/cbor/cardano/CardanoIntervals.kt" in entries)
             assertTrue("kotlinx/cbor/cardano/CardanoEra.kt" in entries)
             assertTrue("kotlinx/cbor/cardano/ledger/CardanoDijkstraModels.kt" in entries)
             assertTrue("kotlinx/cbor/cardano/ouroboros/OuroborosMux.kt" in entries)
@@ -580,6 +584,10 @@ class PublishingAndJavaApiTest {
                     UnitInterval decodedInterval = CardanoCbor.CONWAY.decodeUnitInterval(intervalBytes);
                     if (!interval.equals(decodedInterval)) {
                         throw new AssertionError("UnitInterval round-trip failed");
+                    }
+                    CborRational fromInterval = interval.toRational();
+                    if (!fromInterval.equals(CardanoCbor.CONWAY.decodeRational(intervalBytes))) {
+                        throw new AssertionError("CardanoCbor.decodeRational mismatch");
                     }
 
                     PositiveInterval posInterval = PositiveInterval.of(3L, 2L);
