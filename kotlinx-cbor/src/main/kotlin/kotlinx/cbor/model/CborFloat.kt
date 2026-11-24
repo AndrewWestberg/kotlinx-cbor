@@ -36,12 +36,19 @@ class CborFloat private constructor(
         tag: CborTag? = null,
     ) : this(value, type, tag, null, trustedSlice = false)
 
+    @JvmOverloads
+    constructor(
+        value: Float,
+        type: CborOtherType = CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT,
+        tag: CborTag? = null,
+    ) : this(floatBitsToDoublePreservingNaN(value.toRawBits()), type, tag, null, trustedSlice = false)
+
     init {
         if (!trustedSlice) {
             require(
                 type == CborOtherType.IEEE_754_HALF_PRECISION_FLOAT ||
                     type == CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT ||
-                    type == CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT
+                    type == CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT,
             ) { "Invalid float type: $type" }
         }
     }
@@ -66,20 +73,35 @@ class CborFloat private constructor(
                         else -> Double.fromBits(sign or ((exponent + 1008).toLong() shl 52) or (fraction.toLong() shl 42))
                     }
                 }
-                CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT -> {
-                    val bits = encoded.readInt(1).toInt()
-                    if ((bits and 0x7fffffff) > 0x7f800000) {
-                        Double.fromBits(
-                            ((bits.toLong() and 0x80000000L) shl 32) or
-                                0x7ff0000000000000L or ((bits.toLong() and 0x7fffffL) shl 29)
-                        )
-                    } else {
-                        Float.fromBits(bits).toDouble()
-                    }
-                }
+                CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT -> floatBitsToDoublePreservingNaN(encoded.readInt(1).toInt())
                 else -> Double.fromBits(encoded.readLong(1).toLong())
             }
         }
+
+    /** Single-precision IEEE 754 view of [value] (preserving NaN sign and payload bits). */
+    val floatValue: Float
+        get() = Float.fromBits(floatRawBits())
+
+    /** Double-precision IEEE 754 view of [value]. */
+    val doubleValue: Double
+        get() = value
+
+    internal fun floatRawBits(): Int {
+        if (!value.isNaN()) return value.toFloat().toRawBits()
+        val bits = value.toRawBits()
+        val sign = ((bits ushr 32) and 0x80000000L).toInt()
+        val payload = ((bits and 0x000fffffffffffffL) ushr 29).toInt().coerceAtLeast(1)
+        return sign or 0x7f800000 or payload
+    }
+
+    internal fun copyWithTag(newTag: CborTag?): CborFloat {
+        val slice = cbor
+        return if (slice != null) {
+            CborFloat(TrustedSlice, value, type, newTag, slice)
+        } else {
+            CborFloat(value, type, newTag)
+        }
+    }
 
     private fun equalityBits(): Long =
         when {
@@ -95,4 +117,16 @@ class CborFloat private constructor(
             )
 
     override fun hashCode(): Int = 31 * super.hashCode() + equalityBits().hashCode()
+
+    private companion object {
+        fun floatBitsToDoublePreservingNaN(bits: Int): Double =
+            if ((bits and 0x7fffffff) > 0x7f800000) {
+                Double.fromBits(
+                    ((bits.toLong() and 0x80000000L) shl 32) or
+                        0x7ff0000000000000L or ((bits.toLong() and 0x7fffffL) shl 29),
+                )
+            } else {
+                Float.fromBits(bits).toDouble()
+            }
+    }
 }

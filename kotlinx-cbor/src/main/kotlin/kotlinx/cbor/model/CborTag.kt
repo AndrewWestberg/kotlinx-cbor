@@ -3,41 +3,79 @@ package kotlinx.cbor.model
 import kotlinx.cbor.CborException
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
+import kotlinx.cbor.ktx.readByte
 import java.lang.foreign.MemorySegment
 
-/** [tag] is the enclosing tag; encoding therefore visits it first. */
-class CborTag : CborDiscreteNumber {
+/**
+ * Represents an RFC 8949 major-type-6 semantic tag wrapper attached to a [CborDataItem].
+ *
+ * `CborTag` stands outside [CborDataItem] so bare tags cannot be added directly to containers.
+ * [tag] points outward to any enclosing tag; encoding therefore visits outermost tags first.
+ */
+class CborTag private constructor(
+    value: ULong?,
+    val tag: CborTag?,
+    @get:JvmSynthetic
+    internal val cbor: MemorySegment?,
+    trustedSlice: Boolean,
+) {
     internal constructor(
         value: ULong? = null,
         tag: CborTag? = null,
         cbor: MemorySegment?,
-    ) : super(value, CborMajorType.TAG, tag, cbor)
+    ) : this(value, tag, cbor, trustedSlice = false)
 
     internal constructor(
         trusted: TrustedSlice,
         ulongValue: ULong,
         tag: CborTag?,
         cbor: MemorySegment,
-    ) : super(trusted, ulongValue, CborMajorType.TAG, tag, cbor)
-
-    constructor(
-        value: ULong?,
-        tag: CborTag? = null,
-    ) : super(requireNotNull(value) { "value must be non-null" }, CborMajorType.TAG, tag)
+    ) : this(ulongValue, tag, cbor, trustedSlice = trusted === TrustedSlice)
 
     @JvmOverloads
     constructor(
         value: Long,
         tag: CborTag? = null,
-    ) : super(value.toULong(), CborMajorType.TAG, tag)
+    ) : this(value.toULong(), tag, null, trustedSlice = true)
+
+    @JvmOverloads
+    constructor(
+        value: Int,
+        tag: CborTag? = null,
+    ) : this(value.toLong().toULong(), tag, null, trustedSlice = true)
+
+    /** Unsigned 64-bit CBOR tag number (`0..2^64-1`). */
+    val ulongValue: ULong = if (trustedSlice) value!! else decodeOrValidateTag(value, cbor)
+
+    internal val additionalInfo: AdditionalInfo
+        get() = AdditionalInfo.ofLength(ulongValue)
+
+    private fun decodeOrValidateTag(
+        explicitValue: ULong?,
+        slice: MemorySegment?,
+    ): ULong {
+        if (slice != null) {
+            val decoded = validateDiscreteNumberSlice(slice, CborMajorType.TAG, "CborTag")
+            if (explicitValue != null && explicitValue != decoded) {
+                val initial = slice.readByte(0L).toInt() and 0xff
+                throw CborException(
+                    "CborTag value ($explicitValue) does not match CBOR slice value ($decoded)",
+                    offset = 0L,
+                    offendingByte = initial,
+                )
+            }
+            return explicitValue ?: decoded
+        }
+        return explicitValue ?: throw CborException("No CBOR slice provided for CborTag")
+    }
 
     private fun ownEncodedSize(): ULong =
         cbor?.byteSize()?.toULong()
             ?: additionalInfo.headerSize(
-                onIndefinite = { throw CborException("Indefinite length not supported for CborTag") }
+                onIndefinite = { throw CborException("Indefinite length not supported for CborTag") },
             )
 
-    override fun encodedSize(): ULong {
+    fun encodedSize(): ULong {
         var length = 0uL
         var current: CborTag? = this
         while (current != null) {
@@ -47,7 +85,7 @@ class CborTag : CborDiscreteNumber {
         return length
     }
 
-    override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer {
+    suspend fun encodeCbor(buffer: LongByteBuffer? = null): LongByteBuffer {
         val buf = buffer ?: LongByteBuffer.allocate(encodedSize().toLong())
         val tags = ArrayList<CborTag>()
         var current: CborTag? = this
@@ -61,13 +99,86 @@ class CborTag : CborDiscreteNumber {
             if (encoded != null) {
                 buf.put(encoded.asLongByteBuffer())
             } else {
-                item.writeDefiniteHeader(buf, item.ulongValue)
+                writeTagDefiniteHeader(buf, item.ulongValue, item.additionalInfo)
             }
         }
         return buf.flip()
     }
 
+    private fun writeTagDefiniteHeader(
+        buf: LongByteBuffer,
+        argument: ULong,
+        info: AdditionalInfo,
+    ) {
+        val majorBits = CborMajorType.TAG.value shl 5
+        when (info) {
+            AdditionalInfo.DIRECT -> buf.put((majorBits or (argument.toInt() and 0x1f)).toByte())
+            AdditionalInfo.ONE_BYTE -> {
+                buf.put((majorBits or AdditionalInfo.ONE_BYTE.value).toByte())
+                buf.put(argument.toByte())
+            }
+            AdditionalInfo.TWO_BYTES -> {
+                buf.put((majorBits or AdditionalInfo.TWO_BYTES.value).toByte())
+                buf.putShort(argument.toShort())
+            }
+            AdditionalInfo.FOUR_BYTES -> {
+                buf.put((majorBits or AdditionalInfo.FOUR_BYTES.value).toByte())
+                buf.putInt(argument.toInt())
+            }
+            AdditionalInfo.EIGHT_BYTES -> {
+                buf.put((majorBits or AdditionalInfo.EIGHT_BYTES.value).toByte())
+                buf.putLong(argument.toLong())
+            }
+            AdditionalInfo.INDEFINITE,
+            AdditionalInfo.RESERVED,
+            -> throw CborException("Invalid additional info for CborTag")
+        }
+    }
+
+    /**
+     * Formats this tag chain in RFC 8949 Section 8 diagnostic notation with an empty body (`outer(inner())`).
+     */
+    @JvmOverloads
+    fun toDiagnosticString(includeEncodingIndicators: Boolean = true): String =
+        formatCborTagDiagnostic(this, includeEncodingIndicators = includeEncodingIndicators)
+
+    override fun toString(): String = toDiagnosticString(includeEncodingIndicators = true)
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is CborTag) return false
+        if (ulongValue != other.ulongValue) return false
+        var left = tag
+        var right = other.tag
+        while (left != null && right != null) {
+            if (left.ulongValue != right.ulongValue) return false
+            left = left.tag
+            right = right.tag
+        }
+        return left == null && right == null
+    }
+
+    override fun hashCode(): Int {
+        var headerHash = CborMajorType.TAG.value
+        var current = tag
+        while (current != null) {
+            headerHash = 31 * headerHash + current.ulongValue.hashCode()
+            current = current.tag
+        }
+        return 31 * headerHash + ulongValue.hashCode()
+    }
+
     companion object {
+        operator fun invoke(
+            value: ULong,
+            tag: CborTag? = null,
+        ): CborTag = CborTag(value.toLong(), tag)
+
+        operator fun invoke(
+            value: UInt,
+            tag: CborTag? = null,
+        ): CborTag = CborTag(value.toULong().toLong(), tag)
+
         const val STANDARD_DATE_TIME: Long = 0L
         const val EPOCH_DATE_TIME: Long = 1L
         const val UNSIGNED_BIGNUM: Long = 2L

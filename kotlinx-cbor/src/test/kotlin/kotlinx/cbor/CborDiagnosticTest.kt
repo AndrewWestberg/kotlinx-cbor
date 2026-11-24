@@ -119,10 +119,9 @@ class CborDiagnosticTest {
         val controls = CborTextString("\"\\\b\u000c\n\r\t\u0001")
         assertEquals("\"\\\"\\\\\\b\\f\\n\\r\\t\\u0001\"", controls.toString())
 
-        val breakItem = CborOther(CborOtherType.BREAK, cbor = null)
-        assertEquals("break", breakItem.toString())
-        assertEquals("break", breakItem.toDiagnosticString(includeEncodingIndicators = false))
-        assertEquals("1(break)", CborOther(CborOtherType.BREAK, tag = CborTag(1uL), cbor = null).toString())
+        val singleFloat = CborFloat(2.5f, tag = CborTag(1uL))
+        assertEquals("1(2.5_2)", singleFloat.toString())
+        assertEquals("1(2.5)", singleFloat.toDiagnosticString(includeEncodingIndicators = false))
 
         val standaloneTag = CborTag(2uL, CborTag(1uL))
         assertEquals("1(2())", standaloneTag.toString())

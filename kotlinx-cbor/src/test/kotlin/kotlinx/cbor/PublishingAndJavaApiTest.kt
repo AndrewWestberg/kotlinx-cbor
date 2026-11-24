@@ -238,33 +238,6 @@ class PublishingAndJavaApiTest {
             import kotlinx.coroutines.flow.Flow;
 
             public class JavaConsumer {
-                static abstract class CustomDataItem extends CborDataItem {
-                    CustomDataItem() {
-                        super(CborMajorType.OTHER);
-                    }
-                    CustomDataItem(CborTag tag) {
-                        super(CborMajorType.OTHER, tag);
-                    }
-                }
-
-                static final class CustomDiscreteNumber extends CborDiscreteNumber {
-                    CustomDiscreteNumber(long value) {
-                        super(value, CborMajorType.POSITIVE_INTEGER);
-                    }
-                    CustomDiscreteNumber(long value, CborTag tag) {
-                        super(value, CborMajorType.POSITIVE_INTEGER, tag);
-                    }
-                }
-
-                static final class CustomOther extends CborOther {
-                    CustomOther() {
-                        super(CborOtherType.BREAK);
-                    }
-                    CustomOther(CborTag tag) {
-                        super(CborOtherType.BREAK, tag);
-                    }
-                }
-
                 public static void main(String[] args) {
                     CborChannel channel = new CborChannel(1024L);
                     Flow<LongByteBuffer> byteFlow = channel.asByteBufferFlow();
@@ -283,8 +256,17 @@ class PublishingAndJavaApiTest {
                     CborTag outerTag = new CborTag(1L);
                     CborTag innerTag = new CborTag(2L, outerTag);
 
+                    CborInteger iByte = new CborInteger((byte) -8);
+                    CborInteger iShort = new CborInteger((short) 1024);
+                    CborInteger iInt = new CborInteger(42);
                     CborInteger iLong = new CborInteger(42L);
                     CborInteger iLongTagged = new CborInteger(42L, innerTag);
+                    if (iByte.byteValueExact() != (byte) -8 ||
+                        iShort.shortValueExact() != (short) 1024 ||
+                        iInt.intValueExact() != 42 ||
+                        iLong.longValueExact() != 42L) {
+                        throw new AssertionError("Exact integer extractors failed in Java");
+                    }
                     CborInteger iBig = new CborInteger(BigInteger.valueOf(100L));
                     CborInteger iBigTagged = new CborInteger(BigInteger.TEN, outerTag);
                     CborInteger iStr = new CborInteger("18446744073709551615");
@@ -293,16 +275,28 @@ class PublishingAndJavaApiTest {
                     CborTextString text = new CborTextString("hello");
                     CborTextString textTagged = new CborTextString("world", outerTag);
                     CborByteString bytes = new CborByteString(wrapped);
+                    CborByteString bytesDirect = new CborByteString(new byte[] {9, 8});
                     CborByteString bytesTagged = new CborByteString(wrapped, outerTag);
                     CborFloat dbl = new CborFloat(3.5);
+                    CborFloat flt = new CborFloat(2.25f);
                     CborFloat half = new CborFloat(1.5, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT);
                     CborFloat single = new CborFloat(2.5, CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT, outerTag);
+                    if (flt.getFloatValue() != 2.25f || dbl.getDoubleValue() != 3.5) {
+                        throw new AssertionError("Float/Double readers failed in Java");
+                    }
+                    CborSimpleValue svBool = new CborSimpleValue(true);
                     CborSimpleValue svByte = new CborSimpleValue((byte) 16);
                     CborSimpleValue svByteTagged = new CborSimpleValue((byte) 32, outerTag);
                     CborSimpleValue svType = new CborSimpleValue(CborSimpleValueType.TRUE);
                     CborSimpleValue svTypeTagged = new CborSimpleValue(CborSimpleValueType.NULL, outerTag);
+                    if (!svBool.getBooleanValue() || svTypeTagged.getBooleanValueOrNull() != null) {
+                        throw new AssertionError("Boolean simple value readers failed in Java");
+                    }
 
                     CborArray array = new CborArray(new ArrayList<>());
+                    array.add(iByte);
+                    array.add(iShort);
+                    array.add(iInt);
                     array.add(iLong);
                     array.add(iLongTagged);
                     array.add(iBig);
@@ -312,19 +306,28 @@ class PublishingAndJavaApiTest {
                     array.add(text);
                     array.add(textTagged);
                     array.add(bytes);
+                    array.add(bytesDirect);
                     array.add(bytesTagged);
                     array.add(dbl);
+                    array.add(flt);
                     array.add(half);
                     array.add(single);
+                    array.add(svBool);
                     array.add(svByte);
                     array.add(svByteTagged);
                     array.add(svType);
                     array.add(svTypeTagged);
-                    array.add(new CustomDiscreteNumber(7L, outerTag));
-                    array.add(new CustomOther(outerTag));
+                    if (array.getByte(0) != (byte) -8 || array.getInt(2) != 42) {
+                        throw new AssertionError("Typed CborArray getters failed in Java");
+                    }
 
                     CborMap map = new CborMap(new LinkedHashMap<>(), outerTag);
                     map.put(text, array);
+                    map.put("count", 99);
+                    map.put(7L, true);
+                    if (map.getInt("count") != 99 || !map.getBoolean(7L) || !map.containsKey("count") || !map.containsKey(7L)) {
+                        throw new AssertionError("Typed CborMap operations failed in Java");
+                    }
 
                     CanonicalMap canonical = new CanonicalMap();
                     canonical.put(new CborTextString("bb"), iLong);
@@ -497,17 +500,32 @@ class PublishingAndJavaApiTest {
             import java.net.URI
             import java.time.Instant
 
+            fun describeExhaustively(item: CborDataItem): String =
+                when (item) {
+                    is CborInteger -> "int:${'$'}{item.toDiagnosticString(false)}"
+                    is CborByteString -> "bytes:${'$'}{item.byteLength}"
+                    is CborTextString -> "text:${'$'}{item.value}"
+                    is CborArray -> "arr:${'$'}{item.size}"
+                    is CborMap -> "map:${'$'}{item.size}"
+                    is CborSimpleValue -> "simple:${'$'}{item.unsignedValue}"
+                    is CborFloat -> "float:${'$'}{item.doubleValue}"
+                }
+
             fun main() = runBlocking {
                 val payload = cborMap {
                     add(
                         CborTextString("items") to cborArray(tag = CborTag(42L)) {
-                            add(CborInteger(7L, CborTag(1uL)))
-                            add(CborByteString(LongByteBuffer.wrap(byteArrayOf(9, 8))))
-                            add(CborFloat(1.5))
-                            add(CborSimpleValue.TRUE)
+                            add(7L, CborTag(1uL))
+                            add(byteArrayOf(9, 8))
+                            add(1.5f)
+                            add(true)
                         }
                     )
+                    put("count", 12)
+                    put(9L, "nine")
                 }
+                check(payload.getInt("count") == 12 && payload.getString(9L) == "nine")
+                check(describeExhaustively(payload).startsWith("map:"))
                 val encoded = payload.encodeCbor().toByteArray()
                 val channel = CborChannel(encoded.size.toLong() + 16L)
                 channel.write(LongByteBuffer.wrap(encoded))
@@ -593,6 +611,53 @@ class PublishingAndJavaApiTest {
                 )
             )
         assertNotEquals(0, forbiddenExit, "Expected internal MemorySegment APIs to be inaccessible to external Kotlin callers")
+
+        val negativeChecks =
+            listOf(
+                "SealedSubclass.kt" to
+                    """
+                    import kotlinx.cbor.model.*
+                    class IllegalItem : CborDataItem(CborMajorType.OTHER)
+                    """.trimIndent(),
+                "BareTagInContainer.kt" to
+                    """
+                    import kotlinx.cbor.ktx.cborArray
+                    import kotlinx.cbor.model.CborTag
+                    fun bad() = cborArray { add(CborTag(1L)) }
+                    """.trimIndent(),
+                "DslReceiverLeak.kt" to
+                    """
+                    import kotlinx.cbor.ktx.cborMap
+                    fun leak() = cborMap {
+                        putArray("nested") {
+                            put("outerLeak", 1)
+                        }
+                    }
+                    """.trimIndent(),
+            )
+        for ((fileName, code) in negativeChecks) {
+            val negFile = tempDir.resolve(fileName)
+            Files.writeString(negFile, code)
+            val negOutDir = tempDir.resolve("neg-$fileName").also { Files.createDirectories(it) }
+            val (negExit, _) =
+                runProcess(
+                    listOf(
+                        javaExecutable("java"),
+                        "-cp",
+                        kotlinCompilerClasspath,
+                        "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
+                        "-jvm-target",
+                        "21",
+                        "-no-stdlib",
+                        "-cp",
+                        compileClasspath,
+                        "-d",
+                        negOutDir.toString(),
+                        negFile.toString(),
+                    )
+                )
+            assertNotEquals(0, negExit, "Expected $fileName to be rejected by kotlinc")
+        }
     }
 
     @Test

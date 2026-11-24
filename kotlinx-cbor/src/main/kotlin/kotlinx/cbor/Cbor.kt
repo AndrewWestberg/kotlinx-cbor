@@ -575,21 +575,6 @@ internal fun writeConfiguredItem(
         }
     }
 
-    if (item !is CborInteger &&
-        item !is CborByteString &&
-        item !is CborTextString &&
-        item !is CborArray &&
-        item !is CborMap &&
-        item !is CborSimpleValue &&
-        item !is CborFloat &&
-        item !is CborTag &&
-        !(item is CborOther && item.type == CborOtherType.BREAK)
-    ) {
-        val bytes = runBlocking { item.encodeCbor() }.toByteArray()
-        out.write(bytes)
-        return
-    }
-
     writeTagChain(out, item.tag, retainSlices = config.retainParsedSlices)
 
     if (config.retainParsedSlices && item.cbor != null) {
@@ -729,19 +714,6 @@ internal fun writeConfiguredItem(
                     }
                 }
             }
-        }
-        is CborTag -> writeTagChain(out, item, retainSlices = config.retainParsedSlices)
-        is CborOther -> {
-            if (item.type == CborOtherType.BREAK) {
-                out.write(0xff)
-            } else {
-                val bytes = runBlocking { item.encodeCbor() }.toByteArray()
-                out.write(bytes)
-            }
-        }
-        else -> {
-            val bytes = runBlocking { item.encodeCbor() }.toByteArray()
-            out.write(bytes)
         }
     }
 }

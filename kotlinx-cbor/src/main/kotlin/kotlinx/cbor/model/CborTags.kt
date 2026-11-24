@@ -205,40 +205,13 @@ object CborTags {
     ): CborDataItem {
         if (item.tag === newTag) return item
         return when (item) {
-            is CborInteger -> {
-                val slice = item.cbor
-                if (slice != null) {
-                    CborInteger(TrustedSlice, item.ulongValue, item.majorType, newTag, slice)
-                } else {
-                    CborInteger(item.value, newTag, null)
-                }
-            }
+            is CborInteger -> item.copyWithTag(newTag)
             is CborByteString -> item.copyWithTag(newTag)
             is CborTextString -> item.copyWithTag(newTag)
             is CborArray -> item.copyWithTag(newTag)
             is CborMap -> item.copyWithTag(newTag)
             is CborSimpleValue -> item.copyWithTag(newTag)
-            is CborFloat -> {
-                val slice = item.cbor
-                if (slice != null) {
-                    CborFloat(TrustedSlice, item.value, item.type, newTag, slice)
-                } else {
-                    CborFloat(item.value, item.type, newTag)
-                }
-            }
-            is CborTag -> copyTagWithEnclosing(item, newTag)
-            is CborOther ->
-                if (item.javaClass == CborOther::class.java) {
-                    val slice = item.cbor
-                    if (slice != null) {
-                        CborOther(TrustedSlice, item.type, newTag, slice)
-                    } else {
-                        CborOther(item.type, newTag, null)
-                    }
-                } else {
-                    throw CborException("Cannot replace tag on custom CborOther subclass ${item.javaClass.name}")
-                }
-            else -> throw CborException("Cannot replace tag on custom CborDataItem subclass ${item.javaClass.name}")
+            is CborFloat -> item.copyWithTag(newTag)
         }
     }
 }

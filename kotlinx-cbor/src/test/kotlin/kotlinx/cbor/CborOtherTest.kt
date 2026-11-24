@@ -107,9 +107,11 @@ class CborOtherTest {
     fun testDiagnosticToStringAndReservedSimpleValues(): Unit =
         runBlocking {
             assertEquals("simple(255)", CborSimpleValue(0xff.toByte()).toString())
-            assertEquals("1234(true)", CborSimpleValue(CborSimpleValueType.TRUE, tag = CborTag(1234uL)).toString())
-            assertEquals("break", CborOther(CborOtherType.BREAK, cbor = null).toString())
+            assertEquals("simple(255)", CborSimpleValue(255u.toUByte()).toString())
+            assertEquals("1234(true)", CborSimpleValue(true, tag = CborTag(1234uL)).toString())
+            assertEquals(CborOtherType.BREAK, CborOtherType.fromByte(0xff.toByte()))
             assertEquals("-0.0_1", CborFloat(-0.0, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT).toString())
+            assertEquals("1.5_2", CborFloat(1.5f).toString())
             assertEquals("Infinity_2", CborFloat(Double.POSITIVE_INFINITY, CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT).toString())
             assertEquals("-Infinity_3", CborFloat(Double.NEGATIVE_INFINITY, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT).toString())
             assertEquals("NaN_1", CborFloat(Double.NaN, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT).toString())

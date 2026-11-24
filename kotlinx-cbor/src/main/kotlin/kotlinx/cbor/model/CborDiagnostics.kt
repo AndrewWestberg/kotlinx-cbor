@@ -596,7 +596,7 @@ private fun appendItemPreview(
     }
 
     when (item) {
-        is CborInteger -> sb.append(item.value)
+        is CborInteger -> sb.append(item.toDecimalString())
         is CborTextString -> {
             val sample = sampleTextString(item, MAX_KEY_PREVIEW_STRING_CHARS)
             sb.append('"')
@@ -701,9 +701,6 @@ private fun appendItemPreview(
                 sb.append('}')
             }
         }
-        is CborTag -> sb.append("tag(").append(item.ulongValue).append(')')
-        is CborOther -> sb.append(item.type.name.lowercase())
-        else -> sb.append(item.cborTypeName("CborDataItem"))
     }
 
     if (tags != null) {
