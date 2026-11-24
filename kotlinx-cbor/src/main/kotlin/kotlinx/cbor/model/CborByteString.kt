@@ -1,11 +1,14 @@
 package kotlinx.cbor.model
 
+import kotlinx.cbor.CborException
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import kotlinx.cbor.ktx.readByte
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.runBlocking
+import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
+import java.lang.foreign.ValueLayout
 
 /** Byte strings compare by content, independently of chunk boundaries and buffer cursors. */
 class CborByteString
@@ -139,6 +142,68 @@ class CborByteString
                     writeDefiniteBytes(buf, longByteBuffer)
                 }
             }
+
+        /** Total byte length of this byte string across definite or chunked segments. */
+        val byteLength: Long
+            get() = if (chunked) segments().sumOf { it.byteSize() } else longByteBuffer.limit
+
+        /**
+         * Extracts the payload bytes of this byte string into a newly allocated [ByteArray],
+         * concatenating chunks if [chunked] is `true` without mutating buffer cursors.
+         */
+        fun toByteArray(): ByteArray {
+            val segs = segments()
+            val totalLong = segs.sumOf { it.byteSize() }
+            if (totalLong > Int.MAX_VALUE) {
+                throw CborException("Byte string length $totalLong exceeds JVM array limit")
+            }
+            val result = ByteArray(totalLong.toInt())
+            var offset = 0
+            for (segment in segs) {
+                val len = segment.byteSize().toInt()
+                if (len > 0) {
+                    MemorySegment.copy(segment, ValueLayout.JAVA_BYTE, 0L, result, offset, len)
+                    offset += len
+                }
+            }
+            return result
+        }
+
+        /**
+         * Returns a fresh [LongByteBuffer] (`position = 0`, `limit = byteLength`) over the payload bytes
+         * of this byte string, handling both definite-length and chunked encodings without failing.
+         */
+        fun toLongByteBuffer(): LongByteBuffer {
+            if (!chunked) {
+                return longByteBuffer.contentSlice().asLongByteBuffer()
+            }
+            val segs = segments()
+            val totalLong = segs.sumOf { it.byteSize() }
+            if (totalLong <= Int.MAX_VALUE) {
+                return LongByteBuffer.wrap(toByteArray())
+            }
+            val combined = Arena.ofAuto().allocate(totalLong)
+            var offset = 0L
+            for (segment in segs) {
+                val len = segment.byteSize()
+                if (len > 0L) {
+                    MemorySegment.copy(segment, 0L, combined, offset, len)
+                    offset += len
+                }
+            }
+            return combined.asLongByteBuffer()
+        }
+
+        internal fun copyWithTag(newTag: CborTag?): CborByteString =
+            CborByteString(
+                buffer = cachedBuffer,
+                tag = newTag,
+                cbor = cbor,
+                chunked = chunked,
+                chunkWriterFlow = chunkWriterFlow,
+                chunks = chunks,
+                trustedSlice = cbor != null,
+            ).also { it.collectedChunks = collectedChunks }
 
         fun unchunked(): CborByteString {
             require(chunked) { "The byte string is already definite-length" }

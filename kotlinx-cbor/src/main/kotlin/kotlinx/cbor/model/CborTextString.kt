@@ -152,6 +152,17 @@ class CborTextString
                 }
             }
 
+        internal fun copyWithTag(newTag: CborTag?): CborTextString =
+            CborTextString(
+                value = cachedValue,
+                tag = newTag,
+                cbor = cbor,
+                chunked = chunked,
+                chunkWriterFlow = chunkWriterFlow,
+                chunks = chunks,
+                trustedSlice = cbor != null,
+            ).also { it.flowCollected = flowCollected }
+
         fun unchunked(): CborTextString {
             require(chunked) { "The text string is already definite-length" }
             return CborTextString(value, tag)

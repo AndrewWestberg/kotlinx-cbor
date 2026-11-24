@@ -1,6 +1,7 @@
 package cardano
 
 import com.google.common.truth.Truth.assertThat
+import kotlinx.cbor.Cbor
 import kotlinx.cbor.CborBytePipe
 import kotlinx.cbor.CborChannel
 import kotlinx.cbor.CborDecoderConfig
@@ -12,6 +13,7 @@ import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.model.CborArray
 import kotlinx.cbor.model.CborByteString
 import kotlinx.cbor.model.CborInteger
+import kotlinx.cbor.model.decodeEmbeddedCbor
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -49,15 +51,14 @@ class KotlinXCborParseLedgerTest {
             val ledger = readLedger("guild")
             assertThat(ledger.size).isEqualTo(2)
             assertThat((ledger[0] as CborInteger).value).isEqualTo(4.toBigInteger())
-            val embedded = ((ledger[1] as CborArray)[0] as CborByteString).longByteBuffer
-            val size = embedded.remaining()
+            val embedded = (ledger[1] as CborArray)[0] as CborByteString
+            val size = embedded.byteLength
             assertThat(size).isEqualTo(59_304_292L)
-
             val pipe = CborBytePipe(BOUNDED_PIPE_BYTES)
             val parser = CborParser(pipe, CborDecoderConfig(mapKeyTracking = MapKeyTracking.NONE))
             coroutineScope {
                 launch {
-                    pipe.write(embedded)
+                    pipe.write(embedded.toLongByteBuffer())
                     pipe.close()
                 }
                 assertThat(parser.nextToken()).isEqualTo(CborTokenType.START_ARRAY)
@@ -65,6 +66,10 @@ class KotlinXCborParseLedgerTest {
                 assertThat(parser.nextToken()).isNull()
             }
             assertThat(parser.streamOffset).isEqualTo(size)
+
+            val inner = embedded.decodeEmbeddedCbor(requireTag = false)
+            assertThat(inner).isInstanceOf(CborArray::class.java)
+            assertThat(inner.encodedSize()).isEqualTo(size.toULong())
         }
 
     @Tag("ledger")
@@ -157,6 +162,30 @@ class KotlinXCborParseLedgerTest {
                 assertThat(ledger.size).isEqualTo(2)
                 assertThat((ledger[0] as CborInteger).value).isEqualTo(4.toBigInteger())
                 assertThat((ledger[1] as CborInteger).value).isEqualTo(42.toBigInteger())
+            }
+        }
+
+        // Also verify embedded ledger byte string (both definite and chunked) unwraps without a second CborChannel
+        val innerArray = CborArray(mutableListOf(CborInteger(100), CborInteger(200)))
+        val innerBytes = Cbor.encodeToByteArray(innerArray)
+        val chunkedEmbedded =
+            CborByteString(
+                chunked = true,
+                chunks =
+                    mutableListOf(
+                        CborByteString(LongByteBuffer.wrap(innerBytes.copyOfRange(0, 2))),
+                        CborByteString(LongByteBuffer.wrap(innerBytes.copyOfRange(2, innerBytes.size))),
+                    ),
+            )
+        val syntheticEnvelope = CborArray(mutableListOf(CborInteger(4), CborArray(mutableListOf(chunkedEmbedded))))
+        Files.write(tempDir.resolve("embedded-sample.cbor"), Cbor.encodeToByteArray(syntheticEnvelope))
+        withLedgerDirProperty(tempDir.toString()) {
+            runBlocking {
+                val parsed = readLedger("embedded-sample")
+                val embedded = (parsed[1] as CborArray)[0] as CborByteString
+                assertThat(embedded.byteLength).isEqualTo(innerBytes.size.toLong())
+                val unwrapped = embedded.decodeEmbeddedCbor(requireTag = false)
+                assertThat(unwrapped).isEqualTo(innerArray)
             }
         }
     }

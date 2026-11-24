@@ -1,0 +1,175 @@
+package kotlinx.cbor.model
+
+import kotlinx.cbor.Cbor
+import kotlinx.cbor.CborDecoderConfig
+import kotlinx.cbor.CborEncoderConfig
+import kotlinx.cbor.CborException
+import kotlinx.cbor.buffer.LongByteBuffer
+import java.io.ByteArrayOutputStream
+
+/**
+ * RFC 8949 section 3.4.5.1 (`Tag 24` encoded CBOR data item) bidirectional helpers supporting
+ * both definite-length and chunked [CborByteString] payloads as well as embedded CBOR sequences.
+ */
+object CborEmbedded {
+    const val TAG: Long = CborTag.ENCODED_CBOR
+    private val TAG_ULONG: ULong = CborTag.ENCODED_CBOR.toULong()
+
+    /**
+     * Encodes [item] using [config] and wraps the encoded bytes in a `Tag 24` [CborByteString].
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun encode(
+        item: CborDataItem,
+        config: CborEncoderConfig = CborEncoderConfig.DEFAULT,
+        enclosingTag: CborTag? = null,
+    ): CborByteString {
+        val innerBytes = Cbor.encodeToByteArray(item, config)
+        return CborByteString(LongByteBuffer.wrap(innerBytes), tag = CborTag(TAG_ULONG, enclosingTag))
+    }
+
+    /**
+     * Wraps pre-encoded [rawCborBytes] in a `Tag 24` [CborByteString] (making a defensive copy of [rawCborBytes]).
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun encodeBytes(
+        rawCborBytes: ByteArray,
+        enclosingTag: CborTag? = null,
+    ): CborByteString =
+        CborByteString(LongByteBuffer.wrap(rawCborBytes.copyOf()), tag = CborTag(TAG_ULONG, enclosingTag))
+
+    /**
+     * Encodes [items] as a concatenated CBOR sequence using [config] and wraps the resulting bytes
+     * in a `Tag 24` [CborByteString].
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun encodeSequence(
+        items: Iterable<CborDataItem>,
+        config: CborEncoderConfig = CborEncoderConfig.DEFAULT,
+        enclosingTag: CborTag? = null,
+    ): CborByteString {
+        val out = ByteArrayOutputStream(64)
+        for (item in items) {
+            out.write(Cbor.encodeToByteArray(item, config))
+        }
+        return CborByteString(LongByteBuffer.wrap(out.toByteArray()), tag = CborTag(TAG_ULONG, enclosingTag))
+    }
+
+    /** Returns `true` if [item] is an unenclosed `Tag 24` [CborByteString]. */
+    @JvmStatic
+    fun isEmbeddedCbor(item: CborDataItem): Boolean {
+        val innerTag = item.tag ?: return false
+        return item is CborByteString && innerTag.ulongValue == TAG_ULONG && innerTag.tag == null
+    }
+
+    /**
+     * Unwraps a definite or chunked `Tag 24` [CborByteString] and decodes the single embedded CBOR item
+     * according to [config], failing with [CborException] if trailing bytes remain inside the byte string.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun decode(
+        item: CborDataItem,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+        requireTag: Boolean = true,
+        ignoreOuterTags: Boolean = false,
+    ): CborDataItem {
+        val byteString = extractEmbeddedByteString(item, requireTag, ignoreOuterTags)
+        return Cbor.decodeFull(byteString.toLongByteBuffer(), config)
+    }
+
+    /**
+     * Decodes outer CBOR wire [bytes] with [config] and then decodes the `Tag 24` embedded CBOR item.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun decode(
+        bytes: ByteArray,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+        requireTag: Boolean = true,
+        ignoreOuterTags: Boolean = false,
+    ): CborDataItem = decode(Cbor.decodeFull(bytes, config), config, requireTag, ignoreOuterTags)
+
+    /**
+     * Unwraps a definite or chunked `Tag 24` [CborByteString] and decodes zero or more concatenated
+     * embedded CBOR items (an RFC 8742 CBOR Sequence) according to [config].
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun decodeSequence(
+        item: CborDataItem,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+        requireTag: Boolean = true,
+        ignoreOuterTags: Boolean = false,
+    ): List<CborDataItem> {
+        val byteString = extractEmbeddedByteString(item, requireTag, ignoreOuterTags)
+        return Cbor.decodeSequence(byteString.toLongByteBuffer(), config)
+    }
+
+    /**
+     * Decodes outer CBOR wire [bytes] with [config] and then decodes the `Tag 24` embedded CBOR sequence.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun decodeSequence(
+        bytes: ByteArray,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+        requireTag: Boolean = true,
+        ignoreOuterTags: Boolean = false,
+    ): List<CborDataItem> = decodeSequence(Cbor.decodeFull(bytes, config), config, requireTag, ignoreOuterTags)
+
+    private fun extractEmbeddedByteString(
+        item: CborDataItem,
+        requireTag: Boolean,
+        ignoreOuterTags: Boolean,
+    ): CborByteString {
+        val innerTag = item.tag
+        if (requireTag) {
+            if (innerTag == null) {
+                throw CborException("Expected CBOR Tag 24 (#6.24) embedded CBOR byte string, got untagged ${item.majorType}")
+            }
+            if (innerTag.ulongValue != TAG_ULONG) {
+                throw CborException(
+                    "Expected CBOR Tag 24 (#6.24) embedded CBOR byte string, got tag ${innerTag.ulongValue} on ${item.majorType}",
+                )
+            }
+            if (!ignoreOuterTags && innerTag.tag != null) {
+                throw CborException("Unexpected outer tag ${innerTag.tag.ulongValue} enclosing CBOR Tag 24 (#6.24)")
+            }
+        } else if (innerTag != null && !ignoreOuterTags) {
+            if (innerTag.ulongValue != TAG_ULONG) {
+                throw CborException(
+                    "Expected untagged or CBOR Tag 24 (#6.24) embedded CBOR byte string, got tag ${innerTag.ulongValue} on ${item.majorType}",
+                )
+            }
+            if (innerTag.tag != null) {
+                throw CborException("Unexpected outer tag ${innerTag.tag.ulongValue} enclosing CBOR Tag 24 (#6.24)")
+            }
+        }
+        return item as? CborByteString
+            ?: throw CborException("CBOR Tag 24 (#6.24) embedded CBOR requires a byte string payload, got ${item.majorType}")
+    }
+}
+
+/** Encodes this [CborDataItem] as a `Tag 24` embedded CBOR [CborByteString] according to [config]. */
+fun CborDataItem.encodeEmbeddedCbor(
+    config: CborEncoderConfig = CborEncoderConfig.DEFAULT,
+    enclosingTag: CborTag? = null,
+): CborByteString = CborEmbedded.encode(this, config, enclosingTag)
+
+/** Decodes a single embedded CBOR item from this definite or chunked `Tag 24` [CborDataItem]. */
+fun CborDataItem.decodeEmbeddedCbor(
+    config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+    requireTag: Boolean = true,
+    ignoreOuterTags: Boolean = false,
+): CborDataItem = CborEmbedded.decode(this, config, requireTag, ignoreOuterTags)
+
+/** Decodes an embedded CBOR sequence from this definite or chunked `Tag 24` [CborDataItem]. */
+fun CborDataItem.decodeEmbeddedCborSequence(
+    config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+    requireTag: Boolean = true,
+    ignoreOuterTags: Boolean = false,
+): List<CborDataItem> = CborEmbedded.decodeSequence(this, config, requireTag, ignoreOuterTags)

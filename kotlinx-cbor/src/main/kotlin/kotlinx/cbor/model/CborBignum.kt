@@ -2,7 +2,6 @@ package kotlinx.cbor.model
 
 import kotlinx.cbor.CborException
 import kotlinx.cbor.buffer.LongByteBuffer
-import java.lang.foreign.ValueLayout
 import java.math.BigInteger
 
 /**
@@ -79,11 +78,12 @@ object CborBignum {
     }
 
     /**
-     * Decodes [item] as a [BigInteger] from either an untagged [CborInteger] (when [allowBasicInteger] is `true`)
+     * Decodes [item] as a [BigInteger] from either a [CborInteger] (when [allowBasicInteger] is `true`)
      * or a `Tag 2` / `Tag 3` [CborByteString].
      *
      * When [requireMinimal] is `true`, rejects indefinite-length bignum byte strings, leading `0x00` bytes,
      * and bignum payloads that fit within the basic `-2^64 .. 2^64 - 1` CBOR integer range.
+     * When [ignoreOuterTags] is `true`, enclosing outer tags (such as `Tag 55799`) are ignored.
      */
     @JvmStatic
     @JvmOverloads
@@ -91,12 +91,16 @@ object CborBignum {
         item: CborDataItem,
         requireMinimal: Boolean = false,
         allowBasicInteger: Boolean = true,
+        ignoreOuterTags: Boolean = false,
     ): BigInteger {
-        if (item is CborInteger && item.tag == null) {
-            if (!allowBasicInteger) {
-                throw CborException("Expected Tag 2 or Tag 3 bignum, got untagged CborInteger")
+        if (item is CborInteger) {
+            val intTag = item.tag
+            if (intTag == null || (ignoreOuterTags && intTag.ulongValue != UNSIGNED_TAG_ULONG && intTag.ulongValue != NEGATIVE_TAG_ULONG)) {
+                if (!allowBasicInteger) {
+                    throw CborException("Expected Tag 2 or Tag 3 bignum, got CborInteger")
+                }
+                return item.value
             }
-            return item.value
         }
         val innerTag =
             item.tag ?: throw CborException(
@@ -106,7 +110,7 @@ object CborBignum {
         if (tagValue != UNSIGNED_TAG_ULONG && tagValue != NEGATIVE_TAG_ULONG) {
             throw CborException("Expected bignum tag 2 or 3, got tag $tagValue on ${item.majorType}")
         }
-        if (innerTag.tag != null) {
+        if (!ignoreOuterTags && innerTag.tag != null) {
             throw CborException("Unexpected outer tag ${innerTag.tag.ulongValue} enclosing bignum tag $tagValue")
         }
         if (item !is CborByteString) {
@@ -130,13 +134,23 @@ object CborBignum {
 
     /**
      * Returns the [BigInteger] value of [item] if it is an untagged [CborInteger] or an unenclosed
-     * `Tag 2` / `Tag 3` [CborByteString], or `null` otherwise.
+     * `Tag 2` / `Tag 3` [CborByteString] (ignoring outer tags when [ignoreOuterTags] is `true`), or `null` otherwise.
      */
     @JvmStatic
-    fun decodeOrNull(item: CborDataItem): BigInteger? {
-        if (item is CborInteger && item.tag == null) return item.value
+    @JvmOverloads
+    fun decodeOrNull(
+        item: CborDataItem,
+        ignoreOuterTags: Boolean = false,
+    ): BigInteger? {
+        if (item is CborInteger) {
+            val intTag = item.tag
+            if (intTag == null || (ignoreOuterTags && intTag.ulongValue != UNSIGNED_TAG_ULONG && intTag.ulongValue != NEGATIVE_TAG_ULONG)) {
+                return item.value
+            }
+            return null
+        }
         val innerTag = item.tag ?: return null
-        if (innerTag.tag != null) return null
+        if (!ignoreOuterTags && innerTag.tag != null) return null
         val tagValue = innerTag.ulongValue
         if ((tagValue != UNSIGNED_TAG_ULONG && tagValue != NEGATIVE_TAG_ULONG) || item !is CborByteString) {
             return null
@@ -153,27 +167,15 @@ object CborBignum {
         return if (raw.size > 1 && raw[0] == 0.toByte()) raw.copyOfRange(1, raw.size) else raw
     }
 
-    internal fun extractByteStringBytes(item: CborByteString): ByteArray {
-        val segments = item.previewSegments().toList()
-        val totalLong = segments.sumOf { it.byteSize() }
-        if (totalLong > Int.MAX_VALUE) {
-            throw CborException("Byte string length $totalLong exceeds JVM array limit")
-        }
-        val result = ByteArray(totalLong.toInt())
-        var offset = 0
-        for (segment in segments) {
-            val len = segment.byteSize().toInt()
-            if (len > 0) {
-                java.lang.foreign.MemorySegment.copy(segment, ValueLayout.JAVA_BYTE, 0L, result, offset, len)
-                offset += len
-            }
-        }
-        return result
-    }
+    internal fun extractByteStringBytes(item: CborByteString): ByteArray = item.toByteArray()
 }
 
 /** Decodes this [CborDataItem] as a [BigInteger] via [CborBignum.decode]. */
-fun CborDataItem.toBigInteger(requireMinimal: Boolean = false): BigInteger = CborBignum.decode(this, requireMinimal = requireMinimal)
+fun CborDataItem.toBigInteger(
+    requireMinimal: Boolean = false,
+    ignoreOuterTags: Boolean = false,
+): BigInteger = CborBignum.decode(this, requireMinimal = requireMinimal, ignoreOuterTags = ignoreOuterTags)
 
 /** Decodes this [CborDataItem] as a [BigInteger] or returns `null` via [CborBignum.decodeOrNull]. */
-fun CborDataItem.toBigIntegerOrNull(): BigInteger? = CborBignum.decodeOrNull(this)
+fun CborDataItem.toBigIntegerOrNull(ignoreOuterTags: Boolean = false): BigInteger? =
+    CborBignum.decodeOrNull(this, ignoreOuterTags = ignoreOuterTags)

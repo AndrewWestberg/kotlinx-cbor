@@ -212,10 +212,15 @@ class PublishingAndJavaApiTest {
             javaSource,
             """
             import java.math.BigInteger;
+            import java.net.URI;
             import java.nio.ByteBuffer;
+            import java.time.Instant;
+            import java.time.OffsetDateTime;
+            import java.time.ZoneOffset;
             import java.util.ArrayList;
             import java.util.Arrays;
             import java.util.LinkedHashMap;
+            import java.util.List;
             import kotlinx.cbor.Cbor;
             import kotlinx.cbor.CborBytePipe;
             import kotlinx.cbor.CborChannel;
@@ -392,6 +397,49 @@ class PublishingAndJavaApiTest {
                             throw new AssertionError("Expected END_MAP then EOF");
                         }
                     }
+
+                    Instant ts = Instant.parse("2013-03-21T20:04:00Z");
+                    byte[] tag0Bytes = CborDateTime.encodeStandardDateTimeToByteArray(ts);
+                    if (!CborDateTime.decodeInstant(tag0Bytes).equals(ts)) {
+                        throw new AssertionError("CborDateTime Tag 0 Java round-trip failed");
+                    }
+                    OffsetDateTime odt = OffsetDateTime.of(2013, 3, 21, 22, 4, 0, 0, ZoneOffset.ofHours(2));
+                    if (!CborDateTime.decodeOffsetDateTime(CborDateTime.encodeStandardDateTimeToByteArray(odt)).equals(odt)) {
+                        throw new AssertionError("CborDateTime OffsetDateTime Java round-trip failed");
+                    }
+                    Instant halfSec = Instant.ofEpochSecond(1363896240L, 500_000_000L);
+                    if (!CborDateTime.decodeEpochInstant(CborDateTime.encodeEpochDateTimeToByteArray(halfSec)).equals(halfSec)) {
+                        throw new AssertionError("CborDateTime Tag 1 Java round-trip failed");
+                    }
+
+                    URI exampleUri = URI.create("http://www.example.com");
+                    if (!CborUri.decode(CborUri.encodeToByteArray(exampleUri)).equals(exampleUri)) {
+                        throw new AssertionError("CborUri Java round-trip failed");
+                    }
+
+                    CborByteString embedded = Cbor.DEFAULT.encodeEmbeddedCbor(iLong);
+                    if (!Cbor.DEFAULT.decodeEmbeddedCbor(embedded).equals(iLong)) {
+                        throw new AssertionError("Embedded CBOR Java round-trip failed");
+                    }
+                    CborByteString embeddedSeq = Cbor.encodeEmbeddedCborSequence(
+                        List.of(iLong, text),
+                        Cbor.DEFAULT.getEncoderConfig()
+                    );
+                    if (!Cbor.decodeEmbeddedCborSequence(embeddedSeq, CborDecoderConfig.DEFAULT).equals(List.of(iLong, text))) {
+                        throw new AssertionError("Embedded CBOR sequence Java round-trip failed");
+                    }
+                    if (embedded.toByteArray().length == 0) {
+                        throw new AssertionError("Expected non-empty CborByteString.toByteArray()");
+                    }
+
+                    CborDataItem selfDescBig = CborBignum.encode(bigVal, new CborTag(CborTag.SELF_DESCRIBED_CBOR));
+                    if (!CborTag.hasOutermostTag(selfDescBig, CborTag.SELF_DESCRIBED_CBOR) ||
+                        !CborTags.allTags(selfDescBig).equals(List.of(CborTag.SELF_DESCRIBED_CBOR, CborTag.UNSIGNED_BIGNUM))) {
+                        throw new AssertionError("CborTags Java inspection failed");
+                    }
+                    if (!CborBignum.decode(CborTag.untag(selfDescBig)).equals(bigVal)) {
+                        throw new AssertionError("CborTag.untag + CborBignum.decode failed in Java");
+                    }
                 }
             }
             """.trimIndent()
@@ -438,6 +486,7 @@ class PublishingAndJavaApiTest {
         Files.writeString(
             ktSource,
             """
+            import kotlinx.cbor.Cbor
             import kotlinx.cbor.CborChannel
             import kotlinx.cbor.buffer.LongByteBuffer
             import kotlinx.cbor.ktx.cborArray
@@ -445,6 +494,8 @@ class PublishingAndJavaApiTest {
             import kotlinx.cbor.model.*
             import kotlinx.coroutines.flow.toList
             import kotlinx.coroutines.runBlocking
+            import java.net.URI
+            import java.time.Instant
 
             fun main() = runBlocking {
                 val payload = cborMap {
@@ -465,6 +516,15 @@ class PublishingAndJavaApiTest {
                 check(decoded.size == 1 && decoded[0] == payload) {
                     "Round-trip mismatch: ${'$'}decoded"
                 }
+                val ts = Instant.parse("2013-03-21T20:04:00Z")
+                check(ts.toCborStandardDateTime().toInstant() == ts)
+                check(ts.toCborEpochDateTime().toInstant() == ts)
+                val uri = URI("https://example.org")
+                check(uri.toCborUri().toUri() == uri)
+                val embedded = payload.encodeEmbeddedCbor()
+                check(embedded.decodeEmbeddedCbor() == payload)
+                val wrapped = Cbor.decodeFull(Cbor.encodeToByteArray(CborMap(payload, tag = CborTag(CborTag.SELF_DESCRIBED_CBOR))))
+                check(wrapped.hasOutermostTag(CborTag.SELF_DESCRIBED_CBOR) && wrapped.untag() == payload)
             }
             """.trimIndent()
         )

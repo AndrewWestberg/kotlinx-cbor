@@ -91,6 +91,67 @@ class Cbor
          */
         fun encodeToByteArray(item: CborDataItem): ByteArray = encodeToByteArray(item, encoderConfig)
 
+        /**
+         * Encodes [item] according to [encoderConfig] and wraps the encoded bytes in a `Tag 24` [CborByteString].
+         */
+        @JvmOverloads
+        fun encodeEmbeddedCbor(
+            item: CborDataItem,
+            enclosingTag: CborTag? = null,
+        ): CborByteString = CborEmbedded.encode(item, encoderConfig, enclosingTag)
+
+        /**
+         * Encodes [items] as a concatenated CBOR sequence according to [encoderConfig] and wraps the bytes
+         * in a `Tag 24` [CborByteString].
+         */
+        @JvmOverloads
+        fun encodeEmbeddedCborSequence(
+            items: Iterable<CborDataItem>,
+            enclosingTag: CborTag? = null,
+        ): CborByteString = CborEmbedded.encodeSequence(items, encoderConfig, enclosingTag)
+
+        /**
+         * Unwraps a definite or chunked `Tag 24` [CborByteString] and decodes the single embedded CBOR item
+         * according to [decoderConfig].
+         */
+        @JvmOverloads
+        fun decodeEmbeddedCbor(
+            item: CborDataItem,
+            requireTag: Boolean = true,
+            ignoreOuterTags: Boolean = false,
+        ): CborDataItem = CborEmbedded.decode(item, decoderConfig, requireTag, ignoreOuterTags)
+
+        /**
+         * Decodes outer CBOR wire [bytes] and the enclosed `Tag 24` embedded CBOR item according to [decoderConfig].
+         */
+        @JvmOverloads
+        fun decodeEmbeddedCbor(
+            bytes: ByteArray,
+            requireTag: Boolean = true,
+            ignoreOuterTags: Boolean = false,
+        ): CborDataItem = CborEmbedded.decode(bytes, decoderConfig, requireTag, ignoreOuterTags)
+
+        /**
+         * Unwraps a definite or chunked `Tag 24` [CborByteString] and decodes zero or more concatenated
+         * embedded CBOR items according to [decoderConfig].
+         */
+        @JvmOverloads
+        fun decodeEmbeddedCborSequence(
+            item: CborDataItem,
+            requireTag: Boolean = true,
+            ignoreOuterTags: Boolean = false,
+        ): List<CborDataItem> = CborEmbedded.decodeSequence(item, decoderConfig, requireTag, ignoreOuterTags)
+
+        /**
+         * Decodes outer CBOR wire [bytes] and the enclosed `Tag 24` embedded CBOR sequence according to [decoderConfig].
+         */
+        @JvmOverloads
+        fun decodeEmbeddedCborSequence(
+            bytes: ByteArray,
+            requireTag: Boolean = true,
+            ignoreOuterTags: Boolean = false,
+        ): List<CborDataItem> = CborEmbedded.decodeSequence(bytes, decoderConfig, requireTag, ignoreOuterTags)
+
         companion object {
             /** Default RFC 8949 generic codec instance. */
             @JvmField
@@ -279,6 +340,95 @@ class Cbor
                 writeConfiguredItem(out, item, config)
                 return out.toByteArray()
             }
+
+            @JvmStatic
+            fun encodeEmbeddedCbor(
+                item: CborDataItem,
+                config: CborEncoderConfig,
+            ): CborByteString = CborEmbedded.encode(item, config, null)
+
+            @JvmStatic
+            fun encodeEmbeddedCbor(
+                item: CborDataItem,
+                config: CborEncoderConfig = CborEncoderConfig.DEFAULT,
+                enclosingTag: CborTag? = null,
+            ): CborByteString = CborEmbedded.encode(item, config, enclosingTag)
+
+            @JvmStatic
+            @JvmOverloads
+            fun encodeEmbeddedCborBytes(
+                rawCborBytes: ByteArray,
+                enclosingTag: CborTag? = null,
+            ): CborByteString = CborEmbedded.encodeBytes(rawCborBytes, enclosingTag)
+
+            @JvmStatic
+            fun encodeEmbeddedCborSequence(
+                items: Iterable<CborDataItem>,
+                config: CborEncoderConfig,
+            ): CborByteString = CborEmbedded.encodeSequence(items, config, null)
+
+            @JvmStatic
+            fun encodeEmbeddedCborSequence(
+                items: Iterable<CborDataItem>,
+                config: CborEncoderConfig = CborEncoderConfig.DEFAULT,
+                enclosingTag: CborTag? = null,
+            ): CborByteString = CborEmbedded.encodeSequence(items, config, enclosingTag)
+
+            @JvmStatic
+            fun decodeEmbeddedCbor(
+                item: CborDataItem,
+                config: CborDecoderConfig,
+            ): CborDataItem = CborEmbedded.decode(item, config)
+
+            @JvmStatic
+            fun decodeEmbeddedCbor(
+                item: CborDataItem,
+                config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+                requireTag: Boolean = true,
+                ignoreOuterTags: Boolean = false,
+            ): CborDataItem = CborEmbedded.decode(item, config, requireTag, ignoreOuterTags)
+
+            @JvmStatic
+            fun decodeEmbeddedCbor(
+                bytes: ByteArray,
+                config: CborDecoderConfig,
+            ): CborDataItem = CborEmbedded.decode(bytes, config)
+
+            @JvmStatic
+            fun decodeEmbeddedCbor(
+                bytes: ByteArray,
+                config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+                requireTag: Boolean = true,
+                ignoreOuterTags: Boolean = false,
+            ): CborDataItem = CborEmbedded.decode(bytes, config, requireTag, ignoreOuterTags)
+
+            @JvmStatic
+            fun decodeEmbeddedCborSequence(
+                item: CborDataItem,
+                config: CborDecoderConfig,
+            ): List<CborDataItem> = CborEmbedded.decodeSequence(item, config)
+
+            @JvmStatic
+            fun decodeEmbeddedCborSequence(
+                item: CborDataItem,
+                config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+                requireTag: Boolean = true,
+                ignoreOuterTags: Boolean = false,
+            ): List<CborDataItem> = CborEmbedded.decodeSequence(item, config, requireTag, ignoreOuterTags)
+
+            @JvmStatic
+            fun decodeEmbeddedCborSequence(
+                bytes: ByteArray,
+                config: CborDecoderConfig,
+            ): List<CborDataItem> = CborEmbedded.decodeSequence(bytes, config)
+
+            @JvmStatic
+            fun decodeEmbeddedCborSequence(
+                bytes: ByteArray,
+                config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+                requireTag: Boolean = true,
+                ignoreOuterTags: Boolean = false,
+            ): List<CborDataItem> = CborEmbedded.decodeSequence(bytes, config, requireTag, ignoreOuterTags)
 
             /**
              * Returns a read-only [LongByteBuffer] over the exact parsed CBOR bytes of [item] (including any
