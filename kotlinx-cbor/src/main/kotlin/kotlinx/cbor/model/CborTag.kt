@@ -67,8 +67,6 @@ class CborTag : CborDiscreteNumber {
         return buf.flip()
     }
 
-    override fun toString(): String = "CborTag(value=$ulongValue, tag=$tag)"
-
     companion object {
         const val STANDARD_DATE_TIME: Long = 0L
         const val EPOCH_DATE_TIME: Long = 1L

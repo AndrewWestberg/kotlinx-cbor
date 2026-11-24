@@ -255,4 +255,54 @@ class LongByteBufferTest {
         oversized.limit(Int.MAX_VALUE.toLong() + 1L)
         assertFailsWith<IllegalArgumentException> { oversized.asString() }
     }
+
+    @Test
+    fun testToStringFormatsPositionToLimitWithoutMutatingCursor() {
+        val allocated = LongByteBuffer.allocate(32)
+        allocated.put(0x01).put(0x02).put(0x03).flip()
+        assertEquals(
+            "LongByteBuffer(position=0, limit=3, capacity=32, memorySegment=010203)",
+            allocated.toString(),
+        )
+        assertEquals(0L, allocated.position)
+        assertEquals(3L, allocated.limit)
+
+        val raw = ByteArray(24) { (it + 1).toByte() }
+        val sliced = LongByteBuffer.wrap(raw)
+        sliced.position(2L)
+        sliced.limit(5L)
+        sliced.mark()
+        assertEquals(
+            "LongByteBuffer(position=2, limit=5, capacity=24, memorySegment=030405)",
+            sliced.toString(),
+        )
+        assertEquals(2L, sliced.position)
+        assertEquals(5L, sliced.limit)
+        assertEquals(2L, sliced.mark)
+
+        // Exactly 16 bytes in [2, 18) -> no ellipsis
+        sliced.limit(18L)
+        assertEquals(
+            "LongByteBuffer(position=2, limit=18, capacity=24, memorySegment=030405060708090a0b0c0d0e0f101112)",
+            sliced.toString(),
+        )
+        assertEquals(2L, sliced.position)
+
+        // 17 bytes in [2, 19) -> truncated to 16 bytes with ...
+        sliced.limit(19L)
+        assertEquals(
+            "LongByteBuffer(position=2, limit=19, capacity=24, memorySegment=030405060708090a0b0c0d0e0f101112...)",
+            sliced.toString(),
+        )
+        assertEquals(2L, sliced.position)
+
+        // Empty slice [5, 5)
+        sliced.position(5L)
+        sliced.limit(5L)
+        assertEquals(
+            "LongByteBuffer(position=5, limit=5, capacity=24, memorySegment=)",
+            sliced.toString(),
+        )
+        assertEquals(5L, sliced.position)
+    }
 }

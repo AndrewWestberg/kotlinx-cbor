@@ -90,8 +90,4 @@ class CborArray
                 (other is CborArray && containerEquals(this, other))
 
         override fun hashCode(): Int = containerHashCode(this)
-
-        override fun toString(): String {
-            return "CborArray(items=$items, tag=$tag, chunked=$chunked)"
-        }
     }

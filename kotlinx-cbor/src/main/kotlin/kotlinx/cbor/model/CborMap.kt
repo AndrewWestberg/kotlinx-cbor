@@ -102,8 +102,4 @@ class CborMap
                 (other is CborMap && containerEquals(this, other))
 
         override fun hashCode(): Int = containerHashCode(this)
-
-        override fun toString(): String {
-            return "CborMap(items=$items, tag=$tag, chunked=$chunked)"
-        }
     }

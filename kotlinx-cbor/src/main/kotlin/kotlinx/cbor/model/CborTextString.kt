@@ -162,6 +162,4 @@ class CborTextString
                 (other is CborTextString && super.equals(other) && value == other.value)
 
         override fun hashCode(): Int = 31 * super.hashCode() + value.hashCode()
-
-        override fun toString(): String = "CborTextString(value=$value, tag=$tag, chunked=$chunked)"
     }

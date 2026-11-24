@@ -2,9 +2,13 @@ package kotlinx.cbor
 
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.model.*
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotEquals
 
 class CborOtherTest {
     companion object {
@@ -98,4 +102,39 @@ class CborOtherTest {
     @MethodSource("provideHexAndExpectedValues")
     fun testEncodeCborOtherPreAllocate(arguments: Pair<String, CborOther>) =
         cborChannel.assertChannelEncode(arguments, buffer = LongByteBuffer.allocate(128))
+
+    @Test
+    fun testDiagnosticToStringAndReservedSimpleValues() =
+        runBlocking {
+            assertEquals("simple(255)", CborSimpleValue(0xff.toByte()).toString())
+            assertEquals("1234(true)", CborSimpleValue(CborSimpleValueType.TRUE, tag = CborTag(1234uL)).toString())
+            assertEquals("break", CborOther(CborOtherType.BREAK, cbor = null).toString())
+            assertEquals("-0.0_1", CborFloat(-0.0, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT).toString())
+            assertEquals("Infinity_2", CborFloat(Double.POSITIVE_INFINITY, CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT).toString())
+            assertEquals("-Infinity_3", CborFloat(Double.NEGATIVE_INFINITY, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT).toString())
+            assertEquals("NaN_1", CborFloat(Double.NaN, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT).toString())
+
+            assertEquals(CborSimpleValueType.UNALLOCATED, CborSimpleValueType.ofByte(0))
+            assertEquals(24, CborSimpleValueType.RESERVED.value)
+            assertEquals(CborSimpleValueType.RESERVED, CborSimpleValue.RESERVED.cborSimpleValueType)
+            assertEquals(24.toUByte(), CborSimpleValue.RESERVED.unsignedValue)
+            assertEquals("simple(24)", CborSimpleValue.RESERVED.toString())
+            assertNotEquals(CborSimpleValue(0), CborSimpleValue.RESERVED)
+            for (reserved in 24..31) {
+                assertFailsWith<IllegalArgumentException> { CborSimpleValue(reserved.toByte()) }
+            }
+            assertFailsWith<CborException> { CborSimpleValue.RESERVED.encodeCbor() }
+            assertFailsWith<CborException> { Cbor.encodeToByteArray(CborSimpleValue.RESERVED) }
+            assertFailsWith<CborException> {
+                CborBytePipe(64).use { pipe ->
+                    CborGenerator(pipe).use { gen ->
+                        gen.writeDataItem(CborSimpleValue.RESERVED)
+                    }
+                }
+            }
+            assertFailsWith<CborException> {
+                val ch = CborChannel(64)
+                ch.write(CborSimpleValue.RESERVED)
+            }
+        }
 }

@@ -705,27 +705,23 @@ class CborGenerator internal constructor(
                             if (item.chunked && !config.definiteLengthsOnly) {
                                 writeByte(0x5f)
                                 val streamingFlow = item.streamingFlowOrNull()
-                                val chunks = item.chunks
-                                when {
-                                    streamingFlow != null -> {
-                                        streamingFlow.collect { chunk ->
-                                            require(!chunk.chunked && chunk.tag == null) {
-                                                "Byte string chunks must be untagged and definite"
-                                            }
-                                            val seg = chunk.longByteBuffer.contentSlice()
-                                            writeHeader(2, seg.byteSize().toULong())
-                                            writeSegmentChunked(seg)
+                                if (streamingFlow != null) {
+                                    streamingFlow.collect { chunk ->
+                                        require(!chunk.chunked && chunk.tag == null) {
+                                            "Byte string chunks must be untagged and definite"
                                         }
+                                        val seg = chunk.longByteBuffer.contentSlice()
+                                        writeHeader(2, seg.byteSize().toULong())
+                                        writeSegmentChunked(seg)
                                     }
-                                    chunks != null -> {
-                                        for (chunk in chunks) {
-                                            require(!chunk.chunked && chunk.tag == null) {
-                                                "Byte string chunks must be untagged and definite"
-                                            }
-                                            val seg = chunk.longByteBuffer.contentSlice()
-                                            writeHeader(2, seg.byteSize().toULong())
-                                            writeSegmentChunked(seg)
+                                } else {
+                                    for (chunk in item.previewChunks()) {
+                                        require(!chunk.chunked && chunk.tag == null) {
+                                            "Byte string chunks must be untagged and definite"
                                         }
+                                        val seg = chunk.longByteBuffer.contentSlice()
+                                        writeHeader(2, seg.byteSize().toULong())
+                                        writeSegmentChunked(seg)
                                     }
                                 }
                                 writeByte(0xff)
@@ -855,6 +851,9 @@ class CborGenerator internal constructor(
                             }
                         }
                         is CborSimpleValue -> {
+                            if (item.cborSimpleValueType == CborSimpleValueType.RESERVED) {
+                                throw CborException("Reserved simple value type")
+                            }
                             val u = item.unsignedValue.toInt()
                             if (u <= 23) {
                                 writeByte(0xe0 or u)
