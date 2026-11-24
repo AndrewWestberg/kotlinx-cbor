@@ -89,6 +89,16 @@ class CborMap
         internal fun streamingFlowOrNull(): Flow<Pair<CborDataItem, CborDataItem>>? =
             if (chunked && cbor == null && items.isEmpty() && !flowCollected) chunkWriterFlow else null
 
+        internal fun copyWithTag(newTag: CborTag?): CborMap =
+            CborMap(
+                items = items,
+                tag = newTag,
+                cbor = cbor,
+                chunked = chunked,
+                chunkWriterFlow = chunkWriterFlow,
+                trustedSlice = cbor != null,
+            ).also { it.flowCollected = flowCollected }
+
         internal fun semanticItems(): Map<CborDataItem, CborDataItem> {
             if (chunked && cbor == null && items.isEmpty() && !flowCollected) {
                 runBlocking { chunkWriterFlow.collect { (key, value) -> items[key] = value } }

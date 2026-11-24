@@ -112,6 +112,16 @@ class CborSimpleValue private constructor(
 
     val cborSimpleValueType: CborSimpleValueType = CborSimpleValueType.ofByte(value)
 
+    internal fun copyWithTag(newTag: CborTag?): CborSimpleValue =
+        CborSimpleValue(
+            value = value,
+            type = type,
+            tag = newTag,
+            cbor = cbor,
+            trustedSlice = cbor != null,
+            allowReserved = cborSimpleValueType == CborSimpleValueType.RESERVED && cbor == null,
+        )
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (javaClass != other?.javaClass) return false

@@ -163,15 +163,10 @@ class KeepRaw<out T> private constructor(
             val bstr =
                 item as? CborByteString
                     ?: throw CborException("CBOR Tag 24 (#6.24) must wrap a byte string, got ${item.majorType}")
-            val innerBytes =
-                if (bstr.chunked) {
-                    if (era == CardanoEra.CONWAY) {
-                        throw CborException("Conway embedded CBOR (#6.24) requires a definite-length byte string")
-                    }
-                    bstr.unchunked().longByteBuffer.toByteArray()
-                } else {
-                    bstr.longByteBuffer.toByteArray()
-                }
+            if (bstr.chunked && era == CardanoEra.CONWAY) {
+                throw CborException("Conway embedded CBOR (#6.24) requires a definite-length byte string")
+            }
+            val innerBytes = bstr.toByteArray()
             val innerItem = Cbor.decodeFull(innerBytes, era.decoderConfig)
             return KeepRaw(decoder.apply(innerItem), innerBytes)
         }

@@ -77,6 +77,16 @@ class CborArray
         internal fun streamingFlowOrNull(): Flow<CborDataItem>? =
             if (chunked && cbor == null && items.isEmpty() && !flowCollected) chunkWriterFlow else null
 
+        internal fun copyWithTag(newTag: CborTag?): CborArray =
+            CborArray(
+                items = items,
+                tag = newTag,
+                cbor = cbor,
+                chunked = chunked,
+                chunkWriterFlow = chunkWriterFlow,
+                trustedSlice = cbor != null,
+            ).also { it.flowCollected = flowCollected }
+
         internal fun semanticItems(): List<CborDataItem> {
             if (chunked && cbor == null && items.isEmpty() && !flowCollected) {
                 runBlocking { chunkWriterFlow.collect { items.add(it) } }

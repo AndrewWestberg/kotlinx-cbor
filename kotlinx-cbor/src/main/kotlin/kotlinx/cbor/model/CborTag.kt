@@ -80,5 +80,44 @@ class CborTag : CborDiscreteNumber {
         const val FINITE_SET: Long = 258L
         const val EXPLICIT_MAP: Long = 259L
         const val SELF_DESCRIBED_CBOR: Long = 55799L
+
+        @JvmStatic
+        fun outermostTag(item: CborDataItem): Long? = CborTags.outermostTag(item)
+
+        @JvmStatic
+        fun innermostTag(item: CborDataItem): Long? = CborTags.innermostTag(item)
+
+        @JvmStatic
+        fun allTags(item: CborDataItem): List<Long> = CborTags.allTags(item)
+
+        @JvmStatic
+        fun hasTag(
+            item: CborDataItem,
+            tagValue: Long,
+        ): Boolean = CborTags.hasTag(item, tagValue)
+
+        @JvmStatic
+        fun hasOutermostTag(
+            item: CborDataItem,
+            tagValue: Long,
+        ): Boolean = CborTags.hasOutermostTag(item, tagValue)
+
+        @JvmStatic
+        fun untag(item: CborDataItem): CborDataItem = CborTags.untag(item)
+
+        @JvmStatic
+        fun untag(
+            item: CborDataItem,
+            tagValue: Long,
+        ): CborDataItem = CborTags.untag(item, tagValue)
+
+        @JvmStatic
+        fun untagAll(item: CborDataItem): CborDataItem = CborTags.untagAll(item)
+
+        @JvmStatic
+        fun untagAll(
+            item: CborDataItem,
+            tagValue: Long,
+        ): CborDataItem = CborTags.untagAll(item, tagValue)
     }
 }
