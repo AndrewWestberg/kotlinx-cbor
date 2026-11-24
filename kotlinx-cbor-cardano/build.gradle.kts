@@ -28,8 +28,12 @@ tasks.test {
     }
     ledgerDir?.let {
         val dir = rootProject.file(it)
-        inputs.files(fileTree(dir) { include("*.cbor") })
-        systemProperty("kotlinx.cbor.ledgerDir", dir.absolutePath)
+        jvmArgumentProviders.add(
+            objects.newInstance<LedgerDirTestArgumentProvider>().apply {
+                this.ledgerDir.set(dir)
+                ledgerFiles.from(fileTree(dir) { include("*.cbor") })
+            },
+        )
     }
 }
 
@@ -50,8 +54,9 @@ val fixturesChecksums = rootProject.layout.projectDirectory.file("scripts/fixtur
 
 val fetchLedgerFixtures =
     tasks.register<Exec>("fetchLedgerFixtures") {
+        val downloadFixtures = ledgerDir == null
         workingDir = rootProject.projectDir
-        onlyIf { ledgerDir == null }
+        onlyIf { downloadFixtures }
         inputs.file(fetchFixturesScript).withPathSensitivity(PathSensitivity.NONE)
         inputs.file(fixturesChecksums).withPathSensitivity(PathSensitivity.NONE)
         inputs.property("fixtureNames", ledgerFixtureNames)
@@ -75,21 +80,28 @@ tasks.register<Test>("ledgerTest") {
     }
     val configuredLedgerDir = ledgerDir?.let(rootProject::file)
     if (configuredLedgerDir != null) {
-        inputs.files(fileTree(configuredLedgerDir) { include("*.cbor") })
-        systemProperty("kotlinx.cbor.ledgerDir", configuredLedgerDir.absolutePath)
+        jvmArgumentProviders.add(
+            objects.newInstance<LedgerDirTestArgumentProvider>().apply {
+                this.ledgerDir.set(configuredLedgerDir)
+                ledgerFiles.from(fileTree(configuredLedgerDir) { include("*.cbor") })
+            },
+        )
     } else {
-        inputs.file(fixturesChecksums).withPathSensitivity(PathSensitivity.NONE)
+        val expectedFixtures = expectedLedgerFixtures
+        val checksumsFile = fixturesChecksums
+        val defaultFixturesDir = fixturesDir
         outputs.upToDateWhen {
-            expectedLedgerFixtures.all { it.get().asFile.isFile }
+            expectedFixtures.all { it.get().asFile.isFile }
         }
         jvmArgumentProviders.add(
-            CommandLineArgumentProvider {
-                listOf("-Dkotlinx.cbor.ledgerDir=${fixturesDir.get().asFile.absolutePath}")
+            objects.newInstance<LedgerDirTestArgumentProvider>().apply {
+                this.ledgerDir.set(defaultFixturesDir)
+                this.fixturesChecksums.set(checksumsFile)
             },
         )
         doFirst {
             val missingFixtures =
-                expectedLedgerFixtures
+                expectedFixtures
                     .map { it.get().asFile }
                     .filterNot { it.isFile }
             if (missingFixtures.isNotEmpty()) {

@@ -1,7 +1,7 @@
 import com.github.benmanes.gradle.versions.updates.DependencyUpdatesTask
 import com.vanniktech.maven.publish.MavenPublishBaseExtension
-import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.gradle.api.plugins.JavaPluginExtension
+import org.gradle.api.publish.maven.tasks.GenerateMavenPom
 import org.gradle.api.tasks.bundling.AbstractArchiveTask
 import org.gradle.api.tasks.bundling.Jar
 import org.gradle.api.tasks.testing.Test
@@ -179,64 +179,41 @@ subprojects {
 
 evaluationDependsOnChildren()
 
-val coreProject = project(":kotlinx-cbor")
-val cardanoProject = project(":kotlinx-cbor-cardano")
+project(":kotlinx-cbor").tasks.named<Test>("test") {
+    val coreProject = project
+    val cardanoProject = rootProject.project(":kotlinx-cbor-cardano")
+    val coreRuntimeClasspath = coreProject.configurations.named("runtimeClasspath")
+    val cardanoRuntimeClasspath = cardanoProject.configurations.named("runtimeClasspath")
+    val coreRuntimeArtifacts = coreRuntimeClasspath.flatMap { it.incoming.artifacts.resolvedArtifacts }
+    val cardanoRuntimeArtifacts = cardanoRuntimeClasspath.flatMap { it.incoming.artifacts.resolvedArtifacts }
 
-val corePomFile = coreProject.layout.buildDirectory.file("publications/maven/pom-default.xml")
-val coreMainJar = coreProject.tasks.named<Jar>("jar").flatMap { it.archiveFile }
-val coreSourcesJar = coreProject.tasks.named<AbstractArchiveTask>("sourcesJar").flatMap { it.archiveFile }
-val coreJavadocJar = coreProject.tasks.named<AbstractArchiveTask>("plainJavadocJar").flatMap { it.archiveFile }
-val coreRuntimeArtifacts = coreProject.configurations.named("runtimeClasspath").flatMap { it.incoming.artifacts.resolvedArtifacts }
-val coreKotlinCompilerFiles = coreProject.configurations.named("kotlinCompilerClasspath")
-
-val cardanoPomFile = cardanoProject.layout.buildDirectory.file("publications/maven/pom-default.xml")
-val cardanoMainJar = cardanoProject.tasks.named<Jar>("jar").flatMap { it.archiveFile }
-val cardanoSourcesJar = cardanoProject.tasks.named<AbstractArchiveTask>("sourcesJar").flatMap { it.archiveFile }
-val cardanoJavadocJar = cardanoProject.tasks.named<AbstractArchiveTask>("plainJavadocJar").flatMap { it.archiveFile }
-val cardanoRuntimeArtifacts =
-    cardanoProject.configurations.named("runtimeClasspath").flatMap { it.incoming.artifacts.resolvedArtifacts }
-
-coreProject.tasks.named<Test>("test") {
-    dependsOn(
-        coreProject.tasks.named("generatePomFileForMavenPublication"),
-        coreMainJar,
-        coreSourcesJar,
-        coreJavadocJar,
-        cardanoProject.tasks.named("generatePomFileForMavenPublication"),
-        cardanoMainJar,
-        cardanoSourcesJar,
-        cardanoJavadocJar,
-    )
     jvmArgumentProviders.add(
-        CommandLineArgumentProvider {
-            val coreArtifactEntries =
-                coreRuntimeArtifacts.get().mapNotNull { artifact ->
-                    val id = artifact.id.componentIdentifier as? ModuleComponentIdentifier
-                    id?.let { "${it.group}:${it.module}:${it.version}=${artifact.file.absolutePath}" }
-                }
-            val cardanoModuleEntries =
-                cardanoRuntimeArtifacts.get().mapNotNull { artifact ->
-                    val id = artifact.id.componentIdentifier as? ModuleComponentIdentifier
-                    id?.let { "${it.group}:${it.module}:${it.version}=${artifact.file.absolutePath}" }
-                }
-            val cardanoArtifactEntries =
-                listOf("kotlinx.cbor:kotlinx-cbor:${Versions.PROJECT}=${coreMainJar.get().asFile.absolutePath}") +
-                    cardanoModuleEntries
-            listOf(
-                "-Dkotlinx.cbor.pomFile=${corePomFile.get().asFile.absolutePath}",
-                "-Dkotlinx.cbor.mainJar=${coreMainJar.get().asFile.absolutePath}",
-                "-Dkotlinx.cbor.sourcesJar=${coreSourcesJar.get().asFile.absolutePath}",
-                "-Dkotlinx.cbor.javadocJar=${coreJavadocJar.get().asFile.absolutePath}",
-                "-Dkotlinx.cbor.resolvedArtifacts=${coreArtifactEntries.joinToString("|")}",
-                "-Dkotlinx.cbor.cardano.pomFile=${cardanoPomFile.get().asFile.absolutePath}",
-                "-Dkotlinx.cbor.cardano.mainJar=${cardanoMainJar.get().asFile.absolutePath}",
-                "-Dkotlinx.cbor.cardano.sourcesJar=${cardanoSourcesJar.get().asFile.absolutePath}",
-                "-Dkotlinx.cbor.cardano.javadocJar=${cardanoJavadocJar.get().asFile.absolutePath}",
-                "-Dkotlinx.cbor.cardano.resolvedArtifacts=${cardanoArtifactEntries.distinct().joinToString("|")}",
-                "-Dkotlinx.cbor.kotlinCompilerClasspath=${coreKotlinCompilerFiles.get().files.joinToString(
-                    File.pathSeparator,
-                ) { it.absolutePath }}",
+        coreProject.objects.newInstance<PublishingTestArgumentProvider>().apply {
+            corePomFile.set(
+                coreProject.tasks
+                    .named<GenerateMavenPom>("generatePomFileForMavenPublication")
+                    .flatMap { it.destinationFile },
             )
+            coreMainJar.set(coreProject.tasks.named<Jar>("jar").flatMap { it.archiveFile })
+            coreSourcesJar.set(coreProject.tasks.named<AbstractArchiveTask>("sourcesJar").flatMap { it.archiveFile })
+            coreJavadocJar.set(coreProject.tasks.named<AbstractArchiveTask>("plainJavadocJar").flatMap { it.archiveFile })
+            this.coreRuntimeClasspath.from(coreRuntimeClasspath)
+            coreRuntimeCoordinates.set(coreRuntimeArtifacts.map(PublishingTestArgumentProvider::moduleCoordinates))
+            this.coreRuntimeArtifacts.set(coreRuntimeArtifacts)
+            cardanoPomFile.set(
+                cardanoProject.tasks
+                    .named<GenerateMavenPom>("generatePomFileForMavenPublication")
+                    .flatMap { it.destinationFile },
+            )
+            cardanoMainJar.set(cardanoProject.tasks.named<Jar>("jar").flatMap { it.archiveFile })
+            cardanoSourcesJar.set(cardanoProject.tasks.named<AbstractArchiveTask>("sourcesJar").flatMap { it.archiveFile })
+            cardanoJavadocJar.set(cardanoProject.tasks.named<AbstractArchiveTask>("plainJavadocJar").flatMap { it.archiveFile })
+            this.cardanoRuntimeClasspath.from(cardanoRuntimeClasspath)
+            cardanoRuntimeCoordinates.set(
+                cardanoRuntimeArtifacts.map(PublishingTestArgumentProvider::cardanoModuleCoordinates),
+            )
+            this.cardanoRuntimeArtifacts.set(cardanoRuntimeArtifacts)
+            kotlinCompilerClasspath.from(coreProject.configurations.named("kotlinCompilerClasspath"))
         },
     )
 }

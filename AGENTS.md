@@ -43,7 +43,12 @@ Formatting rules for `*.kt` and `*.kts` files are configured in `.editorconfig` 
 
 - **Run unit and property tests** (matches `jobs.build` in `.github/workflows/test.yml` on pushes and pull requests):
   ```bash
-  ./gradlew test -PisGithubActions --continue
+  ./gradlew test -PisGithubActions --build-cache --continue
+  ```
+- **Verify build and configuration cache serialization locally**:
+  ```bash
+  ./gradlew test -PisGithubActions --build-cache --configuration-cache --continue
+  ./gradlew ledgerTest -PisGithubActions --build-cache --configuration-cache --dry-run
   ```
 - **Run tests with local Cardano ledger snapshots** (forwards `-Dkotlinx.cbor.ledgerDir`; missing `guild.cbor`, `preprod.cbor`, or `mainnet.cbor` files are skipped via JUnit assumptions before buffer allocation, and blank `-PledgerDir` values fall back to `src/test/resources`):
   ```bash
@@ -51,7 +56,7 @@ Formatting rules for `*.kt` and `*.kts` files are configured in `.editorconfig` 
   ```
 - **Run dedicated ledger verification tests** (matches `jobs.ledger` in `.github/workflows/test.yml` after `jobs.build` on pushes, dispatches, and same-repository or public pull requests, skipping private fork pull requests; caches/downloads `guild` and `preprod` fixtures from GitHub releases into `build/fixtures` and fails if expected files are missing when `-PledgerDir` is omitted, while `-PledgerDir` skips absent files via JUnit assumptions; add `-PmainnetFixture` locally to include the 64 GiB heap `mainnet` run):
   ```bash
-  ./gradlew ledgerTest -PisGithubActions --continue
+  ./gradlew ledgerTest -PisGithubActions --build-cache --continue
   ./gradlew ledgerTest -PisGithubActions -PledgerDir=/path/to/ledgers --continue
   ```
 - **Strict JUnit discovery**: All Gradle `Test` tasks (`test` and `ledgerTest`) configure `-Djunit.platform.discovery.issue.severity.critical=WARNING` in `build.gradle.kts` and fail on JUnit Platform discovery warnings or errors. `@Test` methods must return `Unit` (declare an explicit `: Unit` return type on expression-bodied tests such as `= runBlocking { ... }` when the trailing expression returns a non-`Unit` value).
