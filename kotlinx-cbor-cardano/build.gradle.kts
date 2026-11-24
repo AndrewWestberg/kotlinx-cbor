@@ -34,12 +34,31 @@ tasks.test {
 }
 
 val mainnetFixture = providers.gradleProperty("mainnetFixture").isPresent
+val ledgerFixtureNames =
+    buildList {
+        add("guild")
+        add("preprod")
+        if (mainnetFixture) add("mainnet")
+    }
+val fixturesDir = rootProject.layout.buildDirectory.dir("fixtures")
+val expectedLedgerFixtures =
+    ledgerFixtureNames.map { name ->
+        fixturesDir.map { it.file("$name.cbor") }
+    }
+val fetchFixturesScript = rootProject.layout.projectDirectory.file("scripts/fetch-fixtures.sh")
+val fixturesChecksums = rootProject.layout.projectDirectory.file("scripts/fixtures.sha256")
+
 val fetchLedgerFixtures =
     tasks.register<Exec>("fetchLedgerFixtures") {
         workingDir = rootProject.projectDir
         onlyIf { ledgerDir == null }
-        commandLine("bash", "scripts/fetch-fixtures.sh", "guild", "preprod")
-        if (mainnetFixture) args("mainnet")
+        inputs.file(fetchFixturesScript).withPathSensitivity(PathSensitivity.NONE)
+        inputs.file(fixturesChecksums).withPathSensitivity(PathSensitivity.NONE)
+        inputs.property("fixtureNames", ledgerFixtureNames)
+        outputs.files(expectedLedgerFixtures)
+        outputs.cacheIf { false }
+        commandLine("bash", "scripts/fetch-fixtures.sh")
+        args(ledgerFixtureNames)
     }
 
 tasks.register<Test>("ledgerTest") {
@@ -48,6 +67,7 @@ tasks.register<Test>("ledgerTest") {
     dependsOn(fetchLedgerFixtures)
     testClassesDirs = sourceSets["test"].output.classesDirs
     classpath = sourceSets["test"].runtimeClasspath
+    inputs.property("mainnetFixture", mainnetFixture)
     useJUnitPlatform {
         includeTags("ledger")
         includeEngines("junit-jupiter")
@@ -58,13 +78,26 @@ tasks.register<Test>("ledgerTest") {
         inputs.files(fileTree(configuredLedgerDir) { include("*.cbor") })
         systemProperty("kotlinx.cbor.ledgerDir", configuredLedgerDir.absolutePath)
     } else {
-        val fixturesDir = rootProject.layout.buildDirectory.dir("fixtures")
-        inputs.dir(fixturesDir)
+        inputs.file(fixturesChecksums).withPathSensitivity(PathSensitivity.NONE)
+        outputs.upToDateWhen {
+            expectedLedgerFixtures.all { it.get().asFile.isFile }
+        }
         jvmArgumentProviders.add(
             CommandLineArgumentProvider {
                 listOf("-Dkotlinx.cbor.ledgerDir=${fixturesDir.get().asFile.absolutePath}")
             },
         )
+        doFirst {
+            val missingFixtures =
+                expectedLedgerFixtures
+                    .map { it.get().asFile }
+                    .filterNot { it.isFile }
+            if (missingFixtures.isNotEmpty()) {
+                throw GradleException(
+                    "Missing expected ledger fixture(s): ${missingFixtures.joinToString { it.absolutePath }}",
+                )
+            }
+        }
     }
     if (mainnetFixture) {
         maxHeapSize = "512m"
