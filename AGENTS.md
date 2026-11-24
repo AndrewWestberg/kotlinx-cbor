@@ -41,7 +41,7 @@ Formatting rules for `*.kt` and `*.kts` files are configured in `.editorconfig` 
 
 ## Testing
 
-- **Run unit and property tests** (matches `.github/workflows/test.yml` on pull requests):
+- **Run unit and property tests** (matches `jobs.build` in `.github/workflows/test.yml` on pushes and pull requests):
   ```bash
   ./gradlew test -PisGithubActions
   ```
@@ -49,7 +49,7 @@ Formatting rules for `*.kt` and `*.kts` files are configured in `.editorconfig` 
   ```bash
   ./gradlew test -PisGithubActions -PledgerDir=/path/to/ledgers
   ```
-- **Run dedicated ledger verification tests** (downloads `guild` and `preprod` fixtures from GitHub releases into `build/fixtures` when `-PledgerDir` is omitted; add `-PmainnetFixture` to include the 64 GiB heap `mainnet` run):
+- **Run dedicated ledger verification tests** (matches `jobs.ledger` in `.github/workflows/test.yml` after `jobs.build` on pushes, dispatches, and same-repository or public pull requests, skipping private fork pull requests; caches/downloads `guild` and `preprod` fixtures from GitHub releases into `build/fixtures` and fails if expected files are missing when `-PledgerDir` is omitted, while `-PledgerDir` skips absent files via JUnit assumptions; add `-PmainnetFixture` locally to include the 64 GiB heap `mainnet` run):
   ```bash
   ./gradlew ledgerTest -PisGithubActions
   ./gradlew ledgerTest -PisGithubActions -PledgerDir=/path/to/ledgers

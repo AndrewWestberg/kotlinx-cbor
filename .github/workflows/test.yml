@@ -33,7 +33,11 @@ jobs:
         run: ./gradlew publishToMavenLocal -PRELEASE_SIGNING_ENABLED=false -PisGithubActions --build-cache
 
   ledger:
-    if: github.event_name != 'pull_request'
+    needs: build
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository ||
+      !github.event.repository.private
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -41,11 +45,19 @@ jobs:
         with:
           distribution: 'zulu'
           java-version: '21'
+      - name: Cache ledger fixtures
+        uses: actions/cache@v6
+        with:
+          path: build/fixtures
+          key: ledger-fixtures-${{ hashFiles('scripts/fixtures.sha256', 'scripts/fetch-fixtures.sh') }}
       - uses: gradle/actions/setup-gradle@v6
         with:
           cache-read-only: true
       - name: Install Zstandard
-        run: sudo apt-get update && sudo apt-get install -y zstd
+        run: |
+          if ! command -v zstd >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y zstd
+          fi
       - name: Download fixtures and run ledger tests
         env:
           GH_TOKEN: ${{ github.token }}
