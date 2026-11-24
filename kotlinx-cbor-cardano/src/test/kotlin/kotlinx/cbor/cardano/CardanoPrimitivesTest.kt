@@ -107,18 +107,32 @@ class CardanoPrimitivesTest {
         assertFailsWith<CborException> { UnitInterval.decode("d81e820605".hexToByteArray()) }
         assertFailsWith<CborException> { UnitInterval.decode("d81e820100".hexToByteArray()) }
 
-        // General CborRational supports signed numerators and arbitrary-precision bignum numerators/denominators
-        val negRational = CborRational.of(-7L, 3L)
-        assertEquals(negRational, CborRational.decode(negRational.encodeToByteArray()))
+        // CardanoCbor.decodeRational returns core CborRational and preserves Cardano definite-array and era rules
+        val decodedRational: kotlinx.cbor.model.CborRational =
+            CardanoCbor.CONWAY.decodeRational("d81e820304".hexToByteArray())
+        assertEquals(UnitInterval.of(3L, 4L).toRational(), decodedRational)
 
-        val bigNum = BigInteger.ONE.shiftLeft(80).add(BigInteger.valueOf(13))
-        val bigDen = BigInteger.ONE.shiftLeft(81)
-        val bigRational = CborRational(bigNum, bigDen)
-        assertEquals(bigRational, CborRational.decode(bigRational.encodeToByteArray()))
+        assertFailsWith<CborException> {
+            CardanoCbor.CONWAY.decodeRational("d81e9f0102ff".hexToByteArray())
+        }
+        val untaggedIndefiniteError =
+            assertFailsWith<CborException> {
+                CardanoCbor.CONWAY.decodeRational("9f0102ff".hexToByteArray())
+            }
+        assertTrue(
+            untaggedIndefiniteError.message?.contains("Tag 30") == true,
+            "Expected Tag 30 error message, got: ${untaggedIndefiniteError.message}",
+        )
 
-        // Indefinite array or wrong tag is rejected for Tag 30
-        assertFailsWith<CborException> { CborRational.decode("d81e9f0102ff".hexToByteArray()) }
-        assertFailsWith<CborException> { CborRational.decode("820102".hexToByteArray()) }
+        // Non-preferred bignum 30([2(h'01'), 2]) is accepted in Shelley and rejected in Conway
+        val nonPreferredRational = "d81e82c2410102".hexToByteArray()
+        assertEquals(
+            kotlinx.cbor.model.CborRational.of(1L, 2L),
+            CardanoCbor.SHELLEY.decodeRational(nonPreferredRational),
+        )
+        assertFailsWith<CborException> {
+            CardanoCbor.CONWAY.decodeRational(nonPreferredRational)
+        }
     }
 
     @Test

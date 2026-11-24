@@ -3,95 +3,12 @@ package kotlinx.cbor.cardano
 import kotlinx.cbor.Cbor
 import kotlinx.cbor.CborException
 import kotlinx.cbor.model.CborArray
-import kotlinx.cbor.model.CborBignum
 import kotlinx.cbor.model.CborDataItem
 import kotlinx.cbor.model.CborInteger
 import kotlinx.cbor.model.CborMajorType
+import kotlinx.cbor.model.CborRational
 import kotlinx.cbor.model.CborTag
 import java.math.BigInteger
-
-/**
- * CBOR Tag `30` rational number (`#6.30([numerator, denominator])`), matching IANA Tag 30
- * and Cardano CDDL `rational_number` / `nonnegative_interval` / `positive_interval`.
- */
-class CborRational(
-    val numerator: BigInteger,
-    val denominator: BigInteger,
-) {
-    init {
-        if (denominator <= BigInteger.ZERO) {
-            throw CborException("CborRational denominator must be strictly positive (> 0), got $denominator")
-        }
-    }
-
-    constructor(
-        numerator: Long,
-        denominator: Long,
-    ) : this(BigInteger.valueOf(numerator), BigInteger.valueOf(denominator))
-
-    fun toDouble(): Double = numerator.toDouble() / denominator.toDouble()
-
-    fun toDataItem(): CborArray =
-        CborArray(
-            mutableListOf(
-                CborBignum.encode(numerator, preferBasicInteger = true),
-                CborBignum.encode(denominator, preferBasicInteger = true),
-            ),
-            tag = CborTag(CborTag.RATIONAL),
-        )
-
-    @JvmOverloads
-    fun encodeToByteArray(era: CardanoEra = CardanoEra.CONWAY): ByteArray =
-        Cbor.encodeToByteArray(toDataItem(), era.encoderConfig)
-
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is CborRational) return false
-        return numerator == other.numerator && denominator == other.denominator
-    }
-
-    override fun hashCode(): Int = 31 * numerator.hashCode() + denominator.hashCode()
-
-    override fun toString(): String = "CborRational($numerator / $denominator)"
-
-    companion object {
-        const val TAG: Long = CborTag.RATIONAL
-        private val TAG_ULONG: ULong = CborTag.RATIONAL.toULong()
-
-        @JvmStatic
-        fun of(
-            numerator: Long,
-            denominator: Long,
-        ): CborRational = CborRational(numerator, denominator)
-
-        @JvmStatic
-        @JvmOverloads
-        fun decode(
-            bytes: ByteArray,
-            era: CardanoEra = CardanoEra.CONWAY,
-        ): CborRational = fromDataItem(Cbor.decodeFull(bytes, era.decoderConfig))
-
-        @JvmStatic
-        fun fromDataItem(item: CborDataItem): CborRational {
-            val tag = item.tag
-            if (tag == null || tag.ulongValue != TAG_ULONG || tag.tag != null) {
-                throw CborException("Expected CBOR Tag 30 (#6.30) for CborRational, got tag=$tag on ${item.majorType}")
-            }
-            val array =
-                item as? CborArray
-                    ?: throw CborException("CborRational Tag 30 must wrap a CBOR array, got ${item.majorType}")
-            if (array.chunked || array.size != 2) {
-                throw CborException("CborRational Tag 30 requires a definite 2-element array, got size=${array.size} chunked=${array.chunked}")
-            }
-            val num = CborBignum.decode(array[0])
-            val den = CborBignum.decode(array[1])
-            if (den <= BigInteger.ZERO) {
-                throw CborException("CborRational denominator must be strictly positive (> 0), got $den")
-            }
-            return CborRational(num, den)
-        }
-    }
-}
 
 /**
  * Cardano CDDL `unit_interval = #6.30([uint, uint])` representing a bounded rational in `[0, 1]`

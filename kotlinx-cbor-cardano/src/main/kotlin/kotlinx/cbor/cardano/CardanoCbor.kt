@@ -2,8 +2,11 @@ package kotlinx.cbor.cardano
 
 import kotlinx.cbor.Cbor
 import kotlinx.cbor.CborDecodeResult
+import kotlinx.cbor.CborException
 import kotlinx.cbor.buffer.LongByteBuffer
+import kotlinx.cbor.model.CborArray
 import kotlinx.cbor.model.CborDataItem
+import kotlinx.cbor.model.CborRational
 import java.util.function.Function
 
 /**
@@ -69,7 +72,14 @@ class CardanoCbor
             valueDecoder: Function<CborDataItem, V>,
         ): CborOrderedMap<K, V> = CborOrderedMap.decodeNonEmpty(bytes, era, keyDecoder, valueDecoder)
 
-        fun decodeRational(bytes: ByteArray): CborRational = CborRational.decode(bytes, era)
+        fun decodeRational(bytes: ByteArray): CborRational {
+            val item = cbor.decodeFull(bytes)
+            val rational = CborRational.fromDataItem(item)
+            if ((item as CborArray).chunked) {
+                throw CborException("CborRational Tag 30 requires a definite 2-element array, got size=${item.size} chunked=true")
+            }
+            return rational
+        }
 
         fun decodeUnitInterval(bytes: ByteArray): UnitInterval = UnitInterval.decode(bytes, era)
 
