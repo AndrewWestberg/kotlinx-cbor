@@ -542,7 +542,7 @@ class Rfc8949AppendixAndConfigTest {
     }
 
     @Test
-    fun `CanonicalComparator and CoreDeterministicComparator are safe under concurrent multithreaded sorting`() =
+    fun `CanonicalComparator and CoreDeterministicComparator are safe under concurrent multithreaded sorting`(): Unit =
         runBlocking(Dispatchers.Default) {
             val sampleKeys =
                 (0 until 64).map { idx ->

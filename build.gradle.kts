@@ -122,6 +122,7 @@ subprojects {
 
     tasks.withType<Test>().configureEach {
         maxHeapSize = "8g"
+        systemProperty("junit.platform.discovery.issue.severity.critical", "WARNING")
     }
 
     configure<JavaPluginExtension> {

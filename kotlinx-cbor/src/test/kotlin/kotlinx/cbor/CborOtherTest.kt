@@ -104,7 +104,7 @@ class CborOtherTest {
         cborChannel.assertChannelEncode(arguments, buffer = LongByteBuffer.allocate(128))
 
     @Test
-    fun testDiagnosticToStringAndReservedSimpleValues() =
+    fun testDiagnosticToStringAndReservedSimpleValues(): Unit =
         runBlocking {
             assertEquals("simple(255)", CborSimpleValue(0xff.toByte()).toString())
             assertEquals("1234(true)", CborSimpleValue(CborSimpleValueType.TRUE, tag = CborTag(1234uL)).toString())
