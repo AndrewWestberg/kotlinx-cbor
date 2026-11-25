@@ -120,6 +120,6 @@ mavenPublishing {
     coordinates("kotlinx.cbor", "kotlinx-cbor-cardano", version.toString())
     pom {
         name.set("KotlinX Cbor Cardano")
-        description.set("Cardano CDDL, ledger, Plutus Data, and Ouroboros CBOR extensions for KotlinX Cbor")
+        description.set("Cardano CDDL, ledger, and Plutus Data CBOR extensions for KotlinX Cbor")
     }
 }
