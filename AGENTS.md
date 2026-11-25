@@ -3,7 +3,8 @@
 ## Multi-Module Layout
 
 - **`:kotlinx-cbor`** (`kotlinx.cbor:kotlinx-cbor`): General-purpose RFC 8949-compliant CBOR streaming and buffer codec (`Cbor`, `CborChannel`, `CborDecoderConfig`, `CborEncoderConfig`, `CborBignum`, `CborDateTime`, `CborUri`, `CborEmbedded`, `CborTags`, `CborDiagnosticNotation`, `CanonicalMap`). Contains zero Cardano-specific domain types.
-- **`:kotlinx-cbor-cardano`** (`kotlinx.cbor:kotlinx-cbor-cardano`): Opt-in Cardano extension module (`api(project(":kotlinx-cbor"))`) providing `PlutusData`, `KeepRaw<T>`, `CborSet<T>` (`Tag 258`), `CborOrderedMap<K, V>` (`nonempty_omap`), `CborRational` / `UnitInterval` / `NonNegativeInterval` / `PositiveInterval` (`Tag 30`), `CardanoEra` presets (`BYRON`..`DIJKSTRA`), multi-era ledger models (including Dijkstra sub-transactions, guards, Plutus V4, and Leios/Peras blocks), and Ouroboros N2N/N2C mux CBOR sequence framing.
+- **`:kotlinx-cbor-cardano`** (`kotlinx.cbor:kotlinx-cbor-cardano`): Opt-in Cardano extension module (`api(project(":kotlinx-cbor"))`) providing Cardano-specific CBOR types (`PlutusData`, `KeepRaw<T>`, `CborSet<T>` (`Tag 258`), `CborOrderedMap<K, V>` (`nonempty_omap`), `CborRational` / `UnitInterval` / `NonNegativeInterval` / `PositiveInterval` (`Tag 30`), `CardanoEra` presets (`BYRON`..`DIJKSTRA`)) and multi-era ledger models (including Dijkstra sub-transactions, guards, Plutus V4, and Leios/Peras blocks) only.
+- **Scope Boundary**: `kotlinx-cbor` is strictly a CBOR parsing and encoding library. Ouroboros Node-to-Node (N2N) and Node-to-Client (N2C) networking and multiplexing are out of scope for this repository (other libraries may build N2N/N2C protocol and multiplexer stacks on top of `kotlinx-cbor` and `:kotlinx-cbor-cardano`).
 
 ## Environment & Build Flags
 

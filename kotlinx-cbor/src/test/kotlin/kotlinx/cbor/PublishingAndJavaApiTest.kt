@@ -677,16 +677,33 @@ class PublishingAndJavaApiTest {
         assertEquals("kotlinx.cbor", cardanoRoot.childText("groupId"))
         assertEquals("kotlinx-cbor-cardano", cardanoRoot.childText("artifactId"))
         assertEquals("KotlinX Cbor Cardano", cardanoRoot.childText("name"))
+        assertEquals(
+            "Cardano CDDL, ledger, and Plutus Data CBOR extensions for KotlinX Cbor",
+            cardanoRoot.childText("description"),
+        )
         assertEquals("https://github.com/AndrewWestberg/kotlinx-cbor", cardanoRoot.childText("url"))
 
         val coreDep = cardanoDeps.firstOrNull { it.groupId == "kotlinx.cbor" && it.artifactId == "kotlinx-cbor" }
         assertTrue(coreDep != null, "Expected kotlinx.cbor:kotlinx-cbor dependency in kotlinx-cbor-cardano POM: $cardanoDeps")
         assertEquals("compile", coreDep.scope)
 
+        val cardanoMainJar = File(requiredProperty("kotlinx.cbor.cardano.mainJar"))
         val cardanoSourcesJar = File(requiredProperty("kotlinx.cbor.cardano.sourcesJar"))
         val cardanoJavadocJar = File(requiredProperty("kotlinx.cbor.cardano.javadocJar"))
+        assertTrue(cardanoMainJar.isFile)
         assertTrue(cardanoSourcesJar.isFile)
         assertTrue(cardanoJavadocJar.isFile)
+
+        JarFile(cardanoMainJar).use { jar ->
+            val ouroborosEntries =
+                jar
+                    .entries()
+                    .asSequence()
+                    .map { it.name }
+                    .filter { it.startsWith("kotlinx/cbor/cardano/ouroboros/") }
+                    .toList()
+            assertTrue(ouroborosEntries.isEmpty(), "Cardano main JAR must not contain ouroboros mux classes: $ouroborosEntries")
+        }
 
         JarFile(cardanoSourcesJar).use { jar ->
             val entries = jar.entries().asSequence().map { it.name }.toSet()
@@ -696,8 +713,9 @@ class PublishingAndJavaApiTest {
             assertTrue("kotlinx/cbor/cardano/CborOrderedMap.kt" in entries)
             assertTrue("kotlinx/cbor/cardano/CardanoIntervals.kt" in entries)
             assertTrue("kotlinx/cbor/cardano/CardanoEra.kt" in entries)
+            assertTrue("kotlinx/cbor/cardano/ledger/CardanoLedgerModels.kt" in entries)
             assertTrue("kotlinx/cbor/cardano/ledger/CardanoDijkstraModels.kt" in entries)
-            assertTrue("kotlinx/cbor/cardano/ouroboros/OuroborosMux.kt" in entries)
+            assertFalse(entries.any { it.startsWith("kotlinx/cbor/cardano/ouroboros/") })
         }
         JarFile(cardanoJavadocJar).use { jar ->
             assertTrue(jar.manifest != null)
@@ -723,10 +741,7 @@ class PublishingAndJavaApiTest {
             import java.util.Arrays;
             import java.util.List;
             import kotlinx.cbor.Cbor;
-            import kotlinx.cbor.CborDecoderConfig;
-            import kotlinx.cbor.CborEncoderConfig;
             import kotlinx.cbor.cardano.*;
-            import kotlinx.cbor.cardano.ouroboros.*;
             import kotlinx.cbor.model.*;
 
             public class CardanoJavaConsumer {
@@ -778,17 +793,6 @@ class PublishingAndJavaApiTest {
                     }
                     if (CardanoEra.fromEraId(7) != CardanoEra.DIJKSTRA) {
                         throw new AssertionError("Expected DIJKSTRA era ID 7");
-                    }
-
-                    byte[] msg = Cbor.encodeToByteArray(new CborInteger(7L), CborEncoderConfig.CORE_DETERMINISTIC);
-                    OuroborosMuxSegment seg = new OuroborosMuxSegment(
-                        new OuroborosMuxHeader(100L, OuroborosMiniProtocol.N2N_CHAIN_SYNC, false, msg.length),
-                        msg
-                    );
-                    OuroborosMuxDemuxer demuxer = new OuroborosMuxDemuxer(CardanoEra.CONWAY);
-                    List<OuroborosMuxMessage> out = demuxer.feedWireBytes(seg.toWireBytes());
-                    if (out.size() != 1) {
-                        throw new AssertionError("Mux demuxer failed");
                     }
                 }
             }
