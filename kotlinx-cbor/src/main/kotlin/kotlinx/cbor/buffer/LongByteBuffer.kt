@@ -1,10 +1,16 @@
 package kotlinx.cbor.buffer
 
+import kotlinx.cbor.CborException
+import kotlinx.cbor.formatHexByte
+import kotlinx.cbor.model.validateUtf8Slice
 import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
+import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 
@@ -117,7 +123,7 @@ class LongByteBuffer internal constructor(
         }
         if (length == 0) return this
         if (remaining() < length.toLong()) {
-            throw kotlinx.cbor.CborException(
+            throw CborException(
                 "LongByteBuffer overflow: attempted to write $length byte(s) with ${remaining()} byte(s) remaining (position=$position, limit=$limit)",
             )
         }
@@ -172,9 +178,33 @@ class LongByteBuffer internal constructor(
         return result
     }
 
-    fun asString(): String {
-        require(remaining() <= Int.MAX_VALUE) { "The buffer is too large" }
-        return String(asSlice().toArray(ValueLayout.JAVA_BYTE), Charsets.UTF_8)
+    @JvmOverloads
+    fun asString(throwOnInvalidSequence: Boolean = true): String {
+        val rem = remaining()
+        require(rem <= Int.MAX_VALUE) { "The buffer is too large" }
+        if (rem == 0L) return ""
+        val bytes = asSlice().toArray(ValueLayout.JAVA_BYTE)
+        if (!throwOnInvalidSequence) {
+            return String(bytes, Charsets.UTF_8)
+        }
+        val decoder =
+            Charsets.UTF_8
+                .newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+        return try {
+            decoder.decode(ByteBuffer.wrap(bytes)).toString()
+        } catch (e: CharacterCodingException) {
+            validateUtf8Slice(memorySegment, position, limit) { reason, localOffset, offendingByte ->
+                throw CborException(
+                    message = "$reason in LongByteBuffer at offset $localOffset (${formatHexByte(offendingByte)})",
+                    cause = e,
+                    offset = localOffset,
+                    offendingByte = offendingByte,
+                )
+            }
+            throw CborException("Invalid UTF-8 in LongByteBuffer", cause = e, offset = position)
+        }
     }
 
     override fun toString(): String {

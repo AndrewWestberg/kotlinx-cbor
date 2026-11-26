@@ -789,6 +789,399 @@ class CborStreamingPipeAndTokenTest {
             writer.join()
         }
 
+    @Test
+    fun `fast-path readDataItem and readCurrentDataItem advance past malformed headers UTF-8 and bignums`(): Unit =
+        runBlocking {
+            // Stream:
+            // 1. Valid int 1 (01)
+            // 2. Malformed reserved header (1c)
+            // 3. Invalid 2-byte simple value (f801)
+            // 4. Invalid UTF-8 text string (63 61 ff 62) -> skips full 4-byte item
+            // 5. Invalid non-preferred Tag 2 bignum in CORE_DETERMINISTIC (c2 41 01) -> skips tag + bignum
+            // 6. Valid text "ok" (62 6f 6b)
+            // 7. Array [ "pre", <bad UTF-8: 62 ff 61>, <bad simple: f802>, "post" ]
+            val streamHex =
+                "01" +
+                    "1c" +
+                    "f801" +
+                    "6361ff62" +
+                    "c24101" +
+                    "626f6b" +
+                    "846370726562ff61f80264706f7374"
+            val wire = streamHex.hexToByteArray()
+
+            // Part A: Pipe-backed CborParser (single window and chunked)
+            for (capacity in listOf(128L, 16L)) {
+                val pipe = CborBytePipe(capacity = capacity)
+                CoroutineScopeLoop.feedAsync(this, pipe, wire, chunkSize = if (capacity == 128L) wire.size else 5)
+                val parser = CborParser(pipe, CborDecoderConfig.CORE_DETERMINISTIC)
+
+                assertEquals(CborInteger(1), parser.readDataItem())
+                val ex1 = assertFailsWith<CborException> { parser.readDataItem() }
+                assertEquals(0x1c, ex1.offendingByte)
+
+                val ex2 = assertFailsWith<CborException> { parser.readDataItem() }
+                assertEquals(0x01, ex2.offendingByte)
+
+                val ex3 = assertFailsWith<CborException> { parser.readDataItem() }
+                assertEquals(0xff, ex3.offendingByte)
+
+                assertFailsWith<CborException> { parser.readDataItem() }
+                assertEquals(CborTextString("ok"), parser.readDataItem())
+
+                // Step into the 4-element array and use readCurrentDataItem() on each element
+                assertEquals(CborTokenType.START_ARRAY, parser.nextToken())
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextToken())
+                assertEquals(CborTextString("pre"), parser.readCurrentDataItem())
+
+                // Element 1 has invalid UTF-8: either nextToken() or readCurrentDataItem() throws and advances
+                assertFailsWith<CborException> {
+                    parser.nextToken()
+                    parser.readCurrentDataItem()
+                }
+                // Element 2 has invalid 2-byte simple value f802: nextToken() throws and advances
+                assertFailsWith<CborException> { parser.nextToken() }
+
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextToken())
+                assertEquals(CborTextString("post"), parser.readCurrentDataItem())
+                assertEquals(CborTokenType.END_ARRAY, parser.nextToken())
+                assertNull(parser.readDataItemOrNull())
+            }
+
+            // Part B: In-memory slice CborParser.fromBytes blocking fast-path recovery
+            CborParser.fromBytes(wire, CborDecoderConfig.CORE_DETERMINISTIC).use { sliceParser ->
+                assertEquals(CborInteger(1), sliceParser.readDataItemBlocking())
+                assertFailsWith<CborException> { sliceParser.readDataItemBlocking() }
+                assertFailsWith<CborException> { sliceParser.readDataItemBlocking() }
+                assertFailsWith<CborException> { sliceParser.readDataItemBlocking() }
+                assertFailsWith<CborException> { sliceParser.readDataItemBlocking() }
+                assertEquals(CborTextString("ok"), sliceParser.readDataItemBlocking())
+
+                assertEquals(CborTokenType.START_ARRAY, sliceParser.nextTokenBlocking())
+                assertEquals(CborTokenType.TEXT_STRING, sliceParser.nextTokenBlocking())
+                assertEquals(CborTextString("pre"), sliceParser.readCurrentDataItemBlocking())
+                assertFailsWith<CborException> {
+                    sliceParser.nextTokenBlocking()
+                    sliceParser.readCurrentDataItemBlocking()
+                }
+                assertFailsWith<CborException> { sliceParser.nextTokenBlocking() }
+                assertEquals(CborTokenType.TEXT_STRING, sliceParser.nextTokenBlocking())
+                assertEquals(CborTextString("post"), sliceParser.readCurrentDataItemBlocking())
+                assertEquals(CborTokenType.END_ARRAY, sliceParser.nextTokenBlocking())
+                assertNull(sliceParser.readDataItemOrNullBlocking())
+            }
+        }
+
+    @Test
+    fun `token parser skips remaining TEXT_STRING bytes resets utf8 state and completes item on invalid UTF-8`(): Unit =
+        runBlocking {
+            // Array of 5 elements:
+            // [0] 10-byte text string with invalid 0xff at index 1 followed by valid ASCII tail ("a" + 0xff + "bcdefghi")
+            //     and valid sibling int 7
+            // [1] 12-byte text string with split truncated UTF-8 lead 0xe2 followed by 'X' ("abcd" + 0xe2 + "Xghijkl")
+            // [2] 9-byte text string with invalid 0xfe skipped implicitly by nextToken() ("ab" + 0xfe + "cdefgh")
+            // [3] Indefinite text string (7f 62 6f 6b 63 61 ff 62 ff) with invalid UTF-8 in chunk 1
+            // [4] Final valid text string "clean-end"
+            val bad1 = byteArrayOf(0x6a, 'a'.code.toByte(), 0xff.toByte()) + "bcdefghi".encodeToByteArray()
+            val bad2 = byteArrayOf(0x6c) + "abcd".encodeToByteArray() + byteArrayOf(0xe2.toByte()) + "Xghijkl".encodeToByteArray()
+            val bad3 = byteArrayOf(0x69, 'a'.code.toByte(), 'b'.code.toByte(), 0xfe.toByte()) + "cdefgh".encodeToByteArray()
+            val cleanEnd = byteArrayOf(0x69) + "clean-end".encodeToByteArray()
+            val arrayBytes = byteArrayOf(0x85.toByte()) + bad1 + byteArrayOf(0x07) + bad2 + bad3 + cleanEnd
+            // Wait: 5 elements = bad1, 07, bad2, bad3, cleanEnd -> 5 elements total!
+
+            // Test across both large single-window pipe and tiny 8-byte chunked pipe:
+            for ((cap, chunk) in listOf(128L to arrayBytes.size, 8L to 3)) {
+                // Mode 1: readText() throws, nextToken() reads sibling 7, readPayloadBytes() throws, nextToken() skips bad3
+                val pipe = CborBytePipe(capacity = cap)
+                CoroutineScopeLoop.feedAsync(this, pipe, arrayBytes, chunkSize = chunk)
+                val parser = CborParser(pipe)
+
+                assertEquals(CborTokenType.START_ARRAY, parser.nextToken())
+
+                // Element 0: readText() fails on invalid UTF-8 and discards remaining bytes of bad1
+                val tok0 =
+                    try {
+                        parser.nextToken()
+                    } catch (e: CborException) {
+                        assertEquals(0xff, e.offendingByte)
+                        null
+                    }
+                if (tok0 != null) {
+                    assertEquals(CborTokenType.TEXT_STRING, tok0)
+                    val ex0 = assertFailsWith<CborException> { parser.readText() }
+                    assertEquals(0xff, ex0.offendingByte)
+                }
+
+                // Element 1: sibling integer 7 parses cleanly!
+                assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextToken())
+                assertEquals(7L, parser.longValue)
+
+                // Element 2: readPayloadBytes() fails on invalid UTF-8 and discards remaining bytes of bad2
+                val tok2 =
+                    try {
+                        parser.nextToken()
+                    } catch (e: CborException) {
+                        null
+                    }
+                if (tok2 != null) {
+                    assertEquals(CborTokenType.TEXT_STRING, tok2)
+                    assertFailsWith<CborException> {
+                        val tmp = ByteArray(32)
+                        while (parser.readPayloadBytes(tmp) >= 0) {
+                            // drain chunks until invalid UTF-8
+                        }
+                    }
+                }
+
+                // Element 3: position on TEXT_STRING (if lazy) and advance with nextToken() without reading text
+                val tok3 =
+                    try {
+                        parser.nextToken()
+                    } catch (e: CborException) {
+                        assertEquals(0xfe, e.offendingByte)
+                        null
+                    }
+                if (tok3 != null) {
+                    assertEquals(CborTokenType.TEXT_STRING, tok3)
+                    // Implicit skip during nextToken() throws on invalid UTF-8 AND still finishes skipping bad3!
+                    val skipEx = assertFailsWith<CborException> { parser.nextToken() }
+                    assertEquals(0xfe, skipEx.offendingByte)
+                }
+
+                // Element 4: "clean-end" is decoded without any leftover utf8Needed or pendingStringCompletion!
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextToken())
+                assertEquals("clean-end", parser.readText())
+                assertEquals(CborTokenType.END_ARRAY, parser.nextToken())
+                assertNull(parser.nextToken())
+            }
+
+            // Also verify blocking readPayloadBytesBlocking() on a slice parser recovers cleanly
+            CborParser.fromBytes(arrayBytes).use { parser ->
+                assertEquals(CborTokenType.START_ARRAY, parser.nextTokenBlocking())
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextTokenBlocking())
+                assertFailsWith<CborException> { parser.readPayloadBytesBlocking(ByteArray(32)) }
+                assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextTokenBlocking())
+                assertEquals(7L, parser.longValue)
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextTokenBlocking())
+                assertFailsWith<CborException> { parser.readTextBlocking() }
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextTokenBlocking())
+                assertFailsWith<CborException> { parser.skipChildrenBlocking() }
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextTokenBlocking())
+                assertEquals("clean-end", parser.readTextBlocking())
+                assertEquals(CborTokenType.END_ARRAY, parser.nextTokenBlocking())
+                assertNull(parser.nextTokenBlocking())
+            }
+        }
+
+    @Test
+    fun `bignum validation errors arm pendingStringCompletion and map key errors advance frame state`(): Unit =
+        runBlocking {
+            // Part A: Tag 2 / Tag 3 bignum errors in CORE_DETERMINISTIC
+            // Array of 4 items:
+            // [0] Tag 2 with 2-byte bignum h'0102' (non-preferred <= 8 bytes: c2 42 01 02)
+            // [1] Valid int 10 (0a)
+            // [2] Tag 3 with 10-byte leading-zero bignum (c3 4a 00 01 02 03 04 05 06 07 08 09)
+            // [3] Valid text "done" (64 64 6f 6e 65)
+            val bignumStream =
+                (
+                    "84" +
+                        "c2420102" +
+                        "0a" +
+                        "c34a00010203040506070809" +
+                        "64646f6e65"
+                ).hexToByteArray()
+
+            for ((cap, chunk) in listOf(64L to bignumStream.size, 8L to 2)) {
+                val pipe = CborBytePipe(capacity = cap)
+                CoroutineScopeLoop.feedAsync(this, pipe, bignumStream, chunkSize = chunk)
+                val parser = CborParser(pipe, CborDecoderConfig.CORE_DETERMINISTIC)
+
+                assertEquals(CborTokenType.START_ARRAY, parser.nextToken())
+                assertEquals(CborTokenType.TAG, parser.nextToken())
+                assertEquals(2uL, parser.tagValue)
+                // Bignum BYTE_STRING header throws CborException and arms pendingStringCompletion for its 2-byte payload
+                assertFailsWith<CborException> { parser.nextToken() }
+
+                // Next call skips the 2-byte bignum payload and lands cleanly on sibling integer 10
+                assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextToken())
+                assertEquals(10L, parser.longValue)
+
+                assertEquals(CborTokenType.TAG, parser.nextToken())
+                assertEquals(3uL, parser.tagValue)
+                // Leading-zero 10-byte bignum throws and arms pendingStringCompletion for remaining 9 bytes
+                assertFailsWith<CborException> { parser.nextToken() }
+
+                // Next call skips remaining 9 bignum bytes across pipe chunks and lands on "done"
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextToken())
+                assertEquals("done", parser.readText())
+                assertEquals(CborTokenType.END_ARRAY, parser.nextToken())
+                assertNull(parser.nextToken())
+            }
+
+            // Part B: Map frame state advances before canonical key-order and duplicate-key errors,
+            // and malformed map keys do not cause secondary preview crashes on subsequent keys.
+            // 1) CORE_DETERMINISTIC key-order recovery: {"bb": 1, "a": 2, "cc": 3}
+            val orderMapBytes =
+                (
+                    "a3" +
+                        "62626201" +
+                        "616102" +
+                        "62636303"
+                ).hexToByteArray()
+
+            CborParser.fromBytes(orderMapBytes, CborDecoderConfig.CORE_DETERMINISTIC).use { parser ->
+                assertEquals(CborTokenType.START_MAP, parser.nextTokenBlocking())
+
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextTokenBlocking())
+                assertEquals("bb", parser.readTextBlocking())
+                assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextTokenBlocking())
+                assertEquals(1L, parser.longValue)
+
+                // Entry 2 key "a": non-canonical order throws when key completes, advancing inValue = true
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextTokenBlocking())
+                val orderEx = assertFailsWith<CborException> { parser.readTextBlocking() }
+                assertTrue(orderEx.message!!.contains("Non-canonical map key order"), "Unexpected msg: ${orderEx.message}")
+                assertTrue(parser.readContext.expectingValue, "Map frame must advance to value slot after key error")
+
+                // Entry 2 value 2 completes entry 2 and transitions back to key slot
+                assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextTokenBlocking())
+                assertEquals(2L, parser.longValue)
+
+                // Entry 3 "cc": 3 and END_MAP
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextTokenBlocking())
+                assertEquals("cc", parser.readTextBlocking())
+                assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextTokenBlocking())
+                assertEquals(3L, parser.longValue)
+                assertEquals(CborTokenType.END_MAP, parser.nextTokenBlocking())
+                assertNull(parser.nextTokenBlocking())
+            }
+
+            // 2) STRICT duplicate-key recovery (when mapOrderValidation == null): {"a": 1, "a": 2, "cc": 3}
+            val dupMapBytes =
+                (
+                    "a3" +
+                        "616101" +
+                        "616102" +
+                        "62636303"
+                ).hexToByteArray()
+
+            CborParser.fromBytes(dupMapBytes, CborDecoderConfig.STRICT).use { parser ->
+                assertEquals(CborTokenType.START_MAP, parser.nextTokenBlocking())
+
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextTokenBlocking())
+                assertEquals("a", parser.readTextBlocking())
+                assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextTokenBlocking())
+                assertEquals(1L, parser.longValue)
+
+                // Entry 2 ("a": 2) throws Duplicate map key when entry value completes, after advancing back to key slot
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextTokenBlocking())
+                assertEquals("a", parser.readTextBlocking())
+                val dupEx = assertFailsWith<CborException> { parser.nextTokenBlocking() }
+                assertTrue(dupEx.message!!.contains("Duplicate map key"), "Unexpected msg: ${dupEx.message}")
+                assertTrue(parser.readContext.expectingFieldName, "Map frame must advance to next key slot after duplicate entry")
+
+                // Entry 3 ("cc": 3) and END_MAP parse cleanly
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextTokenBlocking())
+                assertEquals("cc", parser.readTextBlocking())
+                assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextTokenBlocking())
+                assertEquals(3L, parser.longValue)
+                assertEquals(CborTokenType.END_MAP, parser.nextTokenBlocking())
+                assertNull(parser.nextTokenBlocking())
+            }
+
+            // Malformed UTF-8 map key followed by valid entries in CORE_DETERMINISTIC does not crash tryDecodePreviewItem
+            val badKeyMap = ("a2" + "61ff" + "01" + "626f6b" + "02").hexToByteArray()
+            CborParser.fromBytes(badKeyMap, CborDecoderConfig.CORE_DETERMINISTIC).use { parser ->
+                assertEquals(CborTokenType.START_MAP, parser.nextTokenBlocking())
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextTokenBlocking())
+                assertFailsWith<CborException> { parser.readTextBlocking() }
+                assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextTokenBlocking())
+                assertEquals(1L, parser.longValue)
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextTokenBlocking())
+                assertEquals("ok", parser.readTextBlocking())
+                assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextTokenBlocking())
+                assertEquals(2L, parser.longValue)
+                assertEquals(CborTokenType.END_MAP, parser.nextTokenBlocking())
+            }
+        }
+
+    @Test
+    fun `CborBytePipe and CborParser skipBytes clear and reset sync window epoch and preserve zero-copy slices`(): Unit =
+        runBlocking {
+            // 1. CborParser.skipBytes across pipe refills and corrupt declared string length
+            val pipe = CborBytePipe(capacity = 8L)
+            // Corrupt text string claiming 100 bytes (78 64) + 10 junk bytes + valid "recovered" (69 7265636f7665726564)
+            val corruptAndValid =
+                byteArrayOf(0x78, 0x64) +
+                    ByteArray(10) { 0x55 } +
+                    "697265636f7665726564".hexToByteArray()
+            val writer = CoroutineScopeLoop.feedAsync(this, pipe, corruptAndValid, chunkSize = 4)
+
+            val parser = CborParser(pipe)
+            assertEquals(CborTokenType.TEXT_STRING, parser.nextToken())
+            assertEquals(100L, parser.currentLength)
+            // Caller detects implausible length (100) and skips the 10 actual junk bytes via parser.skipBytes(10)
+            assertEquals(10L, parser.skipBytes(10L))
+            assertEquals(12L, parser.streamOffset)
+            assertEquals(CborTextString("recovered"), parser.readDataItem())
+            assertNull(parser.readDataItemOrNull())
+            writer.join()
+
+            // 2. External pipe.skipBytes / pipe.clear invalidates cached parser window via readEpoch
+            // and preserves previously materialized zero-copy CborDataItem slices!
+            val syncPipe = CborBytePipe(capacity = 32L)
+            // Write non-preferred uint 5 (18 05) + 4 junk bytes (1c 1d 1e 1f) + text "after-skip" (6a ...)
+            val firstBatch = "18051c1d1e1f6a61667465722d736b6970".hexToByteArray()
+            syncPipe.write(firstBatch)
+            val syncParser = CborParser(syncPipe)
+            // Materialize first item: caches remaining bytes of firstBatch in syncParser's window!
+            val zeroCopyItem = syncParser.readDataItem()
+            val rawZeroCopy = Cbor.rawSliceOrNull(zeroCopyItem)
+            assertNotNull(rawZeroCopy)
+            assertContentEquals("1805".hexToByteArray(), rawZeroCopy.toByteArray())
+
+            // Skip the 4 junk bytes directly on the underlying CborBytePipe
+            assertEquals(4L, syncPipe.skipBytes(4L))
+            // syncParser detects readEpoch change, drops stale window, and reads "after-skip" at offset 6!
+            assertEquals(6L, syncParser.streamOffset)
+            assertEquals(CborTextString("after-skip"), syncParser.readDataItem())
+
+            // Fill syncPipe completely with junk so a writer suspends, then call syncPipe.clear()
+            syncPipe.write(ByteArray(32) { 0x1c })
+            val suspendedWriter =
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    syncPipe.write("656672657368".hexToByteArray()) // "fresh"
+                }
+            assertFalse(suspendedWriter.isCompleted)
+            syncPipe.clear()
+            suspendedWriter.await()
+            assertEquals(CborTextString("fresh"), syncParser.readDataItem())
+            // Verify zero-copy slice from before clear() + overwrite was NOT corrupted!
+            assertContentEquals("1805".hexToByteArray(), rawZeroCopy.toByteArray())
+
+            // 3. CborBytePipe.reset() and CborParser.reset() reopen closed pipe and rewind slice parser
+            syncPipe.close()
+            assertNull(syncParser.readDataItemOrNull())
+            syncPipe.reset()
+            syncParser.reset()
+            assertEquals(0L, syncParser.streamOffset)
+            syncPipe.write("182a".hexToByteArray())
+            syncPipe.close()
+            assertEquals(CborInteger(42), syncParser.readDataItem())
+
+            // Slice parser skipBytesBlocking and reset()
+            val sliceBytes = "011c1d626f6b".hexToByteArray()
+            CborParser.fromBytes(sliceBytes).use { sp ->
+                assertEquals(CborInteger(1), sp.readDataItemBlocking())
+                assertEquals(2L, sp.skipBytesBlocking(2L))
+                assertEquals(CborTextString("ok"), sp.readDataItemBlocking())
+                assertEquals(0L, sp.skipBytesBlocking(8L))
+                sp.reset()
+                assertEquals(0L, sp.streamOffset)
+                assertEquals(CborInteger(1), sp.readDataItemBlocking())
+            }
+        }
+
     private fun buildRawMapWithKeys(keys: List<String>): ByteArray {
         val bos = java.io.ByteArrayOutputStream()
         bos.write(0xa0 or keys.size)
