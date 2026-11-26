@@ -189,4 +189,99 @@ class CborModelSemanticsTest {
                 CborDiscreteNumber::class.java.declaredFields.map { it.name },
             )
         }
+
+    @Test
+    fun chunkedByteStringMutationsSharedParentsAndDeepTreesInvalidateSlices(): Unit =
+        runBlocking {
+            // Outer array [ (_ h'aa'_0, h'bb'_0), h'cc'_0 ] with non-preferred chunk headers
+            val nestedHex = "98025f5801aa5801bbff5801cc"
+            val outer = Cbor.decodeFull(nestedHex.hexToByteArray()) as CborArray
+            val chunkedBytes = outer[0] as CborByteString
+            val siblingBytes = outer[1] as CborByteString
+
+            // Append a new chunk and remove the second chunk via subList
+            chunkedBytes.chunks!!.subList(1, 2).clear()
+            chunkedBytes.chunks.add(CborByteString(byteArrayOf(0xdd.toByte())))
+
+            assertNull(Cbor.rawBytesOrNull(chunkedBytes))
+            assertNull(Cbor.rawBytesOrNull(outer))
+            assertEquals("5801cc", Cbor.rawBytesOrNull(siblingBytes)?.toHexString())
+            assertContentEquals(byteArrayOf(0xaa.toByte(), 0xdd.toByte()), chunkedBytes.toByteArray())
+
+            // Untouched first chunk keeps 5801aa and untouched sibling keeps 5801cc across all encoders
+            val expectedRetained = "825f5801aa41ddff5801cc"
+            assertEquals(expectedRetained, outer.encodeCbor().hex())
+            assertEquals(expectedRetained, Cbor.encodeToByteArray(outer).toHexString())
+            assertEquals(
+                "825f41aa41ddff41cc",
+                Cbor.encodeToByteArray(outer, CborEncoderConfig(retainParsedSlices = false)).toHexString(),
+            )
+
+            val syncOut = java.io.ByteArrayOutputStream()
+            val gen = CborGenerator(syncOut)
+            gen.writeDataItemBlocking(outer)
+            gen.flushBlocking()
+            assertEquals(expectedRetained, syncOut.toByteArray().toHexString())
+
+            val ch = CborChannel(256L)
+            ch.write(outer)
+            assertEquals(expectedRetained, Cbor.encodeToByteArray(ch.read()).toHexString())
+
+            // Flow-backed chunked CborByteString preserves chunk boundaries in Cbor.encodeToByteArray
+            val flowChunked =
+                CborByteString(
+                    chunked = true,
+                    chunkWriterFlow =
+                        flowOf(
+                            CborByteString(byteArrayOf(0x01)),
+                            CborByteString(byteArrayOf(0x02, 0x03)),
+                        ),
+                )
+            assertEquals("5f4101420203ff", Cbor.encodeToByteArray(flowChunked).toHexString())
+
+            // Shared child container referenced in multiple cached parents clears every parent slice
+            val sharedChild = Cbor.decodeFull("98011801".hexToByteArray()) as CborArray
+            val parentA = CborArray(items = mutableListOf(sharedChild), cbor = segment("980198011801"))
+            val parentB = CborMap(items = mutableMapOf(CborTextString("k") to sharedChild), cbor = segment("b801616b98011801"))
+            assertNotNull(Cbor.rawBytesOrNull(parentA))
+            assertNotNull(Cbor.rawBytesOrNull(parentB))
+
+            sharedChild.add(2)
+            assertNull(Cbor.rawBytesOrNull(sharedChild))
+            assertNull(Cbor.rawBytesOrNull(parentA))
+            assertNull(Cbor.rawBytesOrNull(parentB))
+            assertEquals("8182180102", parentA.encodeCbor().hex())
+            assertEquals("a1616b82180102", parentB.encodeCbor().hex())
+
+            // untag() / copyWithTag shares backing collection and invalidates both peers and enclosing parents
+            val enclosing = Cbor.decodeFull("9801c198011801".hexToByteArray()) as CborArray
+            val taggedChild = enclosing.getArray(0)
+            val untaggedView = CborTags.untag(taggedChild) as CborArray
+            assertNotNull(Cbor.rawBytesOrNull(taggedChild))
+            assertNotNull(Cbor.rawBytesOrNull(untaggedView))
+
+            untaggedView.add(7)
+            assertNull(Cbor.rawBytesOrNull(untaggedView))
+            assertNull(Cbor.rawBytesOrNull(taggedChild))
+            assertNull(Cbor.rawBytesOrNull(enclosing))
+            assertEquals("81c182180107", enclosing.encodeCbor().hex())
+
+            // Iterative ArrayDeque invalidation handles 20,000-deep trees without StackOverflowError
+            val depth = 20_000
+            val deepBytes = ByteArray(depth + 1) { idx -> if (idx < depth) 0x81.toByte() else 0x00 }
+            val deepRoot = Cbor.decodeFull(deepBytes, CborDecoderConfig(maxNestingDepth = depth + 5)) as CborArray
+            var cursor = deepRoot
+            repeat(depth - 1) {
+                cursor = cursor.getArray(0)
+            }
+            assertNotNull(Cbor.rawBytesOrNull(deepRoot))
+            assertNotNull(Cbor.rawBytesOrNull(cursor))
+
+            cursor[0] = CborInteger(1)
+            assertNull(Cbor.rawBytesOrNull(cursor))
+            assertNull(Cbor.rawBytesOrNull(deepRoot))
+            val reencodedDeep = Cbor.encodeToByteArray(deepRoot)
+            assertEquals(depth + 1, reencodedDeep.size)
+            assertEquals(0x01.toByte(), reencodedDeep.last())
+        }
 }

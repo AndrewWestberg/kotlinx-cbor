@@ -12,9 +12,14 @@ import java.lang.foreign.MemorySegment
 sealed class CborDataItem protected constructor(
     val majorType: CborMajorType,
     val tag: CborTag? = null,
-    @get:JvmSynthetic
-    internal val cbor: MemorySegment?,
+    cbor: MemorySegment?,
 ) {
+    @get:JvmSynthetic
+    @set:JvmSynthetic
+    internal var cbor: MemorySegment? = cbor
+
+    private var cachedParents: Any? = null
+
     /**
      * Encodes the data item to a CBOR byte array. If a buffer is provided, the data item will be encoded into
      * that buffer. If no buffer is provided, a new one will be allocated and re-allocated as needed. There
@@ -34,7 +39,160 @@ sealed class CborDataItem protected constructor(
      */
     abstract fun encodedSize(): ULong
 
+    @JvmSynthetic
     internal fun cborSnapshot(): MemorySegment? = cbor
+
+    @JvmSynthetic
+    internal fun isMutableContainer(): Boolean =
+        this is CborArray || this is CborMap || (this is CborByteString && rawChunks != null)
+
+    @JvmSynthetic
+    internal fun addCachedParent(parent: CborDataItem): Boolean =
+        when (val existing = cachedParents) {
+            null -> {
+                cachedParents = parent
+                true
+            }
+            is CborDataItem -> {
+                if (existing === parent) {
+                    false
+                } else {
+                    val list = ArrayList<CborDataItem>(2)
+                    list.add(existing)
+                    list.add(parent)
+                    cachedParents = list
+                    true
+                }
+            }
+            is ArrayList<*> -> {
+                @Suppress("UNCHECKED_CAST")
+                val list = existing as ArrayList<CborDataItem>
+                var duplicate = false
+                for (i in 0 until list.size) {
+                    if (list[i] === parent) {
+                        duplicate = true
+                        break
+                    }
+                }
+                if (duplicate) {
+                    false
+                } else {
+                    list.add(parent)
+                    true
+                }
+            }
+            else -> false
+        }
+
+    @JvmSynthetic
+    internal fun registerSharedSlicePeer(peer: CborDataItem) {
+        if (this === peer) return
+        if (cbor != null || cachedParents != null) {
+            peer.addCachedParent(this)
+        }
+        if (peer.cbor != null || peer.cachedParents != null) {
+            addCachedParent(peer)
+        }
+    }
+
+    @JvmSynthetic
+    internal fun registerCachedSubtree() {
+        val root = this
+        var pending: ArrayDeque<CborDataItem>? = null
+
+        fun inspectChild(child: CborDataItem) {
+            if (child.isMutableContainer() && child.addCachedParent(root) && child.cbor == null) {
+                val queue = pending ?: ArrayDeque<CborDataItem>().also { pending = it }
+                queue.addLast(child)
+            }
+        }
+
+        fun inspectChildrenOf(container: CborDataItem) {
+            when (container) {
+                is CborArray -> {
+                    val children = container.rawItems
+                    for (i in 0 until children.size) {
+                        inspectChild(children[i])
+                    }
+                }
+                is CborMap -> {
+                    for ((key, value) in container.rawItems) {
+                        inspectChild(key)
+                        inspectChild(value)
+                    }
+                }
+                is CborByteString -> {
+                    val children = container.rawChunks
+                    if (children != null) {
+                        for (i in 0 until children.size) {
+                            inspectChild(children[i])
+                        }
+                    }
+                }
+                else -> {}
+            }
+        }
+
+        inspectChildrenOf(root)
+        val queue = pending ?: return
+        while (queue.isNotEmpty()) {
+            inspectChildrenOf(queue.removeFirst())
+        }
+    }
+
+    @JvmSynthetic
+    internal fun invalidateCbor() {
+        if (cbor == null && cachedParents == null) return
+        cbor = null
+        val firstParents = cachedParents ?: return
+        cachedParents = null
+        if (firstParents is CborDataItem) {
+            if (firstParents.cbor == null && firstParents.cachedParents == null) return
+            val queue = ArrayDeque<CborDataItem>()
+            queue.addLast(firstParents)
+            drainInvalidationQueue(queue)
+            return
+        }
+        @Suppress("UNCHECKED_CAST")
+        val initialList = firstParents as ArrayList<CborDataItem>
+        val queue = ArrayDeque<CborDataItem>(initialList.size)
+        for (i in 0 until initialList.size) {
+            val parent = initialList[i]
+            if (parent.cbor != null || parent.cachedParents != null) {
+                queue.addLast(parent)
+            }
+        }
+        if (queue.isNotEmpty()) {
+            drainInvalidationQueue(queue)
+        }
+    }
+
+    private fun drainInvalidationQueue(queue: ArrayDeque<CborDataItem>) {
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            val parents = current.cachedParents
+            current.cbor = null
+            current.cachedParents = null
+            when (parents) {
+                null -> {}
+                is CborDataItem -> {
+                    if (parents.cbor != null || parents.cachedParents != null) {
+                        queue.addLast(parents)
+                    }
+                }
+                is ArrayList<*> -> {
+                    @Suppress("UNCHECKED_CAST")
+                    val list = parents as ArrayList<CborDataItem>
+                    for (i in 0 until list.size) {
+                        val parent = list[i]
+                        if (parent.cbor != null || parent.cachedParents != null) {
+                            queue.addLast(parent)
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     internal fun headerAdditionalInfo(): AdditionalInfo = additionalInfo
 
@@ -45,12 +203,8 @@ sealed class CborDataItem protected constructor(
 
     internal suspend inline fun encodeItem(
         buffer: LongByteBuffer?,
-        requirePreallocatedBuffer: Boolean = false,
         encodeBody: (LongByteBuffer) -> Unit,
     ): LongByteBuffer {
-        if (requirePreallocatedBuffer) {
-            requireNotNull(buffer) { "You must provide a pre-allocated buffer for chunked encoding" }
-        }
         val buf = buffer ?: LongByteBuffer.allocate(encodedSize().toLong())
         tag?.encodeCbor(buf)?.let { advanceWriteCursor(buf) }
         val snapshot = cborSnapshot()

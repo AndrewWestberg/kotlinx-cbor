@@ -3,19 +3,21 @@ package kotlinx.cbor.model
 import kotlinx.cbor.CborException
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
 import java.lang.foreign.MemorySegment
 import java.math.BigInteger
 
 /**
- * Mutable map with order-independent semantic equality. Parsed encodings remain
- * snapshots; mutations affect lookup/equality, not the retained encoded bytes.
+ * Mutable CBOR map with order-independent semantic equality. Parsed wire slices are retained
+ * on untouched maps and subtrees, and invalidated across the mutated map and its enclosing
+ * ancestors whenever entries are modified.
  */
 class CborMap
     private constructor(
-        private val items: MutableMap<CborDataItem, CborDataItem>,
+        @get:JvmSynthetic
+        internal val rawItems: MutableMap<CborDataItem, CborDataItem>,
+        private val items: InvalidatingMutableMap<CborDataItem, CborDataItem>,
         tag: CborTag?,
         cbor: MemorySegment?,
         val chunked: Boolean,
@@ -28,7 +30,7 @@ class CborMap
             tag: CborTag? = null,
             chunked: Boolean = false,
             chunkWriterFlow: Flow<Pair<CborDataItem, CborDataItem>> = emptyFlow(),
-        ) : this(items, tag, null, chunked, chunkWriterFlow, trustedSlice = false)
+        ) : this(items, InvalidatingMutableMap(items), tag, null, chunked, chunkWriterFlow, trustedSlice = false)
 
         internal constructor(
             items: MutableMap<CborDataItem, CborDataItem> = mutableMapOf(),
@@ -36,7 +38,7 @@ class CborMap
             cbor: MemorySegment?,
             chunked: Boolean = false,
             chunkWriterFlow: Flow<Pair<CborDataItem, CborDataItem>> = emptyFlow(),
-        ) : this(items, tag, cbor, chunked, chunkWriterFlow, trustedSlice = false)
+        ) : this(items, InvalidatingMutableMap(items), tag, cbor, chunked, chunkWriterFlow, trustedSlice = false)
 
         internal constructor(
             trusted: TrustedSlice,
@@ -44,41 +46,48 @@ class CborMap
             tag: CborTag?,
             cbor: MemorySegment,
             chunked: Boolean,
-        ) : this(items, tag, cbor, chunked, emptyFlow(), trustedSlice = trusted === TrustedSlice)
+        ) : this(items, InvalidatingMutableMap(items), tag, cbor, chunked, emptyFlow(), trustedSlice = trusted === TrustedSlice)
 
         init {
-            if (!trustedSlice && cbor != null) {
-                validateContainerSlice(cbor, CborMajorType.MAP, chunked, "CborMap")
+            items.owner = this
+            val initialSlice = cbor
+            if (!trustedSlice && initialSlice != null) {
+                validateContainerSlice(initialSlice, CborMajorType.MAP, chunked, "CborMap")
+            }
+            if (initialSlice != null) {
+                registerCachedSubtree()
             }
         }
 
         override val additionalInfo: AdditionalInfo
-            get() = if (chunked) AdditionalInfo.INDEFINITE else AdditionalInfo.ofLength(items.size.toULong())
+            get() = if (chunked) AdditionalInfo.INDEFINITE else AdditionalInfo.ofLength(rawItems.size.toULong())
 
         override fun encodedSize(): ULong =
             encodedItemSize {
+                val entries = semanticItems()
                 additionalInfo.headerSize(onIndefinite = { 2uL }) +
-                    items.entries.sumOf { (key, value) -> key.encodedSize() + value.encodedSize() }
+                    entries.entries.sumOf { (key, value) -> key.encodedSize() + value.encodedSize() }
             }
 
         override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer =
-            encodeItem(buffer, requirePreallocatedBuffer = chunked) { buf ->
+            encodeItem(buffer) { buf ->
                 if (chunked) {
                     writeIndefinite(buf) {
-                        val flow =
-                            if (items.isEmpty()) {
-                                chunkWriterFlow
-                            } else {
-                                items.entries.map { it.key to it.value }.asFlow()
+                        if (rawItems.isEmpty() && !flowCollected) {
+                            chunkWriterFlow.collect { (cborDataItemKey, cborDataItemValue) ->
+                                encodeChild(buf, cborDataItemKey)
+                                encodeChild(buf, cborDataItemValue)
                             }
-                        flow.collect { (cborDataItemKey, cborDataItemValue) ->
-                            encodeChild(buf, cborDataItemKey)
-                            encodeChild(buf, cborDataItemValue)
+                        } else {
+                            for ((cborDataItemKey, cborDataItemValue) in rawItems) {
+                                encodeChild(buf, cborDataItemKey)
+                                encodeChild(buf, cborDataItemValue)
+                            }
                         }
                     }
                 } else {
-                    writeDefiniteHeader(buf, items.size.toULong())
-                    items.forEach { (key, value) ->
+                    writeDefiniteHeader(buf, rawItems.size.toULong())
+                    rawItems.forEach { (key, value) ->
                         encodeChild(buf, key)
                         encodeChild(buf, value)
                     }
@@ -89,23 +98,29 @@ class CborMap
 
         @JvmSynthetic
         internal fun streamingFlowOrNull(): Flow<Pair<CborDataItem, CborDataItem>>? =
-            if (chunked && cbor == null && items.isEmpty() && !flowCollected) chunkWriterFlow else null
+            if (chunked && cbor == null && rawItems.isEmpty() && !flowCollected) chunkWriterFlow else null
 
-        internal fun copyWithTag(newTag: CborTag?): CborMap =
-            CborMap(
-                items = items,
+        internal fun copyWithTag(newTag: CborTag?): CborMap {
+            val slice = cbor
+            return CborMap(
+                rawItems = rawItems,
+                items = InvalidatingMutableMap(rawItems),
                 tag = newTag,
-                cbor = cbor,
+                cbor = slice,
                 chunked = chunked,
                 chunkWriterFlow = chunkWriterFlow,
-                trustedSlice = cbor != null,
-            ).also { it.flowCollected = flowCollected }
+                trustedSlice = slice != null,
+            ).also { copy ->
+                copy.flowCollected = flowCollected
+                registerSharedSlicePeer(copy)
+            }
+        }
 
         internal fun semanticItems(): Map<CborDataItem, CborDataItem> = materializedItems()
 
         private fun materializedItems(): MutableMap<CborDataItem, CborDataItem> {
-            if (chunked && cbor == null && items.isEmpty() && !flowCollected) {
-                runBlocking { chunkWriterFlow.collect { (key, value) -> items[key] = value } }
+            if (chunked && cbor == null && rawItems.isEmpty() && !flowCollected) {
+                runBlocking { chunkWriterFlow.collect { (key, value) -> rawItems[key] = value } }
                 flowCollected = true
             }
             return items

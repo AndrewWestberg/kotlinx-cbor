@@ -18,7 +18,8 @@ class CborByteString
         cbor: MemorySegment?,
         val chunked: Boolean,
         private val chunkWriterFlow: Flow<CborByteString>?,
-        val chunks: MutableList<CborByteString>?,
+        @get:JvmSynthetic
+        internal val rawChunks: MutableList<CborByteString>?,
         trustedSlice: Boolean,
     ) : CborDataItem(CborMajorType.BYTE_STRING, tag, cbor) {
         @JvmOverloads
@@ -53,18 +54,6 @@ class CborByteString
             chunks: MutableList<CborByteString>? = null,
         ) : this(null, tag, cbor, chunked, null, chunks, trustedSlice = trusted === TrustedSlice)
 
-        init {
-            if (!trustedSlice && cbor != null) {
-                validateStringSlice(
-                    cbor = cbor,
-                    expectedMajorType = CborMajorType.BYTE_STRING,
-                    chunked = chunked,
-                    typeName = "CborByteString",
-                    validateUtf8 = false,
-                )
-            }
-        }
-
         private var cachedBuffer: LongByteBuffer? = buffer
         val longByteBuffer: LongByteBuffer
             get() =
@@ -78,23 +67,50 @@ class CborByteString
                     encoded.asSlice(offset).asLongByteBuffer().also { cachedBuffer = it }
                 }
 
+        val chunks: MutableList<CborByteString>? =
+            rawChunks?.let { list ->
+                InvalidatingMutableList(list) {
+                    if (!chunked && cachedBuffer == null && this.cbor != null) {
+                        longByteBuffer
+                    }
+                }.also { it.owner = this }
+            }
+
+        init {
+            val initialSlice = cbor
+            if (!trustedSlice && initialSlice != null) {
+                validateStringSlice(
+                    cbor = initialSlice,
+                    expectedMajorType = CborMajorType.BYTE_STRING,
+                    chunked = chunked,
+                    typeName = "CborByteString",
+                    validateUtf8 = false,
+                )
+            }
+            if (initialSlice != null && rawChunks != null) {
+                registerCachedSubtree()
+            }
+        }
+
         private var collectedChunks: MutableList<CborByteString>? = null
 
         @JvmSynthetic
         internal fun streamingFlowOrNull(): Flow<CborByteString>? =
-            if (chunked && cbor == null && (chunks == null || chunks.isEmpty()) && collectedChunks == null) {
+            if (chunked && cbor == null && (rawChunks == null || rawChunks.isEmpty()) && collectedChunks == null) {
                 chunkWriterFlow
             } else {
                 null
             }
 
         private fun semanticChunks(): List<CborByteString> {
-            if (chunks != null && (chunks.isNotEmpty() || chunkWriterFlow == null)) return chunks
+            if (rawChunks != null && (rawChunks.isNotEmpty() || collectedChunks != null || chunkWriterFlow == null)) {
+                return rawChunks
+            }
             return collectedChunks ?: mutableListOf<CborByteString>().also { result ->
                 runBlocking { chunkWriterFlow?.collect { result.add(it) } }
                 result.forEach { require(!it.chunked && it.tag == null) { "Byte string chunks must be untagged and definite" } }
                 collectedChunks = result
-                chunks?.addAll(result)
+                rawChunks?.addAll(result)
             }
         }
 
@@ -137,7 +153,7 @@ class CborByteString
                             require(!chunk.chunked && chunk.tag == null) { "Byte string chunks must be untagged and definite" }
                             encodeChild(buf, chunk)
                         }
-                        val knownChunks = chunks ?: collectedChunks
+                        val knownChunks = rawChunks ?: collectedChunks
                         if (knownChunks != null && (knownChunks.isNotEmpty() || collectedChunks != null || chunkWriterFlow == null)) {
                             for (chunk in knownChunks) writeChunk(chunk)
                         } else {
@@ -200,16 +216,23 @@ class CborByteString
             return combined.asLongByteBuffer()
         }
 
-        internal fun copyWithTag(newTag: CborTag?): CborByteString =
-            CborByteString(
+        internal fun copyWithTag(newTag: CborTag?): CborByteString {
+            val slice = cbor
+            return CborByteString(
                 buffer = cachedBuffer,
                 tag = newTag,
-                cbor = cbor,
+                cbor = slice,
                 chunked = chunked,
                 chunkWriterFlow = chunkWriterFlow,
-                chunks = chunks,
-                trustedSlice = cbor != null,
-            ).also { it.collectedChunks = collectedChunks }
+                rawChunks = rawChunks,
+                trustedSlice = slice != null,
+            ).also { copy ->
+                copy.collectedChunks = collectedChunks
+                if (rawChunks != null) {
+                    registerSharedSlicePeer(copy)
+                }
+            }
+        }
 
         fun unchunked(): CborByteString {
             require(chunked) { "The byte string is already definite-length" }
