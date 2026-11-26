@@ -374,7 +374,8 @@ class CardanoMultiEraGoldenTest {
         assertContentEquals(inlinePlutusBytes, inlineDatum.data.rawBytes())
         assertContentEquals(scriptRefBytes, out.scriptRef?.rawBytes())
 
-        // Conway must reject untagged inputs array (missing Tag 258)
+        // Conway accepts untagged inputs array per conway.cddl (set<a0> = #6.258([* a0]) / [* a0]),
+        // whereas Shelley..Babbage forbid Tag 258 sets on decode per cardano-ledger-binary
         val untaggedConwayMap =
             CborMap(
                 linkedMapOf<CborDataItem, CborDataItem>(
@@ -384,10 +385,19 @@ class CardanoMultiEraGoldenTest {
                 ),
             )
         val untaggedBytes = Cbor.encodeToByteArray(untaggedConwayMap)
-        // Valid in Babbage, rejected in Conway!
         assertEquals(1, CardanoTxBody.decodeKeepRaw(untaggedBytes, CardanoEra.BABBAGE).value.inputs.size)
+        assertEquals(1, CardanoTxBody.decodeKeepRaw(untaggedBytes, CardanoEra.CONWAY).value.inputs.size)
+
+        val taggedInputsMap =
+            CborMap(
+                linkedMapOf<CborDataItem, CborDataItem>(
+                    CborInteger(0) to CborSet.of(listOf(txIn1)).toDataItem { it.toDataItem() },
+                    CborInteger(1) to CborArray(mutableListOf(postAlonzoOutput)),
+                    CborInteger(2) to CborInteger(200_000L),
+                ),
+            )
         assertFailsWith<CborException> {
-            CardanoTxBody.decodeKeepRaw(untaggedBytes, CardanoEra.CONWAY)
+            CardanoTxBody.decodeKeepRaw(Cbor.encodeToByteArray(taggedInputsMap), CardanoEra.BABBAGE)
         }
 
         // Conway must reject empty Tag 258 inputs set (`d9010280`)

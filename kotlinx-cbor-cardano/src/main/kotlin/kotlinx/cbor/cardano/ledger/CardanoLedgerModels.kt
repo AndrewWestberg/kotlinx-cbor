@@ -2,9 +2,11 @@ package kotlinx.cbor.cardano.ledger
 
 import kotlinx.cbor.Cbor
 import kotlinx.cbor.CborException
+import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.cardano.*
 import kotlinx.cbor.model.*
 import java.math.BigInteger
+import java.util.Collections
 
 /**
  * Era-typed Cardano block header hierarchy spanning Byron, TPraos (Shelley..Alonzo), Praos (Babbage..Conway),
@@ -13,6 +15,11 @@ import java.math.BigInteger
 sealed class CardanoBlockHeader {
     abstract val era: CardanoEra
     abstract val slotOrBoundaryIndex: Long
+
+    /** Unsigned 64-bit view of [slotOrBoundaryIndex]. */
+    @get:JvmName("getSlotOrBoundaryIndexU64")
+    val slotOrBoundaryIndexU64: ULong
+        get() = slotOrBoundaryIndex.toULong()
 }
 
 /**
@@ -33,6 +40,26 @@ class ByronBlockHeader(
 
     override val slotOrBoundaryIndex: Long
         get() = epoch * 21_600L + relativeSlot
+
+    /** Unsigned 64-bit view of [protocolMagic]. */
+    @get:JvmName("getProtocolMagicU64")
+    val protocolMagicU64: ULong
+        get() = protocolMagic.toULong()
+
+    /** Unsigned 64-bit view of [epoch]. */
+    @get:JvmName("getEpochU64")
+    val epochU64: ULong
+        get() = epoch.toULong()
+
+    /** Unsigned 64-bit view of [relativeSlot]. */
+    @get:JvmName("getRelativeSlotU64")
+    val relativeSlotU64: ULong
+        get() = relativeSlot.toULong()
+
+    /** Unsigned 64-bit view of [chainDifficulty]. */
+    @get:JvmName("getChainDifficultyU64")
+    val chainDifficultyU64: ULong
+        get() = chainDifficulty.toULong()
 
     fun prevBlockHash(): ByteArray = prevHashBytes.copyOf()
 
@@ -118,6 +145,21 @@ class ShelleyFamilyHeaderBody
         private val issuerBytes = issuerVkey.copyOf()
         private val vrfBytes = vrfVkey.copyOf()
         private val bodyHashBytes = blockBodyHash.copyOf()
+
+        /** Unsigned 64-bit view of [blockNumber]. */
+        @get:JvmName("getBlockNumberU64")
+        val blockNumberU64: ULong
+            get() = blockNumber.toULong()
+
+        /** Unsigned 64-bit view of [slot]. */
+        @get:JvmName("getSlotU64")
+        val slotU64: ULong
+            get() = slot.toULong()
+
+        /** Unsigned 64-bit view of [blockBodySize]. */
+        @get:JvmName("getBlockBodySizeU64")
+        val blockBodySizeU64: ULong
+            get() = blockBodySize.toULong()
 
         /** Unsigned 32-bit view of `self_reported_software_tag` (Dijkstra `header_version_info[1]`) or `protocolMinor`. */
         val softwareTag: Long
@@ -260,8 +302,8 @@ class ShelleyFamilyHeaderBody
     }
 
 /**
- * Shelley..Conway block header `[header_body, body_signature]` retaining the exact [KeepRaw] slice of `header_body`
- * for KES signature verification.
+ * Shelley..Dijkstra block header `[header_body, body_signature]` retaining the exact [KeepRaw] slice of `header_body`
+ * so callers can verify KES signatures externally.
  */
 class ShelleyFamilyBlockHeader(
     override val era: CardanoEra,
@@ -274,6 +316,21 @@ class ShelleyFamilyBlockHeader(
         get() = headerBody.value.slot
 
     fun kesSignature(): ByteArray = kesSigBytes.copyOf()
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ShelleyFamilyBlockHeader) return false
+        return era == other.era &&
+            headerBody == other.headerBody &&
+            kesSigBytes.contentEquals(other.kesSigBytes)
+    }
+
+    override fun hashCode(): Int {
+        var result = era.hashCode()
+        result = 31 * result + headerBody.hashCode()
+        result = 31 * result + kesSigBytes.contentHashCode()
+        return result
+    }
 
     companion object {
         @JvmStatic
@@ -290,13 +347,18 @@ class ShelleyFamilyBlockHeader(
 }
 
 /**
- * Ouroboros HardForkCombinator multi-era header envelope (`[era_id, header_or_tag24]`), preserving
- * the exact [KeepRaw] bytes of the era-specific block header for `Blake2b-256` block hashing.
+ * Ouroboros HardForkCombinator multi-era ChainSync header envelope (`[era_id, header_or_tag24]`), preserving
+ * the exact [KeepRaw] wire slice of the era-specific block header so callers can compute block digests externally.
  */
 class MultiEraHeaderEnvelope(
     val era: CardanoEra,
     val header: KeepRaw<CardanoBlockHeader>,
 ) {
+    override fun equals(other: Any?): Boolean =
+        this === other || (other is MultiEraHeaderEnvelope && era == other.era && header == other.header)
+
+    override fun hashCode(): Int = 31 * era.hashCode() + header.hashCode()
+
     companion object {
         @JvmStatic
         fun decode(bytes: ByteArray): MultiEraHeaderEnvelope =
@@ -346,24 +408,45 @@ class MultiEraHeaderEnvelope(
 /**
  * Cardano UTxO transaction input `[transaction_id, index]`.
  */
-class CardanoTxInput(
+class CardanoTxInput internal constructor(
     txHash: ByteArray,
-    val index: Long,
+    rawIndex: ULong,
+    @Suppress("UNUSED_PARAMETER")
+    unsignedMarker: Boolean,
 ) {
     private val hashBytes = txHash.copyOf()
 
+    /** Signed 64-bit representation of the output index (use [indexU64] for full unsigned `uint64` range). */
+    val index: Long = rawIndex.toLong()
+
+    /** Unsigned 64-bit view of the output index (`0..2^64-1`). */
+    @get:JvmName("getIndexU64")
+    val indexU64: ULong
+        get() = index.toULong()
+
     init {
         checkHashSize(hashBytes, 32, "CardanoTxInput.txHash")
-        require(index >= 0L) { "CardanoTxInput.index must be non-negative, got $index" }
     }
+
+    constructor(
+        txHash: ByteArray,
+        index: Long,
+    ) : this(
+        txHash,
+        run {
+            require(index >= 0L) { "CardanoTxInput.index must be non-negative, got $index" }
+            index.toULong()
+        },
+        true,
+    )
 
     fun txHash(): ByteArray = hashBytes.copyOf()
 
     fun toDataItem(): CborArray =
         CborArray(
             mutableListOf(
-                CborByteString(kotlinx.cbor.buffer.LongByteBuffer.wrap(hashBytes.copyOf())),
-                CborInteger(index),
+                CborByteString(LongByteBuffer.wrap(hashBytes.copyOf())),
+                CborInteger(indexU64),
             ),
         )
 
@@ -375,15 +458,20 @@ class CardanoTxInput(
 
     override fun hashCode(): Int = 31 * hashBytes.contentHashCode() + index.hashCode()
 
-    override fun toString(): String = "CardanoTxInput(${hashBytes.toHexString()}#$index)"
+    override fun toString(): String = "CardanoTxInput(${hashBytes.toHexString()}#$indexU64)"
 
     companion object {
+        operator fun invoke(
+            txHash: ByteArray,
+            index: ULong,
+        ): CardanoTxInput = CardanoTxInput(txHash, index, true)
+
         @JvmStatic
         fun fromDataItem(item: CborDataItem): CardanoTxInput {
             val arr = requireArray(item, "CardanoTxInput", minSize = 2, maxSize = 2)
             val txHash = requireBytes(arr[0], "CardanoTxInput.txHash", expectedSize = 32)
-            val ix = requireUint(arr[1], "CardanoTxInput.index")
-            return CardanoTxInput(txHash, ix)
+            val ix = requireUintULong(arr[1], "CardanoTxInput.index")
+            return CardanoTxInput(txHash, ix, true)
         }
     }
 }
@@ -432,61 +520,118 @@ sealed class DatumOption {
 
 /**
  * Cardano transaction output supporting both legacy Shelley..Alonzo array outputs
- * `[address, amount, datum_hash?]` and Babbage..Conway map outputs `{0: address, 1: amount, 2?: datum_option, 3?: script_ref}`.
+ * `[address, amount, datum_hash?]` and Babbage..Dijkstra map outputs `{0: address, 1: amount, 2?: datum_option, 3?: script_ref}`,
+ * retaining `multiasset` CBOR maps and raw map entries without loss.
  */
-class CardanoTxOutput(
-    address: ByteArray,
-    val lovelace: Long,
-    val datumOption: DatumOption? = null,
-    val scriptRef: KeepRaw<CborDataItem>? = null,
-) {
-    private val addressBytes = address.copyOf()
+class CardanoTxOutput
+    @JvmOverloads
+    constructor(
+        address: ByteArray,
+        val lovelace: Long,
+        val datumOption: DatumOption? = null,
+        val scriptRef: KeepRaw<CborDataItem>? = null,
+        val multiAsset: CborMap? = null,
+        rawFields: Map<Long, CborDataItem> = emptyMap(),
+    ) {
+        private val addressBytes = address.copyOf()
 
-    fun address(): ByteArray = addressBytes.copyOf()
+        /** Unsigned 64-bit view of [lovelace] (`0..2^64-1`). */
+        @get:JvmName("getLovelaceU64")
+        val lovelaceU64: ULong
+            get() = lovelace.toULong()
 
-    companion object {
-        @JvmStatic
-        fun fromDataItem(
-            item: CborDataItem,
-            era: CardanoEra,
-        ): CardanoTxOutput =
-            when (item) {
-                is CborArray -> {
-                    if (item.size !in 2..3) {
-                        throw CborException("Legacy TxOutput array expects 2 or 3 elements, got ${item.size}")
-                    }
-                    val addr = requireBytes(item[0], "TxOutput.address")
-                    val coin = extractLovelace(item[1])
-                    val datum = if (item.size == 3) DatumOption.Hash(requireBytes(item[2], "TxOutput.datumHash", 32)) else null
-                    CardanoTxOutput(addr, coin, datum, null)
-                }
-                is CborMap -> {
-                    val addrItem = item[CborInteger(0)] ?: throw CborException("Post-Alonzo TxOutput missing key 0 (address)")
-                    val valItem = item[CborInteger(1)] ?: throw CborException("Post-Alonzo TxOutput missing key 1 (amount)")
-                    val datum = item[CborInteger(2)]?.let { DatumOption.fromDataItem(it, era) }
-                    val scriptRef =
-                        item[CborInteger(3)]?.let { refItem ->
-                            KeepRaw.decodeEmbeddedTag24(refItem, era) { it }
+        /** All integer-keyed CBOR map entries when decoded from a post-Alonzo map output (empty for legacy array outputs). */
+        val rawFields: Map<Long, CborDataItem> =
+            if (rawFields.isEmpty()) emptyMap() else Collections.unmodifiableMap(LinkedHashMap(rawFields))
+
+        fun address(): ByteArray = addressBytes.copyOf()
+
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is CardanoTxOutput) return false
+            return lovelace == other.lovelace &&
+                addressBytes.contentEquals(other.addressBytes) &&
+                datumOption == other.datumOption &&
+                scriptRef == other.scriptRef &&
+                multiAsset == other.multiAsset &&
+                rawFields == other.rawFields
+        }
+
+        override fun hashCode(): Int {
+            var result = addressBytes.contentHashCode()
+            result = 31 * result + lovelace.hashCode()
+            result = 31 * result + (datumOption?.hashCode() ?: 0)
+            result = 31 * result + (scriptRef?.hashCode() ?: 0)
+            result = 31 * result + (multiAsset?.hashCode() ?: 0)
+            result = 31 * result + rawFields.hashCode()
+            return result
+        }
+
+        override fun toString(): String =
+            "CardanoTxOutput(address=${addressBytes.toHexString()}, lovelace=$lovelaceU64, hasMultiAsset=${multiAsset != null})"
+
+        companion object {
+            @JvmStatic
+            fun fromDataItem(
+                item: CborDataItem,
+                era: CardanoEra,
+            ): CardanoTxOutput =
+                when (item) {
+                    is CborArray -> {
+                        if (item.size !in 2..3) {
+                            throw CborException("Legacy TxOutput array expects 2 or 3 elements, got ${item.size}")
                         }
-                    CardanoTxOutput(requireBytes(addrItem, "TxOutput.address"), extractLovelace(valItem), datum, scriptRef)
+                        val addr = requireBytes(item[0], "TxOutput.address")
+                        val (coin, multiAsset) = extractAmount(item[1])
+                        val datum = if (item.size == 3) DatumOption.Hash(requireBytes(item[2], "TxOutput.datumHash", 32)) else null
+                        CardanoTxOutput(addr, coin, datum, null, multiAsset)
+                    }
+                    is CborMap -> {
+                        val addrItem = item[CborInteger(0)] ?: throw CborException("Post-Alonzo TxOutput missing key 0 (address)")
+                        val valItem = item[CborInteger(1)] ?: throw CborException("Post-Alonzo TxOutput missing key 1 (amount)")
+                        val (coin, multiAsset) = extractAmount(valItem)
+                        val datum = item[CborInteger(2)]?.let { DatumOption.fromDataItem(it, era) }
+                        val scriptRef =
+                            item[CborInteger(3)]?.let { refItem ->
+                                KeepRaw.decodeEmbeddedTag24(refItem, era) { it }
+                            }
+                        CardanoTxOutput(
+                            address = requireBytes(addrItem, "TxOutput.address"),
+                            lovelace = coin,
+                            datumOption = datum,
+                            scriptRef = scriptRef,
+                            multiAsset = multiAsset,
+                            rawFields = extractRawFields(item),
+                        )
+                    }
+                    else -> throw CborException("Expected array or map for CardanoTxOutput, got ${item.majorType}")
                 }
-                else -> throw CborException("Expected array or map for CardanoTxOutput, got ${item.majorType}")
-            }
 
-        private fun extractLovelace(valueItem: CborDataItem): Long =
-            when (valueItem) {
-                is CborInteger -> requireUint(valueItem, "TxOutput.lovelace")
-                is CborArray -> {
-                    if (valueItem.size != 2) throw CborException("Multi-asset value expects [coin, multiasset], got ${valueItem.size}")
-                    requireUint(valueItem[0], "TxOutput.lovelace")
+            private fun extractAmount(valueItem: CborDataItem): Pair<Long, CborMap?> =
+                when (valueItem) {
+                    is CborInteger -> requireUint(valueItem, "TxOutput.lovelace") to null
+                    is CborArray -> {
+                        if (valueItem.size != 2) {
+                            throw CborException("Multi-asset value expects [coin, multiasset], got ${valueItem.size}")
+                        }
+                        val coin = requireUint(valueItem[0], "TxOutput.lovelace")
+                        val multiAsset =
+                            valueItem[1] as? CborMap
+                                ?: throw CborException("Multi-asset value[1] expected CBOR map, got ${valueItem[1].majorType}")
+                        coin to multiAsset
+                    }
+                    else -> throw CborException("Invalid TxOutput value item: ${valueItem.majorType}")
                 }
-                else -> throw CborException("Invalid TxOutput value item: ${valueItem.majorType}")
-            }
+        }
     }
-}
 
 /**
  * Era-aware Shelley..Dijkstra transaction body (`transaction_body` CDDL map) and Byron transaction helper.
+ *
+ * All integer-keyed entries from the wire `transaction_body` map (including unmodeled CDDL fields such as
+ * certificates `4`, withdrawals `5`, updates `6`, auxiliary data hash `7`, mint `9`, network ID `15`,
+ * collateral return `16`, total collateral `17`, voting procedures `19`, and proposal procedures `20`)
+ * are preserved in [rawFields].
  */
 class CardanoTxBody
     @JvmOverloads
@@ -510,25 +655,113 @@ class CardanoTxBody
         val directDeposits: Map<String, BigInteger>? = null,
         val accountBalanceIntervals: Map<String, AccountBalanceInterval>? = null,
         val startingAccountBalanceIntervals: Map<String, AccountBalanceInterval>? = null,
+        rawFields: Map<Long, CborDataItem> = emptyMap(),
     ) {
         private val scriptDataHashBytes = scriptDataHash?.copyOf()
 
+        /** Unsigned 64-bit view of [fee] (`0..2^64-1`). */
+        @get:JvmName("getFeeU64")
+        val feeU64: ULong
+            get() = fee.toULong()
+
+        /** Unsigned 64-bit view of [ttl] (`0..2^64-1`). */
+        @get:JvmName("getTtlU64")
+        val ttlU64: ULong?
+            get() = ttl?.toULong()
+
+        /** Unsigned 64-bit view of [validityIntervalStart] (`0..2^64-1`). */
+        @get:JvmName("getValidityIntervalStartU64")
+        val validityIntervalStartU64: ULong?
+            get() = validityIntervalStart?.toULong()
+
+        /** Unsigned 64-bit view of [currentTreasuryValue] (`0..2^64-1`). */
+        @get:JvmName("getCurrentTreasuryValueU64")
+        val currentTreasuryValueU64: ULong?
+            get() = currentTreasuryValue?.toULong()
+
+        /** Unsigned 64-bit view of [treasuryDonation] (`1..2^64-1`). */
+        @get:JvmName("getTreasuryDonationU64")
+        val treasuryDonationU64: ULong?
+            get() = treasuryDonation?.toULong()
+
+        /** Unmodifiable view of all integer-keyed CBOR entries present in the `transaction_body` map. */
+        val rawFields: Map<Long, CborDataItem> =
+            if (rawFields.isEmpty()) emptyMap() else Collections.unmodifiableMap(LinkedHashMap(rawFields))
+
         fun scriptDataHash(): ByteArray? = scriptDataHashBytes?.copyOf()
 
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is CardanoTxBody) return false
+            val scriptHashMatches =
+                when {
+                    scriptDataHashBytes == null && other.scriptDataHashBytes == null -> true
+                    scriptDataHashBytes != null && other.scriptDataHashBytes != null ->
+                        scriptDataHashBytes.contentEquals(other.scriptDataHashBytes)
+                    else -> false
+                }
+            return era == other.era &&
+                inputs == other.inputs &&
+                outputs == other.outputs &&
+                fee == other.fee &&
+                ttl == other.ttl &&
+                validityIntervalStart == other.validityIntervalStart &&
+                scriptHashMatches &&
+                collateralInputs == other.collateralInputs &&
+                requiredSigners == other.requiredSigners &&
+                referenceInputs == other.referenceInputs &&
+                currentTreasuryValue == other.currentTreasuryValue &&
+                treasuryDonation == other.treasuryDonation &&
+                governanceThreshold == other.governanceThreshold &&
+                guards == other.guards &&
+                subTransactions == other.subTransactions &&
+                requiredTopLevelGuards == other.requiredTopLevelGuards &&
+                directDeposits == other.directDeposits &&
+                accountBalanceIntervals == other.accountBalanceIntervals &&
+                startingAccountBalanceIntervals == other.startingAccountBalanceIntervals &&
+                rawFields == other.rawFields
+        }
+
+        override fun hashCode(): Int {
+            var result = era.hashCode()
+            result = 31 * result + inputs.hashCode()
+            result = 31 * result + outputs.hashCode()
+            result = 31 * result + fee.hashCode()
+            result = 31 * result + (ttl?.hashCode() ?: 0)
+            result = 31 * result + (validityIntervalStart?.hashCode() ?: 0)
+            result = 31 * result + (scriptDataHashBytes?.contentHashCode() ?: 0)
+            result = 31 * result + (collateralInputs?.hashCode() ?: 0)
+            result = 31 * result + (requiredSigners?.hashCode() ?: 0)
+            result = 31 * result + (referenceInputs?.hashCode() ?: 0)
+            result = 31 * result + (currentTreasuryValue?.hashCode() ?: 0)
+            result = 31 * result + (treasuryDonation?.hashCode() ?: 0)
+            result = 31 * result + (governanceThreshold?.hashCode() ?: 0)
+            result = 31 * result + (guards?.hashCode() ?: 0)
+            result = 31 * result + (subTransactions?.hashCode() ?: 0)
+            result = 31 * result + (requiredTopLevelGuards?.hashCode() ?: 0)
+            result = 31 * result + (directDeposits?.hashCode() ?: 0)
+            result = 31 * result + (accountBalanceIntervals?.hashCode() ?: 0)
+            result = 31 * result + (startingAccountBalanceIntervals?.hashCode() ?: 0)
+            result = 31 * result + rawFields.hashCode()
+            return result
+        }
+
         companion object {
-            private val DIJKSTRA_ONLY_KEYS = setOf(23L, 24L, 25L, 26L, 27L)
+            internal val DIJKSTRA_ONLY_KEYS = setOf(23L, 24L, 25L, 26L, 27L)
 
             /**
              * Decodes a Shelley..Dijkstra map-based transaction body or Byron `[inputs, outputs, attributes]` tx body
-             * while retaining the exact wire slice in [KeepRaw] for `Blake2b-256` TxId calculation.
+             * while retaining the exact wire slice in [KeepRaw] so callers can compute external transaction IDs.
              */
             @JvmStatic
+            @JvmOverloads
             fun decodeKeepRaw(
                 bytes: ByteArray,
                 era: CardanoEra = CardanoEra.CONWAY,
             ): KeepRaw<CardanoTxBody> = KeepRaw.decodeFull(bytes, era) { fromDataItem(it, era) }
 
             @JvmStatic
+            @JvmOverloads
             fun fromDataItem(
                 item: CborDataItem,
                 era: CardanoEra = CardanoEra.CONWAY,
@@ -656,10 +889,532 @@ class CardanoTxBody
                     directDeposits = directDeposits,
                     accountBalanceIntervals = accountIntervals,
                     startingAccountBalanceIntervals = startingAccountIntervals,
+                    rawFields = extractRawFields(map),
                 )
             }
         }
     }
+
+/**
+ * Decoded read-only Cardano transaction spanning Shelley..Dijkstra eras.
+ *
+ * Retains exact [KeepRaw] wire slices for [body] and [auxiliaryData] so callers can compute external
+ * transaction IDs or auxiliary data digests without built-in cryptographic hashing.
+ */
+class CardanoTransaction
+    @JvmOverloads
+    constructor(
+        val era: CardanoEra,
+        val body: KeepRaw<CardanoTxBody>,
+        val witnessSet: CardanoWitnessSet,
+        val auxiliaryData: KeepRaw<CardanoAuxiliaryData>? = null,
+        val isValid: Boolean = true,
+    ) {
+        override fun equals(other: Any?): Boolean =
+            this === other ||
+                (
+                    other is CardanoTransaction &&
+                        era == other.era &&
+                        body == other.body &&
+                        witnessSet == other.witnessSet &&
+                        auxiliaryData == other.auxiliaryData &&
+                        isValid == other.isValid
+                )
+
+        override fun hashCode(): Int {
+            var result = era.hashCode()
+            result = 31 * result + body.hashCode()
+            result = 31 * result + witnessSet.hashCode()
+            result = 31 * result + (auxiliaryData?.hashCode() ?: 0)
+            result = 31 * result + isValid.hashCode()
+            return result
+        }
+
+        override fun toString(): String =
+            "CardanoTransaction(era=$era, inputs=${body.value.inputs.size}, outputs=${body.value.outputs.size}, isValid=$isValid)"
+
+        companion object {
+            @JvmStatic
+            fun decode(bytes: ByteArray): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decode(bytes)
+
+            @JvmStatic
+            fun decode(
+                bytes: ByteArray,
+                era: CardanoEra,
+            ): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decode(bytes, era)
+
+            @JvmStatic
+            fun fromDataItem(item: CborDataItem): CardanoTransaction = CardanoTransactionReader.fromDataItem(item)
+
+            @JvmStatic
+            fun fromDataItem(
+                item: CborDataItem,
+                era: CardanoEra,
+            ): CardanoTransaction = CardanoTransactionReader.fromDataItem(item, era)
+        }
+    }
+
+/**
+ * Read-only multi-era Cardano transaction and block-transaction reader supporting:
+ * - Shelley..Mary 3-element transactions `[transaction_body, transaction_witness_set, auxiliary_data / nil]`
+ * - Alonzo..Conway 4-element transactions `[transaction_body, transaction_witness_set, is_valid : bool, auxiliary_data / nil]`
+ *   and 3-element transactions `[transaction_body, transaction_witness_set, auxiliary_data / nil]`
+ * - Dijkstra 4-element `block_transaction` (`[transaction_body, transaction_witness_set, auxiliary_data / nil, is_valid : bool]`)
+ *   and 3- or 4-element `mempool_transaction` (`[body, wits, aux/nil]` or `[body, wits, true, aux/nil]`)
+ * - HardForkCombinator `[hfc_tag, tx]` and `[hfc_tag, block]` envelopes (`hfc_tag` in `2..8` via [CardanoEra.fromHfcBlockTag]).
+ *
+ * Retains exact [KeepRaw] wire slices on [CardanoTransaction.body] and [CardanoTransaction.auxiliaryData] so callers
+ * can compute external digests (such as `Blake2b-256` transaction IDs) outside `kotlinx-cbor`.
+ */
+object CardanoTransactionReader {
+    /**
+     * Decodes a standalone transaction (or HFC-wrapped `[hfc_tag, tx]` envelope), auto-detecting HFC era tags
+     * or Dijkstra layout features and defaulting to [CardanoEra.CONWAY] otherwise.
+     */
+    @JvmStatic
+    fun decode(bytes: ByteArray): KeepRaw<CardanoTransaction> {
+        val peekedHfcEra = peekHfcWrapperEraOrNull(bytes)
+        if (peekedHfcEra != null) {
+            if (peekedHfcEra == CardanoEra.BYRON) {
+                throw CborException("Byron transactions are not supported by CardanoTransactionReader; use CardanoTxBody.decodeKeepRaw")
+            }
+            val outer = Cbor.decodeFull(bytes, peekedHfcEra.decoderConfig)
+            val arr = requireArray(outer, "CardanoTransaction.hfcEnvelope", minSize = 2, maxSize = 2)
+            return unwrapPayloadKeepRaw(arr[1], peekedHfcEra) { decodeTuple(it, peekedHfcEra) }
+        }
+        val item = Cbor.decodeFull(bytes, CardanoEra.CONWAY.decoderConfig)
+        val detectedEra = inferUnwrappedTxEra(item)
+        return KeepRaw.unsafeFromRawBytes(decodeTuple(item, detectedEra), bytes)
+    }
+
+    /**
+     * Decodes a standalone transaction (or matching HFC-wrapped `[hfc_tag, tx]` envelope) under [era] rules.
+     */
+    @JvmStatic
+    fun decode(
+        bytes: ByteArray,
+        era: CardanoEra,
+    ): KeepRaw<CardanoTransaction> {
+        if (era == CardanoEra.BYRON) {
+            throw CborException("Byron transactions are not supported by CardanoTransactionReader; use CardanoTxBody.decodeKeepRaw")
+        }
+        val root = Cbor.decodeFull(bytes, era.decoderConfig)
+        if (root is CborArray && root.size == 2 && root[0] is CborInteger) {
+            val tagEra = parseHfcTagEra(root[0], "CardanoTransaction.hfcTag")
+            if (tagEra != era) {
+                throw CborException("Expected $era HFC transaction wrapper, got $tagEra")
+            }
+            return unwrapPayloadKeepRaw(root[1], era) { decodeTuple(it, era) }
+        }
+        return KeepRaw.unsafeFromRawBytes(decodeTuple(root, era), bytes)
+    }
+
+    /**
+     * Decodes a standalone [CborDataItem] transaction (or HFC-wrapped `[hfc_tag, tx]` envelope).
+     */
+    @JvmStatic
+    fun fromDataItem(item: CborDataItem): CardanoTransaction {
+        if (item is CborArray && item.size == 2 && item[0] is CborInteger) {
+            val tagEra = parseHfcTagEra(item[0], "CardanoTransaction.hfcTag")
+            if (tagEra == CardanoEra.BYRON) {
+                throw CborException("Byron transactions are not supported by CardanoTransactionReader")
+            }
+            val inner = unwrapTag24IfPresent(item[1], tagEra)
+            return decodeTuple(inner, tagEra)
+        }
+        val detectedEra = inferUnwrappedTxEra(item)
+        return decodeTuple(item, detectedEra)
+    }
+
+    /**
+     * Decodes a standalone [CborDataItem] transaction (or matching HFC-wrapped `[hfc_tag, tx]` envelope) under [era] rules.
+     */
+    @JvmStatic
+    fun fromDataItem(
+        item: CborDataItem,
+        era: CardanoEra,
+    ): CardanoTransaction {
+        if (era == CardanoEra.BYRON) {
+            throw CborException("Byron transactions are not supported by CardanoTransactionReader")
+        }
+        if (item is CborArray && item.size == 2 && item[0] is CborInteger) {
+            val tagEra = parseHfcTagEra(item[0], "CardanoTransaction.hfcTag")
+            if (tagEra != era) {
+                throw CborException("Expected $era HFC transaction wrapper, got $tagEra")
+            }
+            val inner = unwrapTag24IfPresent(item[1], era)
+            return decodeTuple(inner, era)
+        }
+        return decodeTuple(item, era)
+    }
+
+    /**
+     * Decodes a mempool transaction under [era] rules (for [CardanoEra.DIJKSTRA], strictly enforces
+     * `mempool_transaction` layout `[body, wits, aux/nil]` or `[body, wits, true, aux/nil]`).
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun decodeMempool(
+        bytes: ByteArray,
+        era: CardanoEra = CardanoEra.DIJKSTRA,
+    ): KeepRaw<CardanoTransaction> {
+        if (era == CardanoEra.BYRON) {
+            throw CborException("Byron transactions are not supported by CardanoTransactionReader")
+        }
+        return KeepRaw.decodeFull(bytes, era) { fromMempoolDataItem(it, era) }
+    }
+
+    /**
+     * Decodes a mempool transaction [CborDataItem] under [era] rules.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun fromMempoolDataItem(
+        item: CborDataItem,
+        era: CardanoEra = CardanoEra.DIJKSTRA,
+    ): CardanoTransaction {
+        if (era == CardanoEra.BYRON) {
+            throw CborException("Byron transactions are not supported by CardanoTransactionReader")
+        }
+        if (era >= CardanoEra.DIJKSTRA) {
+            return DijkstraTransaction.fromMempoolDataItem(item).toCardanoTransaction()
+        }
+        val tx = decodeTuple(item, era)
+        if (!tx.isValid) {
+            throw CborException("Value `false` is not allowed for `is_valid` in $era mempool transaction")
+        }
+        return tx
+    }
+
+    /**
+     * Decodes all transactions from a Shelley..Dijkstra block or HFC-wrapped `[hfc_tag, block]` envelope,
+     * selecting the era-appropriate [CborDecoderConfig] before parsing the block.
+     */
+    @JvmStatic
+    fun decodeBlockTransactions(bytes: ByteArray): List<CardanoTransaction> {
+        val peekedHfcEra = peekHfcWrapperEraOrNull(bytes)
+        if (peekedHfcEra != null) {
+            if (peekedHfcEra == CardanoEra.BYRON) {
+                throw CborException("Byron blocks are not supported by CardanoTransactionReader")
+            }
+            val root = Cbor.decodeFull(bytes, peekedHfcEra.decoderConfig)
+            return fromBlockDataItem(root, peekedHfcEra)
+        }
+        val inferredEra = peekRawBlockEra(bytes)
+        val root = Cbor.decodeFull(bytes, inferredEra.decoderConfig)
+        return fromBlockDataItem(root, inferredEra)
+    }
+
+    /**
+     * Decodes all transactions from a Shelley..Dijkstra block (or matching HFC-wrapped `[hfc_tag, block]` envelope)
+     * under [era] rules.
+     */
+    @JvmStatic
+    fun decodeBlockTransactions(
+        bytes: ByteArray,
+        era: CardanoEra,
+    ): List<CardanoTransaction> {
+        if (era == CardanoEra.BYRON) {
+            throw CborException("Byron blocks are not supported by CardanoTransactionReader")
+        }
+        val root = Cbor.decodeFull(bytes, era.decoderConfig)
+        return fromBlockDataItem(root, era)
+    }
+
+    /**
+     * Decodes all transactions from a parsed Shelley..Dijkstra block [CborDataItem] or HFC `[hfc_tag, block]` envelope.
+     */
+    @JvmStatic
+    fun fromBlockDataItem(item: CborDataItem): List<CardanoTransaction> {
+        val arr = requireArray(item, "CardanoBlock")
+        if (arr.size == 2 && arr[0] is CborInteger) {
+            val tagEra = parseHfcTagEra(arr[0], "CardanoBlock.hfcTag")
+            if (tagEra == CardanoEra.BYRON) {
+                throw CborException("Byron blocks are not supported by CardanoTransactionReader")
+            }
+            val inner = unwrapTag24IfPresent(arr[1], tagEra)
+            return decodeUnwrappedBlockTransactions(inner, tagEra)
+        }
+        val inferredEra =
+            when (arr.size) {
+                2 -> CardanoEra.DIJKSTRA
+                4 -> CardanoEra.SHELLEY
+                5 -> CardanoEra.CONWAY
+                else -> throw CborException("Unsupported unwrapped Cardano block arity: ${arr.size}")
+            }
+        return decodeUnwrappedBlockTransactions(arr, inferredEra)
+    }
+
+    /**
+     * Decodes all transactions from a parsed Shelley..Dijkstra block [CborDataItem] (or matching HFC `[hfc_tag, block]` envelope)
+     * under [era] rules.
+     */
+    @JvmStatic
+    fun fromBlockDataItem(
+        item: CborDataItem,
+        era: CardanoEra,
+    ): List<CardanoTransaction> {
+        if (era == CardanoEra.BYRON) {
+            throw CborException("Byron blocks are not supported by CardanoTransactionReader")
+        }
+        val arr = requireArray(item, "$era Block")
+        if (arr.size == 2 && arr[0] is CborInteger) {
+            val tagEra = parseHfcTagEra(arr[0], "CardanoBlock.hfcTag")
+            if (tagEra != era) {
+                throw CborException("Expected $era HFC block wrapper, got $tagEra")
+            }
+            val inner = unwrapTag24IfPresent(arr[1], era)
+            return decodeUnwrappedBlockTransactions(inner, era)
+        }
+        return decodeUnwrappedBlockTransactions(arr, era)
+    }
+
+    private fun decodeUnwrappedBlockTransactions(
+        blockItem: CborDataItem,
+        era: CardanoEra,
+    ): List<CardanoTransaction> {
+        if (era >= CardanoEra.DIJKSTRA) {
+            val dijkstraBlock = DijkstraBlock.fromDataItem(blockItem)
+            return dijkstraBlock.blockBody.transactions.map { it.value.toCardanoTransaction() }
+        }
+        val expectedArity = if (era >= CardanoEra.ALONZO) 5 else 4
+        val blockArr = requireArray(blockItem, "$era Block", minSize = expectedArity, maxSize = expectedArity)
+        ShelleyFamilyBlockHeader.fromDataItem(blockArr[0], era)
+        val txBodies = requireArray(blockArr[1], "$era Block.transactionBodies")
+        val witnessSets = requireArray(blockArr[2], "$era Block.transactionWitnessSets")
+        if (txBodies.size != witnessSets.size) {
+            throw CborException(
+                "$era Block transaction_bodies count (${txBodies.size}) != transaction_witness_sets count (${witnessSets.size})",
+            )
+        }
+        val auxMapItem =
+            blockArr[3] as? CborMap
+                ?: throw CborException("$era Block.auxiliaryDataSet expected CBOR map, got ${blockArr[3].majorType}")
+        val auxByTxIndex = HashMap<Int, KeepRaw<CardanoAuxiliaryData>>(auxMapItem.size)
+        for ((keyItem, auxItem) in auxMapItem) {
+            val txIdxLong = requireUint(keyItem, "$era Block.auxiliaryDataSet.txIndex")
+            if (txIdxLong < 0L || txIdxLong >= txBodies.size.toLong()) {
+                throw CborException("$era Block.auxiliaryDataSet index $txIdxLong out of range 0..<${txBodies.size}")
+            }
+            val txIdx = txIdxLong.toInt()
+            if (auxByTxIndex.containsKey(txIdx)) {
+                throw CborException("Duplicate auxiliary_data_set transaction index $txIdx in $era Block")
+            }
+            if (!isCborNull(auxItem)) {
+                auxByTxIndex[txIdx] =
+                    KeepRaw.fromDataItem(auxItem, era) { CardanoAuxiliaryData.fromDataItem(it, era) }
+            }
+        }
+        val invalidIndices =
+            if (blockArr.size == 5) {
+                val invalidArr = requireArray(blockArr[4], "$era Block.invalidTransactions")
+                val set = HashSet<Int>(invalidArr.size)
+                for (invItem in invalidArr) {
+                    val idxLong = requireUint(invItem, "$era Block.invalidTransactions.txIndex")
+                    if (idxLong < 0L || idxLong >= txBodies.size.toLong()) {
+                        throw CborException("$era Block.invalidTransactions index $idxLong out of range 0..<${txBodies.size}")
+                    }
+                    set.add(idxLong.toInt())
+                }
+                set
+            } else {
+                emptySet()
+            }
+
+        val out = ArrayList<CardanoTransaction>(txBodies.size)
+        for (i in 0 until txBodies.size) {
+            val bodyKeepRaw = KeepRaw.fromDataItem(txBodies[i], era) { CardanoTxBody.fromDataItem(it, era) }
+            val wits = CardanoWitnessSet.fromDataItem(witnessSets[i], era)
+            out.add(
+                CardanoTransaction(
+                    era = era,
+                    body = bodyKeepRaw,
+                    witnessSet = wits,
+                    auxiliaryData = auxByTxIndex[i],
+                    isValid = i !in invalidIndices,
+                ),
+            )
+        }
+        return out
+    }
+
+    private fun decodeTuple(
+        item: CborDataItem,
+        era: CardanoEra,
+    ): CardanoTransaction {
+        if (era >= CardanoEra.DIJKSTRA) {
+            val arr = requireArray(item, "Dijkstra transaction", minSize = 3, maxSize = 4)
+            return if (arr.size == 4 && isUntaggedBool(arr[3])) {
+                DijkstraTransaction.fromBlockDataItem(arr).toCardanoTransaction()
+            } else {
+                DijkstraTransaction.fromMempoolDataItem(arr).toCardanoTransaction()
+            }
+        }
+        val maxArity = if (era >= CardanoEra.ALONZO) 4 else 3
+        val arr = requireArray(item, "$era transaction", minSize = 3, maxSize = maxArity)
+        val body = KeepRaw.fromDataItem(arr[0], era) { CardanoTxBody.fromDataItem(it, era) }
+        val wits = CardanoWitnessSet.fromDataItem(arr[1], era)
+        val (isValid, auxItem) =
+            if (arr.size == 4) {
+                val flag = requireBool(arr[2], "$era transaction.isValid")
+                flag to arr[3]
+            } else {
+                if (isUntaggedBool(arr[2])) {
+                    throw CborException("$era 3-element transaction expects auxiliary_data/nil at index 2, got ${arr[2]}")
+                }
+                true to arr[2]
+            }
+        val aux =
+            if (isCborNull(auxItem)) {
+                null
+            } else {
+                KeepRaw.fromDataItem(auxItem, era) { CardanoAuxiliaryData.fromDataItem(it, era) }
+            }
+        return CardanoTransaction(era = era, body = body, witnessSet = wits, auxiliaryData = aux, isValid = isValid)
+    }
+
+    private fun inferUnwrappedTxEra(item: CborDataItem): CardanoEra {
+        val arr = item as? CborArray ?: return CardanoEra.CONWAY
+        if (arr.size == 4 && isUntaggedBool(arr[3])) {
+            return CardanoEra.DIJKSTRA
+        }
+        val bodyMap = arr.getOrNull(0) as? CborMap
+        if (bodyMap != null) {
+            for (dijkstraKey in CardanoTxBody.DIJKSTRA_ONLY_KEYS) {
+                if (bodyMap.containsKey(CborInteger(dijkstraKey))) {
+                    return CardanoEra.DIJKSTRA
+                }
+            }
+            val field14 = bodyMap[CborInteger(14)] as? CborArray
+            if (field14 != null && field14.isNotEmpty() && field14[0] is CborArray) {
+                return CardanoEra.DIJKSTRA
+            }
+        }
+        val witsMap = arr.getOrNull(1) as? CborMap
+        if (witsMap != null && witsMap.containsKey(CborInteger(8))) {
+            return CardanoEra.DIJKSTRA
+        }
+        val auxCandidate = if (arr.size == 4) arr[3] else arr.getOrNull(2)
+        if (auxCandidate is CborMap && auxCandidate.tag?.ulongValue == CborTag.EXPLICIT_MAP.toULong() &&
+            auxCandidate.containsKey(CborInteger(5))
+        ) {
+            return CardanoEra.DIJKSTRA
+        }
+        return CardanoEra.CONWAY
+    }
+
+    private fun peekHfcWrapperEraOrNull(bytes: ByteArray): CardanoEra? {
+        if (bytes.size < 2) return null
+        val b0 = bytes[0].toInt() and 0xff
+        val b1 = bytes[1].toInt() and 0xff
+        // Fast path: standard definite 2-element array (0x82) starting with immediate unsigned int 0..8
+        if (b0 == 0x82) {
+            if (b1 in 0x00..0x08) {
+                return CardanoEra.fromHfcBlockTag(b1)
+            }
+            if (b1 == 0x18 && bytes.size >= 3) {
+                val tag = bytes[2].toInt() and 0xff
+                if (tag in 0..8) return CardanoEra.fromHfcBlockTag(tag)
+            }
+            return null
+        }
+        // Fallback for indefinite (0x9f) or non-preferred definite array encodings
+        if (b0 != 0x9f && b0 !in 0x98..0x9b) return null
+        return try {
+            val item = Cbor.decodeFull(bytes, CardanoEra.BYRON.decoderConfig) as? CborArray ?: return null
+            if (item.tag != null || item.size != 2) return null
+            val tagInt = item[0] as? CborInteger ?: return null
+            if (tagInt.tag != null) return null
+            val tagVal = tagInt.value
+            if (tagVal < BigInteger.ZERO || tagVal > BigInteger.valueOf(8L)) return null
+            CardanoEra.fromHfcBlockTag(tagVal.toInt())
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun peekRawBlockEra(bytes: ByteArray): CardanoEra {
+        if (bytes.isEmpty()) return CardanoEra.CONWAY
+        return when (val b0 = bytes[0].toInt() and 0xff) {
+            0x82 -> CardanoEra.DIJKSTRA
+            0x84 -> CardanoEra.SHELLEY
+            0x85 -> CardanoEra.CONWAY
+            0x9f, in 0x98..0x9b -> {
+                try {
+                    val arr = Cbor.decodeFull(bytes, CardanoEra.BYRON.decoderConfig) as? CborArray
+                    when (arr?.size) {
+                        2 -> CardanoEra.DIJKSTRA
+                        4 -> CardanoEra.SHELLEY
+                        else -> CardanoEra.CONWAY
+                    }
+                } catch (_: Exception) {
+                    CardanoEra.CONWAY
+                }
+            }
+            else -> CardanoEra.CONWAY
+        }
+    }
+
+    internal fun parseHfcTagEra(
+        tagItem: CborDataItem,
+        context: String,
+    ): CardanoEra {
+        val tagU64 = requireUintULong(tagItem, context)
+        if (tagU64 > Int.MAX_VALUE.toULong()) {
+            throw CborException("Unknown Cardano HFC block tag: $tagU64")
+        }
+        return try {
+            CardanoEra.fromHfcBlockTag(tagU64.toInt())
+        } catch (e: IllegalArgumentException) {
+            throw CborException(e.message ?: "Unknown Cardano HFC block tag: $tagU64", cause = e)
+        }
+    }
+
+    internal fun <T> unwrapPayloadKeepRaw(
+        payload: CborDataItem,
+        era: CardanoEra,
+        decoder: (CborDataItem) -> T,
+    ): KeepRaw<T> =
+        if (payload.tag?.ulongValue == CborTag.ENCODED_CBOR.toULong()) {
+            KeepRaw.decodeEmbeddedTag24(payload, era) { decoder(it) }
+        } else {
+            KeepRaw.fromDataItem(payload, era) { decoder(it) }
+        }
+
+    internal fun unwrapTag24IfPresent(
+        payload: CborDataItem,
+        era: CardanoEra,
+    ): CborDataItem =
+        if (payload.tag?.ulongValue == CborTag.ENCODED_CBOR.toULong()) {
+            KeepRaw.decodeEmbeddedTag24(payload, era) { it }.toDataItem(era)
+        } else {
+            payload
+        }
+
+    private fun isUntaggedBool(item: CborDataItem): Boolean =
+        item is CborSimpleValue &&
+            item.tag == null &&
+            (item.cborSimpleValueType == CborSimpleValueType.TRUE || item.cborSimpleValueType == CborSimpleValueType.FALSE)
+}
+
+internal fun extractRawFields(map: CborMap): Map<Long, CborDataItem> {
+    if (map.isEmpty()) return emptyMap()
+    val out = LinkedHashMap<Long, CborDataItem>(map.size)
+    for ((k, v) in map) {
+        if (k is CborInteger && k.tag == null) {
+            val keyLong =
+                if (k.majorType == CborMajorType.POSITIVE_INTEGER) {
+                    k.ulongValue.toLong()
+                } else if (k.ulongValue <= Long.MAX_VALUE.toULong()) {
+                    k.longValueExact()
+                } else {
+                    continue
+                }
+            out[keyLong] = v
+        }
+    }
+    return Collections.unmodifiableMap(out)
+}
 
 internal const val MAX_UINT32: Long = 0xffffffffL
 
@@ -716,10 +1471,21 @@ internal fun requirePositiveCoinBigInt(
     return coin
 }
 
+internal fun requireUintULong(
+    item: CborDataItem,
+    context: String,
+): ULong {
+    val intItem = item as? CborInteger ?: throw CborException("$context expected CBOR integer, got ${item.majorType}")
+    if (intItem.tag != null || intItem.majorType != CborMajorType.POSITIVE_INTEGER) {
+        throw CborException("$context expected untagged unsigned 64-bit integer, got $intItem")
+    }
+    return intItem.ulongValue
+}
+
 internal fun requireUint(
     item: CborDataItem,
     context: String,
-): Long = requireCoinBigInt(item, context).toLong()
+): Long = requireUintULong(item, context).toLong()
 
 internal fun requireUint32(
     item: CborDataItem,
