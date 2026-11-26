@@ -2,7 +2,7 @@ package kotlinx.cbor.ktx
 
 import kotlinx.cbor.CanonicalSortOrder
 import kotlinx.cbor.canonical.CanonicalMap
-import kotlinx.cbor.canonical.canonicalMapOf
+import kotlinx.cbor.canonical.normalizeTagChain
 import kotlinx.cbor.model.CborArray
 import kotlinx.cbor.model.CborByteString
 import kotlinx.cbor.model.CborDataItem
@@ -180,8 +180,13 @@ class CborMapBuilder internal constructor(
     }
 
     fun putAll(entries: Iterable<Pair<CborDataItem, CborDataItem>>) {
+        val target = items
+        if (target is CanonicalMap) {
+            target.putNormalizedBatch(entries)
+            return
+        }
         for ((k, v) in entries) {
-            items[k] = v
+            target[k] = v
         }
     }
 
@@ -660,13 +665,16 @@ fun cborMap(
 ): CborMap {
     val items: MutableMap<CborDataItem, CborDataItem> =
         if (canonical) {
-            canonicalMapOf()
+            CanonicalMap(CanonicalSortOrder.CORE_DETERMINISTIC)
         } else {
             mutableMapOf()
         }
     val builder = CborMapBuilder(items)
     builder.block()
-    return builder.build(tag = tag, chunked = chunked)
+    return builder.build(
+        tag = if (canonical) normalizeTagChain(tag) else tag,
+        chunked = if (canonical) false else chunked,
+    )
 }
 
 @JvmOverloads
@@ -677,5 +685,5 @@ fun cborMap(
 ): CborMap {
     val builder = CborMapBuilder(CanonicalMap(sortOrder))
     builder.block()
-    return builder.build(tag = tag, chunked = false)
+    return builder.build(tag = normalizeTagChain(tag), chunked = false)
 }

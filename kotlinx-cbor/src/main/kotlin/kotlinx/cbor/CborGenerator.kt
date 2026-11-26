@@ -2,6 +2,7 @@ package kotlinx.cbor
 
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.model.*
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
@@ -460,8 +461,9 @@ class CborGenerator private constructor(
                     when (parser.floatWidthBytes) {
                         2 -> writeFloat16(parser.floatValue)
                         4 -> {
+                            val effectiveFloat = normalizeDoubleZeroIfConfigured(parser.floatValue)
                             prepareValueWrite(major = 7, indefinite = false)
-                            val bits = floatBitsPreservingNaNGenerator(parser.floatValue)
+                            val bits = floatBitsPreservingNaNGenerator(effectiveFloat)
                             writeHeaderWithFixedWidthInline(0xfa, bits.toUInt().toULong(), 4) { flushBufferSuspend() }
                             completeValueWrite { flushBufferSuspend() }
                         }
@@ -853,8 +855,9 @@ class CborGenerator private constructor(
                     when (parser.floatWidthBytes) {
                         2 -> writeFloat16Blocking(parser.floatValue)
                         4 -> {
+                            val effectiveFloat = normalizeDoubleZeroIfConfigured(parser.floatValue)
                             prepareValueWrite(major = 7, indefinite = false)
-                            val bits = floatBitsPreservingNaNGenerator(parser.floatValue)
+                            val bits = floatBitsPreservingNaNGenerator(effectiveFloat)
                             writeHeaderWithFixedWidthInline(0xfa, bits.toUInt().toULong(), 4) { flushBufferSync() }
                             completeValueWrite { flushBufferSync() }
                         }
@@ -1495,16 +1498,39 @@ class CborGenerator private constructor(
         completeValueWrite(flush)
     }
 
+    private fun isInsideMapKey(): Boolean {
+        for (i in 0 until depth) {
+            val f = framePool[i]
+            if (f.major == 5 && !f.inValue) return true
+        }
+        return false
+    }
+
+    private fun shouldCanonicalizeNegativeZero(extraInMapKey: Boolean = false): Boolean =
+        config.canonicalizeNegativeZero ||
+            (config.canonicalMode != CanonicalMode.NONE && (extraInMapKey || isInsideMapKey()))
+
+    private fun normalizeDoubleZeroIfConfigured(
+        value: Double,
+        extraInMapKey: Boolean = false,
+    ): Double =
+        if ((value.toRawBits() and Long.MAX_VALUE) == 0L && shouldCanonicalizeNegativeZero(extraInMapKey)) {
+            Double.fromBits(0L)
+        } else {
+            value
+        }
+
     private inline fun writeFloat16Inline(
         value: Double,
         flush: () -> Unit,
     ) {
+        val effectiveValue = normalizeDoubleZeroIfConfigured(value)
         if (config.narrowFloats) {
-            writeNarrowedFloatInline(value, flush)
+            writeNarrowedFloatInline(effectiveValue, flush)
             return
         }
         prepareValueWrite(major = 7, indefinite = false)
-        val half = doubleToHalfBits(value)
+        val half = doubleToHalfBits(effectiveValue)
         ensureSpaceInline(3, flush)
         buffer[pos++] = 0xf9.toByte()
         buffer[pos++] = ((half ushr 8) and 0xff).toByte()
@@ -1517,13 +1543,19 @@ class CborGenerator private constructor(
         value: Float,
         flush: () -> Unit,
     ) {
+        val rawBits = value.toRawBits()
+        val effectiveBits =
+            if ((rawBits and 0x7fffffff) == 0 && shouldCanonicalizeNegativeZero()) {
+                0
+            } else {
+                rawBits
+            }
         if (config.narrowFloats) {
-            writeNarrowedFloatInline(value.toDouble(), flush)
+            writeNarrowedFloatInline(singleBitsToDoublePreservingNaN(effectiveBits), flush)
             return
         }
         prepareValueWrite(major = 7, indefinite = false)
-        val bits = value.toRawBits()
-        writeHeaderWithFixedWidthInline(0xfa, bits.toUInt().toULong(), 4, flush)
+        writeHeaderWithFixedWidthInline(0xfa, effectiveBits.toUInt().toULong(), 4, flush)
         completeValueWrite(flush)
     }
 
@@ -1531,12 +1563,13 @@ class CborGenerator private constructor(
         value: Double,
         flush: () -> Unit,
     ) {
+        val effectiveValue = normalizeDoubleZeroIfConfigured(value)
         if (config.narrowFloats) {
-            writeNarrowedFloatInline(value, flush)
+            writeNarrowedFloatInline(effectiveValue, flush)
             return
         }
         prepareValueWrite(major = 7, indefinite = false)
-        writeHeaderWithFixedWidthInline(0xfb, value.toRawBits().toULong(), 8, flush)
+        writeHeaderWithFixedWidthInline(0xfb, effectiveValue.toRawBits().toULong(), 8, flush)
         completeValueWrite(flush)
     }
 
@@ -1544,8 +1577,9 @@ class CborGenerator private constructor(
         value: Double,
         flush: () -> Unit,
     ) {
+        val effectiveValue = normalizeDoubleZeroIfConfigured(value)
         prepareValueWrite(major = 7, indefinite = false)
-        writeNarrowedFloatBodyInline(value, flush)
+        writeNarrowedFloatBodyInline(effectiveValue, flush)
         completeValueWrite(flush)
     }
 
@@ -1604,15 +1638,29 @@ class CborGenerator private constructor(
     // --- Tree encoding (suspend & pure-sync variants) ---
 
     private sealed interface WriteTask {
-        data class Item(val item: CborDataItem) : WriteTask
+        data class Item(
+            val item: CborDataItem,
+            val inMapKey: Boolean,
+        ) : WriteTask
 
         data object BreakByte : WriteTask
 
-        class ArrayElements(val list: List<CborDataItem>, var index: Int = 0) : WriteTask
+        class ArrayElements(
+            val list: List<CborDataItem>,
+            val inMapKey: Boolean,
+            var index: Int = 0,
+        ) : WriteTask
 
-        class MapEntries(val entries: Iterator<Map.Entry<CborDataItem, CborDataItem>>) : WriteTask
+        class MapEntries(
+            val entries: Iterator<Map.Entry<CborDataItem, CborDataItem>>,
+            val inMapKey: Boolean,
+        ) : WriteTask
 
-        class CanonicalMapEntries(val sorted: List<Pair<ByteArray, CborDataItem>>, var index: Int = 0) : WriteTask
+        class CanonicalMapEntries(
+            val sorted: List<Pair<ByteArray, CborDataItem>>,
+            val inMapKey: Boolean,
+            var index: Int = 0,
+        ) : WriteTask
     }
 
     private fun containsStreamingFlow(root: CborDataItem): Boolean {
@@ -1640,9 +1688,12 @@ class CborGenerator private constructor(
         return false
     }
 
-    private suspend fun writeDataItemTreeSuspend(root: CborDataItem) {
+    private suspend fun writeDataItemTreeSuspend(
+        root: CborDataItem,
+        initialInMapKey: Boolean = isInsideMapKey(),
+    ) {
         val stack = ArrayDeque<WriteTask>()
-        stack.addLast(WriteTask.Item(root))
+        stack.addLast(WriteTask.Item(root, initialInMapKey))
 
         while (stack.isNotEmpty()) {
             when (val task = stack.removeLast()) {
@@ -1653,7 +1704,7 @@ class CborGenerator private constructor(
                         if (task.index < task.list.size) {
                             stack.addLast(task)
                         }
-                        stack.addLast(WriteTask.Item(child))
+                        stack.addLast(WriteTask.Item(child, task.inMapKey))
                     }
                 }
                 is WriteTask.MapEntries -> {
@@ -1662,8 +1713,8 @@ class CborGenerator private constructor(
                         if (task.entries.hasNext()) {
                             stack.addLast(task)
                         }
-                        stack.addLast(WriteTask.Item(entry.value))
-                        stack.addLast(WriteTask.Item(entry.key))
+                        stack.addLast(WriteTask.Item(entry.value, task.inMapKey))
+                        stack.addLast(WriteTask.Item(entry.key, true))
                     }
                 }
                 is WriteTask.CanonicalMapEntries -> {
@@ -1672,14 +1723,19 @@ class CborGenerator private constructor(
                         if (task.index < task.sorted.size) {
                             stack.addLast(task)
                         }
-                        stack.addLast(WriteTask.Item(valueItem))
+                        stack.addLast(WriteTask.Item(valueItem, task.inMapKey))
                         writeRawBytesInline(keyBytes, 0, keyBytes.size) { flushBufferSuspend() }
                     }
                 }
                 is WriteTask.Item -> {
                     val item = task.item
+                    val curInMapKey = task.inMapKey
                     val rawBody = item.cbor
-                    if (config.retainParsedSlices && rawBody != null && hasCompleteRawChain(item)) {
+                    val bypassSlicesForZero =
+                        config.retainParsedSlices &&
+                            shouldCanonicalizeNegativeZero(curInMapKey) &&
+                            containsNegativeZeroForEncoding(item, curInMapKey, config)
+                    if (config.retainParsedSlices && !bypassSlicesForZero && rawBody != null && hasCompleteRawChain(item)) {
                         writeTagChainInline(item.tag, retainSlices = true) { flushBufferSuspend() }
                         writeSegmentChunkedInline(rawBody) { flushBufferSuspend() }
                         continue
@@ -1695,101 +1751,21 @@ class CborGenerator private constructor(
 
                     writeTagChainInline(item.tag, retainSlices = config.retainParsedSlices) { flushBufferSuspend() }
 
-                    if (config.retainParsedSlices && rawBody != null) {
+                    if (config.retainParsedSlices && !bypassSlicesForZero && rawBody != null) {
                         writeSegmentChunkedInline(rawBody) { flushBufferSuspend() }
                         continue
                     }
 
                     when (item) {
                         is CborInteger -> writeHeaderInline(item.majorType.value, item.ulongValue) { flushBufferSuspend() }
-                        is CborByteString -> {
-                            if (item.chunked && !config.definiteLengthsOnly) {
-                                writeByteInline(0x5f) { flushBufferSuspend() }
-                                val streamingFlow = item.streamingFlowOrNull()
-                                if (streamingFlow != null) {
-                                    streamingFlow.collect { chunk ->
-                                        if (chunk.chunked || chunk.tag != null) {
-                                            throw CborException("Byte string chunks must be untagged and definite")
-                                        }
-                                        val chunkSlice = chunk.cbor
-                                        if (config.retainParsedSlices && chunkSlice != null) {
-                                            writeSegmentChunkedInline(chunkSlice) { flushBufferSuspend() }
-                                        } else {
-                                            val seg = chunk.longByteBuffer.contentSlice()
-                                            writeHeaderInline(2, seg.byteSize().toULong()) { flushBufferSuspend() }
-                                            writeSegmentChunkedInline(seg) { flushBufferSuspend() }
-                                        }
-                                    }
-                                } else {
-                                    for (chunk in item.previewChunks()) {
-                                        if (chunk.chunked || chunk.tag != null) {
-                                            throw CborException("Byte string chunks must be untagged and definite")
-                                        }
-                                        val chunkSlice = chunk.cbor
-                                        if (config.retainParsedSlices && chunkSlice != null) {
-                                            writeSegmentChunkedInline(chunkSlice) { flushBufferSuspend() }
-                                        } else {
-                                            val seg = chunk.longByteBuffer.contentSlice()
-                                            writeHeaderInline(2, seg.byteSize().toULong()) { flushBufferSuspend() }
-                                            writeSegmentChunkedInline(seg) { flushBufferSuspend() }
-                                        }
-                                    }
-                                }
-                                writeByteInline(0xff) { flushBufferSuspend() }
-                            } else if (item.chunked) {
-                                val segs = item.previewSegments().toList()
-                                var total = 0L
-                                for (seg in segs) total += seg.byteSize()
-                                writeHeaderInline(2, total.toULong()) { flushBufferSuspend() }
-                                for (seg in segs) writeSegmentChunkedInline(seg) { flushBufferSuspend() }
-                            } else {
-                                val seg = item.longByteBuffer.contentSlice()
-                                writeHeaderInline(2, seg.byteSize().toULong()) { flushBufferSuspend() }
-                                writeSegmentChunkedInline(seg) { flushBufferSuspend() }
-                            }
-                        }
-                        is CborTextString -> {
-                            if (item.chunked && !config.definiteLengthsOnly) {
-                                writeByteInline(0x7f) { flushBufferSuspend() }
-                                val streamingFlow = item.streamingFlowOrNull()
-                                if (streamingFlow != null) {
-                                    streamingFlow.collect { chunk ->
-                                        if (chunk.chunked || chunk.tag != null) {
-                                            throw CborException("Text string chunks must be untagged and definite")
-                                        }
-                                        val seg = chunk.longByteBuffer.contentSlice()
-                                        writeHeaderInline(3, seg.byteSize().toULong()) { flushBufferSuspend() }
-                                        writeSegmentChunkedInline(seg) { flushBufferSuspend() }
-                                    }
-                                } else {
-                                    for (chunk in item.previewChunks()) {
-                                        if (chunk.chunked || chunk.tag != null) {
-                                            throw CborException("Text string chunks must be untagged and definite")
-                                        }
-                                        val seg = chunk.longByteBuffer.contentSlice()
-                                        writeHeaderInline(3, seg.byteSize().toULong()) { flushBufferSuspend() }
-                                        writeSegmentChunkedInline(seg) { flushBufferSuspend() }
-                                    }
-                                }
-                                writeByteInline(0xff) { flushBufferSuspend() }
-                            } else if (item.chunked) {
-                                val text = item.value
-                                writeHeaderInline(3, utf8ByteLength(text).toULong()) { flushBufferSuspend() }
-                                writeUtf8ChunkedInline(text) { flushBufferSuspend() }
-                            } else {
-                                val seg = item.longByteBuffer.contentSlice()
-                                writeHeaderInline(3, seg.byteSize().toULong()) { flushBufferSuspend() }
-                                writeSegmentChunkedInline(seg) { flushBufferSuspend() }
-                            }
-                        }
+                        is CborByteString -> emitByteStringTreeSuspend(item)
+                        is CborTextString -> emitTextStringTreeSuspend(item)
                         is CborArray -> {
                             val streamingFlow = if (!config.definiteLengthsOnly) item.streamingFlowOrNull() else null
                             if (streamingFlow != null) {
-                                writeByteInline(0x9f) { flushBufferSuspend() }
-                                streamingFlow.collect { child -> writeDataItemTreeSuspend(child) }
-                                writeByteInline(0xff) { flushBufferSuspend() }
+                                emitStreamingArraySuspend(streamingFlow, curInMapKey)
                             } else {
-                                pushArrayTasksInline(item, stack) { flushBufferSuspend() }
+                                pushArrayTasksInline(item, curInMapKey, stack) { flushBufferSuspend() }
                             }
                         }
                         is CborMap -> {
@@ -1800,27 +1776,137 @@ class CborGenerator private constructor(
                                     null
                                 }
                             if (streamingFlow != null) {
-                                writeByteInline(0xbf) { flushBufferSuspend() }
-                                streamingFlow.collect { (k, v) ->
-                                    writeDataItemTreeSuspend(k)
-                                    writeDataItemTreeSuspend(v)
-                                }
-                                writeByteInline(0xff) { flushBufferSuspend() }
+                                emitStreamingMapSuspend(streamingFlow, curInMapKey)
                             } else {
-                                pushMapTasksInline(item, stack) { flushBufferSuspend() }
+                                pushMapTasksInline(item, curInMapKey, stack) { flushBufferSuspend() }
                             }
                         }
                         is CborSimpleValue -> emitSimpleValueItemInline(item) { flushBufferSuspend() }
-                        is CborFloat -> emitFloatItemInline(item) { flushBufferSuspend() }
+                        is CborFloat -> emitFloatItemInline(item, curInMapKey) { flushBufferSuspend() }
                     }
                 }
             }
         }
     }
 
+    private suspend fun emitByteStringTreeSuspend(item: CborByteString) {
+        if (item.chunked && !config.definiteLengthsOnly) {
+            writeByteInline(0x5f) { flushBufferSuspend() }
+            val streamingFlow = item.streamingFlowOrNull()
+            if (streamingFlow != null) {
+                streamingFlow.collect { chunk ->
+                    if (chunk.chunked || chunk.tag != null) {
+                        throw CborException("Byte string chunks must be untagged and definite")
+                    }
+                    val chunkSlice = chunk.cbor
+                    if (config.retainParsedSlices && chunkSlice != null) {
+                        writeSegmentChunkedInline(chunkSlice) { flushBufferSuspend() }
+                    } else {
+                        val seg = chunk.longByteBuffer.contentSlice()
+                        writeHeaderInline(2, seg.byteSize().toULong()) { flushBufferSuspend() }
+                        writeSegmentChunkedInline(seg) { flushBufferSuspend() }
+                    }
+                }
+            } else {
+                for (chunk in item.previewChunks()) {
+                    if (chunk.chunked || chunk.tag != null) {
+                        throw CborException("Byte string chunks must be untagged and definite")
+                    }
+                    val chunkSlice = chunk.cbor
+                    if (config.retainParsedSlices && chunkSlice != null) {
+                        writeSegmentChunkedInline(chunkSlice) { flushBufferSuspend() }
+                    } else {
+                        val seg = chunk.longByteBuffer.contentSlice()
+                        writeHeaderInline(2, seg.byteSize().toULong()) { flushBufferSuspend() }
+                        writeSegmentChunkedInline(seg) { flushBufferSuspend() }
+                    }
+                }
+            }
+            writeByteInline(0xff) { flushBufferSuspend() }
+        } else if (item.chunked) {
+            val segs = item.previewSegments().toList()
+            var total = 0L
+            for (seg in segs) total += seg.byteSize()
+            writeHeaderInline(2, total.toULong()) { flushBufferSuspend() }
+            for (seg in segs) writeSegmentChunkedInline(seg) { flushBufferSuspend() }
+        } else {
+            val seg = item.longByteBuffer.contentSlice()
+            writeHeaderInline(2, seg.byteSize().toULong()) { flushBufferSuspend() }
+            writeSegmentChunkedInline(seg) { flushBufferSuspend() }
+        }
+    }
+
+    private suspend fun emitTextStringTreeSuspend(item: CborTextString) {
+        if (item.chunked && !config.definiteLengthsOnly) {
+            writeByteInline(0x7f) { flushBufferSuspend() }
+            val streamingFlow = item.streamingFlowOrNull()
+            if (streamingFlow != null) {
+                streamingFlow.collect { chunk ->
+                    if (chunk.chunked || chunk.tag != null) {
+                        throw CborException("Text string chunks must be untagged and definite")
+                    }
+                    val seg = chunk.longByteBuffer.contentSlice()
+                    writeHeaderInline(3, seg.byteSize().toULong()) { flushBufferSuspend() }
+                    writeSegmentChunkedInline(seg) { flushBufferSuspend() }
+                }
+            } else {
+                for (chunk in item.previewChunks()) {
+                    if (chunk.chunked || chunk.tag != null) {
+                        throw CborException("Text string chunks must be untagged and definite")
+                    }
+                    val seg = chunk.longByteBuffer.contentSlice()
+                    writeHeaderInline(3, seg.byteSize().toULong()) { flushBufferSuspend() }
+                    writeSegmentChunkedInline(seg) { flushBufferSuspend() }
+                }
+            }
+            writeByteInline(0xff) { flushBufferSuspend() }
+        } else if (item.chunked) {
+            val text = item.value
+            writeHeaderInline(3, utf8ByteLength(text).toULong()) { flushBufferSuspend() }
+            writeUtf8ChunkedInline(text) { flushBufferSuspend() }
+        } else {
+            val seg = item.longByteBuffer.contentSlice()
+            writeHeaderInline(3, seg.byteSize().toULong()) { flushBufferSuspend() }
+            writeSegmentChunkedInline(seg) { flushBufferSuspend() }
+        }
+    }
+
+    private suspend fun emitStreamingArraySuspend(
+        streamingFlow: Flow<CborDataItem>,
+        curInMapKey: Boolean,
+    ) {
+        writeByteInline(0x9f) { flushBufferSuspend() }
+        streamingFlow.collect { child -> writeDataItemTreeSuspend(child, curInMapKey) }
+        writeByteInline(0xff) { flushBufferSuspend() }
+    }
+
+    private suspend fun emitStreamingMapSuspend(
+        streamingFlow: Flow<Pair<CborDataItem, CborDataItem>>,
+        curInMapKey: Boolean,
+    ) {
+        writeByteInline(0xbf) { flushBufferSuspend() }
+        val seenFlowKeys = HashSet<CborDataItem>()
+        streamingFlow.collect { (k, v) ->
+            val checkKey =
+                if (config.normalizeBignums && k is CborByteString &&
+                    k.tag != null && (k.tag.ulongValue == 2uL || k.tag.ulongValue == 3uL)
+                ) {
+                    normalizeBignumItemForKey(k)
+                } else {
+                    k
+                }
+            if (!seenFlowKeys.add(checkKey)) {
+                throw CborException("Duplicate map key ${previewCborItem(checkKey)}")
+            }
+            writeDataItemTreeSuspend(k, true)
+            writeDataItemTreeSuspend(v, curInMapKey)
+        }
+        writeByteInline(0xff) { flushBufferSuspend() }
+    }
+
     private fun writeDataItemTreeSync(root: CborDataItem) {
         val stack = ArrayDeque<WriteTask>()
-        stack.addLast(WriteTask.Item(root))
+        stack.addLast(WriteTask.Item(root, isInsideMapKey()))
 
         while (stack.isNotEmpty()) {
             when (val task = stack.removeLast()) {
@@ -1831,7 +1917,7 @@ class CborGenerator private constructor(
                         if (task.index < task.list.size) {
                             stack.addLast(task)
                         }
-                        stack.addLast(WriteTask.Item(child))
+                        stack.addLast(WriteTask.Item(child, task.inMapKey))
                     }
                 }
                 is WriteTask.MapEntries -> {
@@ -1840,8 +1926,8 @@ class CborGenerator private constructor(
                         if (task.entries.hasNext()) {
                             stack.addLast(task)
                         }
-                        stack.addLast(WriteTask.Item(entry.value))
-                        stack.addLast(WriteTask.Item(entry.key))
+                        stack.addLast(WriteTask.Item(entry.value, task.inMapKey))
+                        stack.addLast(WriteTask.Item(entry.key, true))
                     }
                 }
                 is WriteTask.CanonicalMapEntries -> {
@@ -1850,14 +1936,19 @@ class CborGenerator private constructor(
                         if (task.index < task.sorted.size) {
                             stack.addLast(task)
                         }
-                        stack.addLast(WriteTask.Item(valueItem))
+                        stack.addLast(WriteTask.Item(valueItem, task.inMapKey))
                         writeRawBytesInline(keyBytes, 0, keyBytes.size) { flushBufferSync() }
                     }
                 }
                 is WriteTask.Item -> {
                     val item = task.item
+                    val curInMapKey = task.inMapKey
                     val rawBody = item.cbor
-                    if (config.retainParsedSlices && rawBody != null && hasCompleteRawChain(item)) {
+                    val bypassSlicesForZero =
+                        config.retainParsedSlices &&
+                            shouldCanonicalizeNegativeZero(curInMapKey) &&
+                            containsNegativeZeroForEncoding(item, curInMapKey, config)
+                    if (config.retainParsedSlices && !bypassSlicesForZero && rawBody != null && hasCompleteRawChain(item)) {
                         writeTagChainInline(item.tag, retainSlices = true) { flushBufferSync() }
                         writeSegmentChunkedInline(rawBody) { flushBufferSync() }
                         continue
@@ -1873,7 +1964,7 @@ class CborGenerator private constructor(
 
                     writeTagChainInline(item.tag, retainSlices = config.retainParsedSlices) { flushBufferSync() }
 
-                    if (config.retainParsedSlices && rawBody != null) {
+                    if (config.retainParsedSlices && !bypassSlicesForZero && rawBody != null) {
                         writeSegmentChunkedInline(rawBody) { flushBufferSync() }
                         continue
                     }
@@ -1931,10 +2022,10 @@ class CborGenerator private constructor(
                                 writeSegmentChunkedInline(seg) { flushBufferSync() }
                             }
                         }
-                        is CborArray -> pushArrayTasksInline(item, stack) { flushBufferSync() }
-                        is CborMap -> pushMapTasksInline(item, stack) { flushBufferSync() }
+                        is CborArray -> pushArrayTasksInline(item, curInMapKey, stack) { flushBufferSync() }
+                        is CborMap -> pushMapTasksInline(item, curInMapKey, stack) { flushBufferSync() }
                         is CborSimpleValue -> emitSimpleValueItemInline(item) { flushBufferSync() }
-                        is CborFloat -> emitFloatItemInline(item) { flushBufferSync() }
+                        is CborFloat -> emitFloatItemInline(item, curInMapKey) { flushBufferSync() }
                     }
                 }
             }
@@ -1969,48 +2060,53 @@ class CborGenerator private constructor(
 
     private inline fun pushArrayTasksInline(
         item: CborArray,
+        inMapKey: Boolean,
         stack: ArrayDeque<WriteTask>,
         flush: () -> Unit,
     ) {
-        val elements = item.semanticItems()
+        item.semanticItems()
+        val elements = item.rawItems
         if (item.chunked && !config.definiteLengthsOnly) {
             writeByteInline(0x9f, flush)
             stack.addLast(WriteTask.BreakByte)
             if (elements.isNotEmpty()) {
-                stack.addLast(WriteTask.ArrayElements(elements, 0))
+                stack.addLast(WriteTask.ArrayElements(elements, inMapKey, 0))
             }
         } else {
             writeHeaderInline(4, elements.size.toULong(), flush)
             if (elements.isNotEmpty()) {
-                stack.addLast(WriteTask.ArrayElements(elements, 0))
+                stack.addLast(WriteTask.ArrayElements(elements, inMapKey, 0))
             }
         }
     }
 
     private inline fun pushMapTasksInline(
         item: CborMap,
+        inMapKey: Boolean,
         stack: ArrayDeque<WriteTask>,
         flush: () -> Unit,
     ) {
-        val entries = item.semanticItems()
+        item.semanticItems()
+        val entries = item.rawItems
         if (config.canonicalMode == CanonicalMode.NONE) {
+            validatePlainMapUniqueKeys(entries, config.normalizeBignums)
             if (item.chunked && !config.definiteLengthsOnly) {
                 writeByteInline(0xbf, flush)
                 stack.addLast(WriteTask.BreakByte)
                 if (entries.isNotEmpty()) {
-                    stack.addLast(WriteTask.MapEntries(entries.entries.iterator()))
+                    stack.addLast(WriteTask.MapEntries(entries.entries.iterator(), inMapKey))
                 }
             } else {
                 writeHeaderInline(5, entries.size.toULong(), flush)
                 if (entries.isNotEmpty()) {
-                    stack.addLast(WriteTask.MapEntries(entries.entries.iterator()))
+                    stack.addLast(WriteTask.MapEntries(entries.entries.iterator(), inMapKey))
                 }
             }
         } else {
             val encodedEntries = ArrayList<Pair<ByteArray, CborDataItem>>(entries.size)
             for ((k, v) in entries) {
                 val keyOut = ByteArrayOutputStream(32)
-                writeConfiguredItem(keyOut, k, config)
+                writeConfiguredItem(keyOut, k, config, inMapKey = true)
                 encodedEntries.add(keyOut.toByteArray() to v)
             }
             val sortOrder =
@@ -2027,7 +2123,7 @@ class CborGenerator private constructor(
             }
             writeHeaderInline(5, encodedEntries.size.toULong(), flush)
             if (encodedEntries.isNotEmpty()) {
-                stack.addLast(WriteTask.CanonicalMapEntries(encodedEntries, 0))
+                stack.addLast(WriteTask.CanonicalMapEntries(encodedEntries, inMapKey, 0))
             }
         }
     }
@@ -2052,14 +2148,16 @@ class CborGenerator private constructor(
 
     private inline fun emitFloatItemInline(
         item: CborFloat,
+        inMapKey: Boolean,
         flush: () -> Unit,
     ) {
+        val effectiveValue = normalizeDoubleZeroIfConfigured(item.value, extraInMapKey = inMapKey)
         if (config.narrowFloats) {
-            writeNarrowedFloatBodyInline(item.value, flush)
+            writeNarrowedFloatBodyInline(effectiveValue, flush)
         } else {
             when (item.type) {
                 CborOtherType.IEEE_754_HALF_PRECISION_FLOAT -> {
-                    val half = doubleToHalfBits(item.value)
+                    val half = doubleToHalfBits(effectiveValue)
                     ensureSpaceInline(3, flush)
                     buffer[pos++] = 0xf9.toByte()
                     buffer[pos++] = ((half ushr 8) and 0xff).toByte()
@@ -2067,11 +2165,11 @@ class CborGenerator private constructor(
                     bytesWritten += 3L
                 }
                 CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT -> {
-                    val bits = floatBitsPreservingNaNGenerator(item.value)
+                    val bits = floatBitsPreservingNaNGenerator(effectiveValue)
                     writeHeaderWithFixedWidthInline(0xfa, bits.toUInt().toULong(), 4, flush)
                 }
                 else -> {
-                    writeHeaderWithFixedWidthInline(0xfb, item.value.toRawBits().toULong(), 8, flush)
+                    writeHeaderWithFixedWidthInline(0xfb, effectiveValue.toRawBits().toULong(), 8, flush)
                 }
             }
         }

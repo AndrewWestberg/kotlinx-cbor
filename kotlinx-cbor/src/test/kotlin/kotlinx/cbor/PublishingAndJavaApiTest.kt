@@ -225,6 +225,8 @@ class PublishingAndJavaApiTest {
             import java.util.Arrays;
             import java.util.LinkedHashMap;
             import java.util.List;
+            import kotlinx.cbor.CanonicalMode;
+            import kotlinx.cbor.CanonicalSortOrder;
             import kotlinx.cbor.Cbor;
             import kotlinx.cbor.CborBytePipe;
             import kotlinx.cbor.CborChannel;
@@ -417,8 +419,44 @@ class PublishingAndJavaApiTest {
                     CanonicalMap canonical = new CanonicalMap();
                     canonical.put(new CborTextString("bb"), iLong);
                     canonical.put(new CborTextString("a"), iBig);
-                    if (!canonical.firstKey().equals(new CborTextString("a"))) {
-                        throw new AssertionError("CanonicalMap ordering failed");
+                    canonical.put(new CborInteger(100L), iLong);
+                    canonical.put(new CborInteger(-1L), iLong);
+                    canonical.put(new CborFloat(-0.0), iLong);
+                    if (!canonical.firstKey().equals(new CborInteger(100L)) || canonical.get(new CborFloat(0.0)) == null) {
+                        throw new AssertionError("CanonicalMap Core Deterministic ordering or -0.0 lookup failed");
+                    }
+                    CanonicalMap lenCanonical = new CanonicalMap(CanonicalSortOrder.LENGTH_FIRST);
+                    lenCanonical.put(new CborInteger(100L), iLong);
+                    lenCanonical.put(new CborInteger(-1L), iLong);
+                    if (!lenCanonical.firstKey().equals(new CborInteger(-1L))) {
+                        throw new AssertionError("CanonicalMap LENGTH_FIRST ordering failed");
+                    }
+                    CborEncoderConfig posZeroCfg = CborEncoderConfig.CORE_DETERMINISTIC.copy(
+                        CanonicalMode.CORE_DETERMINISTIC, true, true, true, false, false, true
+                    );
+                    if (!posZeroCfg.getCanonicalizeNegativeZero()) {
+                        throw new AssertionError("Expected canonicalizeNegativeZero getter in Java");
+                    }
+                    CborCodec posZeroCodec = Cbor.configured(CborDecoderConfig.CORE_DETERMINISTIC, posZeroCfg);
+                    if (!Arrays.equals(new byte[] {(byte) 0xf9, 0x00, 0x00}, posZeroCodec.encodeToByteArray(new CborFloat(-0.0)))) {
+                        throw new AssertionError("Expected CborCodec with canonicalizeNegativeZero=true to emit +0.0");
+                    }
+                    try (CborGenerator posZeroGen = posZeroCodec.createGenerator()) {
+                        posZeroGen.writeFloat64Blocking(-0.0);
+                        if (!Arrays.equals(new byte[] {(byte) 0xf9, 0x00, 0x00}, posZeroGen.toByteArray())) {
+                            throw new AssertionError("Expected CborCodec.createGenerator with canonicalizeNegativeZero=true to emit +0.0");
+                        }
+                    }
+                    LinkedHashMap<CborDataItem, CborDataItem> collidingBignumMap = new LinkedHashMap<>();
+                    collidingBignumMap.put(new CborInteger(1L), new CborTextString("basic"));
+                    collidingBignumMap.put(CborBignum.encode(BigInteger.ONE, null, false), new CborTextString("bignum"));
+                    try {
+                        new CanonicalMap(collidingBignumMap);
+                        throw new AssertionError("Expected CborException from CanonicalMap(Map) on colliding keys");
+                    } catch (CborException expected) {
+                        if (expected.getMessage() == null) {
+                            throw new AssertionError("Expected message on CanonicalMap collision CborException");
+                        }
                     }
 
                     byte[] detBytes = Cbor.CORE_DETERMINISTIC.encodeToByteArray(new CborMap(canonical));
