@@ -183,23 +183,56 @@ class CborModelFramingTest {
         }
 
     @Test
-    fun chunkedBufferRequirementsAndLazyStringSlicesArePreserved() =
+    fun chunkedBufferRequirementsAndLazyStringSlicesArePreserved(): Unit =
         runBlocking {
-            // Chunked CborArray and CborMap require a pre-allocated buffer
-            val chunkedArray = CborArray(chunked = true, chunkWriterFlow = flowOf(CborInteger(1)), tag = CborTag(1uL))
-            val arrayNullErr = assertFailsWith<IllegalArgumentException> { chunkedArray.encodeCbor(null) }
-            assertEquals("You must provide a pre-allocated buffer for chunked encoding", arrayNullErr.message)
+            // Chunked CborArray and CborMap allocate encodedSize() when buffer == null while collecting single-shot flows once
+            var arrayFlowCollections = 0
+            val chunkedArray =
+                CborArray(
+                    chunked = true,
+                    chunkWriterFlow =
+                        kotlinx.coroutines.flow.flow {
+                            check(++arrayFlowCollections == 1) { "chunkWriterFlow should only be collected once" }
+                            emit(CborInteger(1))
+                        },
+                    tag = CborTag(1uL),
+                )
+            assertEquals(4uL, chunkedArray.encodedSize())
+            assertEquals("c19f01ff", chunkedArray.encodeCbor(null).hex())
+            assertEquals(1, arrayFlowCollections)
             assertEquals("c19f01ff", chunkedArray.encodeCbor(LongByteBuffer.allocate(16)).hex())
 
+            // Pre-allocated buffers continue streaming chunkWriterFlow without materializing container items
+            val streamingArray = CborArray(chunked = true, chunkWriterFlow = flowOf(CborInteger(1), CborInteger(2)), tag = CborTag(1uL))
+            assertEquals("c19f0102ff", streamingArray.encodeCbor(LongByteBuffer.allocate(16)).hex())
+            assertEquals(0, streamingArray.size)
+            assertNotNull(streamingArray.streamingFlowOrNull())
+
+            var mapFlowCollections = 0
             val chunkedMap =
+                CborMap(
+                    chunked = true,
+                    chunkWriterFlow =
+                        kotlinx.coroutines.flow.flow {
+                            check(++mapFlowCollections == 1) { "chunkWriterFlow should only be collected once" }
+                            emit(CborTextString("k") to CborInteger(2))
+                        },
+                    tag = CborTag(1uL),
+                )
+            assertEquals(6uL, chunkedMap.encodedSize())
+            assertEquals("c1bf616b02ff", chunkedMap.encodeCbor(null).hex())
+            assertEquals(1, mapFlowCollections)
+            assertEquals("c1bf616b02ff", chunkedMap.encodeCbor(LongByteBuffer.allocate(16)).hex())
+
+            val streamingMap =
                 CborMap(
                     chunked = true,
                     chunkWriterFlow = flowOf(CborTextString("k") to CborInteger(2)),
                     tag = CborTag(1uL),
                 )
-            val mapNullErr = assertFailsWith<IllegalArgumentException> { chunkedMap.encodeCbor(null) }
-            assertEquals("You must provide a pre-allocated buffer for chunked encoding", mapNullErr.message)
-            assertEquals("c1bf616b02ff", chunkedMap.encodeCbor(LongByteBuffer.allocate(16)).hex())
+            assertEquals("c1bf616b02ff", streamingMap.encodeCbor(LongByteBuffer.allocate(16)).hex())
+            assertEquals(0, streamingMap.size)
+            assertNotNull(streamingMap.streamingFlowOrNull())
 
             // Chunked CborByteString and CborTextString allow buffer == null by allocating encodedSize()
             val chunkedBytes =

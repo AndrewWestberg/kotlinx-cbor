@@ -43,6 +43,21 @@ class CardanoPrimitivesTest {
         assertFailsWith<CborException> {
             KeepRaw.decodeTag24("c14100".hexToByteArray(), CardanoEra.CONWAY) { it }
         }
+
+        // KeepRaw retains independent wire bytes while KeepRaw.fromDataItem re-encodes mutated containers
+        val decodedArr = Cbor.decodeFull(rawBytes) as CborArray
+        val snapshotBeforeEdit = KeepRaw.fromDataItem(decodedArr, CardanoEra.BABBAGE) { (it as CborArray).size }
+        assertEquals(2, snapshotBeforeEdit.value)
+        assertEquals(nonCanonicalHex, snapshotBeforeEdit.rawHex())
+        decodedArr.add(9)
+        assertEquals(nonCanonicalHex, snapshotBeforeEdit.rawHex())
+        val snapshotAfterEdit = KeepRaw.fromDataItem(decodedArr, CardanoEra.BABBAGE) { (it as CborArray).size }
+        assertEquals(3, snapshotAfterEdit.value)
+        assertEquals(
+            Cbor.encodeToByteArray(decodedArr, CardanoEra.BABBAGE.encoderConfig).toHexString(),
+            snapshotAfterEdit.rawHex(),
+        )
+        assertNotEquals(nonCanonicalHex, snapshotAfterEdit.rawHex())
     }
 
     @Test

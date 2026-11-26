@@ -1600,9 +1600,10 @@ class CborGenerator internal constructor(
                 }
                 is WriteTask.Item -> {
                     val item = task.item
-                    if (config.retainParsedSlices && hasCompleteRawChain(item)) {
+                    val rawBody = item.cbor
+                    if (config.retainParsedSlices && rawBody != null && hasCompleteRawChain(item)) {
                         writeTagChainInline(item.tag, retainSlices = true) { flushBufferSuspend() }
-                        writeSegmentChunkedInline(item.cbor!!) { flushBufferSuspend() }
+                        writeSegmentChunkedInline(rawBody) { flushBufferSuspend() }
                         continue
                     }
 
@@ -1616,8 +1617,8 @@ class CborGenerator internal constructor(
 
                     writeTagChainInline(item.tag, retainSlices = config.retainParsedSlices) { flushBufferSuspend() }
 
-                    if (config.retainParsedSlices && item.cbor != null) {
-                        writeSegmentChunkedInline(item.cbor) { flushBufferSuspend() }
+                    if (config.retainParsedSlices && rawBody != null) {
+                        writeSegmentChunkedInline(rawBody) { flushBufferSuspend() }
                         continue
                     }
 
@@ -1632,18 +1633,28 @@ class CborGenerator internal constructor(
                                         if (chunk.chunked || chunk.tag != null) {
                                             throw CborException("Byte string chunks must be untagged and definite")
                                         }
-                                        val seg = chunk.longByteBuffer.contentSlice()
-                                        writeHeaderInline(2, seg.byteSize().toULong()) { flushBufferSuspend() }
-                                        writeSegmentChunkedInline(seg) { flushBufferSuspend() }
+                                        val chunkSlice = chunk.cbor
+                                        if (config.retainParsedSlices && chunkSlice != null) {
+                                            writeSegmentChunkedInline(chunkSlice) { flushBufferSuspend() }
+                                        } else {
+                                            val seg = chunk.longByteBuffer.contentSlice()
+                                            writeHeaderInline(2, seg.byteSize().toULong()) { flushBufferSuspend() }
+                                            writeSegmentChunkedInline(seg) { flushBufferSuspend() }
+                                        }
                                     }
                                 } else {
                                     for (chunk in item.previewChunks()) {
                                         if (chunk.chunked || chunk.tag != null) {
                                             throw CborException("Byte string chunks must be untagged and definite")
                                         }
-                                        val seg = chunk.longByteBuffer.contentSlice()
-                                        writeHeaderInline(2, seg.byteSize().toULong()) { flushBufferSuspend() }
-                                        writeSegmentChunkedInline(seg) { flushBufferSuspend() }
+                                        val chunkSlice = chunk.cbor
+                                        if (config.retainParsedSlices && chunkSlice != null) {
+                                            writeSegmentChunkedInline(chunkSlice) { flushBufferSuspend() }
+                                        } else {
+                                            val seg = chunk.longByteBuffer.contentSlice()
+                                            writeHeaderInline(2, seg.byteSize().toULong()) { flushBufferSuspend() }
+                                            writeSegmentChunkedInline(seg) { flushBufferSuspend() }
+                                        }
                                     }
                                 }
                                 writeByteInline(0xff) { flushBufferSuspend() }
@@ -1767,9 +1778,10 @@ class CborGenerator internal constructor(
                 }
                 is WriteTask.Item -> {
                     val item = task.item
-                    if (config.retainParsedSlices && hasCompleteRawChain(item)) {
+                    val rawBody = item.cbor
+                    if (config.retainParsedSlices && rawBody != null && hasCompleteRawChain(item)) {
                         writeTagChainInline(item.tag, retainSlices = true) { flushBufferSync() }
-                        writeSegmentChunkedInline(item.cbor!!) { flushBufferSync() }
+                        writeSegmentChunkedInline(rawBody) { flushBufferSync() }
                         continue
                     }
 
@@ -1783,8 +1795,8 @@ class CborGenerator internal constructor(
 
                     writeTagChainInline(item.tag, retainSlices = config.retainParsedSlices) { flushBufferSync() }
 
-                    if (config.retainParsedSlices && item.cbor != null) {
-                        writeSegmentChunkedInline(item.cbor) { flushBufferSync() }
+                    if (config.retainParsedSlices && rawBody != null) {
+                        writeSegmentChunkedInline(rawBody) { flushBufferSync() }
                         continue
                     }
 
@@ -1797,9 +1809,14 @@ class CborGenerator internal constructor(
                                     if (chunk.chunked || chunk.tag != null) {
                                         throw CborException("Byte string chunks must be untagged and definite")
                                     }
-                                    val seg = chunk.longByteBuffer.contentSlice()
-                                    writeHeaderInline(2, seg.byteSize().toULong()) { flushBufferSync() }
-                                    writeSegmentChunkedInline(seg) { flushBufferSync() }
+                                    val chunkSlice = chunk.cbor
+                                    if (config.retainParsedSlices && chunkSlice != null) {
+                                        writeSegmentChunkedInline(chunkSlice) { flushBufferSync() }
+                                    } else {
+                                        val seg = chunk.longByteBuffer.contentSlice()
+                                        writeHeaderInline(2, seg.byteSize().toULong()) { flushBufferSync() }
+                                        writeSegmentChunkedInline(seg) { flushBufferSync() }
+                                    }
                                 }
                                 writeByteInline(0xff) { flushBufferSync() }
                             } else if (item.chunked) {
