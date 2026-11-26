@@ -589,7 +589,7 @@ class CanonicalMapNormalizationAndZeroKeyTest {
             assertEquals("fa7f800001", syncBytes.toHexString())
 
             val pipe = CborBytePipe(128L)
-            val gen = CborGenerator(pipe, CborEncoderConfig.CORE_DETERMINISTIC, closePipeOnClose = true)
+            val gen = CborGenerator(pipe, narrowCfg, closePipeOnClose = true)
             gen.writeFloat32(sNan32)
             gen.closeSuspend()
             val suspendBytes = pipe.readRemainingBytesForTest()
@@ -598,10 +598,27 @@ class CanonicalMapNormalizationAndZeroKeyTest {
             // Half-width signaling NaN in float32 (payload in top 10 fraction bits, low 13 bits zero: 0x7f802000 -> f97c01)
             val halfRepresentableSNan32 = Float.fromBits(0x7f802000)
             val narrowedToHalf =
-                CborGenerator.toByteArray(CborEncoderConfig.CORE_DETERMINISTIC) {
+                CborGenerator.toByteArray(narrowCfg) {
                     writeFloat32Blocking(halfRepresentableSNan32)
                 }
             assertEquals("f97c01", narrowedToHalf.toHexString())
+
+            // Core Deterministic rejects non-0xf97e00 signaling NaN unless canonicalizeNaN = true
+            assertFailsWith<CborException> {
+                CborGenerator.toByteArray(CborEncoderConfig.CORE_DETERMINISTIC) {
+                    writeFloat32Blocking(sNan32)
+                }
+            }
+            assertFailsWith<CborException> {
+                CborGenerator.toByteArray(CborEncoderConfig.CORE_DETERMINISTIC) {
+                    writeFloat32Blocking(halfRepresentableSNan32)
+                }
+            }
+            val canonicalizedSNan =
+                CborGenerator.toByteArray(CborEncoderConfig.CORE_DETERMINISTIC.copy(canonicalizeNaN = true)) {
+                    writeFloat32Blocking(sNan32)
+                }
+            assertEquals("f97e00", canonicalizedSNan.toHexString())
         }
     }
 

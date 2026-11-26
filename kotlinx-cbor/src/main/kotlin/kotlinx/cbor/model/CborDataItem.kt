@@ -132,9 +132,18 @@ sealed class CborDataItem protected constructor(
                     }
                 }
                 is CborMap -> {
-                    for ((key, value) in container.rawItems) {
-                        inspectChild(key)
-                        inspectChild(value)
+                    val pairs = container.internalEntryPairs()
+                    if (pairs != null) {
+                        for (i in 0 until pairs.size) {
+                            val (key, value) = pairs[i]
+                            inspectChild(key)
+                            inspectChild(value)
+                        }
+                    } else {
+                        for ((key, value) in container.rawItems) {
+                            inspectChild(key)
+                            inspectChild(value)
+                        }
                     }
                 }
                 is CborByteString -> {
@@ -209,6 +218,10 @@ sealed class CborDataItem protected constructor(
             }
         }
     }
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
+    internal var parsedDepth: Int = 0
 
     @JvmSynthetic
     internal fun headerAdditionalInfo(): AdditionalInfo = additionalInfo

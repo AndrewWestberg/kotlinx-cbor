@@ -36,15 +36,27 @@ internal fun containerHashCode(root: CborDataItem): Int {
 
 private class HashFrame(private val item: CborDataItem) {
     private val array = (item as? CborArray)?.semanticItems()
-    private val entries = (item as? CborMap)?.semanticItems()?.entries?.iterator()
+    private val rawPairs = (item as? CborMap)?.internalEntryPairs()
+    private val entries = if (rawPairs == null) (item as? CborMap)?.semanticItems()?.entries?.iterator() else null
     private var index = 0
     private var entry: Map.Entry<CborDataItem, CborDataItem>? = null
+    private var pair: Pair<CborDataItem, CborDataItem>? = null
     private var keyHash = 0
     private var valueNext = false
     private var result = if (array != null) 1 else 0
 
     fun next(): CborDataItem? {
         if (array != null) return if (index < array.size) array[index++] else null
+        if (rawPairs != null) {
+            if (valueNext) {
+                valueNext = false
+                return pair!!.second
+            }
+            if (index >= rawPairs.size) return null
+            pair = rawPairs[index++]
+            valueNext = true
+            return pair!!.first
+        }
         if (valueNext) {
             valueNext = false
             return entry!!.value
@@ -111,16 +123,31 @@ internal fun containerEquals(
 private class EqualityFrame(a: CborDataItem, b: CborDataItem) {
     private val arrayA = (a as? CborArray)?.semanticItems()
     private val arrayB = (b as? CborArray)?.semanticItems()
-    private val mapA = (a as? CborMap)?.semanticItems()
-    private val mapB = (b as? CborMap)?.semanticItems()
+    private val cborMapA = a as? CborMap
+    private val cborMapB = b as? CborMap
+    private val usePairMultiset =
+        cborMapA != null &&
+            (cborMapA.internalEntryPairs() != null || cborMapB!!.internalEntryPairs() != null)
+    private val pairsA = if (usePairMultiset) cborMapA!!.entryPairs else null
+    private val pairsB = if (usePairMultiset) cborMapB!!.entryPairs else null
+    private val matchedB = if (usePairMultiset) BooleanArray(pairsB!!.size) else null
+    private val mapA = if (!usePairMultiset) cborMapA?.semanticItems() else null
+    private val mapB = if (!usePairMultiset) cborMapB?.semanticItems() else null
     private val entries = mapA?.entries?.iterator()
     private var candidates: Iterator<Map.Entry<CborDataItem, CborDataItem>>? = null
     private var entry: Map.Entry<CborDataItem, CborDataItem>? = null
     private var candidate: Map.Entry<CborDataItem, CborDataItem>? = null
+    private var pairIndexA = 0
+    private var candidateIndexB = 0
     private var keyHash = 0
     private var index = 0
     private var phase = 0 // 0: next entry, 1: candidate key, 2: matched value
-    var equal = if (arrayA != null) arrayA.size == arrayB!!.size else mapA!!.size == mapB!!.size
+    var equal =
+        when {
+            arrayA != null -> arrayA.size == arrayB!!.size
+            usePairMultiset -> pairsA!!.size == pairsB!!.size
+            else -> mapA!!.size == mapB!!.size
+        }
         private set
     var left: CborDataItem? = null
         private set
@@ -138,6 +165,9 @@ private class EqualityFrame(a: CborDataItem, b: CborDataItem) {
             left = arrayA[index]
             right = arrayB!![index++]
             return true
+        }
+        if (usePairMultiset) {
+            return advancePairMultiset(previous)
         }
         if (phase == 1 && previous) {
             left = entry!!.value
@@ -164,6 +194,46 @@ private class EqualityFrame(a: CborDataItem, b: CborDataItem) {
                 phase = 1
                 return true
             }
+        }
+        equal = false
+        return false
+    }
+
+    private fun advancePairMultiset(previous: Boolean): Boolean {
+        val listA = pairsA!!
+        val listB = pairsB!!
+        val used = matchedB!!
+        if (phase == 1 && previous) {
+            left = listA[pairIndexA].second
+            right = listB[candidateIndexB].second
+            phase = 2
+            return true
+        }
+        if (phase == 2) {
+            if (previous) {
+                used[candidateIndexB] = true
+                pairIndexA++
+                phase = 0
+            } else {
+                candidateIndexB++
+                phase = 1
+            }
+        } else if (phase == 1 && !previous) {
+            candidateIndexB++
+        }
+        if (phase == 0) {
+            if (pairIndexA >= listA.size) return false
+            keyHash = listA[pairIndexA].first.hashCode()
+            candidateIndexB = 0
+        }
+        while (candidateIndexB < listB.size) {
+            if (!used[candidateIndexB] && listB[candidateIndexB].first.hashCode() == keyHash) {
+                left = listA[pairIndexA].first
+                right = listB[candidateIndexB].first
+                phase = 1
+                return true
+            }
+            candidateIndexB++
         }
         equal = false
         return false

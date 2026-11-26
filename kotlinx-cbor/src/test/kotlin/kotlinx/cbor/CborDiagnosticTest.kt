@@ -7,9 +7,13 @@ import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import java.lang.foreign.MemorySegment
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 
 class CborDiagnosticTest {
-    private fun decode(hex: String): CborDataItem = Cbor.decodeFull(hex.hexToByteArray())
+    private fun decode(
+        hex: String,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+    ): CborDataItem = Cbor.decodeFull(hex.hexToByteArray(), config)
 
     @Test
     fun `scalars and containers render RFC 8949 diagnostic notation with and without encoding indicators`() {
@@ -184,11 +188,14 @@ class CborDiagnosticTest {
     @Test
     fun `20000-deep nested arrays maps and tag chains format iteratively without overflowing call stack`() {
         val depth = 20_000
+        val unbounded = CborDecoderConfig(streamConstraints = CborStreamConstraints.UNBOUNDED)
 
-        val deepArray = decode("81".repeat(depth) + "00")
+        assertFailsWith<CborException> { decode("81".repeat(depth) + "00") }
+        val deepArray = decode("81".repeat(depth) + "00", unbounded)
         assertEquals("[".repeat(depth) + "0" + "]".repeat(depth), deepArray.toString())
 
-        val deepTags = decode("c1".repeat(depth) + "00")
+        assertFailsWith<CborException> { decode("c1".repeat(depth) + "00") }
+        val deepTags = decode("c1".repeat(depth) + "00", unbounded)
         assertEquals("1(".repeat(depth) + "0" + ")".repeat(depth), deepTags.toString())
 
         var deepMapValue: CborDataItem = CborInteger(0)
@@ -197,7 +204,7 @@ class CborDiagnosticTest {
         }
         assertEquals("{1: ".repeat(depth) + "0" + "}".repeat(depth), deepMapValue.toString())
 
-        val deepArrayKey = decode("a1" + "81".repeat(depth) + "00" + "01")
+        val deepArrayKey = decode("a1" + "81".repeat(depth) + "00" + "01", unbounded)
         assertEquals("{" + "[".repeat(depth) + "0" + "]".repeat(depth) + ": 1}", deepArrayKey.toString())
     }
 

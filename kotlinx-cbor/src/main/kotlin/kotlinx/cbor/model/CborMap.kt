@@ -23,17 +23,25 @@ class CborMap
         val chunked: Boolean,
         private val chunkWriterFlow: Flow<Pair<CborDataItem, CborDataItem>>,
         trustedSlice: Boolean,
+        private var rawEntryPairs: MutableList<Pair<CborDataItem, CborDataItem>>? = null,
     ) : CborDataItem(CborMajorType.MAP, tag, rawSlice), MutableMap<CborDataItem, CborDataItem> by items {
+        private var updatingRawPairs: Boolean = false
+
         @JvmOverloads
         constructor(
             items: MutableMap<CborDataItem, CborDataItem> = mutableMapOf(),
             tag: CborTag? = null,
             chunked: Boolean = false,
             chunkWriterFlow: Flow<Pair<CborDataItem, CborDataItem>> = emptyFlow(),
-        ) : this(items, InvalidatingMutableMap(items), tag, null, chunked, chunkWriterFlow, trustedSlice = false)
+        ) : this(items, InvalidatingMutableMap(items), tag, null, chunked, chunkWriterFlow, trustedSlice = false, rawEntryPairs = null)
 
         init {
             items.owner = this
+            items.beforeInvalidate = {
+                if (!updatingRawPairs) {
+                    rawEntryPairs = null
+                }
+            }
             val initialSlice = cbor
             if (!trustedSlice && initialSlice != null) {
                 validateContainerSlice(initialSlice, CborMajorType.MAP, chunked, "CborMap")
@@ -43,33 +51,73 @@ class CborMap
             }
         }
 
+        /**
+         * Ordered key-value pairs in this map, preserving duplicate keys and exact wire/insertion order
+         * when decoded with [kotlinx.cbor.DuplicateMapKeyPolicy.KEEP_ALL] or built via [fromEntries].
+         */
+        val entryPairs: List<Pair<CborDataItem, CborDataItem>>
+            get() {
+                val pairs = rawEntryPairs
+                if (pairs != null) return pairs.toList()
+                return materializedItems().entries.map { it.key to it.value }
+            }
+
+        @JvmSynthetic
+        internal fun internalEntryPairs(): List<Pair<CborDataItem, CborDataItem>>? = rawEntryPairs
+
         override val additionalInfo: AdditionalInfo
-            get() = if (chunked) AdditionalInfo.INDEFINITE else AdditionalInfo.ofLength(rawItems.size.toULong())
+            get() {
+                if (chunked) return AdditionalInfo.INDEFINITE
+                val count = rawEntryPairs?.size ?: rawItems.size
+                return AdditionalInfo.ofLength(count.toULong())
+            }
 
         @JvmSynthetic
         override fun encodedSize(): ULong =
             encodedItemSize {
-                val entries = semanticItems()
-                additionalInfo.headerSize(onIndefinite = { 2uL }) +
-                    entries.entries.sumOf { (key, value) -> key.encodedSize() + value.encodedSize() }
+                val pairs = rawEntryPairs
+                val entriesBytes =
+                    if (pairs != null) {
+                        pairs.sumOf { (key, value) -> key.encodedSize() + value.encodedSize() }
+                    } else {
+                        val entries = semanticItems()
+                        entries.entries.sumOf { (key, value) -> key.encodedSize() + value.encodedSize() }
+                    }
+                additionalInfo.headerSize(onIndefinite = { 2uL }) + entriesBytes
             }
 
         @Throws(CborException::class)
         override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer =
             encodeItem(buffer) { buf ->
+                val pairs = rawEntryPairs
                 if (chunked) {
                     writeIndefinite(buf) {
-                        if (rawItems.isEmpty() && !flowCollected) {
-                            chunkWriterFlow.collect { (cborDataItemKey, cborDataItemValue) ->
-                                encodeChild(buf, cborDataItemKey)
-                                encodeChild(buf, cborDataItemValue)
+                        when {
+                            pairs != null -> {
+                                for ((key, value) in pairs) {
+                                    encodeChild(buf, key)
+                                    encodeChild(buf, value)
+                                }
                             }
-                        } else {
-                            for ((cborDataItemKey, cborDataItemValue) in rawItems) {
-                                encodeChild(buf, cborDataItemKey)
-                                encodeChild(buf, cborDataItemValue)
+                            rawItems.isEmpty() && !flowCollected -> {
+                                chunkWriterFlow.collect { (cborDataItemKey, cborDataItemValue) ->
+                                    encodeChild(buf, cborDataItemKey)
+                                    encodeChild(buf, cborDataItemValue)
+                                }
+                            }
+                            else -> {
+                                for ((cborDataItemKey, cborDataItemValue) in rawItems) {
+                                    encodeChild(buf, cborDataItemKey)
+                                    encodeChild(buf, cborDataItemValue)
+                                }
                             }
                         }
+                    }
+                } else if (pairs != null) {
+                    writeDefiniteHeader(buf, pairs.size.toULong())
+                    for ((key, value) in pairs) {
+                        encodeChild(buf, key)
+                        encodeChild(buf, value)
                     }
                 } else {
                     writeDefiniteHeader(buf, rawItems.size.toULong())
@@ -84,7 +132,7 @@ class CborMap
 
         @JvmSynthetic
         internal fun streamingFlowOrNull(): Flow<Pair<CborDataItem, CborDataItem>>? =
-            if (chunked && cbor == null && rawItems.isEmpty() && !flowCollected) chunkWriterFlow else null
+            if (chunked && cbor == null && rawEntryPairs == null && rawItems.isEmpty() && !flowCollected) chunkWriterFlow else null
 
         @JvmSynthetic
         internal fun copyWithTag(newTag: CborTag?): CborMap {
@@ -97,9 +145,60 @@ class CborMap
                 chunked = chunked,
                 chunkWriterFlow = chunkWriterFlow,
                 trustedSlice = slice != null,
+                rawEntryPairs = rawEntryPairs?.toMutableList(),
             ).also { copy ->
                 copy.flowCollected = flowCollected
                 registerSharedSlicePeer(copy)
+            }
+        }
+
+        override fun put(
+            key: CborDataItem,
+            value: CborDataItem,
+        ): CborDataItem? {
+            updatingRawPairs = true
+            return try {
+                val prev = materializedItems().put(key, value)
+                val pairs = rawEntryPairs
+                if (pairs != null) {
+                    pairs.removeAll { it.first == key }
+                    pairs.add(key to value)
+                    if (pairs.size == rawItems.size) rawEntryPairs = null
+                }
+                prev
+            } finally {
+                updatingRawPairs = false
+            }
+        }
+
+        override fun remove(key: CborDataItem): CborDataItem? {
+            updatingRawPairs = true
+            return try {
+                val prev = materializedItems().remove(key)
+                val pairs = rawEntryPairs
+                if (pairs != null) {
+                    pairs.removeAll { it.first == key }
+                    if (pairs.size == rawItems.size) rawEntryPairs = null
+                }
+                prev
+            } finally {
+                updatingRawPairs = false
+            }
+        }
+
+        override fun putAll(from: Map<out CborDataItem, CborDataItem>) {
+            for ((k, v) in from) {
+                put(k, v)
+            }
+        }
+
+        override fun clear() {
+            updatingRawPairs = true
+            try {
+                items.clear()
+                rawEntryPairs = null
+            } finally {
+                updatingRawPairs = false
             }
         }
 
@@ -124,19 +223,19 @@ class CborMap
 
         fun containsKey(key: Long): Boolean = materializedItems().containsKey(CborInteger(key))
 
-        fun remove(key: String): CborDataItem? = materializedItems().remove(CborTextString(key))
+        fun remove(key: String): CborDataItem? = remove(CborTextString(key))
 
-        fun remove(key: Long): CborDataItem? = materializedItems().remove(CborInteger(key))
+        fun remove(key: Long): CborDataItem? = remove(CborInteger(key))
 
         fun put(
             key: String,
             value: CborDataItem,
-        ): CborDataItem? = materializedItems().put(CborTextString(key), value)
+        ): CborDataItem? = put(CborTextString(key), value)
 
         fun put(
             key: Long,
             value: CborDataItem,
-        ): CborDataItem? = materializedItems().put(CborInteger(key), value)
+        ): CborDataItem? = put(CborInteger(key), value)
 
         operator fun set(
             key: String,
@@ -154,37 +253,37 @@ class CborMap
 
         // Primitive, String, and ByteArray put / set overloads for CborDataItem, String, and Long keys
 
-        fun put(key: CborDataItem, value: Boolean): CborDataItem? = materializedItems().put(key, CborSimpleValue(value))
+        fun put(key: CborDataItem, value: Boolean): CborDataItem? = put(key, CborSimpleValue(value))
 
-        fun put(key: CborDataItem, value: Byte): CborDataItem? = materializedItems().put(key, CborInteger(value))
+        fun put(key: CborDataItem, value: Byte): CborDataItem? = put(key, CborInteger(value))
 
-        fun put(key: CborDataItem, value: Short): CborDataItem? = materializedItems().put(key, CborInteger(value))
+        fun put(key: CborDataItem, value: Short): CborDataItem? = put(key, CborInteger(value))
 
-        fun put(key: CborDataItem, value: Int): CborDataItem? = materializedItems().put(key, CborInteger(value))
+        fun put(key: CborDataItem, value: Int): CborDataItem? = put(key, CborInteger(value))
 
-        fun put(key: CborDataItem, value: Long): CborDataItem? = materializedItems().put(key, CborInteger(value))
-
-        @JvmSynthetic
-        fun put(key: CborDataItem, value: UByte): CborDataItem? = materializedItems().put(key, CborInteger(value))
+        fun put(key: CborDataItem, value: Long): CborDataItem? = put(key, CborInteger(value))
 
         @JvmSynthetic
-        fun put(key: CborDataItem, value: UShort): CborDataItem? = materializedItems().put(key, CborInteger(value))
+        fun put(key: CborDataItem, value: UByte): CborDataItem? = put(key, CborInteger(value))
 
         @JvmSynthetic
-        fun put(key: CborDataItem, value: UInt): CborDataItem? = materializedItems().put(key, CborInteger(value))
+        fun put(key: CborDataItem, value: UShort): CborDataItem? = put(key, CborInteger(value))
 
         @JvmSynthetic
-        fun put(key: CborDataItem, value: ULong): CborDataItem? = materializedItems().put(key, CborInteger(value))
+        fun put(key: CborDataItem, value: UInt): CborDataItem? = put(key, CborInteger(value))
 
-        fun put(key: CborDataItem, value: Float): CborDataItem? = materializedItems().put(key, CborFloat(value))
+        @JvmSynthetic
+        fun put(key: CborDataItem, value: ULong): CborDataItem? = put(key, CborInteger(value))
 
-        fun put(key: CborDataItem, value: Double): CborDataItem? = materializedItems().put(key, CborFloat(value))
+        fun put(key: CborDataItem, value: Float): CborDataItem? = put(key, CborFloat(value))
 
-        fun put(key: CborDataItem, value: BigInteger): CborDataItem? = materializedItems().put(key, CborInteger.fromBigInteger(value))
+        fun put(key: CborDataItem, value: Double): CborDataItem? = put(key, CborFloat(value))
 
-        fun put(key: CborDataItem, value: String): CborDataItem? = materializedItems().put(key, CborTextString(value))
+        fun put(key: CborDataItem, value: BigInteger): CborDataItem? = put(key, CborInteger.fromBigInteger(value))
 
-        fun put(key: CborDataItem, value: ByteArray): CborDataItem? = materializedItems().put(key, CborByteString(value))
+        fun put(key: CborDataItem, value: String): CborDataItem? = put(key, CborTextString(value))
+
+        fun put(key: CborDataItem, value: ByteArray): CborDataItem? = put(key, CborByteString(value))
 
         operator fun set(key: CborDataItem, value: Boolean) {
             put(key, value)
@@ -713,6 +812,33 @@ class CborMap
         override fun hashCode(): Int = containerHashCode(this)
 
         companion object {
+            /**
+             * Creates a [CborMap] from ordered [entries], retaining duplicate keys and wire order on [entryPairs].
+             */
+            @JvmStatic
+            @JvmOverloads
+            fun fromEntries(
+                entries: List<Pair<CborDataItem, CborDataItem>>,
+                tag: CborTag? = null,
+                chunked: Boolean = false,
+            ): CborMap {
+                val linked = LinkedHashMap<CborDataItem, CborDataItem>(entries.size)
+                for ((k, v) in entries) {
+                    linked[k] = v
+                }
+                val preserved = if (linked.size == entries.size) null else entries.toMutableList()
+                return CborMap(
+                    rawItems = linked,
+                    items = InvalidatingMutableMap(linked),
+                    tag = tag,
+                    rawSlice = null,
+                    chunked = chunked,
+                    chunkWriterFlow = emptyFlow(),
+                    trustedSlice = false,
+                    rawEntryPairs = preserved,
+                )
+            }
+
             @JvmSynthetic
             internal operator fun invoke(
                 items: MutableMap<CborDataItem, CborDataItem> = mutableMapOf(),
@@ -728,7 +854,18 @@ class CborMap
                 tag: CborTag?,
                 cbor: MemorySegment,
                 chunked: Boolean,
-            ): CborMap = CborMap(items, InvalidatingMutableMap(items), tag, cbor, chunked, emptyFlow(), trustedSlice = true)
+                rawEntryPairs: MutableList<Pair<CborDataItem, CborDataItem>>? = null,
+            ): CborMap =
+                CborMap(
+                    rawItems = items,
+                    items = InvalidatingMutableMap(items),
+                    tag = tag,
+                    rawSlice = cbor,
+                    chunked = chunked,
+                    chunkWriterFlow = emptyFlow(),
+                    trustedSlice = true,
+                    rawEntryPairs = rawEntryPairs,
+                )
         }
     }
 

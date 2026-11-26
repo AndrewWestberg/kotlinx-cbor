@@ -128,6 +128,13 @@ class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
     ): CborDataItem? = super.put(normalizeKey(key), normalizeValue(value))
 
     override fun putAll(from: Map<out CborDataItem, CborDataItem>) {
+        if (from is CborMap) {
+            val rawPairs = from.internalEntryPairs()
+            if (rawPairs != null) {
+                putNormalizedBatch(rawPairs)
+                return
+            }
+        }
         if (from.isEmpty()) return
         val staged = TreeMap<CborDataItem, CborDataItem>(activeComparator())
         val normalizedPairs = ArrayList<Pair<CborDataItem, CborDataItem>>(from.size)
@@ -373,13 +380,13 @@ private sealed interface CanonicalNormFrame {
     ) : CanonicalNormFrame
 
     class MapFrame(
-        val entries: Iterator<Map.Entry<CborDataItem, CborDataItem>>,
+        val entries: Iterator<Pair<CborDataItem, CborDataItem>>,
         val normalizedTag: CborTag?,
         val sortOrder: CanonicalSortOrder,
         val parentInMapKey: Boolean,
         val target: CanonicalMap,
         val rejectCollisions: Boolean,
-        var pendingEntry: Map.Entry<CborDataItem, CborDataItem>? = null,
+        var pendingEntry: Pair<CborDataItem, CborDataItem>? = null,
         var pendingNormKey: CborDataItem? = null,
         var awaitingKey: Boolean = false,
         var awaitingValue: Boolean = false,
@@ -425,10 +432,12 @@ internal fun normalizeCanonicalItem(
                 }
             }
             is CborMap -> {
+                val rawPairs = item.internalEntryPairs()
                 item.semanticItems()
                 val backing = item.rawItems
                 val normTag = normalizeTagChain(item.tag)
-                if (backing is CanonicalMap &&
+                if (rawPairs == null &&
+                    backing is CanonicalMap &&
                     backing.sortOrder == sortOrder &&
                     !item.chunked &&
                     item.cbor == null &&
@@ -436,26 +445,36 @@ internal fun normalizeCanonicalItem(
                     !currentInMapKey
                 ) {
                     completed = item
-                } else if (backing.isEmpty()) {
+                } else if (rawPairs == null && backing.isEmpty()) {
                     completed = CborMap(items = CanonicalMap(sortOrder), tag = normTag, chunked = false)
                 } else {
-                    val iter = backing.entries.iterator()
-                    val first = iter.next()
-                    val frame =
-                        CanonicalNormFrame.MapFrame(
-                            entries = iter,
-                            normalizedTag = normTag,
-                            sortOrder = sortOrder,
-                            parentInMapKey = currentInMapKey,
-                            target = CanonicalMap(sortOrder),
-                            rejectCollisions = backing !is CanonicalMap || backing.sortOrder != sortOrder || currentInMapKey,
-                            pendingEntry = first,
-                            awaitingKey = true,
-                        )
-                    stack.addLast(frame)
-                    currentItem = first.key
-                    currentInMapKey = true
-                    continue
+                    val iter =
+                        if (rawPairs != null) {
+                            rawPairs.iterator()
+                        } else {
+                            backing.entries.asSequence().map { it.key to it.value }.iterator()
+                        }
+                    if (!iter.hasNext()) {
+                        completed = CborMap(items = CanonicalMap(sortOrder), tag = normTag, chunked = false)
+                    } else {
+                        val first = iter.next()
+                        val frame =
+                            CanonicalNormFrame.MapFrame(
+                                entries = iter,
+                                normalizedTag = normTag,
+                                sortOrder = sortOrder,
+                                parentInMapKey = currentInMapKey,
+                                target = CanonicalMap(sortOrder),
+                                rejectCollisions =
+                                    rawPairs != null || backing !is CanonicalMap || backing.sortOrder != sortOrder || currentInMapKey,
+                                pendingEntry = first,
+                                awaitingKey = true,
+                            )
+                        stack.addLast(frame)
+                        currentItem = first.first
+                        currentInMapKey = true
+                        continue
+                    }
                 }
             }
             else -> {
@@ -481,7 +500,7 @@ internal fun normalizeCanonicalItem(
                         top.pendingNormKey = completed
                         top.awaitingKey = false
                         top.awaitingValue = true
-                        currentItem = top.pendingEntry!!.value
+                        currentItem = top.pendingEntry!!.second
                         currentInMapKey = top.parentInMapKey
                         break
                     }
@@ -499,7 +518,7 @@ internal fun normalizeCanonicalItem(
                         val nextEntry = top.entries.next()
                         top.pendingEntry = nextEntry
                         top.awaitingKey = true
-                        currentItem = nextEntry.key
+                        currentItem = nextEntry.first
                         currentInMapKey = true
                         break
                     }

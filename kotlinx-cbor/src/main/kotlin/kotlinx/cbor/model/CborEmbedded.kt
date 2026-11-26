@@ -4,6 +4,7 @@ import kotlinx.cbor.Cbor
 import kotlinx.cbor.CborDecoderConfig
 import kotlinx.cbor.CborEncoderConfig
 import kotlinx.cbor.CborException
+import kotlinx.cbor.CborSliceParsers
 import kotlinx.cbor.buffer.LongByteBuffer
 import java.io.ByteArrayOutputStream
 
@@ -81,7 +82,8 @@ object CborEmbedded {
         ignoreOuterTags: Boolean = false,
     ): CborDataItem {
         val byteString = extractEmbeddedByteString(item, requireTag, ignoreOuterTags)
-        return Cbor.decodeFull(byteString.toLongByteBuffer(), config)
+        val initialDepth = computeEmbeddedInitialDepth(item)
+        return CborSliceParsers.decodeFullBuffer(byteString.toLongByteBuffer(), config, initialDepth = initialDepth)
     }
 
     /**
@@ -111,7 +113,8 @@ object CborEmbedded {
         ignoreOuterTags: Boolean = false,
     ): List<CborDataItem> {
         val byteString = extractEmbeddedByteString(item, requireTag, ignoreOuterTags)
-        return Cbor.decodeSequence(byteString.toLongByteBuffer(), config)
+        val initialDepth = computeEmbeddedInitialDepth(item)
+        return CborSliceParsers.decodeSequenceBuffer(byteString.toLongByteBuffer(), config, initialDepth = initialDepth)
     }
 
     /**
@@ -126,6 +129,18 @@ object CborEmbedded {
         requireTag: Boolean = true,
         ignoreOuterTags: Boolean = false,
     ): List<CborDataItem> = decodeSequence(Cbor.decodeFull(bytes, config), config, requireTag, ignoreOuterTags)
+
+    private fun computeEmbeddedInitialDepth(item: CborDataItem): Int {
+        var tagCount = 0
+        var cur = item.tag
+        while (cur != null) {
+            if (tagCount < Int.MAX_VALUE) tagCount++
+            cur = cur.tag
+        }
+        val effectiveTags = if (tagCount == 0) 1 else tagCount
+        val total = item.parsedDepth.toLong() + effectiveTags.toLong()
+        return total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    }
 
     private fun extractEmbeddedByteString(
         item: CborDataItem,

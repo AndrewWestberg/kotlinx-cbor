@@ -26,6 +26,8 @@ class CborBytePipe
         private val ring = LongCircularByteBuffer.allocate(capacity)
         private val lock = Any()
         private var closed = false
+        private var aborted = false
+        private var abortCause: Throwable? = null
         private var bytesWrittenTotal = 0L
         private var bytesReadTotal = 0L
         private var pendingEmptyChunks = 0
@@ -56,6 +58,9 @@ class CborBytePipe
 
         val isClosed: Boolean
             get() = synchronized(lock) { closed }
+
+        val isAborted: Boolean
+            get() = synchronized(lock) { aborted }
 
         @get:JvmSynthetic
         internal val readPos: Long
@@ -133,7 +138,7 @@ class CborBytePipe
          */
         suspend fun writeAvailable(source: ByteBuffer): Int {
             if (!source.hasRemaining()) {
-                synchronized(lock) { check(!closed) { "Channel is closed" } }
+                synchronized(lock) { checkOpenForWriteLocked() }
                 return 0
             }
             while (true) {
@@ -149,7 +154,7 @@ class CborBytePipe
          */
         suspend fun writeAvailable(source: LongByteBuffer): Long {
             if (!source.hasRemaining()) {
-                synchronized(lock) { check(!closed) { "Channel is closed" } }
+                synchronized(lock) { checkOpenForWriteLocked() }
                 return 0L
             }
             while (true) {
@@ -165,7 +170,7 @@ class CborBytePipe
             var wakeList: ArrayList<CancellableContinuation<Unit>>? = null
             val written: Int
             synchronized(lock) {
-                check(!closed) { "Channel is closed" }
+                checkOpenForWriteLocked()
                 if (!source.hasRemaining() || ring.availableSpace == 0L) return 0
                 written = ring.putAvailable(source)
                 bytesWrittenTotal += written
@@ -183,7 +188,7 @@ class CborBytePipe
             var wakeList: ArrayList<CancellableContinuation<Unit>>? = null
             val written: Long
             synchronized(lock) {
-                check(!closed) { "Channel is closed" }
+                checkOpenForWriteLocked()
                 if (!source.hasRemaining() || ring.availableSpace == 0L) return 0L
                 written = ring.putAvailable(source)
                 bytesWrittenTotal += written
@@ -205,7 +210,7 @@ class CborBytePipe
             var wakeList: ArrayList<CancellableContinuation<Unit>>? = null
             val written: Int
             synchronized(lock) {
-                check(!closed) { "Channel is closed" }
+                checkOpenForWriteLocked()
                 if (length == 0 || ring.availableSpace == 0L) return 0
                 written = ring.putAvailable(source, offset, length)
                 bytesWrittenTotal += written
@@ -240,13 +245,37 @@ class CborBytePipe
             var wakeSingle: CancellableContinuation<Unit>? = null
             var wakeList: ArrayList<CancellableContinuation<Unit>>? = null
             synchronized(lock) {
-                check(!closed) { "Channel is closed" }
+                checkOpenForWriteLocked()
                 pendingEmptyChunks++
                 wakeSingle = singleWaiter
                 singleWaiter = null
                 wakeList = takeExtraWaitersLocked()
             }
             resumeWaiters(wakeSingle, wakeList)
+        }
+
+        @JvmSynthetic
+        internal fun ensureOpenForWrite() {
+            synchronized(lock) { checkOpenForWriteLocked() }
+        }
+
+        private fun checkOpenForWriteLocked() {
+            if (closed) {
+                val cause = abortCause
+                if (aborted && cause != null) {
+                    if (cause is CborException) {
+                        throw CborException(
+                            "Pipe aborted: ${cause.message ?: cause::class.simpleName}",
+                            cause = cause,
+                            offset = cause.offset,
+                            offendingByte = cause.offendingByte,
+                            containerPath = cause.containerPath,
+                        )
+                    }
+                    throw IllegalStateException("Pipe aborted: ${cause.message ?: cause::class.simpleName}", cause)
+                }
+                throw IllegalStateException(if (aborted) "Pipe aborted" else "Channel is closed")
+            }
         }
 
         /**
@@ -484,6 +513,8 @@ class CborBytePipe
                 ring.clear()
                 pendingEmptyChunks = 0
                 closed = false
+                aborted = false
+                abortCause = null
                 bytesWrittenTotal = 0L
                 bytesReadTotal = 0L
                 readEpoch++
@@ -532,6 +563,32 @@ class CborBytePipe
                     singleWaiter = null
                     wakeList = takeExtraWaitersLocked()
                 }
+            }
+            resumeWaiters(wakeSingle, wakeList)
+        }
+
+        /**
+         * Aborts the pipe from the reader side, discarding unread buffered bytes and immediately
+         * waking all suspended readers and writers so writers fail fast instead of deadlocking.
+         */
+        @JvmOverloads
+        fun abort(cause: Throwable? = null) {
+            var wakeSingle: CancellableContinuation<Unit>? = null
+            var wakeList: ArrayList<CancellableContinuation<Unit>>? = null
+            synchronized(lock) {
+                aborted = true
+                closed = true
+                if (abortCause == null && cause != null) {
+                    abortCause = cause
+                }
+                if (ring.currentSize > 0L) {
+                    ring.readSkip(ring.currentSize)
+                }
+                pendingEmptyChunks = 0
+                readEpoch++
+                wakeSingle = singleWaiter
+                singleWaiter = null
+                wakeList = takeExtraWaitersLocked()
             }
             resumeWaiters(wakeSingle, wakeList)
         }

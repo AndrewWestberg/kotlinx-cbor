@@ -408,17 +408,7 @@ object Cbor {
         config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
     ): List<CborDataItem> {
         if (bytes.isEmpty()) return emptyList()
-        val total = bytes.size.toLong()
-        val fullSegment = MemorySegment.ofArray(bytes)
-        val items = ArrayList<CborDataItem>()
-        var cursor = 0L
-        while (cursor < total) {
-            val slice = fullSegment.asSlice(cursor, total - cursor)
-            val (item, consumed) = decodeSegmentFirst(slice, baseOffset = cursor, config = config)
-            items.add(item)
-            cursor += consumed
-        }
-        return items
+        return CborSliceParsers.decodeSequenceSegment(MemorySegment.ofArray(bytes), config, initialDepth = 0)
     }
 
     @JvmStatic
@@ -430,16 +420,8 @@ object Cbor {
     ): List<CborDataItem> {
         if (!buffer.hasRemaining()) return emptyList()
         val baseSegment = copyIndependentSegment(buffer.asSlice())
-        val total = baseSegment.byteSize()
-        val items = ArrayList<CborDataItem>()
-        var cursor = 0L
-        while (cursor < total) {
-            val slice = baseSegment.asSlice(cursor, total - cursor)
-            val (item, consumed) = decodeSegmentFirst(slice, baseOffset = cursor, config = config)
-            items.add(item)
-            cursor += consumed
-        }
-        buffer.position(buffer.position() + total)
+        val items = CborSliceParsers.decodeSequenceSegment(baseSegment, config, initialDepth = 0)
+        buffer.position(buffer.position() + baseSegment.byteSize())
         return items
     }
 
@@ -612,36 +594,13 @@ object Cbor {
         segment: MemorySegment,
         baseOffset: Long,
         config: CborDecoderConfig,
-    ): CborDecodeResult {
-        if (segment.byteSize() == 0L) {
-            throw CborException(
-                message = "End of CBOR input at offset $baseOffset",
-                offset = baseOffset,
-                containerPath = "$",
-            )
-        }
-        val reader = CborReader(segment, baseOffset = baseOffset, config = config)
-        val item =
-            try {
-                reader.read()
-            } catch (_: CborReader.Incomplete) {
-                val streamOffset = baseOffset + segment.byteSize()
-                val path = reader.currentContainerPath()
-                val offending =
-                    if (reader.position < segment.byteSize()) {
-                        segment.get(ValueLayout.JAVA_BYTE, reader.position).toInt() and 0xff
-                    } else {
-                        null
-                    }
-                throw CborException(
-                    message = "Truncated CBOR input at offset $streamOffset in $path",
-                    offset = streamOffset,
-                    offendingByte = offending,
-                    containerPath = path,
-                )
-            }
-        return CborDecodeResult(item, reader.position)
-    }
+    ): CborDecodeResult =
+        CborSliceParsers.decodeFirst(
+            segment = segment,
+            baseOffset = baseOffset,
+            config = config,
+            initialDepth = 0,
+        )
 }
 
 @JvmSynthetic
@@ -679,9 +638,16 @@ private sealed interface ConfiguredWriteTask {
         val inMapKey: Boolean,
     ) : ConfiguredWriteTask
 
+    class PlainMapPairs(
+        val out: ByteArrayOutputStream,
+        val pairs: List<Pair<CborDataItem, CborDataItem>>,
+        val inMapKey: Boolean,
+        var index: Int = 0,
+    ) : ConfiguredWriteTask
+
     class CanonicalMapItems(
         val parentOut: ByteArrayOutputStream,
-        val entries: Iterator<Map.Entry<CborDataItem, CborDataItem>>,
+        val entries: Iterator<Pair<CborDataItem, CborDataItem>>,
         val encodedEntries: ArrayList<Pair<ByteArray, ByteArray>>,
         val sortOrder: CanonicalSortOrder,
         val parentInMapKey: Boolean,
@@ -704,6 +670,7 @@ internal fun writeConfiguredItem(
     config: CborEncoderConfig,
     inMapKey: Boolean = false,
 ) {
+    val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
     val stack = ArrayDeque<ConfiguredWriteTask>()
     stack.addLast(ConfiguredWriteTask.Item(out, root, inMapKey))
 
@@ -737,6 +704,16 @@ internal fun writeConfiguredItem(
                     }
                     stack.addLast(ConfiguredWriteTask.Item(task.out, entry.value, task.inMapKey))
                     stack.addLast(ConfiguredWriteTask.Item(task.out, entry.key, true))
+                }
+            }
+            is ConfiguredWriteTask.PlainMapPairs -> {
+                if (task.index < task.pairs.size) {
+                    val (key, value) = task.pairs[task.index++]
+                    if (task.index < task.pairs.size) {
+                        stack.addLast(task)
+                    }
+                    stack.addLast(ConfiguredWriteTask.Item(task.out, value, task.inMapKey))
+                    stack.addLast(ConfiguredWriteTask.Item(task.out, key, true))
                 }
             }
             is ConfiguredWriteTask.CanonicalMapItems -> {
@@ -775,11 +752,11 @@ internal fun writeConfiguredItem(
                 val cur = task.item
                 val curInMapKey = task.inMapKey
                 val bypassSlicesForZero =
-                    config.retainParsedSlices &&
+                    retainSlices &&
                         (config.canonicalizeNegativeZero || (curInMapKey && config.canonicalMode != CanonicalMode.NONE)) &&
                         containsNegativeZeroForEncoding(cur, curInMapKey, config)
 
-                if (config.retainParsedSlices && !bypassSlicesForZero) {
+                if (retainSlices && !bypassSlicesForZero) {
                     val raw = Cbor.rawBytesOrNull(cur)
                     if (raw != null) {
                         curOut.write(raw)
@@ -797,7 +774,7 @@ internal fun writeConfiguredItem(
                         }
                         val minLen = rawMag.size - firstNonZero
                         val negative = innerTag.ulongValue == 3uL
-                        writeTagChain(curOut, innerTag.tag, retainSlices = config.retainParsedSlices)
+                        writeTagChain(curOut, innerTag.tag, retainSlices = retainSlices)
                         if (minLen <= 8) {
                             var u = 0uL
                             for (i in firstNonZero until rawMag.size) {
@@ -813,10 +790,10 @@ internal fun writeConfiguredItem(
                     }
                 }
 
-                writeTagChain(curOut, cur.tag, retainSlices = config.retainParsedSlices)
+                writeTagChain(curOut, cur.tag, retainSlices = retainSlices)
 
                 val bodySlice = cur.cbor
-                if (config.retainParsedSlices && !bypassSlicesForZero && bodySlice != null) {
+                if (retainSlices && !bypassSlicesForZero && bodySlice != null) {
                     val bodyBytes = bodySlice.toArray(ValueLayout.JAVA_BYTE)
                     curOut.write(bodyBytes)
                     continue
@@ -876,23 +853,45 @@ internal fun writeConfiguredItem(
                         }
                     }
                     is CborMap -> {
-                        cur.semanticItems()
-                        val entries = cur.rawItems
+                        val rawPairs = cur.internalEntryPairs()
                         if (config.canonicalMode == CanonicalMode.NONE) {
-                            validatePlainMapUniqueKeys(entries, config.normalizeBignums)
-                            if (cur.chunked && !config.definiteLengthsOnly) {
-                                curOut.write(0xbf)
-                                stack.addLast(ConfiguredWriteTask.RawByte(curOut, 0xff))
-                                if (entries.isNotEmpty()) {
-                                    stack.addLast(ConfiguredWriteTask.PlainMapItems(curOut, entries.entries.iterator(), curInMapKey))
+                            if (rawPairs != null) {
+                                if (!config.allowDuplicateMapKeys) {
+                                    validatePlainMapPairUniqueKeys(rawPairs, config.normalizeBignums)
+                                }
+                                if (cur.chunked && !config.definiteLengthsOnly) {
+                                    curOut.write(0xbf)
+                                    stack.addLast(ConfiguredWriteTask.RawByte(curOut, 0xff))
+                                    if (rawPairs.isNotEmpty()) {
+                                        stack.addLast(ConfiguredWriteTask.PlainMapPairs(curOut, rawPairs, curInMapKey))
+                                    }
+                                } else {
+                                    writeHeader(curOut, 5, rawPairs.size.toULong())
+                                    if (rawPairs.isNotEmpty()) {
+                                        stack.addLast(ConfiguredWriteTask.PlainMapPairs(curOut, rawPairs, curInMapKey))
+                                    }
                                 }
                             } else {
-                                writeHeader(curOut, 5, entries.size.toULong())
-                                if (entries.isNotEmpty()) {
-                                    stack.addLast(ConfiguredWriteTask.PlainMapItems(curOut, entries.entries.iterator(), curInMapKey))
+                                cur.semanticItems()
+                                val entries = cur.rawItems
+                                if (!config.allowDuplicateMapKeys) {
+                                    validatePlainMapUniqueKeys(entries, config.normalizeBignums)
+                                }
+                                if (cur.chunked && !config.definiteLengthsOnly) {
+                                    curOut.write(0xbf)
+                                    stack.addLast(ConfiguredWriteTask.RawByte(curOut, 0xff))
+                                    if (entries.isNotEmpty()) {
+                                        stack.addLast(ConfiguredWriteTask.PlainMapItems(curOut, entries.entries.iterator(), curInMapKey))
+                                    }
+                                } else {
+                                    writeHeader(curOut, 5, entries.size.toULong())
+                                    if (entries.isNotEmpty()) {
+                                        stack.addLast(ConfiguredWriteTask.PlainMapItems(curOut, entries.entries.iterator(), curInMapKey))
+                                    }
                                 }
                             }
                         } else {
+                            val entryPairs = cur.entryPairs
                             val sortOrder =
                                 if (config.canonicalMode == CanonicalMode.CORE_DETERMINISTIC) {
                                     CanonicalSortOrder.CORE_DETERMINISTIC
@@ -902,8 +901,8 @@ internal fun writeConfiguredItem(
                             stack.addLast(
                                 ConfiguredWriteTask.CanonicalMapItems(
                                     parentOut = curOut,
-                                    entries = entries.entries.iterator(),
-                                    encodedEntries = ArrayList(entries.size),
+                                    entries = entryPairs.iterator(),
+                                    encodedEntries = ArrayList(entryPairs.size),
                                     sortOrder = sortOrder,
                                     parentInMapKey = curInMapKey,
                                 ),
@@ -933,9 +932,25 @@ internal fun writeConfiguredItem(
                             } else {
                                 cur.value
                             }
+                        val requireCanonicalNaN = config.canonicalMode != CanonicalMode.NONE
                         if (config.narrowFloats) {
-                            writeShortestFloat(curOut, effectiveValue, canonicalizeNaN = config.canonicalizeNaN)
+                            writeShortestFloat(
+                                out = curOut,
+                                value = effectiveValue,
+                                canonicalizeNaN = config.canonicalizeNaN,
+                                requireCanonicalNaN = requireCanonicalNaN,
+                            )
                         } else {
+                            if (requireCanonicalNaN && effectiveValue.isNaN()) {
+                                if (cur.type != CborOtherType.IEEE_754_HALF_PRECISION_FLOAT ||
+                                    effectiveValue.toRawBits() != 0x7ff8000000000000L ||
+                                    (doubleToHalfBits(effectiveValue) and 0xffff) != 0x7e00
+                                ) {
+                                    throw CborException(
+                                        "Non-canonical NaN encoding is not permitted in ${config.canonicalMode} mode; only 0xf97e00 is valid",
+                                    )
+                                }
+                            }
                             when (cur.type) {
                                 CborOtherType.IEEE_754_HALF_PRECISION_FLOAT -> {
                                     val half = doubleToHalfBits(effectiveValue)
@@ -957,6 +972,30 @@ internal fun writeConfiguredItem(
                     }
                 }
             }
+        }
+    }
+}
+
+@JvmSynthetic
+internal fun validatePlainMapPairUniqueKeys(
+    pairs: List<Pair<CborDataItem, CborDataItem>>,
+    normalizeBignums: Boolean,
+) {
+    if (pairs.size <= 1) return
+    val seen = HashSet<CborDataItem>(pairs.size * 2)
+    for ((k, _) in pairs) {
+        val effectiveKey =
+            if (normalizeBignums && k is CborByteString &&
+                k.tag != null && (k.tag.ulongValue == 2uL || k.tag.ulongValue == 3uL)
+            ) {
+                normalizeBignumDataItemForPlainCheck(k)
+            } else {
+                k
+            }
+        if (!seen.add(effectiveKey)) {
+            throw CborException(
+                "Duplicate map key ${previewCborItem(effectiveKey)} during CBOR encoding (enable allowDuplicateMapKeys to permit duplicate keys)",
+            )
         }
     }
 }
@@ -1027,10 +1066,18 @@ internal fun containsNegativeZeroForEncoding(
                 for (i in elems.indices) stack.addLast(elems[i] to inKey)
             }
             is CborMap -> {
-                cur.semanticItems()
-                for ((k, v) in cur.rawItems) {
-                    stack.addLast(k to true)
-                    stack.addLast(v to inKey)
+                val rawPairs = cur.internalEntryPairs()
+                if (rawPairs != null) {
+                    for ((k, v) in rawPairs) {
+                        stack.addLast(k to true)
+                        stack.addLast(v to inKey)
+                    }
+                } else {
+                    cur.semanticItems()
+                    for ((k, v) in cur.rawItems) {
+                        stack.addLast(k to true)
+                        stack.addLast(v to inKey)
+                    }
                 }
             }
             else -> {}
@@ -1192,6 +1239,7 @@ private fun writeShortestFloat(
     out: ByteArrayOutputStream,
     value: Double,
     canonicalizeNaN: Boolean,
+    requireCanonicalNaN: Boolean = false,
 ) {
     if (value.isNaN()) {
         if (canonicalizeNaN) {
@@ -1205,10 +1253,16 @@ private fun writeShortestFloat(
         val frac52 = raw and 0x000fffffffffffffL
         if ((frac52 and ((1L shl 42) - 1L)) == 0L && (frac52 ushr 42) != 0L) {
             val half = (signBit shl 15) or 0x7c00 or (frac52 ushr 42).toInt()
+            if (requireCanonicalNaN && (half and 0xffff) != 0x7e00) {
+                throw CborException("Non-canonical NaN encoding is not permitted in canonical mode; only 0xf97e00 is valid")
+            }
             out.write(0xf9)
             out.write((half ushr 8) and 0xff)
             out.write(half and 0xff)
             return
+        }
+        if (requireCanonicalNaN) {
+            throw CborException("Non-canonical NaN encoding is not permitted in canonical mode; only 0xf97e00 is valid")
         }
         if ((frac52 and ((1L shl 29) - 1L)) == 0L && (frac52 ushr 29) != 0L) {
             val single = (signBit shl 31) or 0x7f800000 or (frac52 ushr 29).toInt()

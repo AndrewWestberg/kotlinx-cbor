@@ -13,25 +13,42 @@ import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 
+internal class SliceParserSpec private constructor(
+    rawSegment: Any,
+    @get:JvmSynthetic
+    internal val baseOffset: Long,
+    @get:JvmSynthetic
+    internal val initialDepth: Int,
+    @get:JvmSynthetic
+    internal val failIncompleteHook: (() -> Nothing)?,
+) {
+    @get:JvmSynthetic
+    internal val segment: MemorySegment = rawSegment as MemorySegment
+
+    companion object {
+        @JvmSynthetic
+        internal operator fun invoke(
+            segment: MemorySegment,
+            baseOffset: Long = 0L,
+            initialDepth: Int = 0,
+            failIncompleteHook: (() -> Nothing)? = null,
+        ): SliceParserSpec = SliceParserSpec(segment, baseOffset, initialDepth, failIncompleteHook)
+    }
+}
+
 /**
  * Incremental pull parser that streams sequential [CborTokenType] events and materializes root
  * items or selected subtrees from a bounded [CborBytePipe] or zero-copy in-memory byte slice.
  *
- * Enforces [CborDecoderConfig] across arbitrary chunk boundaries, including multi-byte integer/tag/float
- * headers, stateful UTF-8 validation across pipe chunks (while still rejecting UTF-8 code points split
- * across CBOR indefinite text chunks), indefinite strings/containers, `Tag 2`/`Tag 3` bignum rules,
- * nesting limits, canonical map key ordering, and configurable [MapKeyTracking].
+ * Enforces [CborDecoderConfig] and [CborStreamConstraints] uniformly across synchronous slices and
+ * arbitrary streaming chunk boundaries without secondary wire scanners.
  */
 class CborParser private constructor(
     private val pipeOrNull: CborBytePipe?,
     val config: CborDecoderConfig,
     private val closePipeOnClose: Boolean,
-    private val initialSlice: SliceSource?,
+    private val initialSlice: SliceParserSpec?,
 ) : Closeable {
-    private class SliceSource(
-        val segment: MemorySegment,
-    )
-
     @JvmOverloads
     constructor(
         pipe: CborBytePipe,
@@ -45,11 +62,16 @@ class CborParser private constructor(
     )
 
     private val initialSliceCapacity: Long = initialSlice?.segment?.byteSize() ?: 0L
+    private val initialDepth: Int = initialSlice?.initialDepth ?: 0
+    private val documentStartOffset: Long = initialSlice?.baseOffset ?: 0L
+    private val failIncompleteHook: (() -> Nothing)? = initialSlice?.failIncompleteHook
+    private val effectiveMaxDepth: Long = minOf(config.maxNestingDepth, config.streamConstraints.maxNestingDepth).toLong()
+
     private var window: MemorySegment = initialSlice?.segment ?: EMPTY_SEGMENT
     private var windowPos: Long = 0L
     private var windowLen: Long = initialSlice?.segment?.byteSize() ?: 0L
     private var windowCommittedPos: Long = 0L
-    private var windowBaseOffset: Long = 0L
+    private var windowBaseOffset: Long = initialSlice?.baseOffset ?: 0L
     private var windowReadEpoch: Long = pipeOrNull?.readEpoch ?: 0L
     private val windowMeta = LongArray(2)
     private var closed: Boolean = false
@@ -103,9 +125,15 @@ class CborParser private constructor(
     private var utf8LeadOffset: Long = 0L
     private var utf8CheckSecond: Boolean = false
 
-    // Active map-key capture count (frames actively spooling map key bytes across chunks)
+    // Active map-key capture count and canonical semantic key hasher count
     private var activeKeyCaptures: Int = 0
+    private var activeSemanticHashers: Int = 0
     private var currentTokenCompletedItem: Boolean = false
+
+    // Active iterative tree materialization state (for pipe window retention & suppression of redundant key tracking)
+    private var activeTreeBuildBaseDepth: Int = -1
+    private var activeTreeStartStreamOffset: Long = -1L
+    private var activeTreeSpool: ActiveTreeSpool? = null
 
     val isClosed: Boolean
         get() = closed
@@ -354,6 +382,31 @@ class CborParser private constructor(
         }
     }
 
+    private fun completeDefiniteStringPayload() {
+        if (!pendingStringCompletion) return
+        var utf8Error: CborException? = null
+        if (pendingStringIsText && utf8Needed != 0) {
+            try {
+                fail("Truncated UTF-8 code point", utf8LeadOffset, utf8LeadByte)
+            } catch (e: CborException) {
+                utf8Error = e
+            }
+        }
+        utf8Needed = 0
+        utf8CheckSecond = false
+        pendingStringCompletion = false
+        currentItemWindowStart = -1L
+        if (utf8Error != null) {
+            consumeWindowUpTo(windowPos)
+            onItemCompleted(suppressValidationError = true)
+            throw utf8Error
+        }
+        if (activeSemanticHashers > 0) {
+            notifySemanticEndDefiniteString()
+        }
+        onItemCompleted()
+    }
+
     private fun tryNextTokenFast(): CborTokenType? {
         if (pendingStringCompletion) {
             val rem = remainingPayloadBytes
@@ -373,6 +426,9 @@ class CborParser private constructor(
                 isCurrentIndefinite = false
                 val endTok = if (top.major == 4) CborTokenType.END_ARRAY else CborTokenType.END_MAP
                 currentToken = endTok
+                if (activeSemanticHashers > 0) {
+                    notifySemanticEndContainer()
+                }
                 onItemCompleted()
                 return endTok
             }
@@ -421,6 +477,9 @@ class CborParser private constructor(
     ): CborTokenType {
         val tokenStartOffset = windowBaseOffset + windowPos
         if (pendingTagDepth == 0) {
+            if (initial != 0xff && parent != null) {
+                validateParentIndefiniteCapacityBeforeChild(parent, tokenStartOffset, initial)
+            }
             currentItemStartOffset = tokenStartOffset
             currentItemWindowStart = windowPos
             pendingTagRawSpool.reset()
@@ -442,6 +501,7 @@ class CborParser private constructor(
             currentHeaderLen = 1
 
             if (initial == 0xff) {
+                enforceDocumentBytesAfterHeader(tokenStartOffset, initial)
                 return finishBreakToken(tokenStartOffset, initial, parent)
             }
 
@@ -466,6 +526,8 @@ class CborParser private constructor(
                     readArgumentInWindow(info, tokenStartOffset, initial, major)
                 }
 
+            enforceDocumentBytesAfterHeader(tokenStartOffset, initial)
+
             return dispatchDecodedToken(
                 tokenStartOffset = tokenStartOffset,
                 initial = initial,
@@ -474,6 +536,141 @@ class CborParser private constructor(
                 arg = arg,
                 parent = parent,
                 inWindowBignumPeek = true,
+            )
+        } catch (e: CborException) {
+            consumeWindowUpTo(windowPos)
+            if (!pendingStringCompletion && !currentTokenCompletedItem) {
+                pendingTagDepth = 0
+                innermostPendingTag = 0uL
+                currentToken = null
+                currentItemWindowStart = -1L
+                onItemCompleted(suppressValidationError = true)
+            }
+            throw e
+        }
+    }
+
+    private fun nextTokenSlowSlice(): CborTokenType? {
+        if (pendingStringCompletion && !trySkipDefiniteStringInWindow()) {
+            failIncompleteOrTruncated(currentOffset, unreadCount = payloadBytesReadSoFar)
+        }
+
+        if (pendingTagDepth == 0 && depth > 0) {
+            val top = framePool[depth - 1]
+            if (!top.indefinite && top.remaining == 0L) {
+                depth--
+                currentOffset = streamOffset
+                currentItemStartOffset = currentOffset
+                currentItemWindowStart = -1L
+                currentHeaderLen = 0
+                currentLength = -1L
+                isCurrentIndefinite = false
+                val endTok = if (top.major == 4) CborTokenType.END_ARRAY else CborTokenType.END_MAP
+                currentToken = endTok
+                if (activeSemanticHashers > 0) {
+                    notifySemanticEndContainer()
+                }
+                onItemCompleted()
+                return endTok
+            }
+        }
+
+        if (!tryEnsureWindowReadable()) {
+            if (pendingTagDepth > 0 || depth > 0) {
+                failIncompleteOrTruncated(streamOffset, unreadCount = 0L)
+            }
+            currentToken = null
+            return null
+        }
+
+        val parent = if (depth > 0) framePool[depth - 1] else null
+        val tokenStartOffset = streamOffset
+        val initial = window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
+        if (pendingTagDepth == 0) {
+            if (initial != 0xff && parent != null) {
+                validateParentIndefiniteCapacityBeforeChild(parent, tokenStartOffset, initial)
+            }
+            currentItemStartOffset = tokenStartOffset
+            currentItemWindowStart = windowPos
+            pendingTagRawSpool.reset()
+            onItemStartingInParent(tokenStartOffset)
+        }
+        currentTokenCompletedItem = false
+
+        try {
+            readWindowByteCommittedToKeySpools()
+            val major = initial ushr 5
+            val info = initial and 31
+            currentOffset = tokenStartOffset
+            currentHeaderBytes[0] = initial.toByte()
+            currentHeaderLen = 1
+
+            if (initial == 0xff) {
+                enforceDocumentBytesAfterHeader(tokenStartOffset, initial)
+                return finishBreakToken(tokenStartOffset, initial, parent)
+            }
+
+            if (parent != null && parent.major in 2..3 && (major != parent.major || info == 31)) {
+                fail(
+                    "Indefinite ${containerKind(parent.major)} chunks must be untagged definite strings of the same type",
+                    tokenStartOffset,
+                    initial,
+                )
+            }
+            if (info == 31 && major !in 2..5) {
+                fail("Indefinite length is invalid for major type $major", tokenStartOffset, initial)
+            }
+            if (info == 31 && !config.allowIndefiniteLength) {
+                fail("Indefinite-length encoding is disabled for ${containerKind(major)}", tokenStartOffset, initial)
+            }
+
+            val arg =
+                if (info == 31) {
+                    -1L
+                } else {
+                    readArgumentInSlice(info, tokenStartOffset, initial, major)
+                }
+
+            enforceDocumentBytesAfterHeader(tokenStartOffset, initial)
+
+            val hadTags = pendingTagDepth > 0
+            val innerTag = innermostPendingTag
+            if (major == 2 && info != 31 && arg > 0L) {
+                if (hadTags &&
+                    (config.validateBignumTags || config.requirePreferredSerialization) &&
+                    (innerTag == 2uL || innerTag == 3uL)
+                ) {
+                    if (!tryEnsureWindowReadable()) {
+                        failIncompleteOrTruncated(tokenStartOffset, unreadCount = currentHeaderLen.toLong())
+                    }
+                    val firstPayloadByte = window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
+                    if (firstPayloadByte == 0) {
+                        pendingTagDepth = 0
+                        innermostPendingTag = 0uL
+                        armPendingStringPayload(arg, isText = false)
+                        fail("Non-preferred leading zero byte in bignum tag $innerTag", streamOffset, 0)
+                    }
+                }
+                if (parent != null && parent.major == 2 && parent.bignumTag != 0uL && !parent.bignumSawFirstByte) {
+                    if (!tryEnsureWindowReadable()) {
+                        failIncompleteOrTruncated(tokenStartOffset, unreadCount = currentHeaderLen.toLong())
+                    }
+                    val firstPayloadByte = window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
+                    parent.bignumSawFirstByte = true
+                    if (firstPayloadByte == 0) {
+                        parent.bignumLeadingZero = true
+                    }
+                }
+            }
+
+            return dispatchDecodedToken(
+                tokenStartOffset = tokenStartOffset,
+                initial = initial,
+                major = major,
+                info = info,
+                arg = arg,
+                parent = parent,
+                inWindowBignumPeek = false,
             )
         } catch (e: CborException) {
             consumeWindowUpTo(windowPos)
@@ -505,6 +702,9 @@ class CborParser private constructor(
                 isCurrentIndefinite = false
                 val endTok = if (top.major == 4) CborTokenType.END_ARRAY else CborTokenType.END_MAP
                 currentToken = endTok
+                if (activeSemanticHashers > 0) {
+                    notifySemanticEndContainer()
+                }
                 onItemCompleted()
                 return endTok
             }
@@ -518,8 +718,13 @@ class CborParser private constructor(
             return null
         }
 
+        val parent = if (depth > 0) framePool[depth - 1] else null
         val tokenStartOffset = streamOffset
+        val initialPeek = window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
         if (pendingTagDepth == 0) {
+            if (initialPeek != 0xff && parent != null) {
+                validateParentIndefiniteCapacityBeforeChild(parent, tokenStartOffset, initialPeek)
+            }
             currentItemStartOffset = tokenStartOffset
             currentItemWindowStart = windowPos
             pendingTagRawSpool.reset()
@@ -535,9 +740,8 @@ class CborParser private constructor(
             currentHeaderBytes[0] = initial.toByte()
             currentHeaderLen = 1
 
-            val parent = if (depth > 0) framePool[depth - 1] else null
-
             if (initial == 0xff) {
+                enforceDocumentBytesAfterHeader(tokenStartOffset, initial)
                 return finishBreakToken(tokenStartOffset, initial, parent)
             }
 
@@ -561,6 +765,8 @@ class CborParser private constructor(
                 } else {
                     readArgument(info, tokenStartOffset, initial, major)
                 }
+
+            enforceDocumentBytesAfterHeader(tokenStartOffset, initial)
 
             val hadTags = pendingTagDepth > 0
             val innerTag = innermostPendingTag
@@ -608,6 +814,62 @@ class CborParser private constructor(
         }
     }
 
+    private fun validateParentIndefiniteCapacityBeforeChild(
+        parent: ParserFrame,
+        tokenStartOffset: Long,
+        initial: Int,
+    ) {
+        if (!parent.indefinite) return
+        when (parent.major) {
+            2, 3 -> {
+                val maxChunks = config.streamConstraints.maxChunks
+                if (parent.index >= maxChunks) {
+                    fail(
+                        "Indefinite CBOR ${containerKind(parent.major)} chunk count exceeds maxChunks ($maxChunks)",
+                        tokenStartOffset,
+                        initial,
+                    )
+                }
+            }
+            4 -> {
+                val maxLen = config.streamConstraints.maxCollectionLength
+                if (parent.index >= maxLen) {
+                    fail(
+                        "Indefinite CBOR array length exceeds maxCollectionLength ($maxLen)",
+                        tokenStartOffset,
+                        initial,
+                    )
+                }
+            }
+            5 -> {
+                if (!parent.inValue) {
+                    val maxLen = config.streamConstraints.maxCollectionLength
+                    if (parent.index >= maxLen) {
+                        fail(
+                            "Indefinite CBOR map length exceeds maxCollectionLength ($maxLen)",
+                            tokenStartOffset,
+                            initial,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun enforceDocumentBytesAfterHeader(
+        tokenStartOffset: Long,
+        initial: Int,
+    ) {
+        val maxDocBytes = config.streamConstraints.maxDocumentBytes
+        if (streamOffset - documentStartOffset > maxDocBytes) {
+            fail(
+                "CBOR document size exceeds maxDocumentBytes ($maxDocBytes)",
+                tokenStartOffset,
+                initial,
+            )
+        }
+    }
+
     private fun finishBreakToken(
         tokenStartOffset: Long,
         initial: Int,
@@ -649,6 +911,13 @@ class CborParser private constructor(
                 else -> CborTokenType.END_MAP
             }
         currentToken = endTok
+        if (activeSemanticHashers > 0) {
+            if (parent.major in 2..3) {
+                notifySemanticEndIndefiniteString()
+            } else {
+                notifySemanticEndContainer()
+            }
+        }
         onItemCompleted()
         return endTok
     }
@@ -663,12 +932,15 @@ class CborParser private constructor(
         inWindowBignumPeek: Boolean,
     ): CborTokenType {
         if (major == 6) {
-            if (depth + pendingTagDepth + 1 > config.maxNestingDepth) {
-                fail("CBOR tag nesting depth exceeds maxNestingDepth (${config.maxNestingDepth})", tokenStartOffset, initial)
+            if (initialDepth.toLong() + depth.toLong() + pendingTagDepth.toLong() + 1L > effectiveMaxDepth) {
+                fail("CBOR tag nesting depth exceeds maxNestingDepth ($effectiveMaxDepth)", tokenStartOffset, initial)
             }
             val uTag = arg.toULong()
             pushPendingTag(uTag)
             pendingTagRawSpool.append(currentHeaderBytes, 0, currentHeaderLen)
+            if (activeSemanticHashers > 0) {
+                notifySemanticTag(uTag)
+            }
             rawArgument = uTag
             currentLength = -1L
             isCurrentIndefinite = false
@@ -700,6 +972,9 @@ class CborParser private constructor(
                     parent.context.hasFieldId = true
                     parent.context.fieldIdValue = uArg.toLong()
                 }
+                if (activeSemanticHashers > 0) {
+                    notifySemanticScalar(0, uArg)
+                }
                 onItemCompleted()
                 return CborTokenType.UNSIGNED_INTEGER
             }
@@ -713,14 +988,17 @@ class CborParser private constructor(
                     parent.context.hasFieldId = true
                     parent.context.fieldIdValue = uArg.toLong().inv()
                 }
+                if (activeSemanticHashers > 0) {
+                    notifySemanticScalar(1, uArg)
+                }
                 onItemCompleted()
                 return CborTokenType.NEGATIVE_INTEGER
             }
             2, 3 -> {
                 if (info == 31) {
-                    if (depth + 1 > config.maxNestingDepth) {
+                    if (initialDepth.toLong() + depth.toLong() + 1L > effectiveMaxDepth) {
                         fail(
-                            "CBOR container nesting depth exceeds maxNestingDepth (${config.maxNestingDepth})",
+                            "CBOR container nesting depth exceeds maxNestingDepth ($effectiveMaxDepth)",
                             tokenStartOffset,
                             initial,
                         )
@@ -734,6 +1012,9 @@ class CborParser private constructor(
                         } else {
                             0uL
                         }
+                    if (activeSemanticHashers > 0) {
+                        notifySemanticStartIndefiniteString(major)
+                    }
                     pushFrame(
                         major = major,
                         startOffset = tokenStartOffset,
@@ -760,6 +1041,32 @@ class CborParser private constructor(
                         tokenStartOffset,
                         initial,
                     )
+                }
+                val maxStringBytes = config.streamConstraints.maxStringBytes
+                if (arg > maxStringBytes) {
+                    fail(
+                        "CBOR ${containerKind(major)} length ($arg bytes) exceeds maxStringBytes ($maxStringBytes)",
+                        tokenStartOffset,
+                        initial,
+                    )
+                }
+                val remainingDocBudget = config.streamConstraints.maxDocumentBytes - (streamOffset - documentStartOffset)
+                if (arg > remainingDocBudget) {
+                    fail(
+                        "CBOR document size exceeds maxDocumentBytes (${config.streamConstraints.maxDocumentBytes})",
+                        tokenStartOffset,
+                        initial,
+                    )
+                }
+                if (parent != null && parent.major in 2..3) {
+                    if (arg > maxStringBytes - parent.indefStringTotalBytes) {
+                        fail(
+                            "Indefinite CBOR ${containerKind(parent.major)} total length exceeds maxStringBytes ($maxStringBytes)",
+                            tokenStartOffset,
+                            initial,
+                        )
+                    }
+                    parent.indefStringTotalBytes += arg
                 }
 
                 if (major == 2) {
@@ -795,6 +1102,9 @@ class CborParser private constructor(
                     }
                 }
 
+                if (activeSemanticHashers > 0) {
+                    notifySemanticStartDefiniteString(major)
+                }
                 armPendingStringPayload(arg, isText = major == 3)
                 val tok = if (major == 2) CborTokenType.BYTE_STRING else CborTokenType.TEXT_STRING
                 currentToken = tok
@@ -808,12 +1118,26 @@ class CborParser private constructor(
                         initial,
                     )
                 }
-                if (arg != 0L && depth + 1 > config.maxNestingDepth) {
+                if (info != 31 && arg > config.streamConstraints.maxCollectionLength) {
                     fail(
-                        "CBOR container nesting depth exceeds maxNestingDepth (${config.maxNestingDepth})",
+                        "CBOR ${containerKind(major)} length ($arg) exceeds maxCollectionLength (${config.streamConstraints.maxCollectionLength})",
                         tokenStartOffset,
                         initial,
                     )
+                }
+                if (arg != 0L && initialDepth.toLong() + depth.toLong() + 1L > effectiveMaxDepth) {
+                    fail(
+                        "CBOR container nesting depth exceeds maxNestingDepth ($effectiveMaxDepth)",
+                        tokenStartOffset,
+                        initial,
+                    )
+                }
+                if (activeSemanticHashers > 0) {
+                    if (major == 4) {
+                        notifySemanticStartArray()
+                    } else {
+                        notifySemanticStartMap()
+                    }
                 }
                 pushFrame(
                     major = major,
@@ -832,10 +1156,14 @@ class CborParser private constructor(
             else -> {
                 when (info) {
                     in 0..23 -> {
-                        rawArgument = arg.toULong()
+                        val uArg = arg.toULong()
+                        rawArgument = uArg
                         currentLength = -1L
                         isCurrentIndefinite = false
                         currentToken = CborTokenType.SIMPLE_VALUE
+                        if (activeSemanticHashers > 0) {
+                            notifySemanticScalar(6, uArg)
+                        }
                         onItemCompleted()
                         return CborTokenType.SIMPLE_VALUE
                     }
@@ -847,24 +1175,47 @@ class CborParser private constructor(
                                 arg.toInt(),
                             )
                         }
-                        rawArgument = arg.toULong()
+                        val uArg = arg.toULong()
+                        rawArgument = uArg
                         currentLength = -1L
                         isCurrentIndefinite = false
                         currentToken = CborTokenType.SIMPLE_VALUE
+                        if (activeSemanticHashers > 0) {
+                            notifySemanticScalar(6, uArg)
+                        }
                         onItemCompleted()
                         return CborTokenType.SIMPLE_VALUE
                     }
                     25 -> {
-                        floatValue = halfBitsToDouble(arg.toInt() and 0xffff)
+                        val halfBits = arg.toInt() and 0xffff
+                        val v = halfBitsToDouble(halfBits)
+                        if (v.isNaN() && (config.requireCanonicalNaN || config.requirePreferredSerialization) && halfBits != 0x7e00) {
+                            fail(
+                                "Non-canonical float16 NaN encoding (expected 0xf97e00)",
+                                tokenStartOffset,
+                                initial,
+                            )
+                        }
+                        floatValue = v
                         floatWidthBytes = 2
                         currentLength = -1L
                         isCurrentIndefinite = false
                         currentToken = CborTokenType.FLOAT
+                        if (activeSemanticHashers > 0) {
+                            notifySemanticFloat(v)
+                        }
                         onItemCompleted()
                         return CborTokenType.FLOAT
                     }
                     26 -> {
                         val v = singleBitsToDoublePreservingNaN(arg.toInt())
+                        if (v.isNaN() && (config.requireCanonicalNaN || config.requirePreferredSerialization)) {
+                            fail(
+                                "Non-canonical float32 NaN encoding (expected 0xf97e00)",
+                                tokenStartOffset,
+                                initial,
+                            )
+                        }
                         if (config.requirePreferredSerialization && shortestFloatByteWidth(v) < 4) {
                             fail("Non-preferred float32 encoding for $v", tokenStartOffset, initial)
                         }
@@ -873,11 +1224,21 @@ class CborParser private constructor(
                         currentLength = -1L
                         isCurrentIndefinite = false
                         currentToken = CborTokenType.FLOAT
+                        if (activeSemanticHashers > 0) {
+                            notifySemanticFloat(v)
+                        }
                         onItemCompleted()
                         return CborTokenType.FLOAT
                     }
                     27 -> {
                         val v = Double.fromBits(arg)
+                        if (v.isNaN() && (config.requireCanonicalNaN || config.requirePreferredSerialization)) {
+                            fail(
+                                "Non-canonical float64 NaN encoding (expected 0xf97e00)",
+                                tokenStartOffset,
+                                initial,
+                            )
+                        }
                         if (config.requirePreferredSerialization && shortestFloatByteWidth(v) < 8) {
                             fail("Non-preferred float64 encoding for $v", tokenStartOffset, initial)
                         }
@@ -886,6 +1247,9 @@ class CborParser private constructor(
                         currentLength = -1L
                         isCurrentIndefinite = false
                         currentToken = CborTokenType.FLOAT
+                        if (activeSemanticHashers > 0) {
+                            notifySemanticFloat(v)
+                        }
                         onItemCompleted()
                         return CborTokenType.FLOAT
                     }
@@ -909,7 +1273,7 @@ class CborParser private constructor(
                 framePool[idx]
             } else {
                 val parentCtx = if (idx == 0) rootContext else framePool[idx - 1].context
-                ParserFrame(CborReadContext.create(owner = this, parent = parentCtx, nestingDepth = idx + 1)).also {
+                ParserFrame(owner = this, context = CborReadContext.create(owner = this, parent = parentCtx, nestingDepth = idx + 1)).also {
                     framePool.add(it)
                 }
             }
@@ -945,25 +1309,7 @@ class CborParser private constructor(
             "readPayloadBytes requires BYTE_STRING or TEXT_STRING token, got $tok"
         }
         if (remainingPayloadBytes == 0L) {
-            if (pendingStringCompletion) {
-                var utf8Error: CborException? = null
-                if (pendingStringIsText && utf8Needed != 0) {
-                    try {
-                        fail("Truncated UTF-8 code point", utf8LeadOffset, utf8LeadByte)
-                    } catch (e: CborException) {
-                        utf8Error = e
-                    }
-                }
-                utf8Needed = 0
-                utf8CheckSecond = false
-                pendingStringCompletion = false
-                currentItemWindowStart = -1L
-                if (utf8Error != null) {
-                    onItemCompleted(suppressValidationError = true)
-                    throw utf8Error
-                }
-                onItemCompleted()
-            }
+            completeDefiniteStringPayload()
             return -1
         }
         if (maxLength == 0) return 0
@@ -993,28 +1339,16 @@ class CborParser private constructor(
         if (activeKeyCaptures > 0) {
             appendWindowRangeToActiveKeys(startPos, endPos)
         }
+        if (activeSemanticHashers > 0) {
+            notifySemanticStringPayload(window, startPos, avail.toLong())
+        }
         windowPos = endPos
         payloadBytesReadSoFar += avail
         remainingPayloadBytes -= avail
         currentItemWindowStart = -1L
 
-        if (remainingPayloadBytes == 0L && pendingStringCompletion) {
-            var utf8Error: CborException? = null
-            if (pendingStringIsText && utf8Needed != 0) {
-                try {
-                    fail("Truncated UTF-8 code point", utf8LeadOffset, utf8LeadByte)
-                } catch (e: CborException) {
-                    utf8Error = e
-                }
-            }
-            utf8Needed = 0
-            utf8CheckSecond = false
-            pendingStringCompletion = false
-            if (utf8Error != null) {
-                onItemCompleted(suppressValidationError = true)
-                throw utf8Error
-            }
-            onItemCompleted()
+        if (remainingPayloadBytes == 0L) {
+            completeDefiniteStringPayload()
         }
         return avail
     }
@@ -1030,18 +1364,9 @@ class CborParser private constructor(
         return when (currentToken) {
             CborTokenType.BYTE_STRING -> {
                 readBytesDefiniteInWindowOrNull()?.let { return it }
-                val total = remainingPayloadBytes.toInt()
-                val out = ByteArray(total)
-                var pos = 0
-                while (pos < total) {
-                    val n = readPayloadBytes(out, pos, total - pos)
-                    if (n < 0) break
-                    pos += n
-                }
-                if (pendingStringCompletion) {
-                    pendingStringCompletion = false
-                    onItemCompleted()
-                }
+                val total = checkArrayStringCapacity(remainingPayloadBytes, "Byte string")
+                val out = readDefinitePayloadIncremental(total)
+                completeDefiniteStringPayload()
                 cachedBytes = out
                 out
             }
@@ -1066,20 +1391,58 @@ class CborParser private constructor(
         }
     }
 
-    private fun readBytesDefiniteInWindowOrNull(): ByteArray? {
-        if (remainingPayloadBytes > Int.MAX_VALUE) {
+    private fun checkArrayStringCapacity(
+        byteLen: Long,
+        kind: String,
+    ): Int {
+        if (byteLen > MAX_ARRAY_SIZE.toLong()) {
             throw CborException(
-                "Byte string length $remainingPayloadBytes exceeds ByteArray limit; use readPayloadBytes",
+                "$kind length $byteLen exceeds ByteArray limit; use readPayloadBytes",
                 offset = currentOffset,
                 containerPath = containerPath(),
             )
         }
-        val total = remainingPayloadBytes.toInt()
-        if (total == 0) {
-            if (pendingStringCompletion) {
-                pendingStringCompletion = false
-                onItemCompleted()
+        return byteLen.toInt()
+    }
+
+    private suspend fun readDefinitePayloadIncremental(total: Int): ByteArray {
+        if (total == 0) return EMPTY_BYTES
+        val maxPrealloc = config.streamConstraints.maxPreallocationBytes.coerceIn(16, MAX_ARRAY_SIZE)
+        var buf = ByteArray(minOf(total, maxPrealloc))
+        var pos = 0
+        while (pos < total) {
+            if (pos == buf.size) {
+                val nextSize = if (buf.size >= MAX_ARRAY_SIZE / 2) MAX_ARRAY_SIZE else buf.size * 2
+                buf = buf.copyOf(minOf(total, maxOf(nextSize, pos + 1)))
             }
+            val n = readPayloadBytes(buf, pos, minOf(total - pos, buf.size - pos))
+            if (n < 0) break
+            pos += n
+        }
+        return if (buf.size == total) buf else buf.copyOf(total)
+    }
+
+    private fun readDefinitePayloadIncrementalBlocking(total: Int): ByteArray {
+        if (total == 0) return EMPTY_BYTES
+        val maxPrealloc = config.streamConstraints.maxPreallocationBytes.coerceIn(16, MAX_ARRAY_SIZE)
+        var buf = ByteArray(minOf(total, maxPrealloc))
+        var pos = 0
+        while (pos < total) {
+            if (pos == buf.size) {
+                val nextSize = if (buf.size >= MAX_ARRAY_SIZE / 2) MAX_ARRAY_SIZE else buf.size * 2
+                buf = buf.copyOf(minOf(total, maxOf(nextSize, pos + 1)))
+            }
+            val n = readPayloadBytesBlocking(buf, pos, minOf(total - pos, buf.size - pos))
+            if (n < 0) break
+            pos += n
+        }
+        return if (buf.size == total) buf else buf.copyOf(total)
+    }
+
+    private fun readBytesDefiniteInWindowOrNull(): ByteArray? {
+        val total = checkArrayStringCapacity(remainingPayloadBytes, "Byte string")
+        if (total == 0) {
+            completeDefiniteStringPayload()
             val empty = EMPTY_BYTES
             cachedBytes = empty
             return empty
@@ -1092,12 +1455,13 @@ class CborParser private constructor(
             if (activeKeyCaptures > 0) {
                 appendWindowRangeToActiveKeys(startPos, endPos)
             }
+            if (activeSemanticHashers > 0) {
+                notifySemanticStringPayload(window, startPos, total.toLong())
+            }
             windowPos = endPos
             payloadBytesReadSoFar += total
             remainingPayloadBytes = 0L
-            pendingStringCompletion = false
-            currentItemWindowStart = -1L
-            onItemCompleted()
+            completeDefiniteStringPayload()
             cachedBytes = out
             return out
         }
@@ -1121,14 +1485,9 @@ class CborParser private constructor(
                     } else {
                         null
                     }
-                val total = remainingPayloadBytes.toInt()
-                val out = ByteArray(total)
-                var pos = 0
-                while (pos < total) {
-                    val n = readPayloadBytes(out, pos, total - pos)
-                    if (n < 0) break
-                    pos += n
-                }
+                val total = checkArrayStringCapacity(remainingPayloadBytes, "Text string")
+                val out = readDefinitePayloadIncremental(total)
+                completeDefiniteStringPayload()
                 val decoded = out.decodeToString()
                 if (mapKeyFrame != null) {
                     mapKeyFrame.context.cachedCurrentName = decoded
@@ -1166,25 +1525,15 @@ class CborParser private constructor(
     }
 
     private fun readTextDefiniteInWindowOrNull(): String? {
-        if (remainingPayloadBytes > Int.MAX_VALUE) {
-            throw CborException(
-                "Text string length $remainingPayloadBytes exceeds String byte array limit; use readPayloadBytes",
-                offset = currentOffset,
-                containerPath = containerPath(),
-            )
-        }
+        val total = checkArrayStringCapacity(remainingPayloadBytes, "Text string")
         val mapKeyFrame =
             if (depth > 0 && activeTagCount == 0) {
                 framePool[depth - 1].takeIf { it.major == 5 && !it.inValue }
             } else {
                 null
             }
-        val total = remainingPayloadBytes.toInt()
         if (total == 0) {
-            if (pendingStringCompletion) {
-                pendingStringCompletion = false
-                onItemCompleted()
-            }
+            completeDefiniteStringPayload()
             if (mapKeyFrame != null) {
                 mapKeyFrame.context.cachedCurrentName = ""
             }
@@ -1215,14 +1564,13 @@ class CborParser private constructor(
             if (activeKeyCaptures > 0) {
                 appendWindowRangeToActiveKeys(startPos, endPos)
             }
+            if (activeSemanticHashers > 0) {
+                notifySemanticStringPayload(window, startPos, total.toLong())
+            }
             windowPos = endPos
             payloadBytesReadSoFar += total
             remainingPayloadBytes = 0L
-            utf8Needed = 0
-            utf8CheckSecond = false
-            pendingStringCompletion = false
-            currentItemWindowStart = -1L
-            onItemCompleted()
+            completeDefiniteStringPayload()
             val decoded = bytes.decodeToString()
             if (mapKeyFrame != null) {
                 mapKeyFrame.context.cachedCurrentName = decoded
@@ -1285,6 +1633,9 @@ class CborParser private constructor(
             if (activeKeyCaptures > 0) {
                 appendWindowRangeToActiveKeys(startPos, endPos)
             }
+            if (activeSemanticHashers > 0) {
+                notifySemanticStringPayload(window, startPos, rem)
+            }
             windowPos = endPos
             payloadBytesReadSoFar += rem
             remainingPayloadBytes = 0L
@@ -1304,6 +1655,9 @@ class CborParser private constructor(
             consumeWindowUpTo(windowPos)
             onItemCompleted(suppressValidationError = true)
             throw utf8Error
+        }
+        if (activeSemanticHashers > 0) {
+            notifySemanticEndDefiniteString()
         }
         onItemCompleted()
     }
@@ -1327,18 +1681,96 @@ class CborParser private constructor(
      * Preserves raw wire slices across pipe refills so [Cbor.rawSliceOrNull] remains lossless.
      */
     @Throws(CborException::class)
-    suspend fun readDataItemOrNull(): CborDataItem? = readNextItemInternal(initialTag = null, allowRootEof = true)
+    suspend fun readDataItemOrNull(): CborDataItem? =
+        if (isInMemorySlice) {
+            readNextItemSlice(initialTag = null, allowRootEof = true)
+        } else {
+            readNextItemPipe(initialTag = null, allowRootEof = true)
+        }
 
     /**
      * Materializes the next complete [CborDataItem] from the stream, throwing [CborException] at EOF.
      * Preserves raw wire slices across pipe refills so [Cbor.rawSliceOrNull] remains lossless.
      */
     @Throws(CborException::class)
-    suspend fun readDataItem(): CborDataItem = readNextItemInternal(initialTag = null, allowRootEof = false)!!
+    suspend fun readDataItem(): CborDataItem =
+        if (isInMemorySlice) {
+            readNextItemSlice(initialTag = null, allowRootEof = false)!!
+        } else {
+            readNextItemPipe(initialTag = null, allowRootEof = false)!!
+        }
+
+    /**
+     * Materializes a single root [CborDataItem] and verifies clean end-of-stream with zero trailing bytes.
+     *
+     * When backed by a [CborBytePipe], any malformed input, constraint failure, or trailing byte
+     * immediately aborts the pipe via [CborBytePipe.abort] so concurrent writers wake without deadlocking.
+     */
+    @Throws(CborException::class)
+    suspend fun readDataItemFull(): CborDataItem = readRootFullWithPendingTag(null)
 
     @JvmSynthetic
     internal suspend fun readRootWithPendingTag(tag: CborTag?): CborDataItem? =
-        readNextItemInternal(initialTag = tag, allowRootEof = true)
+        if (isInMemorySlice) {
+            readNextItemSlice(initialTag = tag, allowRootEof = true)
+        } else {
+            readNextItemPipe(initialTag = tag, allowRootEof = true)
+        }
+
+    @JvmSynthetic
+    internal suspend fun readRootFullWithPendingTag(tag: CborTag?): CborDataItem {
+        if (isInMemorySlice) {
+            return readRootFullSliceWithPendingTag(tag)
+        }
+        if (depth != 0 || pendingTagDepth != 0 || pendingStringCompletion) {
+            val ex =
+                CborException(
+                    "readDataItemFull requires parser at root boundary at offset $streamOffset",
+                    offset = streamOffset,
+                    containerPath = containerPath(),
+                )
+            pipeOrNull?.abort(ex)
+            throw ex
+        }
+        try {
+            val item = readNextItemPipe(initialTag = tag, allowRootEof = false)!!
+            if (ensureWindowReadable()) {
+                val offending = window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
+                throw CborException(
+                    message = "Trailing bytes after CBOR data item at offset $streamOffset (${formatHexByte(offending)}) in $",
+                    offset = streamOffset,
+                    offendingByte = offending,
+                    containerPath = "$",
+                )
+            }
+            return item
+        } catch (t: Throwable) {
+            pipeOrNull?.abort(t)
+            throw t
+        }
+    }
+
+    @JvmSynthetic
+    internal fun readRootFullSliceWithPendingTag(tag: CborTag?): CborDataItem {
+        if (depth != 0 || pendingTagDepth != 0 || pendingStringCompletion) {
+            throw CborException(
+                "readDataItemFull requires parser at root boundary at offset $streamOffset",
+                offset = streamOffset,
+                containerPath = containerPath(),
+            )
+        }
+        val item = readNextItemSlice(initialTag = tag, allowRootEof = false)!!
+        if (tryEnsureWindowReadable()) {
+            val offending = window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
+            throw CborException(
+                message = "Trailing bytes after CBOR data item at offset $streamOffset (${formatHexByte(offending)}) in $",
+                offset = streamOffset,
+                offendingByte = offending,
+                containerPath = "$",
+            )
+        }
+        return item
+    }
 
     /**
      * Materializes the complete [CborDataItem] (including any enclosing tags) starting at [currentToken],
@@ -1346,7 +1778,169 @@ class CborParser private constructor(
      * `KeepRaw.fromDataItem` remain lossless.
      */
     @Throws(CborException::class)
-    suspend fun readCurrentDataItem(): CborDataItem {
+    suspend fun readCurrentDataItem(): CborDataItem =
+        if (isInMemorySlice) {
+            readCurrentDataItemSlice()
+        } else {
+            readCurrentDataItemPipe()
+        }
+
+    private fun recoverFromTreeBuildFailure(savedBaseDepth: Int) {
+        if (pendingStringCompletion && remainingPayloadBytes > 0L) {
+            discardRemainingStringPayloadBlocking()
+        } else {
+            consumeWindowUpTo(windowPos)
+        }
+        finishTreeBuildRecovery(savedBaseDepth)
+    }
+
+    private suspend fun recoverFromTreeBuildFailureSuspend(savedBaseDepth: Int) {
+        if (pendingStringCompletion && remainingPayloadBytes > 0L) {
+            discardRemainingStringPayload()
+        } else {
+            consumeWindowUpTo(windowPos)
+        }
+        finishTreeBuildRecovery(savedBaseDepth)
+    }
+
+    private fun finishTreeBuildRecovery(savedBaseDepth: Int) {
+        val poppedAnyFrame = depth > savedBaseDepth
+        while (depth > savedBaseDepth) {
+            val popped = framePool[--depth]
+            if (popped.capturingKey) {
+                popped.capturingKey = false
+                activeKeyCaptures = (activeKeyCaptures - 1).coerceAtLeast(0)
+            }
+            if (popped.capturingSemanticKey) {
+                popped.capturingSemanticKey = false
+                activeSemanticHashers = (activeSemanticHashers - 1).coerceAtLeast(0)
+            }
+            popped.clearPendingKeyPreview()
+        }
+        pendingTagDepth = 0
+        innermostPendingTag = 0uL
+        activeTagCount = 0
+        activeInnermostTag = 0uL
+        remainingPayloadBytes = 0L
+        payloadBytesReadSoFar = 0L
+        utf8Needed = 0
+        utf8CheckSecond = false
+        pendingStringCompletion = false
+        currentToken = null
+        currentItemWindowStart = -1L
+        if (savedBaseDepth > 0 && poppedAnyFrame) {
+            onItemCompleted(suppressValidationError = true)
+        }
+    }
+
+    private fun buildActiveCborTagChain(): CborTag? {
+        if (activeTagCount == 0) return null
+        var cur: CborTag? = null
+        for (i in 0 until activeTagCount) {
+            cur = CborTag(pendingTagValues[i].toULong(), tag = cur)
+        }
+        return cur
+    }
+
+    private fun attachOuterPendingTag(
+        outerTag: CborTag?,
+        innerTag: CborTag?,
+    ): CborTag? {
+        if (outerTag == null) return innerTag
+        if (innerTag == null) return outerTag
+        val chain = ArrayList<CborTag>(4)
+        var cur: CborTag? = innerTag
+        while (cur != null) {
+            chain.add(cur)
+            cur = cur.tag
+        }
+        var acc: CborTag = outerTag
+        for (i in chain.lastIndex downTo 0) {
+            val t = chain[i]
+            val tSlice = t.cbor
+            acc =
+                if (tSlice != null) {
+                    CborTag.trusted(t.ulongValue, acc, tSlice)
+                } else {
+                    CborTag(t.ulongValue, acc)
+                }
+        }
+        return acc
+    }
+
+    private fun countOuterPendingTags(tag: CborTag?): Int {
+        var c = 0
+        var cur = tag
+        while (cur != null) {
+            c++
+            cur = cur.tag
+        }
+        return c
+    }
+
+    // =========================================================================
+    // Synchronous Zero-Copy Slice Iterative Tree Materializer
+    // =========================================================================
+
+    @JvmSynthetic
+    internal fun readNextItemSlice(
+        initialTag: CborTag?,
+        allowRootEof: Boolean,
+    ): CborDataItem? {
+        if (closed) {
+            if (allowRootEof) return null
+            val eofOffset = streamOffset
+            throw CborException(
+                message = "Parser is closed at offset $eofOffset",
+                offset = eofOffset,
+                containerPath = "$",
+            )
+        }
+        prepareNextTokenTransition()
+        if (pendingStringCompletion && !trySkipDefiniteStringInWindow()) {
+            failIncompleteOrTruncated(currentOffset, unreadCount = payloadBytesReadSoFar)
+        }
+        popCompletedDefiniteFrames()
+        if (!tryEnsureWindowReadable()) {
+            if (pendingTagDepth > 0 || depth > 0) {
+                failIncompleteOrTruncated(streamOffset, unreadCount = 0L)
+            }
+            if (allowRootEof) return null
+            failIncompleteHook?.invoke()
+            val eofOffset = streamOffset
+            throw CborException(
+                message = "End of CBOR input at offset $eofOffset (unread=0, capacity=$sourceCapacity)",
+                offset = eofOffset,
+                containerPath = "$",
+            )
+        }
+
+        val outerTagDepth = countOuterPendingTags(initialTag)
+        if (outerTagDepth > 0 && initialDepth.toLong() + depth.toLong() + outerTagDepth.toLong() > effectiveMaxDepth) {
+            val firstByte = window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
+            fail("CBOR tag nesting depth exceeds maxNestingDepth ($effectiveMaxDepth)", streamOffset, firstByte)
+        }
+
+        val baseDepth = depth
+        val savedBaseDepth = activeTreeBuildBaseDepth
+        val savedTreeStart = activeTreeStartStreamOffset
+        activeTreeBuildBaseDepth = baseDepth
+        activeTreeStartStreamOffset = streamOffset
+        try {
+            val item = materializeSliceLoop(initialOuterTag = initialTag, initialOpenFrame = null)
+            currentToken = null
+            currentItemWindowStart = -1L
+            return item
+        } catch (e: CborException) {
+            recoverFromTreeBuildFailure(baseDepth)
+            throw e
+        } finally {
+            activeTreeBuildBaseDepth = savedBaseDepth
+            activeTreeStartStreamOffset = savedTreeStart
+        }
+    }
+
+    private fun readCurrentDataItemSlice(): CborDataItem {
         val tok =
             currentToken ?: throw CborException(
                 "No current token to materialize at offset $streamOffset; call nextToken() first",
@@ -1360,246 +1954,352 @@ class CborParser private constructor(
                 containerPath = containerPath(),
             )
         }
+        if (tok == CborTokenType.TEXT_STRING && cachedText != null) {
+            val text = cachedText!!
+            cachedText = null
+            return CborTextString(text, tag = buildActiveCborTagChain()).also {
+                it.parsedDepth = initialDepth + depth
+            }
+        }
+        if (tok == CborTokenType.BYTE_STRING && cachedBytes != null) {
+            val bytes = cachedBytes!!
+            cachedBytes = null
+            return CborByteString(bytes, tag = buildActiveCborTagChain()).also {
+                it.parsedDepth = initialDepth + depth
+            }
+        }
+        if (tok == CborTokenType.BYTE_STRING || tok == CborTokenType.TEXT_STRING) {
+            check(payloadBytesReadSoFar == 0L) {
+                "Cannot materialize $tok at offset $currentOffset after partial payload read ($payloadBytesReadSoFar bytes)"
+            }
+        }
 
-        // Case 1: Scalar already completed during nextToken()
+        val itemWinStart = currentItemWindowStart
+        check(itemWinStart >= 0L) { "Expected contiguous window start for in-memory slice token" }
+
+        // Scalar already finished
         if (tok == CborTokenType.UNSIGNED_INTEGER ||
             tok == CborTokenType.NEGATIVE_INTEGER ||
             tok == CborTokenType.SIMPLE_VALUE ||
             tok == CborTokenType.FLOAT
         ) {
-            if (currentItemWindowStart >= 0L) {
-                val startInWin = currentItemWindowStart
-                val endInWin = windowPos
-                retainWindowRange(startInWin, endInWin)
-                val slice = window.asSlice(startInWin, endInWin - startInWin)
-                currentItemWindowStart = -1L
-                return CborReader(slice, baseOffset = currentItemStartOffset, config = config).read()
-            }
-            val totalBytes = pendingTagRawSpool.size + currentHeaderLen
-            val raw = ByteArray(totalBytes)
-            pendingTagRawSpool.copyInto(raw, 0)
-            currentHeaderBytes.copyInto(raw, pendingTagRawSpool.size, 0, currentHeaderLen)
-            return CborReader(MemorySegment.ofArray(raw), baseOffset = currentItemStartOffset, config = config).read()
+            val bodyStart = windowPos - currentHeaderLen
+            val tagChain = parseSliceTagHeaders(itemWinStart, bodyStart, outerTag = null)
+            val bodySlice = window.asSlice(bodyStart, currentHeaderLen.toLong())
+            currentItemWindowStart = -1L
+            return buildScalarItemFromCurrent(tok, tagChain, bodySlice, parsedDepth = initialDepth + depth)
         }
 
-        // Case 2: Definite string (either cached from readText/readBytes or before payload bytes consumed)
+        // Definite string before payload read
         if (tok == CborTokenType.BYTE_STRING || tok == CborTokenType.TEXT_STRING) {
-            if (tok == CborTokenType.TEXT_STRING && cachedText != null) {
-                val text = cachedText!!
-                cachedText = null
-                return CborTextString(text, tag = buildActiveCborTagChain())
+            val bodyStart = windowPos - currentHeaderLen
+            val tagChain = parseSliceTagHeaders(itemWinStart, bodyStart, outerTag = null)
+            if (!trySkipDefiniteStringInWindow()) {
+                failIncompleteOrTruncated(currentOffset, unreadCount = payloadBytesReadSoFar)
             }
-            if (tok == CborTokenType.BYTE_STRING && cachedBytes != null) {
-                val bytes = cachedBytes!!
-                cachedBytes = null
-                return CborByteString(bytes, tag = buildActiveCborTagChain())
+            val bodySlice = window.asSlice(bodyStart, windowPos - bodyStart)
+            return if (tok == CborTokenType.BYTE_STRING) {
+                CborByteString.trusted(tagChain, bodySlice).also { it.parsedDepth = initialDepth + depth }
+            } else {
+                CborTextString.trusted(tagChain, bodySlice).also { it.parsedDepth = initialDepth + depth }
             }
-            check(payloadBytesReadSoFar == 0L) {
-                "Cannot materialize $tok at offset $currentOffset after partial payload read ($payloadBytesReadSoFar bytes)"
+        }
+
+        val baseDepth = if (tok.isStructureStart) depth - 1 else depth
+        val savedBaseDepth = activeTreeBuildBaseDepth
+        val savedTreeStart = activeTreeStartStreamOffset
+        activeTreeBuildBaseDepth = baseDepth
+        activeTreeStartStreamOffset = currentItemStartOffset
+        try {
+            if (tok == CborTokenType.TAG) {
+                val preTags = parseSliceTagHeaders(itemWinStart, windowPos, outerTag = null)
+                return materializeSliceLoop(initialOuterTag = preTags, initialOpenFrame = null)
             }
-            val payloadLen = remainingPayloadBytes
-            if (currentItemWindowStart >= 0L && windowLen - windowPos >= payloadLen) {
-                val startInWin = currentItemWindowStart
-                val endInWin = windowPos + payloadLen
-                val slice = window.asSlice(startInWin, endInWin - startInWin)
-                val fastReader = CborReader(slice, baseOffset = currentItemStartOffset, config = config)
-                val item =
-                    try {
-                        fastReader.read()
-                    } catch (e: CborException) {
-                        val consumedEnd = minOf(endInWin, maxOf(windowPos, startInWin + maxOf(1L, fastReader.position)))
-                        if (activeKeyCaptures > 0 && endInWin > windowPos) {
-                            appendWindowRangeToActiveKeys(windowPos, endInWin)
+            // tok.isStructureStart: framePool[depth - 1] is already open!
+            val openParserFrame = framePool[depth - 1]
+            openParserFrame.disableDuplicateKeyTrackingForTreeBuild()
+            val bodyStart = windowPos - currentHeaderLen
+            val tagChain = parseSliceTagHeaders(itemWinStart, bodyStart, outerTag = null)
+            val rootFrame =
+                SliceTreeFrame(
+                    major = openParserFrame.major,
+                    indefinite = openParserFrame.indefinite,
+                    declaredRemaining = openParserFrame.remaining,
+                    bodyWinStart = bodyStart,
+                    tag = tagChain,
+                    containerParsedDepth = initialDepth + depth - 1,
+                    parserFrameDepth = depth - 1,
+                    maxPreallocBytes = config.streamConstraints.maxPreallocationBytes,
+                )
+            return materializeSliceLoop(initialOuterTag = null, initialOpenFrame = rootFrame)
+        } catch (e: CborException) {
+            recoverFromTreeBuildFailure(baseDepth)
+            throw e
+        } finally {
+            activeTreeBuildBaseDepth = savedBaseDepth
+            activeTreeStartStreamOffset = savedTreeStart
+        }
+    }
+
+    private fun parseSliceTagHeaders(
+        fromWinPos: Long,
+        toWinPos: Long,
+        outerTag: CborTag?,
+    ): CborTag? {
+        var curTag = outerTag
+        var p = fromWinPos
+        while (p < toWinPos) {
+            val b = window.get(ValueLayout.JAVA_BYTE, p).toInt() and 0xff
+            val info = b and 31
+            val argLen =
+                when (info) {
+                    in 0..23 -> 0L
+                    24 -> 1L
+                    25 -> 2L
+                    26 -> 4L
+                    else -> 8L
+                }
+            val uVal: ULong =
+                when (argLen) {
+                    0L -> info.toULong()
+                    1L -> (window.get(ValueLayout.JAVA_BYTE, p + 1L).toInt() and 0xff).toULong()
+                    2L -> (java.lang.Short.reverseBytes(window.get(ValueLayout.JAVA_SHORT_UNALIGNED, p + 1L)).toInt() and 0xffff).toULong()
+                    4L -> Integer.reverseBytes(window.get(ValueLayout.JAVA_INT_UNALIGNED, p + 1L)).toUInt().toULong()
+                    else -> java.lang.Long.reverseBytes(window.get(ValueLayout.JAVA_LONG_UNALIGNED, p + 1L)).toULong()
+                }
+            val headerLen = 1L + argLen
+            curTag = CborTag.trusted(uVal, curTag, window.asSlice(p, headerLen))
+            p += headerLen
+        }
+        return curTag
+    }
+
+    private fun buildScalarItemFromCurrent(
+        tok: CborTokenType,
+        tagChain: CborTag?,
+        bodySlice: MemorySegment,
+        parsedDepth: Int,
+    ): CborDataItem {
+        val item: CborDataItem =
+            when (tok) {
+                CborTokenType.UNSIGNED_INTEGER ->
+                    CborInteger.trusted(rawArgument, CborMajorType.POSITIVE_INTEGER, tagChain, bodySlice)
+                CborTokenType.NEGATIVE_INTEGER ->
+                    CborInteger.trusted(rawArgument, CborMajorType.NEGATIVE_INTEGER, tagChain, bodySlice)
+                CborTokenType.SIMPLE_VALUE -> {
+                    val otherType = if (currentHeaderLen == 1) CborOtherType.SIMPLE_VALUE else CborOtherType.SIMPLE_VALUE_NEXT_BYTE
+                    CborSimpleValue.trusted(rawArgument.toByte(), otherType, tagChain, bodySlice)
+                }
+                CborTokenType.FLOAT -> {
+                    val otherType =
+                        when (floatWidthBytes) {
+                            2 -> CborOtherType.IEEE_754_HALF_PRECISION_FLOAT
+                            4 -> CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT
+                            else -> CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT
                         }
-                        consumeWindowUpTo(maxOf(consumedEnd, endInWin))
-                        payloadBytesReadSoFar += payloadLen
-                        remainingPayloadBytes = 0L
-                        utf8Needed = 0
-                        utf8CheckSecond = false
-                        pendingStringCompletion = false
-                        currentItemWindowStart = -1L
-                        onItemCompleted(suppressValidationError = true)
-                        throw e
-                    }
-                if (activeKeyCaptures > 0) {
-                    appendWindowRangeToActiveKeys(windowPos, endInWin)
+                    CborFloat.trusted(floatValue, otherType, tagChain, bodySlice)
                 }
-                retainWindowRange(startInWin, endInWin)
-                remainingPayloadBytes = 0L
-                utf8Needed = 0
-                utf8CheckSecond = false
-                pendingStringCompletion = false
-                currentItemWindowStart = -1L
-                onItemCompleted()
-                return item
+                else -> error("Unexpected scalar token $tok")
             }
-            val spool = WireSpool(maxOf(64L, pendingTagRawSpool.size + currentHeaderLen + minOf(payloadLen, 65_536L)))
-            spool.append(pendingTagRawSpool.buffer, 0, pendingTagRawSpool.size)
-            spool.append(currentHeaderBytes, 0, currentHeaderLen)
-            currentItemWindowStart = -1L
-            val item =
-                try {
-                    copyBytesFromStreamToSpool(payloadLen, spool, itemBaseOffset = currentItemStartOffset)
-                    val seg = spool.toSegment()
-                    parseSpooledSegment(seg, baseOffset = currentItemStartOffset)
-                } catch (e: CborException) {
-                    consumeWindowUpTo(windowPos)
-                    remainingPayloadBytes = 0L
-                    utf8Needed = 0
-                    utf8CheckSecond = false
-                    pendingStringCompletion = false
-                    onItemCompleted(suppressValidationError = true)
-                    throw e
-                }
-            consumeWindowUpTo(windowPos)
-            remainingPayloadBytes = 0L
-            utf8Needed = 0
-            utf8CheckSecond = false
-            pendingStringCompletion = false
-            onItemCompleted()
-            return item
-        }
-
-        // Case 3: TAG token — read the rest of the tagged item and return tagged CborDataItem
-        if (tok == CborTokenType.TAG) {
-            if (currentItemWindowStart >= 0L) {
-                val startInWin = currentItemWindowStart
-                val availSlice = window.asSlice(startInWin, windowLen - startInWin)
-                val fastReader = CborReader(availSlice, baseOffset = currentItemStartOffset, config = config)
-                try {
-                    val item = fastReader.read()
-                    val endInWin = startInWin + fastReader.position
-                    if (activeKeyCaptures > 0 && endInWin > windowPos) {
-                        appendWindowRangeToActiveKeys(windowPos, endInWin)
-                    }
-                    retainWindowRange(startInWin, endInWin)
-                    pendingTagDepth = 0
-                    innermostPendingTag = 0uL
-                    currentItemWindowStart = -1L
-                    onItemCompleted()
-                    return item
-                } catch (_: CborReader.Incomplete) {
-                    // Spans chunk boundary; fall through to spool
-                } catch (e: CborException) {
-                    val endInWin = minOf(windowLen, maxOf(windowPos, startInWin + maxOf(1L, fastReader.position)))
-                    if (activeKeyCaptures > 0 && endInWin > windowPos) {
-                        appendWindowRangeToActiveKeys(windowPos, endInWin)
-                    }
-                    consumeWindowUpTo(endInWin)
-                    pendingTagDepth = 0
-                    innermostPendingTag = 0uL
-                    currentItemWindowStart = -1L
-                    onItemCompleted(suppressValidationError = true)
-                    throw e
-                }
-            }
-            val spool = WireSpool(64L)
-            spool.append(pendingTagRawSpool.buffer, 0, pendingTagRawSpool.size)
-            pendingTagDepth = 0
-            innermostPendingTag = 0uL
-            currentItemWindowStart = -1L
-            spoolRemainingSubtree(spool, initialFrameCode = 0L)
-            val seg = spool.toSegment()
-            val item =
-                try {
-                    parseSpooledSegment(seg, baseOffset = currentItemStartOffset)
-                } catch (e: CborException) {
-                    consumeWindowUpTo(windowPos)
-                    onItemCompleted(suppressValidationError = true)
-                    throw e
-                }
-            consumeWindowUpTo(windowPos)
-            onItemCompleted()
-            return item
-        }
-
-        // Case 4: Structure start (START_ARRAY, START_MAP, START_INDEFINITE_BYTE_STRING, START_INDEFINITE_TEXT_STRING)
-        val openedFrame = framePool[--depth]
-        val openedMajor = openedFrame.major
-        val openedIndefinite = openedFrame.indefinite
-        val openedRemaining = openedFrame.remaining
-        if (currentItemWindowStart >= 0L) {
-            val startInWin = currentItemWindowStart
-            val availSlice = window.asSlice(startInWin, windowLen - startInWin)
-            val fastReader = CborReader(availSlice, baseOffset = currentItemStartOffset, config = config)
-            try {
-                val item = fastReader.read()
-                val endInWin = startInWin + fastReader.position
-                if (activeKeyCaptures > 0 && endInWin > windowPos) {
-                    appendWindowRangeToActiveKeys(windowPos, endInWin)
-                }
-                retainWindowRange(startInWin, endInWin)
-                currentItemWindowStart = -1L
-                onItemCompleted()
-                return item
-            } catch (_: CborReader.Incomplete) {
-                // Spans chunk boundary; fall through to spool
-            } catch (e: CborException) {
-                val endInWin = minOf(windowLen, maxOf(windowPos, startInWin + maxOf(1L, fastReader.position)))
-                if (activeKeyCaptures > 0 && endInWin > windowPos) {
-                    appendWindowRangeToActiveKeys(windowPos, endInWin)
-                }
-                consumeWindowUpTo(endInWin)
-                currentItemWindowStart = -1L
-                onItemCompleted(suppressValidationError = true)
-                throw e
-            }
-        }
-
-        val spool = WireSpool(128L)
-        spool.append(pendingTagRawSpool.buffer, 0, pendingTagRawSpool.size)
-        spool.append(currentHeaderBytes, 0, currentHeaderLen)
-        currentItemWindowStart = -1L
-        val initialFrameCode =
-            when (openedMajor) {
-                2 -> SCAN_INDEF_BYTES
-                3 -> SCAN_INDEF_TEXT
-                4 -> {
-                    if (openedIndefinite) {
-                        SCAN_INDEF_ARRAY
-                    } else if (openedRemaining > Int.MAX_VALUE.toLong()) {
-                        0L
-                    } else {
-                        openedRemaining
-                    }
-                }
-                else -> {
-                    if (openedIndefinite) {
-                        SCAN_INDEF_MAP_KEY
-                    } else if (openedRemaining > Int.MAX_VALUE.toLong()) {
-                        0L
-                    } else {
-                        openedRemaining * 2L
-                    }
-                }
-            }
-        if (initialFrameCode != 0L) {
-            spoolRemainingSubtree(spool, initialFrameCode = initialFrameCode)
-        }
-        val seg = spool.toSegment()
-        val item =
-            try {
-                parseSpooledSegment(seg, baseOffset = currentItemStartOffset)
-            } catch (e: CborException) {
-                consumeWindowUpTo(windowPos)
-                onItemCompleted(suppressValidationError = true)
-                throw e
-            }
-        consumeWindowUpTo(windowPos)
-        onItemCompleted()
+        item.parsedDepth = parsedDepth
         return item
     }
 
-    private fun buildActiveCborTagChain(): CborTag? {
-        if (activeTagCount == 0) return null
-        var cur: CborTag? = null
-        for (i in 0 until activeTagCount) {
-            cur = CborTag(pendingTagValues[i].toULong(), tag = cur)
+    private fun materializeSliceLoop(
+        initialOuterTag: CborTag?,
+        initialOpenFrame: SliceTreeFrame?,
+    ): CborDataItem {
+        val stack = ArrayList<SliceTreeFrame>(4)
+        var pendingTag: CborTag? = initialOuterTag
+        if (initialOpenFrame != null) {
+            stack.add(initialOpenFrame)
         }
-        return cur
+
+        while (true) {
+            val topBefore = stack.lastOrNull()
+            val atMapKeyStart =
+                topBefore != null && topBefore.major == 5 && !topBefore.hasPendingKey && pendingTag == null
+            prepareNextTokenTransition()
+            val tok = tryNextTokenFast() ?: nextTokenSlowSlice() ?: failIncompleteOrTruncated(streamOffset, 0L)
+
+            if (atMapKeyStart && tok != CborTokenType.END_MAP) {
+                topBefore.keyStartStreamOffset = currentOffset
+                topBefore.keyFirstByte = currentHeaderBytes[0].toInt() and 0xff
+            }
+
+            if (tok == CborTokenType.TAG) {
+                val tagHeaderStart = windowPos - currentHeaderLen
+                pendingTag =
+                    CborTag.trusted(
+                        rawArgument,
+                        pendingTag,
+                        window.asSlice(tagHeaderStart, currentHeaderLen.toLong()),
+                    )
+                continue
+            }
+
+            if (tok.isStructureEnd) {
+                val finished = stack.removeAt(stack.lastIndex)
+                val slice = window.asSlice(finished.bodyWinStart, windowPos - finished.bodyWinStart)
+                val completed = finished.finish(slice, config.duplicateMapKeyPolicy)
+                if (stack.isEmpty()) return completed
+                attachChildToSliceFrame(stack[stack.lastIndex], completed)
+                continue
+            }
+
+            val itemTag = pendingTag
+            pendingTag = null
+            val itemParsedDepth = initialDepth + stack.size
+            val bodyStart = windowPos - currentHeaderLen
+
+            if (tok.isStructureStart) {
+                val openedParserFrame = framePool[depth - 1]
+                stack.add(
+                    SliceTreeFrame(
+                        major = openedParserFrame.major,
+                        indefinite = openedParserFrame.indefinite,
+                        declaredRemaining = openedParserFrame.remaining,
+                        bodyWinStart = bodyStart,
+                        tag = itemTag,
+                        containerParsedDepth = itemParsedDepth,
+                        parserFrameDepth = depth - 1,
+                        maxPreallocBytes = config.streamConstraints.maxPreallocationBytes,
+                    ),
+                )
+                continue
+            }
+
+            val completed: CborDataItem =
+                if (tok == CborTokenType.BYTE_STRING || tok == CborTokenType.TEXT_STRING) {
+                    if (!trySkipDefiniteStringInWindow()) {
+                        failIncompleteOrTruncated(currentOffset, unreadCount = payloadBytesReadSoFar)
+                    }
+                    val bodySlice = window.asSlice(bodyStart, windowPos - bodyStart)
+                    if (tok == CborTokenType.BYTE_STRING) {
+                        CborByteString.trusted(itemTag, bodySlice).also { it.parsedDepth = itemParsedDepth }
+                    } else {
+                        CborTextString.trusted(itemTag, bodySlice).also { it.parsedDepth = itemParsedDepth }
+                    }
+                } else {
+                    val bodySlice = window.asSlice(bodyStart, currentHeaderLen.toLong())
+                    buildScalarItemFromCurrent(tok, itemTag, bodySlice, itemParsedDepth)
+                }
+
+            if (stack.isEmpty()) return completed
+            attachChildToSliceFrame(stack[stack.lastIndex], completed)
+        }
     }
 
-    private suspend fun readNextItemInternal(
+    private fun attachChildToSliceFrame(
+        frame: SliceTreeFrame,
+        child: CborDataItem,
+    ) {
+        when (frame.major) {
+            2 -> frame.byteChunks!!.add(child as CborByteString)
+            3 -> frame.textChunks!!.add(child as CborTextString)
+            4 -> frame.arrayItems!!.add(child)
+            else -> {
+                if (!frame.hasPendingKey) {
+                    frame.pendingKey = child
+                    frame.hasPendingKey = true
+                } else {
+                    val key = frame.pendingKey!!
+                    frame.pendingKey = null
+                    frame.hasPendingKey = false
+                    when (config.duplicateMapKeyPolicy) {
+                        DuplicateMapKeyPolicy.REJECT -> {
+                            if (frame.mapEntries!!.put(key, child) != null) {
+                                fail(
+                                    reason = "Duplicate map key ${previewCborItem(key)}",
+                                    streamFailOffset = frame.keyStartStreamOffset,
+                                    offendingByte = frame.keyFirstByte,
+                                    frameCount = frame.parserFrameDepth,
+                                )
+                            }
+                        }
+                        DuplicateMapKeyPolicy.KEEP_FIRST -> {
+                            frame.mapEntries!!.putIfAbsent(key, child)
+                        }
+                        DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST -> {
+                            frame.mapEntries!![key] = child
+                        }
+                        DuplicateMapKeyPolicy.KEEP_ALL -> {
+                            val prev = frame.mapEntries!!.put(key, child)
+                            if (prev != null) {
+                                frame.sawDuplicateKeys = true
+                            }
+                            frame.rawPairs!!.add(key to child)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private class SliceTreeFrame(
+        val major: Int,
+        val indefinite: Boolean,
+        declaredRemaining: Long,
+        val bodyWinStart: Long,
+        val tag: CborTag?,
+        val containerParsedDepth: Int,
+        val parserFrameDepth: Int,
+        maxPreallocBytes: Int,
+    ) {
+        private val cappedInitCap: Int =
+            if (!indefinite && declaredRemaining > 0L) {
+                minOf(declaredRemaining, maxOf(16, maxPreallocBytes / 32).toLong(), 64L).toInt()
+            } else {
+                0
+            }
+
+        val byteChunks: ArrayList<CborByteString>? = if (major == 2) ArrayList() else null
+        val textChunks: ArrayList<CborTextString>? = if (major == 3) ArrayList() else null
+        val arrayItems: ArrayList<CborDataItem>? = if (major == 4) ArrayList(cappedInitCap) else null
+        val mapEntries: LinkedHashMap<CborDataItem, CborDataItem>? =
+            if (major == 5) LinkedHashMap(maxOf(4, cappedInitCap)) else null
+        var rawPairs: ArrayList<Pair<CborDataItem, CborDataItem>>? = if (major == 5) ArrayList(cappedInitCap) else null
+        var sawDuplicateKeys: Boolean = false
+        var pendingKey: CborDataItem? = null
+        var hasPendingKey: Boolean = false
+        var keyStartStreamOffset: Long = 0L
+        var keyFirstByte: Int = 0
+
+        fun finish(
+            slice: MemorySegment,
+            policy: DuplicateMapKeyPolicy,
+        ): CborDataItem {
+            val out: CborDataItem =
+                when (major) {
+                    2 -> CborByteString.trusted(tag, slice, chunked = true, chunks = byteChunks!!)
+                    3 -> CborTextString.trusted(tag, slice, chunked = true, chunks = textChunks!!)
+                    4 -> CborArray.trusted(arrayItems!!, tag, slice, chunked = indefinite)
+                    else -> {
+                        val retainedPairs =
+                            if (policy == DuplicateMapKeyPolicy.KEEP_ALL && sawDuplicateKeys) {
+                                rawPairs
+                            } else {
+                                null
+                            }
+                        CborMap.trusted(
+                            items = mapEntries!!,
+                            tag = tag,
+                            cbor = slice,
+                            chunked = indefinite,
+                            rawEntryPairs = retainedPairs,
+                        )
+                    }
+                }
+            out.parsedDepth = containerParsedDepth
+            return out
+        }
+    }
+
+    // =========================================================================
+    // Streaming Bounded-Pipe Iterative Tree Materializer
+    // =========================================================================
+
+    private suspend fun readNextItemPipe(
         initialTag: CborTag?,
         allowRootEof: Boolean,
     ): CborDataItem? {
@@ -1630,347 +2330,780 @@ class CborParser private constructor(
             )
         }
 
-        val baseOffset = streamOffset
-        onItemStartingInParent(baseOffset)
-
-        // Fast zero-copy path when complete item already resides in current contiguous window
-        val startInWin = windowPos
-        val availSlice = window.asSlice(startInWin, windowLen - startInWin)
-        val fastReader = CborReader(availSlice, pendingTag = initialTag, baseOffset = baseOffset, config = config)
-        try {
-            val item = fastReader.read()
-            val endInWin = startInWin + fastReader.position
-            if (activeKeyCaptures > 0) {
-                appendWindowRangeToActiveKeys(startInWin, endInWin)
-            }
-            retainWindowRange(startInWin, endInWin)
-            currentToken = null
-            currentItemWindowStart = -1L
-            onItemCompleted()
-            return item
-        } catch (_: CborReader.Incomplete) {
-            // Item spans across chunk boundary or awaits producer bytes; spool wire bytes
-        } catch (e: CborException) {
-            val endInWin = minOf(windowLen, startInWin + maxOf(1L, fastReader.position))
-            if (activeKeyCaptures > 0) {
-                appendWindowRangeToActiveKeys(startInWin, endInWin)
-            }
-            consumeWindowUpTo(endInWin)
-            currentToken = null
-            currentItemWindowStart = -1L
-            onItemCompleted(suppressValidationError = true)
-            throw e
+        val outerTagDepth = countOuterPendingTags(initialTag)
+        if (outerTagDepth > 0 && initialDepth.toLong() + depth.toLong() + outerTagDepth.toLong() > effectiveMaxDepth) {
+            val firstByte = window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
+            fail("CBOR tag nesting depth exceeds maxNestingDepth ($effectiveMaxDepth)", streamOffset, firstByte)
         }
 
-        val spool = WireSpool(maxOf(64L, windowLen - startInWin))
-        spoolRemainingSubtree(spool, initialFrameCode = 0L)
-        val seg = spool.toSegment()
-        val item =
-            try {
-                parseSpooledSegment(seg, baseOffset = baseOffset, pendingTag = initialTag)
-            } catch (e: CborException) {
-                consumeWindowUpTo(windowPos)
-                currentToken = null
-                currentItemWindowStart = -1L
-                onItemCompleted(suppressValidationError = true)
-                throw e
-            }
-        consumeWindowUpTo(windowPos)
-        currentToken = null
-        currentItemWindowStart = -1L
-        onItemCompleted()
-        return item
+        val treeStartStream = streamOffset
+        val spoolTracker = ActiveTreeSpool(baseStreamOffset = treeStartStream, initialWindowAnchor = windowPos)
+        val baseDepth = depth
+        val savedBaseDepth = activeTreeBuildBaseDepth
+        val savedTreeStart = activeTreeStartStreamOffset
+        val savedSpool = activeTreeSpool
+        activeTreeBuildBaseDepth = baseDepth
+        activeTreeStartStreamOffset = treeStartStream
+        activeTreeSpool = spoolTracker
+        try {
+            val rootNode =
+                materializePipeLoop(
+                    spoolTracker = spoolTracker,
+                    initialDeferredTags = null,
+                    initialOuterTag = initialTag,
+                    initialOpenFrame = null,
+                )
+            val baseSeg = spoolTracker.finishSegment(window, windowPos, this)
+            val item = materializeDeferredRoot(rootNode, baseSeg)
+            currentToken = null
+            currentItemWindowStart = -1L
+            return item
+        } catch (e: CborException) {
+            recoverFromTreeBuildFailureSuspend(baseDepth)
+            throw e
+        } finally {
+            activeTreeBuildBaseDepth = savedBaseDepth
+            activeTreeStartStreamOffset = savedTreeStart
+            activeTreeSpool = savedSpool
+        }
     }
 
-    private fun parseSpooledSegment(
-        seg: MemorySegment,
-        baseOffset: Long,
-        pendingTag: CborTag? = null,
-    ): CborDataItem {
-        val reader = CborReader(seg, pendingTag = pendingTag, baseOffset = baseOffset, config = config)
-        return try {
-            reader.read()
-        } catch (_: CborReader.Incomplete) {
-            val failOffset = reader.streamPosition
-            val path = reader.currentContainerPath()
-            val offending =
-                if (reader.position < seg.byteSize()) {
-                    seg.get(ValueLayout.JAVA_BYTE, reader.position).toInt() and 0xff
-                } else {
-                    null
-                }
+    private suspend fun readCurrentDataItemPipe(): CborDataItem {
+        val tok =
+            currentToken ?: throw CborException(
+                "No current token to materialize at offset $streamOffset; call nextToken() first",
+                offset = streamOffset,
+                containerPath = containerPath(),
+            )
+        if (tok.isStructureEnd) {
             throw CborException(
-                message = "Truncated CBOR input at offset $failOffset in $path (unread=${seg.byteSize()}, capacity=$sourceCapacity)",
-                offset = failOffset,
-                offendingByte = offending,
-                containerPath = path,
+                "Cannot materialize CborDataItem from structure-end token $tok at offset $currentOffset",
+                offset = currentOffset,
+                containerPath = containerPath(),
             )
         }
+        if (tok == CborTokenType.TEXT_STRING && cachedText != null) {
+            val text = cachedText!!
+            cachedText = null
+            return CborTextString(text, tag = buildActiveCborTagChain()).also {
+                it.parsedDepth = initialDepth + depth
+            }
+        }
+        if (tok == CborTokenType.BYTE_STRING && cachedBytes != null) {
+            val bytes = cachedBytes!!
+            cachedBytes = null
+            return CborByteString(bytes, tag = buildActiveCborTagChain()).also {
+                it.parsedDepth = initialDepth + depth
+            }
+        }
+        if (tok == CborTokenType.BYTE_STRING || tok == CborTokenType.TEXT_STRING) {
+            check(payloadBytesReadSoFar == 0L) {
+                "Cannot materialize $tok at offset $currentOffset after partial payload read ($payloadBytesReadSoFar bytes)"
+            }
+        }
+
+        // Case 1: Scalar already finished during nextToken()
+        if (tok == CborTokenType.UNSIGNED_INTEGER ||
+            tok == CborTokenType.NEGATIVE_INTEGER ||
+            tok == CborTokenType.SIMPLE_VALUE ||
+            tok == CborTokenType.FLOAT
+        ) {
+            if (currentItemWindowStart >= 0L) {
+                val startInWin = currentItemWindowStart
+                val endInWin = windowPos
+                val bodyStart = endInWin - currentHeaderLen
+                val tagChain = parseSliceTagHeaders(startInWin, bodyStart, outerTag = null)
+                val bodySlice = window.asSlice(bodyStart, currentHeaderLen.toLong())
+                retainWindowRange(startInWin, endInWin)
+                currentItemWindowStart = -1L
+                return buildScalarItemFromCurrent(tok, tagChain, bodySlice, parsedDepth = initialDepth + depth)
+            }
+            val tagSeg = MemorySegment.ofArray(pendingTagRawSpool.toByteArray())
+            val tagChain = parseSegmentTagHeaders(tagSeg, 0L, tagSeg.byteSize(), outerTag = null)
+            val bodyBytes = currentHeaderBytes.copyOf(currentHeaderLen)
+            return buildScalarItemFromCurrent(
+                tok,
+                tagChain,
+                MemorySegment.ofArray(bodyBytes),
+                parsedDepth = initialDepth + depth,
+            )
+        }
+
+        // Case 2: Definite string before payload bytes read
+        if (tok == CborTokenType.BYTE_STRING || tok == CborTokenType.TEXT_STRING) {
+            val payloadLen = remainingPayloadBytes
+            if (currentItemWindowStart >= 0L && windowLen - windowPos >= payloadLen) {
+                val startInWin = currentItemWindowStart
+                val bodyStart = windowPos - currentHeaderLen
+                val tagChain = parseSliceTagHeaders(startInWin, bodyStart, outerTag = null)
+                check(trySkipDefiniteStringInWindow())
+                val endInWin = windowPos
+                val bodySlice = window.asSlice(bodyStart, endInWin - bodyStart)
+                retainWindowRange(startInWin, endInWin)
+                return if (tok == CborTokenType.BYTE_STRING) {
+                    CborByteString.trusted(tagChain, bodySlice).also { it.parsedDepth = initialDepth + depth }
+                } else {
+                    CborTextString.trusted(tagChain, bodySlice).also { it.parsedDepth = initialDepth + depth }
+                }
+            }
+            val spoolTracker =
+                createSpoolForCurrentPrefix(
+                    includeCurrentHeader = true,
+                    initialCapHint = pendingTagRawSpool.size + currentHeaderLen + minOf(payloadLen, 65_536L),
+                )
+            val tagEndRel = pendingTagRawSpool.size.toLong()
+            val savedTreeStart = activeTreeStartStreamOffset
+            val savedSpool = activeTreeSpool
+            activeTreeStartStreamOffset = currentItemStartOffset
+            activeTreeSpool = spoolTracker
+            try {
+                finishPendingStringPayload()
+                val baseSeg = spoolTracker.finishSegment(window, windowPos, this)
+                val tagChain = parseSegmentTagHeaders(baseSeg, 0L, tagEndRel, outerTag = null)
+                val bodySlice = baseSeg.asSlice(tagEndRel, baseSeg.byteSize() - tagEndRel)
+                return if (tok == CborTokenType.BYTE_STRING) {
+                    CborByteString.trusted(tagChain, bodySlice).also { it.parsedDepth = initialDepth + depth }
+                } else {
+                    CborTextString.trusted(tagChain, bodySlice).also { it.parsedDepth = initialDepth + depth }
+                }
+            } finally {
+                activeTreeStartStreamOffset = savedTreeStart
+                activeTreeSpool = savedSpool
+            }
+        }
+
+        // Case 3 & 4: TAG or Structure start
+        val includeHeader = tok.isStructureStart
+        val spoolTracker = createSpoolForCurrentPrefix(includeCurrentHeader = includeHeader, initialCapHint = 128L)
+        val preTags = buildDeferredTagsFromPendingSpool()
+        val baseDepth = if (tok.isStructureStart) depth - 1 else depth
+        val savedBaseDepth = activeTreeBuildBaseDepth
+        val savedTreeStart = activeTreeStartStreamOffset
+        val savedSpool = activeTreeSpool
+        activeTreeBuildBaseDepth = baseDepth
+        activeTreeStartStreamOffset = currentItemStartOffset
+        activeTreeSpool = spoolTracker
+        try {
+            val rootNode =
+                if (tok == CborTokenType.TAG) {
+                    materializePipeLoop(
+                        spoolTracker = spoolTracker,
+                        initialDeferredTags = preTags,
+                        initialOuterTag = null,
+                        initialOpenFrame = null,
+                    )
+                } else {
+                    val openParserFrame = framePool[depth - 1]
+                    openParserFrame.disableDuplicateKeyTrackingForTreeBuild()
+                    val bodyRelStart = pendingTagRawSpool.size.toLong()
+                    val openPipeFrame =
+                        PipeTreeFrame(
+                            major = openParserFrame.major,
+                            indefinite = openParserFrame.indefinite,
+                            declaredRemaining = openParserFrame.remaining,
+                            bodyRelStart = bodyRelStart,
+                            outerTag = null,
+                            deferredTags = preTags,
+                            containerParsedDepth = initialDepth + depth - 1,
+                            parserFrameDepth = depth - 1,
+                            maxPreallocBytes = config.streamConstraints.maxPreallocationBytes,
+                        )
+                    materializePipeLoop(
+                        spoolTracker = spoolTracker,
+                        initialDeferredTags = null,
+                        initialOuterTag = null,
+                        initialOpenFrame = openPipeFrame,
+                    )
+                }
+            val baseSeg = spoolTracker.finishSegment(window, windowPos, this)
+            return materializeDeferredRoot(rootNode, baseSeg)
+        } catch (e: CborException) {
+            recoverFromTreeBuildFailureSuspend(baseDepth)
+            throw e
+        } finally {
+            activeTreeBuildBaseDepth = savedBaseDepth
+            activeTreeStartStreamOffset = savedTreeStart
+            activeTreeSpool = savedSpool
+        }
     }
 
-    /**
-     * Vectorized structural scanner that copies wire bytes from contiguous pipe windows into [spool]
-     * in bulk slices until one complete CBOR item (or the open container denoted by [initialFrameCode])
-     * finishes, or until EOF / malformed byte (which [CborReader] diagnoses with exact stream context).
-     */
-    private suspend fun spoolRemainingSubtree(
-        spool: WireSpool,
-        initialFrameCode: Long,
+    private fun createSpoolForCurrentPrefix(
+        includeCurrentHeader: Boolean,
+        initialCapHint: Long,
+    ): ActiveTreeSpool {
+        if (currentItemWindowStart >= 0L) {
+            return ActiveTreeSpool(baseStreamOffset = currentItemStartOffset, initialWindowAnchor = currentItemWindowStart)
+        }
+        val spool = WireSpool(initialCapHint)
+        spool.append(pendingTagRawSpool.buffer, 0, pendingTagRawSpool.size)
+        if (includeCurrentHeader) {
+            spool.append(currentHeaderBytes, 0, currentHeaderLen)
+        }
+        return ActiveTreeSpool(
+            baseStreamOffset = currentItemStartOffset,
+            initialWindowAnchor = windowPos,
+            preseededSpool = spool,
+        )
+    }
+
+    private fun buildDeferredTagsFromPendingSpool(): ArrayList<DeferredTag>? {
+        if (activeTagCount == 0) return null
+        val out = ArrayList<DeferredTag>(activeTagCount)
+        val buf = pendingTagRawSpool.buffer
+        val limit = pendingTagRawSpool.size
+        var p = 0
+        var idx = 0
+        while (p < limit && idx < activeTagCount) {
+            val info = buf[p].toInt() and 31
+            val argLen =
+                when (info) {
+                    in 0..23 -> 0
+                    24 -> 1
+                    25 -> 2
+                    26 -> 4
+                    else -> 8
+                }
+            val nextP = p + 1 + argLen
+            out.add(
+                DeferredTag(
+                    ulongValue = pendingTagValues[idx].toULong(),
+                    relStart = p.toLong(),
+                    relEnd = nextP.toLong(),
+                ),
+            )
+            p = nextP
+            idx++
+        }
+        return out
+    }
+
+    private fun parseSegmentTagHeaders(
+        seg: MemorySegment,
+        fromPos: Long,
+        toPos: Long,
+        outerTag: CborTag?,
+    ): CborTag? {
+        var curTag = outerTag
+        var p = fromPos
+        while (p < toPos) {
+            val b = seg.get(ValueLayout.JAVA_BYTE, p).toInt() and 0xff
+            val info = b and 31
+            val argLen =
+                when (info) {
+                    in 0..23 -> 0L
+                    24 -> 1L
+                    25 -> 2L
+                    26 -> 4L
+                    else -> 8L
+                }
+            val uVal: ULong =
+                when (argLen) {
+                    0L -> info.toULong()
+                    1L -> (seg.get(ValueLayout.JAVA_BYTE, p + 1L).toInt() and 0xff).toULong()
+                    2L -> (java.lang.Short.reverseBytes(seg.get(ValueLayout.JAVA_SHORT_UNALIGNED, p + 1L)).toInt() and 0xffff).toULong()
+                    4L -> Integer.reverseBytes(seg.get(ValueLayout.JAVA_INT_UNALIGNED, p + 1L)).toUInt().toULong()
+                    else -> java.lang.Long.reverseBytes(seg.get(ValueLayout.JAVA_LONG_UNALIGNED, p + 1L)).toULong()
+                }
+            val headerLen = 1L + argLen
+            curTag = CborTag.trusted(uVal, curTag, seg.asSlice(p, headerLen))
+            p += headerLen
+        }
+        return curTag
+    }
+
+    private suspend fun materializePipeLoop(
+        spoolTracker: ActiveTreeSpool,
+        initialDeferredTags: ArrayList<DeferredTag>?,
+        initialOuterTag: CborTag?,
+        initialOpenFrame: PipeTreeFrame?,
+    ): DeferredNode {
+        val stack = ArrayList<PipeTreeFrame>(4)
+        var pendingOuterTag: CborTag? = initialOuterTag
+        var pendingTags: ArrayList<DeferredTag>? = initialDeferredTags
+        if (initialOpenFrame != null) {
+            stack.add(initialOpenFrame)
+        }
+
+        while (true) {
+            val topBefore = stack.lastOrNull()
+            val atMapKeyStart =
+                topBefore != null &&
+                    topBefore.major == 5 &&
+                    topBefore.pendingKeyNode == null &&
+                    pendingTags == null &&
+                    pendingOuterTag == null
+            prepareNextTokenTransition()
+            val tok = tryNextTokenFast() ?: nextTokenSlow() ?: failTruncated(streamOffset, 0L)
+
+            if (atMapKeyStart && tok != CborTokenType.END_MAP) {
+                topBefore.keyStartStreamOffset = currentOffset
+                topBefore.keyFirstByte = currentHeaderBytes[0].toInt() and 0xff
+            }
+
+            if (tok == CborTokenType.TAG) {
+                val list = pendingTags ?: ArrayList<DeferredTag>(2).also { pendingTags = it }
+                val relStart = currentOffset - spoolTracker.baseStreamOffset
+                val relEnd = streamOffset - spoolTracker.baseStreamOffset
+                list.add(DeferredTag(ulongValue = rawArgument, relStart = relStart, relEnd = relEnd))
+                continue
+            }
+
+            if (tok.isStructureEnd) {
+                val finished = stack.removeAt(stack.lastIndex)
+                val relEnd = streamOffset - spoolTracker.baseStreamOffset
+                val completedNode = finished.finishNode(relEnd)
+                if (stack.isEmpty()) return completedNode
+                attachChildToPipeFrame(stack[stack.lastIndex], completedNode, spoolTracker)
+                continue
+            }
+
+            val curOuterTag = pendingOuterTag
+            val curTags = pendingTags
+            pendingOuterTag = null
+            pendingTags = null
+            val itemParsedDepth = initialDepth + stack.size
+            val bodyRelStart = currentOffset - spoolTracker.baseStreamOffset
+
+            if (tok.isStructureStart) {
+                val openedParserFrame = framePool[depth - 1]
+                stack.add(
+                    PipeTreeFrame(
+                        major = openedParserFrame.major,
+                        indefinite = openedParserFrame.indefinite,
+                        declaredRemaining = openedParserFrame.remaining,
+                        bodyRelStart = bodyRelStart,
+                        outerTag = curOuterTag,
+                        deferredTags = curTags,
+                        containerParsedDepth = itemParsedDepth,
+                        parserFrameDepth = depth - 1,
+                        maxPreallocBytes = config.streamConstraints.maxPreallocationBytes,
+                    ),
+                )
+                continue
+            }
+
+            val completedNode: DeferredNode =
+                if (tok == CborTokenType.BYTE_STRING || tok == CborTokenType.TEXT_STRING) {
+                    if (!trySkipDefiniteStringInWindow()) {
+                        finishPendingStringPayload()
+                    }
+                    val bodyRelEnd = streamOffset - spoolTracker.baseStreamOffset
+                    DeferredNode.DefiniteString(
+                        isText = tok == CborTokenType.TEXT_STRING,
+                        outerTag = curOuterTag,
+                        tags = curTags,
+                        bodyRelStart = bodyRelStart,
+                        bodyRelEnd = bodyRelEnd,
+                        parsedDepth = itemParsedDepth,
+                    )
+                } else {
+                    val bodyRelEnd = streamOffset - spoolTracker.baseStreamOffset
+                    DeferredNode.Scalar(
+                        token = tok,
+                        rawUArg = rawArgument.toLong(),
+                        headerLen = currentHeaderLen,
+                        fltVal = floatValue,
+                        fltWidth = floatWidthBytes,
+                        outerTag = curOuterTag,
+                        tags = curTags,
+                        bodyRelStart = bodyRelStart,
+                        bodyRelEnd = bodyRelEnd,
+                        parsedDepth = itemParsedDepth,
+                    )
+                }
+
+            if (stack.isEmpty()) return completedNode
+            attachChildToPipeFrame(stack[stack.lastIndex], completedNode, spoolTracker)
+        }
+    }
+
+    private fun attachChildToPipeFrame(
+        frame: PipeTreeFrame,
+        child: DeferredNode,
+        spoolTracker: ActiveTreeSpool,
     ) {
-        var stack = LongArray(16)
-        var sp = 0
-
-        fun push(code: Long) {
-            if (sp == stack.size) stack = stack.copyOf(stack.size * 2)
-            stack[sp++] = code
-        }
-
-        fun completeOneScannedItem() {
-            while (sp > 0) {
-                val parentCode = stack[sp - 1]
-                if (parentCode > 0L) {
-                    val next = parentCode - 1L
-                    if (next == 0L) {
-                        sp--
-                    } else {
-                        stack[sp - 1] = next
-                        break
-                    }
-                } else if (parentCode == SCAN_INDEF_MAP_KEY) {
-                    stack[sp - 1] = SCAN_INDEF_MAP_VAL
-                    break
-                } else if (parentCode == SCAN_INDEF_MAP_VAL) {
-                    stack[sp - 1] = SCAN_INDEF_MAP_KEY
-                    break
+        when (frame.major) {
+            2, 3, 4 -> frame.children!!.add(child)
+            else -> {
+                val keyNode = frame.pendingKeyNode
+                if (keyNode == null) {
+                    frame.pendingKeyNode = child
                 } else {
-                    break
-                }
-            }
-        }
-
-        if (initialFrameCode != 0L) {
-            push(initialFrameCode)
-        }
-
-        var awaitingTaggedTarget = initialFrameCode == 0L
-
-        outer@ while (sp > 0 || awaitingTaggedTarget) {
-            if (windowPos >= windowLen && !ensureWindowReadable()) return
-            val seg = window
-            val limit = windowLen
-            var p = windowPos
-            val batchStart = p
-
-            fun flushBatch() {
-                val len = p - batchStart
-                if (len > 0L) {
-                    spool.appendSegment(seg, batchStart, len)
-                    if (activeKeyCaptures > 0) {
-                        appendWindowRangeToActiveKeys(batchStart, p)
-                    }
-                    windowPos = p
-                }
-            }
-
-            while ((sp > 0 || awaitingTaggedTarget) && p < limit) {
-                val b = seg.get(ValueLayout.JAVA_BYTE, p).toInt() and 0xff
-                val major = b ushr 5
-                val info = b and 31
-                val top = if (sp > 0) stack[sp - 1] else 0L
-
-                if (b == 0xff) {
-                    p++
-                    if (awaitingTaggedTarget && sp == 0) {
-                        flushBatch()
-                        return
-                    }
-                    when (top) {
-                        SCAN_INDEF_BYTES,
-                        SCAN_INDEF_TEXT,
-                        SCAN_INDEF_ARRAY,
-                        SCAN_INDEF_MAP_KEY,
-                        -> sp--
-                        else -> {
-                            flushBatch()
-                            return
+                    frame.pendingKeyNode = null
+                    val keyStartRel = keyNode.firstRelStart()
+                    val keyEndRel = keyNode.bodyRelEnd
+                    val tempKeySeg = spoolTracker.extractAvailableRange(window, keyStartRel, keyEndRel)
+                    val keyItem = materializeDeferredWithOffset(keyNode, tempKeySeg, -keyStartRel)
+                    when (config.duplicateMapKeyPolicy) {
+                        DuplicateMapKeyPolicy.REJECT -> {
+                            if (frame.seenKeyIndices!!.put(keyItem, frame.entryPairs!!.size) != null) {
+                                fail(
+                                    reason = "Duplicate map key ${previewCborItem(keyItem)}",
+                                    streamFailOffset = frame.keyStartStreamOffset,
+                                    offendingByte = frame.keyFirstByte,
+                                    frameCount = frame.parserFrameDepth,
+                                )
+                            }
+                            frame.entryPairs.add(keyNode to child)
                         }
-                    }
-                    awaitingTaggedTarget = false
-                    completeOneScannedItem()
-                    continue
-                }
-
-                if (top == SCAN_INDEF_BYTES && (major != 2 || info == 31)) {
-                    p++
-                    flushBatch()
-                    return
-                }
-                if (top == SCAN_INDEF_TEXT && (major != 3 || info == 31)) {
-                    p++
-                    flushBatch()
-                    return
-                }
-                if (info in 28..30) {
-                    p++
-                    flushBatch()
-                    return
-                }
-                if (info == 31 && major !in 2..5) {
-                    p++
-                    flushBatch()
-                    return
-                }
-
-                if (info == 31) {
-                    p++
-                    val code =
-                        when (major) {
-                            2 -> SCAN_INDEF_BYTES
-                            3 -> SCAN_INDEF_TEXT
-                            4 -> SCAN_INDEF_ARRAY
-                            else -> SCAN_INDEF_MAP_KEY
-                        }
-                    push(code)
-                    awaitingTaggedTarget = false
-                    continue
-                }
-
-                val argCount =
-                    when (info) {
-                        in 0..23 -> 0
-                        24 -> 1
-                        25 -> 2
-                        26 -> 4
-                        else -> 8
-                    }
-
-                var arg: Long
-                if (limit - (p + 1L) >= argCount) {
-                    val argPos = p + 1L
-                    arg =
-                        when (argCount) {
-                            0 -> info.toLong()
-                            1 -> seg.get(ValueLayout.JAVA_BYTE, argPos).toLong() and 0xffL
-                            2 -> java.lang.Short.reverseBytes(seg.get(ValueLayout.JAVA_SHORT_UNALIGNED, argPos)).toLong() and 0xffffL
-                            4 -> Integer.reverseBytes(seg.get(ValueLayout.JAVA_INT_UNALIGNED, argPos)).toLong() and 0xffffffffL
-                            else -> java.lang.Long.reverseBytes(seg.get(ValueLayout.JAVA_LONG_UNALIGNED, argPos))
-                        }
-                    p = argPos + argCount
-                } else {
-                    // Header straddles window boundary: flush preceding bytes and read across windows
-                    p++
-                    flushBatch()
-                    arg = 0L
-                    repeat(argCount) {
-                        if (!ensureWindowReadable()) return
-                        arg = (arg shl 8) or readByteIntoSpool(spool).toLong()
-                    }
-                    if (major == 6) {
-                        awaitingTaggedTarget = true
-                        continue@outer
-                    }
-                    awaitingTaggedTarget = false
-                    when (major) {
-                        2, 3 -> {
-                            if (arg < 0L) return
-                            if (!tryCopyBytesFromStreamToSpool(arg, spool)) return
-                        }
-                        4, 5 -> {
-                            if (arg < 0L || arg > Int.MAX_VALUE.toLong()) return
-                            val slots = if (major == 5) arg * 2L else arg
-                            if (slots > 0L) {
-                                push(slots)
-                                continue@outer
+                        DuplicateMapKeyPolicy.KEEP_FIRST -> {
+                            if (frame.seenKeyIndices!!.putIfAbsent(keyItem, frame.entryPairs!!.size) == null) {
+                                frame.entryPairs.add(keyNode to child)
                             }
                         }
+                        DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST -> {
+                            val existingIdx = frame.seenKeyIndices!!.putIfAbsent(keyItem, frame.entryPairs!!.size)
+                            if (existingIdx == null) {
+                                frame.entryPairs.add(keyNode to child)
+                            } else {
+                                val firstKeyNode = frame.entryPairs[existingIdx].first
+                                frame.entryPairs[existingIdx] = firstKeyNode to child
+                            }
+                        }
+                        DuplicateMapKeyPolicy.KEEP_ALL -> {
+                            if (frame.seenKeyIndices!!.put(keyItem, frame.entryPairs!!.size) != null) {
+                                frame.sawDuplicateKeys = true
+                            }
+                            frame.entryPairs.add(keyNode to child)
+                        }
                     }
-                    completeOneScannedItem()
-                    continue@outer
                 }
+            }
+        }
+    }
 
-                if (major == 6) {
-                    awaitingTaggedTarget = true
+    private class ActiveTreeSpool(
+        val baseStreamOffset: Long,
+        initialWindowAnchor: Long,
+        preseededSpool: WireSpool? = null,
+    ) {
+        private var spool: WireSpool? = preseededSpool
+        private var windowAnchor: Long = initialWindowAnchor
+
+        fun flushBeforeWindowRelease(
+            seg: MemorySegment,
+            currentWinPos: Long,
+        ) {
+            val len = currentWinPos - windowAnchor
+            val target = spool ?: WireSpool(maxOf(128L, len * 2L)).also { spool = it }
+            if (len > 0L) {
+                target.appendSegment(seg, windowAnchor, len)
+            }
+            windowAnchor = 0L
+        }
+
+        fun extractAvailableRange(
+            currentWindow: MemorySegment,
+            relStart: Long,
+            relEnd: Long,
+        ): MemorySegment {
+            val len = relEnd - relStart
+            val sp = spool
+            if (sp == null) {
+                return currentWindow.asSlice(windowAnchor + relStart, len)
+            }
+            val spSize = sp.size
+            if (relEnd <= spSize) {
+                return sp.slicePrefix(relStart, len)
+            }
+            if (relStart >= spSize) {
+                val winStart = windowAnchor + (relStart - spSize)
+                return currentWindow.asSlice(winStart, len)
+            }
+            // Straddles spool and current window: copy just this key's range
+            val out = WireSpool(len)
+            val fromSpool = spSize - relStart
+            out.appendSegment(sp.slicePrefix(relStart, fromSpool), 0L, fromSpool)
+            val fromWin = len - fromSpool
+            out.appendSegment(currentWindow, windowAnchor, fromWin)
+            return out.toSegment()
+        }
+
+        fun finishSegment(
+            currentWindow: MemorySegment,
+            currentWinPos: Long,
+            parser: CborParser,
+        ): MemorySegment {
+            val sp = spool
+            if (sp == null) {
+                val startInWin = windowAnchor
+                val endInWin = currentWinPos
+                val slice = currentWindow.asSlice(startInWin, endInWin - startInWin)
+                parser.retainWindowRange(startInWin, endInWin)
+                return slice
+            }
+            val tailLen = currentWinPos - windowAnchor
+            if (tailLen > 0L) {
+                sp.appendSegment(currentWindow, windowAnchor, tailLen)
+            }
+            parser.consumeWindowUpTo(currentWinPos)
+            return sp.toSegment()
+        }
+    }
+
+    private class DeferredTag(
+        val ulongValue: ULong,
+        val relStart: Long,
+        val relEnd: Long,
+    )
+
+    private sealed class DeferredNode(
+        val outerTag: CborTag?,
+        val tags: ArrayList<DeferredTag>?,
+        val bodyRelStart: Long,
+        val bodyRelEnd: Long,
+        val parsedDepth: Int,
+    ) {
+        fun firstRelStart(): Long =
+            if (!tags.isNullOrEmpty()) tags[0].relStart else bodyRelStart
+
+        class Scalar(
+            val token: CborTokenType,
+            val rawUArg: Long,
+            val headerLen: Int,
+            val fltVal: Double,
+            val fltWidth: Int,
+            outerTag: CborTag?,
+            tags: ArrayList<DeferredTag>?,
+            bodyRelStart: Long,
+            bodyRelEnd: Long,
+            parsedDepth: Int,
+        ) : DeferredNode(outerTag, tags, bodyRelStart, bodyRelEnd, parsedDepth)
+
+        class DefiniteString(
+            val isText: Boolean,
+            outerTag: CborTag?,
+            tags: ArrayList<DeferredTag>?,
+            bodyRelStart: Long,
+            bodyRelEnd: Long,
+            parsedDepth: Int,
+        ) : DeferredNode(outerTag, tags, bodyRelStart, bodyRelEnd, parsedDepth)
+
+        class Container(
+            val major: Int,
+            val indefinite: Boolean,
+            val children: ArrayList<DeferredNode>?,
+            val entryPairs: ArrayList<Pair<DeferredNode, DeferredNode>>?,
+            val retainAllDuplicatePairs: Boolean,
+            outerTag: CborTag?,
+            tags: ArrayList<DeferredTag>?,
+            bodyRelStart: Long,
+            bodyRelEnd: Long,
+            parsedDepth: Int,
+        ) : DeferredNode(outerTag, tags, bodyRelStart, bodyRelEnd, parsedDepth)
+    }
+
+    private class PipeTreeFrame(
+        val major: Int,
+        val indefinite: Boolean,
+        declaredRemaining: Long,
+        val bodyRelStart: Long,
+        val outerTag: CborTag?,
+        val deferredTags: ArrayList<DeferredTag>?,
+        val containerParsedDepth: Int,
+        val parserFrameDepth: Int,
+        maxPreallocBytes: Int,
+    ) {
+        private val cappedInitCap: Int =
+            if (!indefinite && declaredRemaining > 0L) {
+                minOf(declaredRemaining, maxOf(16, maxPreallocBytes / 32).toLong(), 64L).toInt()
+            } else {
+                0
+            }
+
+        val children: ArrayList<DeferredNode>? = if (major in 2..4) ArrayList(cappedInitCap) else null
+        val entryPairs: ArrayList<Pair<DeferredNode, DeferredNode>>? = if (major == 5) ArrayList(cappedInitCap) else null
+        val seenKeyIndices: HashMap<CborDataItem, Int>? = if (major == 5) HashMap(maxOf(4, cappedInitCap)) else null
+        var sawDuplicateKeys: Boolean = false
+        var pendingKeyNode: DeferredNode? = null
+        var keyStartStreamOffset: Long = 0L
+        var keyFirstByte: Int = 0
+
+        fun finishNode(bodyRelEnd: Long): DeferredNode.Container =
+            DeferredNode.Container(
+                major = major,
+                indefinite = indefinite,
+                children = children,
+                entryPairs = entryPairs,
+                retainAllDuplicatePairs = sawDuplicateKeys,
+                outerTag = outerTag,
+                tags = deferredTags,
+                bodyRelStart = bodyRelStart,
+                bodyRelEnd = bodyRelEnd,
+                parsedDepth = containerParsedDepth,
+            )
+    }
+
+    private fun materializeDeferredRoot(
+        root: DeferredNode,
+        baseSeg: MemorySegment,
+    ): CborDataItem = materializeDeferredWithOffset(root, baseSeg, 0L)
+
+    private fun materializeDeferredWithOffset(
+        root: DeferredNode,
+        seg: MemorySegment,
+        relDelta: Long,
+    ): CborDataItem {
+        fun buildTags(node: DeferredNode): CborTag? {
+            var cur = node.outerTag
+            val list = node.tags
+            if (list != null) {
+                for (i in 0 until list.size) {
+                    val t = list[i]
+                    val s = seg.asSlice(t.relStart + relDelta, t.relEnd - t.relStart)
+                    cur = CborTag.trusted(t.ulongValue, cur, s)
+                }
+            }
+            return cur
+        }
+
+        fun buildLeaf(node: DeferredNode): CborDataItem {
+            val tagChain = buildTags(node)
+            val bodySlice = seg.asSlice(node.bodyRelStart + relDelta, node.bodyRelEnd - node.bodyRelStart)
+            val out: CborDataItem =
+                when (node) {
+                    is DeferredNode.Scalar ->
+                        when (node.token) {
+                            CborTokenType.UNSIGNED_INTEGER ->
+                                CborInteger.trusted(node.rawUArg.toULong(), CborMajorType.POSITIVE_INTEGER, tagChain, bodySlice)
+                            CborTokenType.NEGATIVE_INTEGER ->
+                                CborInteger.trusted(node.rawUArg.toULong(), CborMajorType.NEGATIVE_INTEGER, tagChain, bodySlice)
+                            CborTokenType.SIMPLE_VALUE -> {
+                                val otherType =
+                                    if (node.headerLen == 1) CborOtherType.SIMPLE_VALUE else CborOtherType.SIMPLE_VALUE_NEXT_BYTE
+                                CborSimpleValue.trusted(node.rawUArg.toByte(), otherType, tagChain, bodySlice)
+                            }
+                            CborTokenType.FLOAT -> {
+                                val otherType =
+                                    when (node.fltWidth) {
+                                        2 -> CborOtherType.IEEE_754_HALF_PRECISION_FLOAT
+                                        4 -> CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT
+                                        else -> CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT
+                                    }
+                                CborFloat.trusted(node.fltVal, otherType, tagChain, bodySlice)
+                            }
+                            else -> error("Unexpected scalar token ${node.token}")
+                        }
+                    is DeferredNode.DefiniteString ->
+                        if (node.isText) {
+                            CborTextString.trusted(tagChain, bodySlice)
+                        } else {
+                            CborByteString.trusted(tagChain, bodySlice)
+                        }
+                    is DeferredNode.Container -> error("Expected leaf node")
+                }
+            out.parsedDepth = node.parsedDepth
+            return out
+        }
+
+        if (root !is DeferredNode.Container) {
+            return buildLeaf(root)
+        }
+
+        class BuildStep(
+            val node: DeferredNode.Container,
+            var index: Int = 0,
+            var inMapValue: Boolean = false,
+            var builtKey: CborDataItem? = null,
+            val byteChunks: ArrayList<CborByteString>? = if (node.major == 2) ArrayList(node.children!!.size) else null,
+            val textChunks: ArrayList<CborTextString>? = if (node.major == 3) ArrayList(node.children!!.size) else null,
+            val arrayItems: ArrayList<CborDataItem>? = if (node.major == 4) ArrayList(node.children!!.size) else null,
+            val mapItems: LinkedHashMap<CborDataItem, CborDataItem>? =
+                if (node.major == 5) LinkedHashMap(maxOf(4, node.entryPairs!!.size)) else null,
+            val rawPairs: ArrayList<Pair<CborDataItem, CborDataItem>>? =
+                if (node.major == 5 && node.retainAllDuplicatePairs) ArrayList(node.entryPairs!!.size) else null,
+        )
+
+        val work = ArrayList<BuildStep>(8)
+        work.add(BuildStep(root))
+
+        while (true) {
+            val top = work[work.lastIndex]
+            val container = top.node
+            if (container.major in 2..4) {
+                val kids = container.children!!
+                if (top.index < kids.size) {
+                    val childNode = kids[top.index++]
+                    if (childNode is DeferredNode.Container) {
+                        work.add(BuildStep(childNode))
+                    } else {
+                        val built = buildLeaf(childNode)
+                        when (container.major) {
+                            2 -> top.byteChunks!!.add(built as CborByteString)
+                            3 -> top.textChunks!!.add(built as CborTextString)
+                            else -> top.arrayItems!!.add(built)
+                        }
+                    }
                     continue
                 }
-
-                awaitingTaggedTarget = false
-
-                when (major) {
-                    2, 3 -> {
-                        if (arg < 0L) {
-                            flushBatch()
-                            return
-                        }
-                        val remInWin = limit - p
-                        if (arg <= remInWin) {
-                            p += arg
+            } else {
+                val pairs = container.entryPairs!!
+                if (top.index < pairs.size) {
+                    val pair = pairs[top.index]
+                    if (!top.inMapValue) {
+                        top.inMapValue = true
+                        val kNode = pair.first
+                        if (kNode is DeferredNode.Container) {
+                            work.add(BuildStep(kNode))
                         } else {
-                            p = limit
-                            flushBatch()
-                            if (!tryCopyBytesFromStreamToSpool(arg - remInWin, spool)) return
-                            completeOneScannedItem()
-                            continue@outer
+                            top.builtKey = buildLeaf(kNode)
                         }
-                    }
-                    4, 5 -> {
-                        if (arg < 0L || arg > Int.MAX_VALUE.toLong()) {
-                            flushBatch()
-                            return
+                        continue
+                    } else {
+                        top.inMapValue = false
+                        top.index++
+                        val vNode = pair.second
+                        if (vNode is DeferredNode.Container) {
+                            work.add(BuildStep(vNode))
+                        } else {
+                            val kBuilt = top.builtKey!!
+                            top.builtKey = null
+                            val vBuilt = buildLeaf(vNode)
+                            top.mapItems!![kBuilt] = vBuilt
+                            top.rawPairs?.add(kBuilt to vBuilt)
                         }
-                        val slots = if (major == 5) arg * 2L else arg
-                        if (slots > 0L) {
-                            push(slots)
-                            continue
-                        }
+                        continue
                     }
                 }
-
-                completeOneScannedItem()
             }
 
-            flushBatch()
-        }
-    }
+            // Finish `top`
+            work.removeAt(work.lastIndex)
+            val tagChain = buildTags(container)
+            val bodySlice = seg.asSlice(container.bodyRelStart + relDelta, container.bodyRelEnd - container.bodyRelStart)
+            val finishedItem: CborDataItem =
+                when (container.major) {
+                    2 -> CborByteString.trusted(tagChain, bodySlice, chunked = true, chunks = top.byteChunks!!)
+                    3 -> CborTextString.trusted(tagChain, bodySlice, chunked = true, chunks = top.textChunks!!)
+                    4 -> CborArray.trusted(top.arrayItems!!, tagChain, bodySlice, chunked = container.indefinite)
+                    else ->
+                        CborMap.trusted(
+                            items = top.mapItems!!,
+                            tag = tagChain,
+                            cbor = bodySlice,
+                            chunked = container.indefinite,
+                            rawEntryPairs = top.rawPairs,
+                        )
+                }
+            finishedItem.parsedDepth = container.parsedDepth
+            if (work.isEmpty()) return finishedItem
 
-    private fun readByteIntoSpool(spool: WireSpool): Int {
-        val pos = windowPos
-        val b = window.get(ValueLayout.JAVA_BYTE, pos).toInt() and 0xff
-        spool.appendByte(b)
-        if (activeKeyCaptures > 0) {
-            appendWindowRangeToActiveKeys(pos, pos + 1L)
-        }
-        windowPos = pos + 1L
-        return b
-    }
-
-    private suspend fun tryCopyBytesFromStreamToSpool(
-        count: Long,
-        spool: WireSpool,
-    ): Boolean {
-        var rem = count
-        while (rem > 0L) {
-            if (!ensureWindowReadable()) return false
-            val chunk = minOf(rem, windowLen - windowPos)
-            val startPos = windowPos
-            val endPos = startPos + chunk
-            spool.appendSegment(window, startPos, chunk)
-            if (activeKeyCaptures > 0) {
-                appendWindowRangeToActiveKeys(startPos, endPos)
+            val parent = work[work.lastIndex]
+            when (parent.node.major) {
+                2 -> parent.byteChunks!!.add(finishedItem as CborByteString)
+                3 -> parent.textChunks!!.add(finishedItem as CborTextString)
+                4 -> parent.arrayItems!!.add(finishedItem)
+                else -> {
+                    if (parent.inMapValue) {
+                        parent.builtKey = finishedItem
+                    } else {
+                        val kBuilt = parent.builtKey!!
+                        parent.builtKey = null
+                        parent.mapItems!![kBuilt] = finishedItem
+                        parent.rawPairs?.add(kBuilt to finishedItem)
+                    }
+                }
             }
-            windowPos = endPos
-            rem -= chunk
-        }
-        return true
-    }
-
-    private suspend fun copyBytesFromStreamToSpool(
-        count: Long,
-        spool: WireSpool,
-        itemBaseOffset: Long,
-    ) {
-        if (!tryCopyBytesFromStreamToSpool(count, spool)) {
-            val seg = spool.toSegment()
-            parseSpooledSegment(seg, baseOffset = itemBaseOffset)
         }
     }
 
@@ -2002,29 +3135,15 @@ class CborParser private constructor(
             if (activeKeyCaptures > 0) {
                 appendWindowRangeToActiveKeys(startPos, endPos)
             }
+            if (activeSemanticHashers > 0) {
+                notifySemanticStringPayload(window, startPos, chunk)
+            }
             windowPos = endPos
             payloadBytesReadSoFar += chunk
             rem -= chunk
             remainingPayloadBytes = rem
         }
-        var utf8Error: CborException? = null
-        if (isText && utf8Needed != 0) {
-            try {
-                fail("Truncated UTF-8 code point", utf8LeadOffset, utf8LeadByte)
-            } catch (e: CborException) {
-                utf8Error = e
-            }
-        }
-        utf8Needed = 0
-        utf8CheckSecond = false
-        pendingStringCompletion = false
-        currentItemWindowStart = -1L
-        if (utf8Error != null) {
-            consumeWindowUpTo(windowPos)
-            onItemCompleted(suppressValidationError = true)
-            throw utf8Error
-        }
-        onItemCompleted()
+        completeDefiniteStringPayload()
     }
 
     private suspend fun discardRemainingStringPayload() {
@@ -2234,6 +3353,25 @@ class CborParser private constructor(
         return result
     }
 
+    private fun readArgumentInSlice(
+        info: Int,
+        tokenStartOffset: Long,
+        initial: Int,
+        major: Int,
+    ): Long {
+        if (info < 24) return info.toLong()
+        if (info > 27) {
+            fail("Reserved additional information $info", tokenStartOffset, initial)
+        }
+        val count = 1 shl (info - 24)
+        if (windowLen - windowPos >= count) {
+            return readArgumentInWindow(info, tokenStartOffset, initial, major)
+        }
+        val avail = (windowLen - windowPos).toInt().coerceAtLeast(0)
+        windowPos = windowLen
+        failIncompleteOrTruncated(tokenStartOffset, unreadCount = (1 + avail).toLong())
+    }
+
     private suspend fun readArgument(
         info: Int,
         tokenStartOffset: Long,
@@ -2317,6 +3455,9 @@ class CborParser private constructor(
             val top = framePool[depth - 1]
             if (!top.indefinite && top.remaining == 0L && !(top.major == 5 && top.inValue)) {
                 depth--
+                if (activeSemanticHashers > 0) {
+                    notifySemanticEndContainer()
+                }
                 onItemCompleted()
             } else {
                 break
@@ -2324,12 +3465,16 @@ class CborParser private constructor(
         }
     }
 
-    private fun effectiveMapKeyTracking(): MapKeyTracking =
-        if (config.duplicateMapKeyPolicy != DuplicateMapKeyPolicy.REJECT) {
+    private fun effectiveMapKeyTracking(): MapKeyTracking {
+        if (activeTreeBuildBaseDepth >= 0 && depth >= activeTreeBuildBaseDepth) {
+            return MapKeyTracking.NONE
+        }
+        return if (config.duplicateMapKeyPolicy != DuplicateMapKeyPolicy.REJECT) {
             MapKeyTracking.NONE
         } else {
             config.mapKeyTracking
         }
+    }
 
     private fun onItemStartingInParent(itemStartOffset: Long) {
         if (depth == 0) return
@@ -2337,14 +3482,19 @@ class CborParser private constructor(
         if (parent.major == 5 && !parent.inValue && !parent.capturingKey) {
             parent.clearPendingKeyPreview()
             parent.keyStartOffset = itemStartOffset
-            val needSpool = config.mapOrderValidation != null || parent.mapKeyTracking != MapKeyTracking.NONE
-            if (needSpool) {
+            val needFullSpool = config.mapOrderValidation != null || parent.mapKeyTracking == MapKeyTracking.FULL
+            val needBoundedSemantic = parent.mapKeyTracking == MapKeyTracking.BOUNDED
+            if (needFullSpool || needBoundedSemantic) {
                 parent.capturingKey = true
                 parent.resetCurrentKeyCapture(
-                    captureFullBytes = config.mapOrderValidation != null || parent.mapKeyTracking == MapKeyTracking.FULL,
-                    captureBoundedBytes = parent.mapKeyTracking == MapKeyTracking.BOUNDED,
+                    captureFullBytes = needFullSpool,
+                    captureBoundedSemantic = needBoundedSemantic,
                 )
                 activeKeyCaptures++
+                if (needBoundedSemantic) {
+                    parent.capturingSemanticKey = true
+                    activeSemanticHashers++
+                }
             } else {
                 parent.beginLazyWindowKey(window, windowPos)
             }
@@ -2365,6 +3515,91 @@ class CborParser private constructor(
         }
     }
 
+    private fun notifySemanticTag(uTag: ULong) {
+        for (i in 0 until depth) {
+            val frame = framePool[i]
+            if (frame.capturingSemanticKey) frame.semanticHasher.onTag(uTag)
+        }
+    }
+
+    private fun notifySemanticScalar(
+        typeCode: Int,
+        uArg: ULong,
+    ) {
+        for (i in 0 until depth) {
+            val frame = framePool[i]
+            if (frame.capturingSemanticKey) frame.semanticHasher.onScalar(typeCode, uArg)
+        }
+    }
+
+    private fun notifySemanticFloat(v: Double) {
+        val canonicalBits = if (v == 0.0) 0uL else v.toRawBits().toULong()
+        for (i in 0 until depth) {
+            val frame = framePool[i]
+            if (frame.capturingSemanticKey) frame.semanticHasher.onScalar(7, canonicalBits)
+        }
+    }
+
+    private fun notifySemanticStartDefiniteString(major: Int) {
+        for (i in 0 until depth) {
+            val frame = framePool[i]
+            if (frame.capturingSemanticKey) frame.semanticHasher.onStartDefiniteString(major)
+        }
+    }
+
+    private fun notifySemanticStringPayload(
+        seg: MemorySegment,
+        offset: Long,
+        length: Long,
+    ) {
+        for (i in 0 until depth) {
+            val frame = framePool[i]
+            if (frame.capturingSemanticKey) frame.semanticHasher.onStringPayload(seg, offset, length)
+        }
+    }
+
+    private fun notifySemanticEndDefiniteString() {
+        for (i in 0 until depth) {
+            val frame = framePool[i]
+            if (frame.capturingSemanticKey) frame.semanticHasher.onEndDefiniteString()
+        }
+    }
+
+    private fun notifySemanticStartIndefiniteString(major: Int) {
+        for (i in 0 until depth) {
+            val frame = framePool[i]
+            if (frame.capturingSemanticKey) frame.semanticHasher.onStartIndefiniteString(major)
+        }
+    }
+
+    private fun notifySemanticEndIndefiniteString() {
+        for (i in 0 until depth) {
+            val frame = framePool[i]
+            if (frame.capturingSemanticKey) frame.semanticHasher.onEndIndefiniteString()
+        }
+    }
+
+    private fun notifySemanticStartArray() {
+        for (i in 0 until depth) {
+            val frame = framePool[i]
+            if (frame.capturingSemanticKey) frame.semanticHasher.onStartArray()
+        }
+    }
+
+    private fun notifySemanticStartMap() {
+        for (i in 0 until depth) {
+            val frame = framePool[i]
+            if (frame.capturingSemanticKey) frame.semanticHasher.onStartMap()
+        }
+    }
+
+    private fun notifySemanticEndContainer() {
+        for (i in 0 until depth) {
+            val frame = framePool[i]
+            if (frame.capturingSemanticKey) frame.semanticHasher.onEndContainer()
+        }
+    }
+
     private fun onItemCompleted(suppressValidationError: Boolean = false) {
         currentTokenCompletedItem = true
         val parentIndex = depth - 1
@@ -2381,6 +3616,10 @@ class CborParser private constructor(
                     if (parent.capturingKey) {
                         parent.capturingKey = false
                         activeKeyCaptures--
+                        if (parent.capturingSemanticKey) {
+                            parent.capturingSemanticKey = false
+                            activeSemanticHashers--
+                        }
                         parent.finalizeKeyCapture()
                     } else {
                         parent.endLazyWindowKey(window, windowPos)
@@ -2392,7 +3631,7 @@ class CborParser private constructor(
                         if (parent.hasPrevKey && !suppressValidationError) {
                             val cmp = compareEncodedBytes(parent.prevKeyBytes!!, curKeyBytes, orderValidation)
                             if (cmp >= 0) {
-                                orderErrorKeyPreview = parent.previewCurrentKey()
+                                orderErrorKeyPreview = parent.previewCurrentKeySafe()
                             }
                         }
                         parent.prevKeyBytes = curKeyBytes
@@ -2411,10 +3650,10 @@ class CborParser private constructor(
                     var duplicateKeyPreview: String? = null
                     var duplicateKeyOffset = 0L
                     var duplicateKeyFirstByte = 0
-                    if (parent.mapKeyTracking != MapKeyTracking.NONE) {
+                    if (parent.mapKeyTracking != MapKeyTracking.NONE && !suppressValidationError) {
                         val keyEntry = parent.buildTrackedKeyEntryOrNull()
-                        if (keyEntry != null && !parent.recordTrackedKey(keyEntry) && !suppressValidationError) {
-                            duplicateKeyPreview = parent.previewCurrentKey()
+                        if (keyEntry != null && !parent.recordTrackedKey(keyEntry)) {
+                            duplicateKeyPreview = parent.previewCurrentKeySafe()
                             duplicateKeyOffset = parent.keyStartOffset
                             duplicateKeyFirstByte = parent.keyFirstByte
                         }
@@ -2500,6 +3739,7 @@ class CborParser private constructor(
                 syncWindowWithPipe()
                 return
             }
+            activeTreeSpool?.flushBeforeWindowRelease(window, windowPos)
             val unconsumed = windowPos - windowCommittedPos
             if (unconsumed > 0L) {
                 windowReadEpoch = pipe.consumeUnread(unconsumed)
@@ -2600,7 +3840,7 @@ class CborParser private constructor(
             4 -> sb.append('[').append(frame.index).append(']')
             else -> {
                 if (frame.inValue) {
-                    val keyItem = frame.tryDecodePreviewItem()
+                    val keyItem = frame.tryDecodePreviewItemSafe()
                     if (keyItem != null) {
                         val ident = (keyItem as? CborTextString)?.let(::simpleIdentifierOrNull)
                         if (ident != null) {
@@ -2609,7 +3849,7 @@ class CborParser private constructor(
                             sb.append('[').append(previewCborItem(keyItem, maxChars = 32)).append(']')
                         }
                     } else {
-                        sb.append('[').append(frame.previewCurrentKey()).append(']')
+                        sb.append('[').append(frame.previewCurrentKeySafe()).append(']')
                     }
                 } else {
                     sb.append("[key ").append(frame.index).append(']')
@@ -2642,13 +3882,27 @@ class CborParser private constructor(
         )
     }
 
+    private fun failIncompleteOrTruncated(
+        streamFailOffset: Long,
+        unreadCount: Long,
+    ): Nothing {
+        failIncompleteHook?.invoke()
+        failTruncated(streamFailOffset, unreadCount)
+    }
+
     private fun failTruncated(
         streamFailOffset: Long,
         unreadCount: Long,
     ): Nothing {
+        val reportedUnread =
+            if (activeTreeStartStreamOffset >= 0L) {
+                maxOf(unreadCount, streamOffset - activeTreeStartStreamOffset)
+            } else {
+                unreadCount
+            }
         val path = containerPath()
         throw CborException(
-            message = "Truncated CBOR input at offset $streamFailOffset in $path (unread=$unreadCount, capacity=$sourceCapacity)",
+            message = "Truncated CBOR input at offset $streamFailOffset in $path (unread=$reportedUnread, capacity=$sourceCapacity)",
             offset = streamFailOffset,
             containerPath = path,
         )
@@ -2693,7 +3947,7 @@ class CborParser private constructor(
 
     private fun peekDefiniteTextInWindowOrNull(): String? {
         if (!pendingStringCompletion || payloadBytesReadSoFar != 0L) return null
-        if (remainingPayloadBytes > Int.MAX_VALUE) return null
+        if (remainingPayloadBytes > MAX_ARRAY_SIZE.toLong()) return null
         val total = remainingPayloadBytes.toInt()
         if (total == 0) return ""
         if (windowLen - windowPos < total) return null
@@ -2781,7 +4035,7 @@ class CborParser private constructor(
             windowPos = 0L
             windowLen = seg.byteSize()
             windowCommittedPos = 0L
-            windowBaseOffset = 0L
+            windowBaseOffset = initialSlice?.baseOffset ?: 0L
         }
         resetFrameAndTokenState(startOffset = windowBaseOffset)
     }
@@ -2798,8 +4052,13 @@ class CborParser private constructor(
             if (frame.capturingKey) {
                 frame.capturingKey = false
             }
+            if (frame.capturingSemanticKey) {
+                frame.capturingSemanticKey = false
+                frame.semanticHasher.reset()
+            }
         }
         activeKeyCaptures = 0
+        activeSemanticHashers = 0
         if (pendingStringCompletion) {
             pendingStringCompletion = false
             remainingPayloadBytes = 0L
@@ -2824,6 +4083,8 @@ class CborParser private constructor(
         for (i in 0 until framePool.size) {
             framePool[i].clearPendingKeyPreview()
             framePool[i].capturingKey = false
+            framePool[i].capturingSemanticKey = false
+            framePool[i].semanticHasher.reset()
         }
         depth = 0
         rootContext.resetContext(
@@ -2858,6 +4119,10 @@ class CborParser private constructor(
         utf8LeadOffset = 0L
         utf8CheckSecond = false
         activeKeyCaptures = 0
+        activeSemanticHashers = 0
+        activeTreeSpool = null
+        activeTreeBuildBaseDepth = -1
+        activeTreeStartStreamOffset = -1L
         currentTokenCompletedItem = false
     }
 
@@ -2881,6 +4146,10 @@ class CborParser private constructor(
             pendingStringCompletion = false
             remainingPayloadBytes = 0L
             activeKeyCaptures = 0
+            activeSemanticHashers = 0
+            activeTreeSpool = null
+            activeTreeBuildBaseDepth = -1
+            activeTreeStartStreamOffset = -1L
             depth = 0
             if (closePipeOnClose) {
                 pipeOrNull?.close()
@@ -2894,10 +4163,8 @@ class CborParser private constructor(
         if (closed) return null
         prepareNextTokenTransition()
         tryNextTokenFast()?.let { return it }
-        if (isInMemorySlice && !pendingStringCompletion && pendingTagDepth == 0 && depth == 0 && windowPos >= windowLen) {
-            releaseCurrentWindow()
-            currentToken = null
-            return null
+        if (isInMemorySlice) {
+            return nextTokenSlowSlice()
         }
         return runBlocking { nextTokenSlow() }
     }
@@ -2944,25 +4211,7 @@ class CborParser private constructor(
             "readPayloadBytes requires BYTE_STRING or TEXT_STRING token, got $tok"
         }
         if (remainingPayloadBytes == 0L) {
-            if (pendingStringCompletion) {
-                var utf8Error: CborException? = null
-                if (pendingStringIsText && utf8Needed != 0) {
-                    try {
-                        fail("Truncated UTF-8 code point", utf8LeadOffset, utf8LeadByte)
-                    } catch (e: CborException) {
-                        utf8Error = e
-                    }
-                }
-                utf8Needed = 0
-                utf8CheckSecond = false
-                pendingStringCompletion = false
-                currentItemWindowStart = -1L
-                if (utf8Error != null) {
-                    onItemCompleted(suppressValidationError = true)
-                    throw utf8Error
-                }
-                onItemCompleted()
-            }
+            completeDefiniteStringPayload()
             return -1
         }
         if (maxLength == 0) return 0
@@ -2982,27 +4231,15 @@ class CborParser private constructor(
             if (activeKeyCaptures > 0) {
                 appendWindowRangeToActiveKeys(startPos, endPos)
             }
+            if (activeSemanticHashers > 0) {
+                notifySemanticStringPayload(window, startPos, avail.toLong())
+            }
             windowPos = endPos
             payloadBytesReadSoFar += avail
             remainingPayloadBytes -= avail
             currentItemWindowStart = -1L
-            if (remainingPayloadBytes == 0L && pendingStringCompletion) {
-                var utf8Error: CborException? = null
-                if (pendingStringIsText && utf8Needed != 0) {
-                    try {
-                        fail("Truncated UTF-8 code point", utf8LeadOffset, utf8LeadByte)
-                    } catch (e: CborException) {
-                        utf8Error = e
-                    }
-                }
-                utf8Needed = 0
-                utf8CheckSecond = false
-                pendingStringCompletion = false
-                if (utf8Error != null) {
-                    onItemCompleted(suppressValidationError = true)
-                    throw utf8Error
-                }
-                onItemCompleted()
+            if (remainingPayloadBytes == 0L) {
+                completeDefiniteStringPayload()
             }
             return avail
         }
@@ -3014,7 +4251,7 @@ class CborParser private constructor(
             pendingStringCompletion = false
             currentItemWindowStart = -1L
             onItemCompleted(suppressValidationError = true)
-            failTruncated(currentOffset, unreadCount = unreadSoFar)
+            failIncompleteOrTruncated(currentOffset, unreadCount = unreadSoFar)
         }
         return runBlocking { readPayloadBytes(dst, offset, maxLength) }
     }
@@ -3026,18 +4263,9 @@ class CborParser private constructor(
         return when (currentToken) {
             CborTokenType.BYTE_STRING -> {
                 readBytesDefiniteInWindowOrNull()?.let { return it }
-                val total = remainingPayloadBytes.toInt()
-                val out = ByteArray(total)
-                var pos = 0
-                while (pos < total) {
-                    val n = readPayloadBytesBlocking(out, pos, total - pos)
-                    if (n < 0) break
-                    pos += n
-                }
-                if (pendingStringCompletion) {
-                    pendingStringCompletion = false
-                    onItemCompleted()
-                }
+                val total = checkArrayStringCapacity(remainingPayloadBytes, "Byte string")
+                val out = readDefinitePayloadIncrementalBlocking(total)
+                completeDefiniteStringPayload()
                 cachedBytes = out
                 out
             }
@@ -3046,7 +4274,7 @@ class CborParser private constructor(
                 val savedInnermost = activeInnermostTag
                 val spool = ByteSpool(64)
                 while (true) {
-                    val tok = nextTokenBlocking() ?: failTruncated(streamOffset, 0L)
+                    val tok = nextTokenBlocking() ?: failIncompleteOrTruncated(streamOffset, 0L)
                     if (tok == CborTokenType.END_INDEFINITE_BYTE_STRING) break
                     check(tok == CborTokenType.BYTE_STRING) { "Expected BYTE_STRING chunk, got $tok" }
                     val chunk = readBytesBlocking()
@@ -3075,14 +4303,9 @@ class CborParser private constructor(
                     } else {
                         null
                     }
-                val total = remainingPayloadBytes.toInt()
-                val out = ByteArray(total)
-                var pos = 0
-                while (pos < total) {
-                    val n = readPayloadBytesBlocking(out, pos, total - pos)
-                    if (n < 0) break
-                    pos += n
-                }
+                val total = checkArrayStringCapacity(remainingPayloadBytes, "Text string")
+                val out = readDefinitePayloadIncrementalBlocking(total)
+                completeDefiniteStringPayload()
                 val decoded = out.decodeToString()
                 if (mapKeyFrame != null) {
                     mapKeyFrame.context.cachedCurrentName = decoded
@@ -3101,7 +4324,7 @@ class CborParser private constructor(
                     }
                 val sb = StringBuilder()
                 while (true) {
-                    val tok = nextTokenBlocking() ?: failTruncated(streamOffset, 0L)
+                    val tok = nextTokenBlocking() ?: failIncompleteOrTruncated(streamOffset, 0L)
                     if (tok == CborTokenType.END_INDEFINITE_TEXT_STRING) break
                     check(tok == CborTokenType.TEXT_STRING) { "Expected TEXT_STRING chunk, got $tok" }
                     sb.append(readTextBlocking())
@@ -3125,13 +4348,13 @@ class CborParser private constructor(
         var tok = currentToken ?: return
         if (tok == CborTokenType.TAG) {
             while (tok == CborTokenType.TAG) {
-                tok = nextTokenBlocking() ?: failTruncated(streamOffset, 0L)
+                tok = nextTokenBlocking() ?: failIncompleteOrTruncated(streamOffset, 0L)
             }
         }
         if (tok == CborTokenType.BYTE_STRING || tok == CborTokenType.TEXT_STRING) {
             if (!trySkipDefiniteStringInWindow()) {
                 if (isInMemorySlice) {
-                    failTruncated(currentOffset, unreadCount = payloadBytesReadSoFar)
+                    failIncompleteOrTruncated(currentOffset, unreadCount = payloadBytesReadSoFar)
                 }
                 runBlocking { finishPendingStringPayload() }
             }
@@ -3141,7 +4364,7 @@ class CborParser private constructor(
         val targetDepth = depth - 1
         while (depth > targetDepth) {
             val next = nextTokenBlocking()
-            if (next == null) failTruncated(streamOffset, 0L)
+            if (next == null) failIncompleteOrTruncated(streamOffset, 0L)
         }
     }
 
@@ -3149,7 +4372,7 @@ class CborParser private constructor(
     @Throws(CborException::class)
     fun readDataItemBlocking(): CborDataItem =
         if (isInMemorySlice) {
-            readNextItemInMemorySlice(allowRootEof = false)!!
+            readNextItemSlice(initialTag = null, allowRootEof = false)!!
         } else {
             runBlocking { readDataItem() }
         }
@@ -3158,202 +4381,31 @@ class CborParser private constructor(
     @Throws(CborException::class)
     fun readDataItemOrNullBlocking(): CborDataItem? =
         if (isInMemorySlice) {
-            readNextItemInMemorySlice(allowRootEof = true)
+            readNextItemSlice(initialTag = null, allowRootEof = true)
         } else {
             runBlocking { readDataItemOrNull() }
+        }
+
+    /** Blocking convenience wrapper around [readDataItemFull] for synchronous Java/Kotlin callers. */
+    @Throws(CborException::class)
+    fun readDataItemFullBlocking(): CborDataItem =
+        if (isInMemorySlice) {
+            readRootFullSliceWithPendingTag(null)
+        } else {
+            runBlocking { readDataItemFull() }
         }
 
     /** Blocking convenience wrapper around [readCurrentDataItem] for synchronous Java/Kotlin callers. */
     @Throws(CborException::class)
     fun readCurrentDataItemBlocking(): CborDataItem =
         if (isInMemorySlice) {
-            readCurrentDataItemInMemorySlice()
+            readCurrentDataItemSlice()
         } else {
             runBlocking { readCurrentDataItem() }
         }
 
-    private fun readNextItemInMemorySlice(allowRootEof: Boolean): CborDataItem? {
-        if (closed) {
-            if (allowRootEof) return null
-            val eofOffset = streamOffset
-            throw CborException(
-                message = "Parser is closed at offset $eofOffset",
-                offset = eofOffset,
-                containerPath = "$",
-            )
-        }
-        prepareNextTokenTransition()
-        if (pendingStringCompletion && !trySkipDefiniteStringInWindow()) {
-            failTruncated(currentOffset, unreadCount = payloadBytesReadSoFar)
-        }
-        popCompletedDefiniteFrames()
-        if (!tryEnsureWindowReadable()) {
-            if (pendingTagDepth > 0 || depth > 0) {
-                failTruncated(streamOffset, unreadCount = 0L)
-            }
-            if (allowRootEof) return null
-            val eofOffset = streamOffset
-            throw CborException(
-                message = "End of CBOR input at offset $eofOffset (unread=0, capacity=$sourceCapacity)",
-                offset = eofOffset,
-                containerPath = "$",
-            )
-        }
-        val baseOffset = streamOffset
-        onItemStartingInParent(baseOffset)
-        val startInWin = windowPos
-        val availSlice = window.asSlice(startInWin, windowLen - startInWin)
-        val fastReader = CborReader(availSlice, baseOffset = baseOffset, config = config)
-        val parsed =
-            try {
-                fastReader.read()
-            } catch (_: CborReader.Incomplete) {
-                try {
-                    parseSpooledSegment(availSlice, baseOffset = baseOffset)
-                } catch (e: CborException) {
-                    if (activeKeyCaptures > 0 && windowLen > startInWin) {
-                        appendWindowRangeToActiveKeys(startInWin, windowLen)
-                    }
-                    consumeWindowUpTo(windowLen)
-                    currentToken = null
-                    currentItemWindowStart = -1L
-                    onItemCompleted(suppressValidationError = true)
-                    throw e
-                }
-            } catch (e: CborException) {
-                val endInWin = minOf(windowLen, startInWin + maxOf(1L, fastReader.position))
-                if (activeKeyCaptures > 0) {
-                    appendWindowRangeToActiveKeys(startInWin, endInWin)
-                }
-                consumeWindowUpTo(endInWin)
-                currentToken = null
-                currentItemWindowStart = -1L
-                onItemCompleted(suppressValidationError = true)
-                throw e
-            }
-        val endInWin = startInWin + fastReader.position
-        if (activeKeyCaptures > 0) {
-            appendWindowRangeToActiveKeys(startInWin, endInWin)
-        }
-        retainWindowRange(startInWin, endInWin)
-        currentToken = null
-        currentItemWindowStart = -1L
-        onItemCompleted()
-        return parsed
-    }
-
-    private fun readCurrentDataItemInMemorySlice(): CborDataItem {
-        val tok =
-            currentToken ?: throw CborException(
-                "No current token to materialize at offset $streamOffset; call nextToken() first",
-                offset = streamOffset,
-                containerPath = containerPath(),
-            )
-        if (tok.isStructureEnd) {
-            throw CborException(
-                "Cannot materialize CborDataItem from structure-end token $tok at offset $currentOffset",
-                offset = currentOffset,
-                containerPath = containerPath(),
-            )
-        }
-        if (tok == CborTokenType.TEXT_STRING && cachedText != null) {
-            val text = cachedText!!
-            cachedText = null
-            return CborTextString(text, tag = buildActiveCborTagChain())
-        }
-        if (tok == CborTokenType.BYTE_STRING && cachedBytes != null) {
-            val bytes = cachedBytes!!
-            cachedBytes = null
-            return CborByteString(bytes, tag = buildActiveCborTagChain())
-        }
-        if (tok == CborTokenType.BYTE_STRING || tok == CborTokenType.TEXT_STRING) {
-            check(payloadBytesReadSoFar == 0L) {
-                "Cannot materialize $tok at offset $currentOffset after partial payload read ($payloadBytesReadSoFar bytes)"
-            }
-        }
-        if (tok.isStructureStart) {
-            depth--
-        }
-        val startInWin = currentItemWindowStart
-        check(startInWin >= 0L) { "Expected in-memory item start offset" }
-        val availSlice = window.asSlice(startInWin, windowLen - startInWin)
-        val fastReader = CborReader(availSlice, baseOffset = currentItemStartOffset, config = config)
-        val item =
-            try {
-                fastReader.read()
-            } catch (_: CborReader.Incomplete) {
-                try {
-                    parseSpooledSegment(availSlice, baseOffset = currentItemStartOffset)
-                } catch (e: CborException) {
-                    if (activeKeyCaptures > 0 && windowLen > windowPos) {
-                        appendWindowRangeToActiveKeys(windowPos, windowLen)
-                    }
-                    consumeWindowUpTo(windowLen)
-                    pendingTagDepth = 0
-                    innermostPendingTag = 0uL
-                    remainingPayloadBytes = 0L
-                    utf8Needed = 0
-                    utf8CheckSecond = false
-                    pendingStringCompletion = false
-                    currentItemWindowStart = -1L
-                    if (tok == CborTokenType.BYTE_STRING ||
-                        tok == CborTokenType.TEXT_STRING ||
-                        tok == CborTokenType.TAG ||
-                        tok.isStructureStart
-                    ) {
-                        onItemCompleted(suppressValidationError = true)
-                    }
-                    throw e
-                }
-            } catch (e: CborException) {
-                val minStringEnd =
-                    if (tok == CborTokenType.BYTE_STRING || tok == CborTokenType.TEXT_STRING) {
-                        minOf(windowLen, windowPos + remainingPayloadBytes)
-                    } else {
-                        windowPos
-                    }
-                val endInWin = minOf(windowLen, maxOf(minStringEnd, startInWin + maxOf(1L, fastReader.position)))
-                if (activeKeyCaptures > 0 && endInWin > windowPos) {
-                    appendWindowRangeToActiveKeys(windowPos, endInWin)
-                }
-                consumeWindowUpTo(endInWin)
-                pendingTagDepth = 0
-                innermostPendingTag = 0uL
-                remainingPayloadBytes = 0L
-                utf8Needed = 0
-                utf8CheckSecond = false
-                pendingStringCompletion = false
-                currentItemWindowStart = -1L
-                if (tok == CborTokenType.BYTE_STRING ||
-                    tok == CborTokenType.TEXT_STRING ||
-                    tok == CborTokenType.TAG ||
-                    tok.isStructureStart
-                ) {
-                    onItemCompleted(suppressValidationError = true)
-                }
-                throw e
-            }
-        val endInWin = startInWin + fastReader.position
-        if (activeKeyCaptures > 0 && endInWin > windowPos) {
-            appendWindowRangeToActiveKeys(windowPos, endInWin)
-        }
-        retainWindowRange(startInWin, endInWin)
-        pendingTagDepth = 0
-        innermostPendingTag = 0uL
-        remainingPayloadBytes = 0L
-        pendingStringCompletion = false
-        currentItemWindowStart = -1L
-        if (tok == CborTokenType.BYTE_STRING ||
-            tok == CborTokenType.TEXT_STRING ||
-            tok == CborTokenType.TAG ||
-            tok.isStructureStart
-        ) {
-            onItemCompleted()
-        }
-        return item
-    }
-
     private class ParserFrame(
+        val owner: CborParser,
         val context: CborReadContext,
     ) {
         inline var major: Int
@@ -3395,23 +4447,28 @@ class CborParser private constructor(
             set(value) {
                 context.inValue = value
             }
+
+        var indefStringTotalBytes: Long = 0L
         var bignumTotalLen: Long = 0L
         var bignumSawFirstByte: Boolean = false
         var bignumLeadingZero: Boolean = false
 
         // Map key tracking & preview state (lazily allocated and pooled per nesting depth)
         var capturingKey: Boolean = false
+        var capturingSemanticKey: Boolean = false
         var keyStartOffset: Long = 0L
         var keyFirstByte: Int = 0
         private var sawKeyFirstByte: Boolean = false
         private var captureFull: Boolean = false
-        private var captureBounded: Boolean = false
         private var keySpool: ByteSpool? = null
         private var keyPreviewPrefix: ByteArray? = null
         private var keyPreviewPrefixLen: Int = 0
         private var keyTotalBytes: Long = 0L
-        private var oversizedDigest: MessageDigest? = null
         private var cachedKeyItem: CborDataItem? = null
+        private var finalizedSemanticDigest: SemanticKeyDigest? = null
+        private var semanticHasherField: SemanticKeyHasher? = null
+        val semanticHasher: SemanticKeyHasher
+            get() = semanticHasherField ?: SemanticKeyHasher().also { semanticHasherField = it }
 
         // Zero-copy window key coordinates when MapKeyTracking.NONE and mapOrderValidation == null
         private var lazyKeySeg: MemorySegment? = null
@@ -3423,6 +4480,10 @@ class CborParser private constructor(
 
         private var fullSeenKeys: HashSet<Any>? = null
         private var boundedSeenKeys: BoundedLruKeyMap? = null
+
+        fun disableDuplicateKeyTrackingForTreeBuild() {
+            mapKeyTracking = MapKeyTracking.NONE
+        }
 
         fun reset(
             major: Int,
@@ -3442,17 +4503,19 @@ class CborParser private constructor(
             this.bignumTag = bignumTag
             this.mapKeyTracking = mapKeyTracking
             this.maxTrackedMapKeys = maxTrackedMapKeys
+            this.indefStringTotalBytes = 0L
             this.bignumTotalLen = 0L
             this.bignumSawFirstByte = false
             this.bignumLeadingZero = false
             this.capturingKey = false
+            this.capturingSemanticKey = false
             this.keyStartOffset = 0L
             this.keyFirstByte = 0
             this.sawKeyFirstByte = false
             this.keyPreviewPrefixLen = 0
             this.keyTotalBytes = 0L
-            this.oversizedDigest = null
             this.cachedKeyItem = null
+            this.finalizedSemanticDigest = null
             this.lazyKeySeg = null
             this.lazyKeyStart = -1L
             this.lazyKeyEnd = -1L
@@ -3528,20 +4591,22 @@ class CborParser private constructor(
 
         fun resetCurrentKeyCapture(
             captureFullBytes: Boolean,
-            captureBoundedBytes: Boolean,
+            captureBoundedSemantic: Boolean,
         ) {
             sawKeyFirstByte = false
             keyFirstByte = 0
             captureFull = captureFullBytes
-            captureBounded = captureBoundedBytes
             keySpool?.reset()
             keyPreviewPrefixLen = 0
             keyTotalBytes = 0L
-            oversizedDigest = null
             cachedKeyItem = null
+            finalizedSemanticDigest = null
             lazyKeySeg = null
             lazyKeyStart = -1L
             lazyKeyEnd = -1L
+            if (captureBoundedSemantic) {
+                semanticHasher.reset()
+            }
         }
 
         fun appendKeySlice(
@@ -3565,78 +4630,65 @@ class CborParser private constructor(
             if (captureFull) {
                 val spool = keySpool ?: ByteSpool(32).also { keySpool = it }
                 spool.appendSegment(seg, offset, length)
-            } else if (captureBounded) {
-                val digest = oversizedDigest
-                if (digest != null) {
-                    updateDigest(digest, seg, offset, length)
-                } else {
-                    val spool = keySpool ?: ByteSpool(32).also { keySpool = it }
-                    if (spool.size.toLong() + length <= MAX_BOUNDED_KEY_BYTES) {
-                        spool.appendSegment(seg, offset, length)
-                    } else {
-                        val md = MessageDigest.getInstance("SHA-256")
-                        md.update(spool.buffer, 0, spool.size)
-                        spool.reset()
-                        updateDigest(md, seg, offset, length)
-                        oversizedDigest = md
-                    }
-                }
             }
         }
 
         fun finalizeKeyCapture() {
-            // Ready for preview / comparison / duplicate check
+            if (mapKeyTracking == MapKeyTracking.BOUNDED) {
+                finalizedSemanticDigest = semanticHasher.finishRootDigest()
+            }
         }
 
-        fun currentKeyFullBytes(): ByteArray = keySpool?.toByteArray() ?: ByteArray(0)
+        fun currentKeyFullBytes(): ByteArray = keySpool?.toByteArray() ?: EMPTY_BYTES
 
         fun tryDecodePreviewItem(): CborDataItem? {
             cachedKeyItem?.let { return it }
+            val keyDepth = owner.initialDepth + context.nestingDepth
             val lSeg = lazyKeySeg
             if (lSeg != null && lazyKeyStart >= 0L && lazyKeyEnd > lazyKeyStart) {
                 val len = lazyKeyEnd - lazyKeyStart
                 if (len <= MAX_PREVIEW_CAPTURE_BYTES.toLong()) {
                     val bytes = ByteArray(len.toInt())
                     MemorySegment.copy(lSeg, ValueLayout.JAVA_BYTE, lazyKeyStart, bytes, 0, len.toInt())
-                    val item = runCatching { CborReader(MemorySegment.ofArray(bytes)).read() }.getOrNull()
-                    if (item != null) {
-                        cachedKeyItem = item
-                        return item
-                    }
-                }
-            }
-            val spool = keySpool
-            if (spool != null && spool.size > 0 && oversizedDigest == null) {
-                val bytes = spool.toByteArray()
-                val item = runCatching { CborReader(MemorySegment.ofArray(bytes)).read() }.getOrNull()
-                if (item != null) {
+                    val item = CborSliceParsers.decodePreviewKey(bytes, owner.config, initialDepth = keyDepth)
                     cachedKeyItem = item
                     return item
                 }
+            }
+            val spool = keySpool
+            if (spool != null && spool.size > 0) {
+                val bytes = spool.toByteArray()
+                val item = CborSliceParsers.decodePreviewKey(bytes, owner.config, initialDepth = keyDepth)
+                cachedKeyItem = item
+                return item
             }
             val prefix = keyPreviewPrefix
             if (prefix != null && keyTotalBytes > 0L && keyTotalBytes == keyPreviewPrefixLen.toLong()) {
                 val bytes = prefix.copyOf(keyPreviewPrefixLen)
-                val item = runCatching { CborReader(MemorySegment.ofArray(bytes)).read() }.getOrNull()
-                if (item != null) {
-                    cachedKeyItem = item
-                    return item
-                }
+                val item = CborSliceParsers.decodePreviewKey(bytes, owner.config, initialDepth = keyDepth)
+                cachedKeyItem = item
+                return item
             }
             return null
         }
 
-        fun previewCurrentKey(): String {
-            tryDecodePreviewItem()?.let { return previewCborItem(it) }
+        fun tryDecodePreviewItemSafe(): CborDataItem? =
+            try {
+                tryDecodePreviewItem()
+            } catch (_: CborException) {
+                null
+            }
+
+        fun previewCurrentKeySafe(): String {
+            tryDecodePreviewItemSafe()?.let { return previewCborItem(it) }
             return "key@$keyStartOffset(${keyTotalBytes}B)"
         }
 
         fun buildTrackedKeyEntryOrNull(): Any? {
-            val md = oversizedDigest
-            if (md != null) {
-                return OversizedKeyDigest(keyTotalBytes, md.digest())
+            if (mapKeyTracking == MapKeyTracking.BOUNDED) {
+                return finalizedSemanticDigest
             }
-            return tryDecodePreviewItem()
+            return tryDecodePreviewItemSafe()
         }
 
         fun recordTrackedKey(entry: Any): Boolean =
@@ -3649,22 +4701,84 @@ class CborParser private constructor(
         fun clearPendingKeyPreview() {
             context.clearEntryKeyName()
             cachedKeyItem = null
+            finalizedSemanticDigest = null
             keyPreviewPrefixLen = 0
             keyTotalBytes = 0L
-            oversizedDigest = null
             keySpool?.reset()
             lazyKeySeg = null
             lazyKeyStart = -1L
             lazyKeyEnd = -1L
         }
+    }
 
-        private fun updateDigest(
-            md: MessageDigest,
+    /**
+     * Streaming canonical semantic hasher for [MapKeyTracking.BOUNDED].
+     *
+     * Computes wire-independent 256-bit semantic digests in `O(depth)` memory without buffering
+     * oversized keys, ensuring semantically equal keys collide even when encoded with different
+     * integer widths, string chunking, or map entry order.
+     */
+    private class SemanticKeyHasher {
+        private var pendingTags = LongArray(4)
+        private var pendingTagCount = 0
+        private val stack = ArrayList<HashFrame>(4)
+        private val mdPool = ArrayList<MessageDigest>(4)
+        private val scratch = ByteArray(256)
+        private var rootDigest: ByteArray? = null
+
+        fun reset() {
+            pendingTagCount = 0
+            for (i in stack.lastIndex downTo 0) {
+                releaseDigest(stack[i].md)
+            }
+            stack.clear()
+            rootDigest = null
+        }
+
+        fun onTag(uTag: ULong) {
+            if (pendingTagCount == pendingTags.size) {
+                pendingTags = pendingTags.copyOf(pendingTags.size * 2)
+            }
+            pendingTags[pendingTagCount++] = uTag.toLong()
+        }
+
+        fun onScalar(
+            typeCode: Int,
+            uArg: ULong,
+        ) {
+            val md = acquireDigest()
+            feedTags(md, takePendingTags())
+            md.update(typeCode.toByte())
+            putLongBE(md, uArg.toLong())
+            val d = md.digest()
+            releaseDigest(md)
+            completeItemDigest(d)
+        }
+
+        fun onStartDefiniteString(major: Int) {
+            val top = stack.lastOrNull()
+            if (top != null && top.kind == KIND_INDEF_STRING) {
+                top.inChunk = true
+                return
+            }
+            stack.add(
+                HashFrame(
+                    kind = KIND_DEF_STRING,
+                    major = major,
+                    tags = takePendingTags(),
+                    md = acquireDigest(),
+                ),
+            )
+        }
+
+        fun onStringPayload(
             seg: MemorySegment,
             offset: Long,
             length: Long,
         ) {
-            val scratch = ByteArray(minOf(length, 4096L).toInt())
+            if (length <= 0L) return
+            val top = stack.lastOrNull() ?: return
+            val md = top.md ?: return
             var rem = length
             var pos = offset
             while (rem > 0L) {
@@ -3674,23 +4788,255 @@ class CborParser private constructor(
                 pos += chunk
                 rem -= chunk
             }
+            top.totalLen += length
         }
+
+        fun onEndDefiniteString() {
+            val top = stack.lastOrNull() ?: return
+            if (top.kind == KIND_INDEF_STRING && top.inChunk) {
+                top.inChunk = false
+                return
+            }
+            stack.removeAt(stack.lastIndex)
+            val payloadHash = top.md!!.digest()
+            val outer = top.md
+            outer.reset()
+            feedTags(outer, top.tags)
+            outer.update(top.major.toByte())
+            putLongBE(outer, top.totalLen)
+            outer.update(payloadHash)
+            val d = outer.digest()
+            releaseDigest(outer)
+            completeItemDigest(d)
+        }
+
+        fun onStartIndefiniteString(major: Int) {
+            stack.add(
+                HashFrame(
+                    kind = KIND_INDEF_STRING,
+                    major = major,
+                    tags = takePendingTags(),
+                    md = acquireDigest(),
+                ),
+            )
+        }
+
+        fun onEndIndefiniteString() {
+            val top = stack.removeAt(stack.lastIndex)
+            val payloadHash = top.md!!.digest()
+            val outer = top.md
+            outer.reset()
+            feedTags(outer, top.tags)
+            outer.update(top.major.toByte())
+            putLongBE(outer, top.totalLen)
+            outer.update(payloadHash)
+            val d = outer.digest()
+            releaseDigest(outer)
+            completeItemDigest(d)
+        }
+
+        fun onStartArray() {
+            stack.add(
+                HashFrame(
+                    kind = KIND_ARRAY,
+                    major = 4,
+                    tags = takePendingTags(),
+                    md = acquireDigest(),
+                ),
+            )
+        }
+
+        fun onStartMap() {
+            stack.add(
+                HashFrame(
+                    kind = KIND_MAP,
+                    major = 5,
+                    tags = takePendingTags(),
+                    md = acquireDigest(),
+                ),
+            )
+        }
+
+        fun onEndContainer() {
+            val top = stack.removeAt(stack.lastIndex)
+            val md = top.md!!
+            val d: ByteArray =
+                if (top.kind == KIND_ARRAY) {
+                    val elemsHash = md.digest()
+                    md.reset()
+                    feedTags(md, top.tags)
+                    md.update(4.toByte())
+                    putLongBE(md, top.count)
+                    md.update(elemsHash)
+                    md.digest()
+                } else {
+                    md.reset()
+                    feedTags(md, top.tags)
+                    md.update(5.toByte())
+                    putLongBE(md, top.count)
+                    putLongBE(md, top.mapAcc0)
+                    putLongBE(md, top.mapAcc1)
+                    putLongBE(md, top.mapAcc2)
+                    putLongBE(md, top.mapAcc3)
+                    md.digest()
+                }
+            releaseDigest(md)
+            completeItemDigest(d)
+        }
+
+        fun finishRootDigest(): SemanticKeyDigest {
+            val d = rootDigest ?: error("Incomplete semantic key digest")
+            rootDigest = null
+            return SemanticKeyDigest(d)
+        }
+
+        private fun completeItemDigest(d: ByteArray) {
+            val parent = stack.lastOrNull()
+            if (parent == null) {
+                rootDigest = d
+                return
+            }
+            if (parent.kind == KIND_ARRAY) {
+                parent.md!!.update(d)
+                parent.count++
+            } else if (parent.kind == KIND_MAP) {
+                val k = parent.pendingMapKeyDigest
+                if (k == null) {
+                    parent.pendingMapKeyDigest = d
+                } else {
+                    parent.pendingMapKeyDigest = null
+                    val md = parent.md!!
+                    md.reset()
+                    md.update(5.toByte())
+                    md.update(k)
+                    md.update(d)
+                    val entryHash = md.digest()
+                    parent.mapAcc0 += readLongBE(entryHash, 0)
+                    parent.mapAcc1 += readLongBE(entryHash, 8)
+                    parent.mapAcc2 += readLongBE(entryHash, 16)
+                    parent.mapAcc3 += readLongBE(entryHash, 24)
+                    parent.count++
+                }
+            }
+        }
+
+        private fun takePendingTags(): LongArray? {
+            if (pendingTagCount == 0) return null
+            val out = pendingTags.copyOf(pendingTagCount)
+            pendingTagCount = 0
+            return out
+        }
+
+        private fun feedTags(
+            md: MessageDigest,
+            tags: LongArray?,
+        ) {
+            if (tags == null || tags.isEmpty()) {
+                putIntBE(md, 0)
+                return
+            }
+            putIntBE(md, tags.size)
+            for (t in tags) {
+                putLongBE(md, t)
+            }
+        }
+
+        private fun putIntBE(
+            md: MessageDigest,
+            v: Int,
+        ) {
+            scratch[0] = (v ushr 24).toByte()
+            scratch[1] = (v ushr 16).toByte()
+            scratch[2] = (v ushr 8).toByte()
+            scratch[3] = v.toByte()
+            md.update(scratch, 0, 4)
+        }
+
+        private fun putLongBE(
+            md: MessageDigest,
+            v: Long,
+        ) {
+            scratch[0] = (v ushr 56).toByte()
+            scratch[1] = (v ushr 48).toByte()
+            scratch[2] = (v ushr 40).toByte()
+            scratch[3] = (v ushr 32).toByte()
+            scratch[4] = (v ushr 24).toByte()
+            scratch[5] = (v ushr 16).toByte()
+            scratch[6] = (v ushr 8).toByte()
+            scratch[7] = v.toByte()
+            md.update(scratch, 0, 8)
+        }
+
+        private fun readLongBE(
+            b: ByteArray,
+            off: Int,
+        ): Long =
+            ((b[off].toLong() and 0xffL) shl 56) or
+                ((b[off + 1].toLong() and 0xffL) shl 48) or
+                ((b[off + 2].toLong() and 0xffL) shl 40) or
+                ((b[off + 3].toLong() and 0xffL) shl 32) or
+                ((b[off + 4].toLong() and 0xffL) shl 24) or
+                ((b[off + 5].toLong() and 0xffL) shl 16) or
+                ((b[off + 6].toLong() and 0xffL) shl 8) or
+                (b[off + 7].toLong() and 0xffL)
+
+        private fun acquireDigest(): MessageDigest =
+            if (mdPool.isNotEmpty()) {
+                mdPool.removeAt(mdPool.lastIndex).apply { reset() }
+            } else {
+                MessageDigest.getInstance("SHA-256")
+            }
+
+        private fun releaseDigest(md: MessageDigest?) {
+            if (md != null && mdPool.size < 8) {
+                md.reset()
+                mdPool.add(md)
+            }
+        }
+
+        private class HashFrame(
+            val kind: Int,
+            val major: Int,
+            val tags: LongArray?,
+            val md: MessageDigest?,
+        ) {
+            var inChunk: Boolean = false
+            var totalLen: Long = 0L
+            var count: Long = 0L
+            var pendingMapKeyDigest: ByteArray? = null
+            var mapAcc0: Long = 0L
+            var mapAcc1: Long = 0L
+            var mapAcc2: Long = 0L
+            var mapAcc3: Long = 0L
+        }
+
+        companion object {
+            private const val KIND_DEF_STRING = 1
+            private const val KIND_INDEF_STRING = 2
+            private const val KIND_ARRAY = 3
+            private const val KIND_MAP = 4
+        }
+    }
+
+    private class SemanticKeyDigest(
+        private val sha256: ByteArray,
+    ) {
+        private val cachedHash: Int =
+            ((sha256[0].toInt() and 0xff) shl 24) or
+                ((sha256[1].toInt() and 0xff) shl 16) or
+                ((sha256[2].toInt() and 0xff) shl 8) or
+                (sha256[3].toInt() and 0xff)
+
+        override fun equals(other: Any?): Boolean =
+            other is SemanticKeyDigest && sha256.contentEquals(other.sha256)
+
+        override fun hashCode(): Int = cachedHash
     }
 
     private class BoundedLruKeyMap(
         val maxKeys: Int,
     ) : LinkedHashMap<Any, Boolean>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Any, Boolean>?): Boolean = size > maxKeys
-    }
-
-    private class OversizedKeyDigest(
-        private val byteLength: Long,
-        private val sha256: ByteArray,
-    ) {
-        override fun equals(other: Any?): Boolean =
-            other is OversizedKeyDigest && byteLength == other.byteLength && sha256.contentEquals(other.sha256)
-
-        override fun hashCode(): Int = 31 * byteLength.hashCode() + sha256.contentHashCode()
     }
 
     private class ByteSpool(initialCapacity: Int) {
@@ -3759,17 +5105,6 @@ class CborParser private constructor(
         var size: Long = 0L
             private set
 
-        fun appendByte(b: Int) {
-            ensureCapacity(size + 1L)
-            val hb = heapBuf
-            if (hb != null) {
-                hb[size.toInt()] = b.toByte()
-            } else {
-                nativeSeg!!.set(ValueLayout.JAVA_BYTE, size, b.toByte())
-            }
-            size++
-        }
-
         fun append(
             src: ByteArray,
             offset: Int,
@@ -3802,14 +5137,19 @@ class CborParser private constructor(
             size += length
         }
 
-        fun toSegment(): MemorySegment {
+        fun slicePrefix(
+            offset: Long,
+            length: Long,
+        ): MemorySegment {
             val hb = heapBuf
             return if (hb != null) {
-                MemorySegment.ofArray(hb).asSlice(0L, size)
+                MemorySegment.ofArray(hb).asSlice(offset, length)
             } else {
-                nativeSeg!!.asSlice(0L, size)
+                nativeSeg!!.asSlice(offset, length)
             }
         }
+
+        fun toSegment(): MemorySegment = slicePrefix(0L, size)
 
         private fun ensureCapacity(required: Long) {
             val hb = heapBuf
@@ -3845,14 +5185,19 @@ class CborParser private constructor(
         private val EMPTY_BYTES = ByteArray(0)
         private val EMPTY_SEGMENT: MemorySegment = MemorySegment.ofArray(EMPTY_BYTES)
         private const val MAX_PREVIEW_CAPTURE_BYTES: Int = 256
-        private const val MAX_BOUNDED_KEY_BYTES: Long = 65_536L
         private const val MAX_ARRAY_SIZE: Int = Int.MAX_VALUE - 8
 
-        private const val SCAN_INDEF_ARRAY: Long = -1L
-        private const val SCAN_INDEF_MAP_KEY: Long = -2L
-        private const val SCAN_INDEF_MAP_VAL: Long = -3L
-        private const val SCAN_INDEF_BYTES: Long = -4L
-        private const val SCAN_INDEF_TEXT: Long = -5L
+        @JvmSynthetic
+        internal fun fromSliceSpec(
+            spec: SliceParserSpec,
+            config: CborDecoderConfig,
+        ): CborParser =
+            CborParser(
+                pipeOrNull = null,
+                config = config,
+                closePipeOnClose = false,
+                initialSlice = spec,
+            )
 
         /**
          * Creates a zero-copy [CborParser] reading directly from [bytes] without allocating
@@ -3881,12 +5226,7 @@ class CborParser private constructor(
                 "Slice (offset=$offset, length=$length) out of bounds for array of size ${bytes.size}"
             }
             val slice = MemorySegment.ofArray(bytes).asSlice(offset.toLong(), length.toLong())
-            return CborParser(
-                pipeOrNull = null,
-                config = config,
-                closePipeOnClose = false,
-                initialSlice = SliceSource(slice),
-            )
+            return fromSliceSpec(SliceParserSpec(segment = slice), config)
         }
 
         /**
@@ -3901,12 +5241,7 @@ class CborParser private constructor(
         ): CborParser {
             val slice = buffer.asSlice()
             buffer.position(buffer.limit())
-            return CborParser(
-                pipeOrNull = null,
-                config = config,
-                closePipeOnClose = false,
-                initialSlice = SliceSource(slice),
-            )
+            return fromSliceSpec(SliceParserSpec(segment = slice), config)
         }
 
         /**
@@ -3928,16 +5263,193 @@ class CborParser private constructor(
             if (buffer.isDirect) {
                 val slice = MemorySegment.ofBuffer(buffer)
                 buffer.position(buffer.limit())
-                return CborParser(
-                    pipeOrNull = null,
-                    config = config,
-                    closePipeOnClose = false,
-                    initialSlice = SliceSource(slice),
-                )
+                return fromSliceSpec(SliceParserSpec(segment = slice), config)
             }
             val copy = ByteArray(buffer.remaining())
             buffer.get(copy)
             return fromBytes(copy, 0, copy.size, config)
         }
+    }
+}
+
+internal object CborSliceParsers {
+    private val SLICE_VALIDATION_CONFIG =
+        CborDecoderConfig(
+            duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_ALL,
+            mapKeyTracking = MapKeyTracking.NONE,
+            streamConstraints = CborStreamConstraints.UNBOUNDED,
+        )
+
+    @JvmSynthetic
+    fun decodeFirst(
+        segment: MemorySegment,
+        baseOffset: Long,
+        config: CborDecoderConfig,
+        initialDepth: Int = 0,
+    ): CborDecodeResult {
+        val parser =
+            CborParser.fromSliceSpec(
+                SliceParserSpec(segment = segment, baseOffset = baseOffset, initialDepth = initialDepth),
+                config = config,
+            )
+        val item = parser.readNextItemSlice(initialTag = null, allowRootEof = false)!!
+        return CborDecodeResult(item = item, bytesConsumed = parser.streamOffset - baseOffset)
+    }
+
+    @JvmSynthetic
+    fun decodeFullBuffer(
+        buffer: LongByteBuffer,
+        config: CborDecoderConfig,
+        initialDepth: Int = 0,
+    ): CborDataItem {
+        val seg = copyBufferToIndependentSegment(buffer)
+        val parser =
+            CborParser.fromSliceSpec(
+                SliceParserSpec(segment = seg, baseOffset = 0L, initialDepth = initialDepth),
+                config = config,
+            )
+        return parser.readRootFullSliceWithPendingTag(null)
+    }
+
+    @JvmSynthetic
+    fun decodeSequenceSegment(
+        segment: MemorySegment,
+        config: CborDecoderConfig,
+        initialDepth: Int = 0,
+    ): List<CborDataItem> {
+        if (segment.byteSize() == 0L) return emptyList()
+        val parser =
+            CborParser.fromSliceSpec(
+                SliceParserSpec(segment = segment, baseOffset = 0L, initialDepth = initialDepth),
+                config = config,
+            )
+        val out = ArrayList<CborDataItem>()
+        while (true) {
+            val item = parser.readNextItemSlice(initialTag = null, allowRootEof = true) ?: break
+            out.add(item)
+        }
+        return out
+    }
+
+    @JvmSynthetic
+    fun decodeSequenceBuffer(
+        buffer: LongByteBuffer,
+        config: CborDecoderConfig,
+        initialDepth: Int = 0,
+    ): List<CborDataItem> {
+        if (!buffer.hasRemaining()) return emptyList()
+        val seg = copyBufferToIndependentSegment(buffer)
+        return decodeSequenceSegment(seg, config, initialDepth = initialDepth)
+    }
+
+    @JvmSynthetic
+    fun tryReadOrThrowIncomplete(
+        segment: MemorySegment,
+        baseOffset: Long,
+        config: CborDecoderConfig,
+        pendingTag: CborTag?,
+        onIncomplete: () -> Nothing,
+    ): CborDecodeResult {
+        val parser =
+            CborParser.fromSliceSpec(
+                SliceParserSpec(
+                    segment = segment,
+                    baseOffset = baseOffset,
+                    initialDepth = 0,
+                    failIncompleteHook = onIncomplete,
+                ),
+                config = config,
+            )
+        val item = parser.readNextItemSlice(initialTag = pendingTag, allowRootEof = false)!!
+        return CborDecodeResult(item = item, bytesConsumed = parser.streamOffset - baseOffset)
+    }
+
+    @JvmSynthetic
+    fun decodePreviewKey(
+        bytes: ByteArray,
+        baseConfig: CborDecoderConfig,
+        initialDepth: Int,
+    ): CborDataItem {
+        val previewConfig =
+            if (baseConfig.streamConstraints.maxDocumentBytes == Long.MAX_VALUE) {
+                baseConfig
+            } else {
+                baseConfig.copy(
+                    streamConstraints = baseConfig.streamConstraints.copy(maxDocumentBytes = Long.MAX_VALUE),
+                )
+            }
+        val parser =
+            CborParser.fromSliceSpec(
+                SliceParserSpec(
+                    segment = MemorySegment.ofArray(bytes),
+                    baseOffset = 0L,
+                    initialDepth = initialDepth,
+                ),
+                config = previewConfig,
+            )
+        return parser.readRootFullSliceWithPendingTag(null)
+    }
+
+    @JvmSynthetic
+    fun validateCompleteSlice(
+        cbor: MemorySegment,
+        unsignedInitial: Int,
+        typeName: String,
+    ) {
+        val parser =
+            CborParser.fromSliceSpec(
+                SliceParserSpec(segment = cbor, baseOffset = 0L, initialDepth = 0),
+                config = SLICE_VALIDATION_CONFIG,
+            )
+        try {
+            val tok = parser.nextTokenBlocking()
+            if (tok == null) {
+                throw CborException(
+                    "Truncated $typeName slice (${formatHexByte(unsignedInitial)})",
+                    offset = 0L,
+                    offendingByte = unsignedInitial,
+                    containerPath = "$",
+                )
+            }
+            parser.skipChildrenBlocking()
+        } catch (e: CborException) {
+            val msg = e.message ?: ""
+            if (msg.contains(typeName)) throw e
+            throw CborException(
+                message = "Invalid $typeName slice: $msg",
+                cause = e,
+                offset = e.offset,
+                offendingByte = e.offendingByte,
+                containerPath = e.containerPath,
+            )
+        }
+        val consumed = parser.streamOffset
+        val total = cbor.byteSize()
+        if (consumed < total) {
+            val trailing = cbor.get(ValueLayout.JAVA_BYTE, consumed).toInt() and 0xff
+            throw CborException(
+                "Invalid $typeName slice length: unexpected trailing byte at offset $consumed (${formatHexByte(trailing)})",
+                offset = consumed,
+                offendingByte = trailing,
+                containerPath = "$",
+            )
+        }
+    }
+
+    private fun copyBufferToIndependentSegment(buffer: LongByteBuffer): MemorySegment {
+        val slice = buffer.asSlice()
+        val len = slice.byteSize()
+        val copy =
+            if (len <= (Int.MAX_VALUE - 8).toLong()) {
+                val arr = ByteArray(len.toInt())
+                MemorySegment.copy(slice, ValueLayout.JAVA_BYTE, 0L, arr, 0, len.toInt())
+                MemorySegment.ofArray(arr)
+            } else {
+                val native = Arena.ofAuto().allocate(len)
+                MemorySegment.copy(slice, 0L, native, 0L, len)
+                native
+            }
+        buffer.position(buffer.limit())
+        return copy
     }
 }

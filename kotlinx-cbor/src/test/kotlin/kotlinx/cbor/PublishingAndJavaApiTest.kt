@@ -653,6 +653,25 @@ class PublishingAndJavaApiTest {
                         }
                     }
 
+                    kotlinx.cbor.CborStreamConstraints customConstraints = new kotlinx.cbor.CborStreamConstraints(512, 32768);
+                    CborDecoderConfig keepAllCfg = CborDecoderConfig.DEFAULT.copy(
+                        DuplicateMapKeyPolicy.KEEP_ALL,
+                        true,
+                        false,
+                        null,
+                        false,
+                        512,
+                        kotlinx.cbor.MapKeyTracking.FULL,
+                        4096,
+                        customConstraints,
+                        false
+                    );
+                    CborDataItem singleFull = CborParser.fromBytes(new byte[] {(byte) 0xa2, 0x01, 0x0a, 0x01, 0x0b}, keepAllCfg)
+                        .readDataItemFullBlocking();
+                    if (((CborMap) singleFull).getEntryPairs().size() != 2) {
+                        throw new AssertionError("Expected KEEP_ALL entryPairs size 2 in Java");
+                    }
+
                     // Exercise LongByteBuffer.asString() strict UTF-8 default and replacement overload from Java 21
                     LongByteBuffer badUtf8 = LongByteBuffer.wrap(new byte[] {(byte) 'x', (byte) 'a', (byte) 0xff, (byte) 'z'});
                     badUtf8.position(1L);
@@ -1226,6 +1245,24 @@ class PublishingAndJavaApiTest {
                         if (expected.getMessage() == null) {
                             throw new AssertionError("Expected diagnostic message on CborException");
                         }
+                    }
+
+                    PlutusData dupMap = new PlutusData.Map(List.of(
+                        new kotlin.Pair<>(PlutusData.I(1L), PlutusData.I(10L)),
+                        new kotlin.Pair<>(PlutusData.I(1L), PlutusData.I(20L))
+                    ));
+                    PlutusData decodedDupMap = PlutusData.decode(
+                        dupMap.encodeToByteArray(),
+                        CardanoEra.CONWAY.getDecoderConfig(),
+                        CardanoEra.CONWAY,
+                        1024L
+                    );
+                    if (!dupMap.equals(decodedDupMap)) {
+                        throw new AssertionError("Expected duplicate PlutusData.Map round-trip in Java");
+                    }
+                    CardanoCbor customCardano = new CardanoCbor(CardanoEra.CONWAY, CardanoEra.CONWAY.getDecoderConfig(), CardanoEra.CONWAY.getEncoderConfig(), 4096L);
+                    if (!dupMap.equals(customCardano.decodePlutusData(dupMap.encodeToByteArray()))) {
+                        throw new AssertionError("Expected custom CardanoCbor PlutusData round-trip in Java");
                     }
                 }
             }
