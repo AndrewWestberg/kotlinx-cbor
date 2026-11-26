@@ -54,7 +54,7 @@ class CborParser private constructor(
     private val windowMeta = LongArray(2)
     private var closed: Boolean = false
 
-    private val rootContext = CborReadContext(owner = this, parent = null, nestingDepth = 0)
+    private val rootContext = CborReadContext.create(owner = this, parent = null, nestingDepth = 0)
     private val framePool = ArrayList<ParserFrame>(8)
     private var depth: Int = 0
 
@@ -129,6 +129,7 @@ class CborParser private constructor(
     val readContext: CborReadContext
         get() = if (depth == 0) rootContext else framePool[depth - 1].context
 
+    @get:Throws(CborException::class)
     val currentName: String?
         get() =
             if (currentToken?.isStructureStart == true) {
@@ -146,6 +147,7 @@ class CborParser private constructor(
     val hasCurrentTag: Boolean
         get() = activeTagCount > 0
 
+    @get:JvmName("getUlongValue")
     val ulongValue: ULong
         get() {
             val tok = currentToken
@@ -158,6 +160,7 @@ class CborParser private constructor(
             return rawArgument
         }
 
+    @get:Throws(CborException::class)
     val longValue: Long
         get() =
             when (currentToken) {
@@ -184,6 +187,7 @@ class CborParser private constructor(
                 else -> error("longValue requires UNSIGNED_INTEGER or NEGATIVE_INTEGER, got $currentToken")
             }
 
+    @get:Throws(CborException::class)
     val intValue: Int
         get() {
             val lv = longValue
@@ -212,6 +216,7 @@ class CborParser private constructor(
             return if (tok == CborTokenType.NEGATIVE_INTEGER) unsigned.not() else unsigned
         }
 
+    @get:JvmName("getTagValue")
     val tagValue: ULong
         get() {
             check(activeTagCount > 0) {
@@ -250,6 +255,7 @@ class CborParser private constructor(
             return out
         }
 
+    @get:JvmName("getSimpleValue")
     val simpleValue: UByte
         get() {
             check(currentToken == CborTokenType.SIMPLE_VALUE) { "simpleValue requires SIMPLE_VALUE token, got $currentToken" }
@@ -259,6 +265,7 @@ class CborParser private constructor(
     val simpleByteValue: Byte
         get() = simpleValue.toByte()
 
+    @get:Throws(CborException::class)
     val booleanValue: Boolean
         get() =
             when (simpleValue.toInt()) {
@@ -298,6 +305,7 @@ class CborParser private constructor(
      * and tail-calls [nextTokenSlow] only at chunk refills or end-of-stream, avoiding
      * per-token coroutine state-machine allocations.
      */
+    @Throws(CborException::class)
     suspend fun nextToken(): CborTokenType? {
         if (closed) return null
         prepareNextTokenTransition()
@@ -311,6 +319,7 @@ class CborParser private constructor(
      * returning its decoded field name (or decimal string for integer field IDs), or `null`
      * when reaching [CborTokenType.END_MAP], non-scalar keys, or outside map-key position.
      */
+    @Throws(CborException::class)
     suspend fun nextFieldName(): String? {
         if (closed) return null
         if (depth == 0) {
@@ -900,7 +909,7 @@ class CborParser private constructor(
                 framePool[idx]
             } else {
                 val parentCtx = if (idx == 0) rootContext else framePool[idx - 1].context
-                ParserFrame(CborReadContext(owner = this, parent = parentCtx, nestingDepth = idx + 1)).also {
+                ParserFrame(CborReadContext.create(owner = this, parent = parentCtx, nestingDepth = idx + 1)).also {
                     framePool.add(it)
                 }
             }
@@ -922,6 +931,7 @@ class CborParser private constructor(
      * Returns `-1` when all payload bytes of the current string token have been read.
      */
     @JvmOverloads
+    @Throws(CborException::class)
     suspend fun readPayloadBytes(
         dst: ByteArray,
         offset: Int = 0,
@@ -1014,6 +1024,7 @@ class CborParser private constructor(
      * [CborTokenType.START_INDEFINITE_BYTE_STRING]. Repeated calls on the same token return
      * the cached payload until [nextToken] advances.
      */
+    @Throws(CborException::class)
     suspend fun readBytes(): ByteArray {
         cachedBytes?.let { return it }
         return when (currentToken) {
@@ -1098,6 +1109,7 @@ class CborParser private constructor(
      * or [CborTokenType.START_INDEFINITE_TEXT_STRING]. Repeated calls on the same token return
      * the cached string until [nextToken] advances.
      */
+    @Throws(CborException::class)
     suspend fun readText(): String {
         cachedText?.let { return it }
         return when (currentToken) {
@@ -1227,6 +1239,7 @@ class CborParser private constructor(
      * or [CborTokenType.TAG] chain (and its enclosed scalar, string, or container item) while
      * still validating CBOR framing, UTF-8, and configured decoder rules in constant memory.
      */
+    @Throws(CborException::class)
     suspend fun skipChildren() {
         var tok = currentToken ?: return
         if (tok == CborTokenType.TAG) {
@@ -1313,12 +1326,14 @@ class CborParser private constructor(
      * Materializes the next complete [CborDataItem] from the stream, or returns `null` at clean root EOF.
      * Preserves raw wire slices across pipe refills so [Cbor.rawSliceOrNull] remains lossless.
      */
+    @Throws(CborException::class)
     suspend fun readDataItemOrNull(): CborDataItem? = readNextItemInternal(initialTag = null, allowRootEof = true)
 
     /**
      * Materializes the next complete [CborDataItem] from the stream, throwing [CborException] at EOF.
      * Preserves raw wire slices across pipe refills so [Cbor.rawSliceOrNull] remains lossless.
      */
+    @Throws(CborException::class)
     suspend fun readDataItem(): CborDataItem = readNextItemInternal(initialTag = null, allowRootEof = false)!!
 
     @JvmSynthetic
@@ -1330,6 +1345,7 @@ class CborParser private constructor(
      * detaching or pinning its wire bytes across pipe window refills so [Cbor.rawSliceOrNull] and
      * `KeepRaw.fromDataItem` remain lossless.
      */
+    @Throws(CborException::class)
     suspend fun readCurrentDataItem(): CborDataItem {
         val tok =
             currentToken ?: throw CborException(
@@ -2873,6 +2889,7 @@ class CborParser private constructor(
     }
 
     /** Blocking convenience wrapper around [nextToken] for synchronous Java/Kotlin callers. */
+    @Throws(CborException::class)
     fun nextTokenBlocking(): CborTokenType? {
         if (closed) return null
         prepareNextTokenTransition()
@@ -2886,6 +2903,7 @@ class CborParser private constructor(
     }
 
     /** Blocking convenience wrapper around [nextFieldName] for synchronous Java/Kotlin callers. */
+    @Throws(CborException::class)
     fun nextFieldNameBlocking(): String? {
         if (closed) return null
         if (depth == 0) {
@@ -2912,6 +2930,7 @@ class CborParser private constructor(
 
     /** Blocking convenience wrapper around [readPayloadBytes] for synchronous Java/Kotlin callers. */
     @JvmOverloads
+    @Throws(CborException::class)
     fun readPayloadBytesBlocking(
         dst: ByteArray,
         offset: Int = 0,
@@ -3001,6 +3020,7 @@ class CborParser private constructor(
     }
 
     /** Blocking convenience wrapper around [readBytes] for synchronous Java/Kotlin callers. */
+    @Throws(CborException::class)
     fun readBytesBlocking(): ByteArray {
         cachedBytes?.let { return it }
         return when (currentToken) {
@@ -3043,6 +3063,7 @@ class CborParser private constructor(
     }
 
     /** Blocking convenience wrapper around [readText] for synchronous Java/Kotlin callers. */
+    @Throws(CborException::class)
     fun readTextBlocking(): String {
         cachedText?.let { return it }
         return when (currentToken) {
@@ -3099,6 +3120,7 @@ class CborParser private constructor(
     }
 
     /** Blocking convenience wrapper around [skipChildren] for synchronous Java/Kotlin callers. */
+    @Throws(CborException::class)
     fun skipChildrenBlocking() {
         var tok = currentToken ?: return
         if (tok == CborTokenType.TAG) {
@@ -3124,6 +3146,7 @@ class CborParser private constructor(
     }
 
     /** Blocking convenience wrapper around [readDataItem] for synchronous Java/Kotlin callers. */
+    @Throws(CborException::class)
     fun readDataItemBlocking(): CborDataItem =
         if (isInMemorySlice) {
             readNextItemInMemorySlice(allowRootEof = false)!!
@@ -3132,6 +3155,7 @@ class CborParser private constructor(
         }
 
     /** Blocking convenience wrapper around [readDataItemOrNull] for synchronous Java/Kotlin callers. */
+    @Throws(CborException::class)
     fun readDataItemOrNullBlocking(): CborDataItem? =
         if (isInMemorySlice) {
             readNextItemInMemorySlice(allowRootEof = true)
@@ -3140,6 +3164,7 @@ class CborParser private constructor(
         }
 
     /** Blocking convenience wrapper around [readCurrentDataItem] for synchronous Java/Kotlin callers. */
+    @Throws(CborException::class)
     fun readCurrentDataItemBlocking(): CborDataItem =
         if (isInMemorySlice) {
             readCurrentDataItemInMemorySlice()

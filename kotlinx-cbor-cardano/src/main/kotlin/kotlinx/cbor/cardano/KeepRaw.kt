@@ -37,6 +37,7 @@ class KeepRaw<out T> private constructor(
 
     /** Parses the retained wire bytes back into a slice-backed [CborDataItem] that re-emits [rawBytes] verbatim. */
     @JvmOverloads
+    @Throws(CborException::class)
     fun toDataItem(era: CardanoEra = CardanoEra.BYRON): CborDataItem =
         Cbor.decodeFull(retainedBytes, era.decoderConfig)
 
@@ -84,13 +85,14 @@ class KeepRaw<out T> private constructor(
          */
         @JvmStatic
         @JvmOverloads
+        @Throws(CborException::class)
         fun <T> decodeFull(
             bytes: ByteArray,
             era: CardanoEra = CardanoEra.CONWAY,
-            decoder: Function<CborDataItem, T>,
+            decoder: CborItemDecoder<T>,
         ): KeepRaw<T> {
             val item = Cbor.decodeFull(bytes, era.decoderConfig)
-            return KeepRaw(decoder.apply(item), bytes.copyOf())
+            return KeepRaw(decoder.decode(item), bytes.copyOf())
         }
 
         /**
@@ -99,10 +101,11 @@ class KeepRaw<out T> private constructor(
          */
         @JvmStatic
         @JvmOverloads
+        @Throws(CborException::class)
         fun <T> decodeFirst(
             buffer: LongByteBuffer,
             era: CardanoEra = CardanoEra.CONWAY,
-            decoder: Function<CborDataItem, T>,
+            decoder: CborItemDecoder<T>,
         ): KeepRaw<T> {
             val startPos = buffer.position()
             val item = Cbor.decodeFirst(buffer, era.decoderConfig)
@@ -114,7 +117,7 @@ class KeepRaw<out T> private constructor(
             val raw = buffer.toByteArray()
             buffer.limit(oldLimit)
             buffer.position(endPos)
-            return KeepRaw(decoder.apply(item), raw)
+            return KeepRaw(decoder.decode(item), raw)
         }
 
         /**
@@ -123,13 +126,14 @@ class KeepRaw<out T> private constructor(
          */
         @JvmStatic
         @JvmOverloads
+        @Throws(CborException::class)
         fun <T> fromDataItem(
             item: CborDataItem,
             era: CardanoEra = CardanoEra.CONWAY,
-            decoder: Function<CborDataItem, T>,
+            decoder: CborItemDecoder<T>,
         ): KeepRaw<T> {
             val raw = Cbor.rawBytesOrNull(item) ?: Cbor.encodeToByteArray(item, era.encoderConfig)
-            return KeepRaw(decoder.apply(item), raw)
+            return KeepRaw(decoder.decode(item), raw)
         }
 
         /**
@@ -144,10 +148,11 @@ class KeepRaw<out T> private constructor(
          */
         @JvmStatic
         @JvmOverloads
+        @Throws(CborException::class)
         fun <T> decodeTag24(
             bytes: ByteArray,
             era: CardanoEra = CardanoEra.CONWAY,
-            decoder: Function<CborDataItem, T>,
+            decoder: CborItemDecoder<T>,
         ): KeepRaw<T> = decodeEmbeddedTag24(Cbor.decodeFull(bytes, era.decoderConfig), era, decoder)
 
         /**
@@ -156,10 +161,11 @@ class KeepRaw<out T> private constructor(
          */
         @JvmStatic
         @JvmOverloads
+        @Throws(CborException::class)
         fun <T> decodeEmbeddedTag24(
             item: CborDataItem,
             era: CardanoEra = CardanoEra.CONWAY,
-            decoder: Function<CborDataItem, T>,
+            decoder: CborItemDecoder<T>,
         ): KeepRaw<T> {
             val tag = item.tag
             if (tag == null || tag.ulongValue != CborTag.ENCODED_CBOR.toULong() || tag.tag != null) {
@@ -173,7 +179,7 @@ class KeepRaw<out T> private constructor(
             }
             val innerBytes = bstr.toByteArray()
             val innerItem = Cbor.decodeFull(innerBytes, era.decoderConfig)
-            return KeepRaw(decoder.apply(innerItem), innerBytes)
+            return KeepRaw(decoder.decode(innerItem), innerBytes)
         }
 
         /**
@@ -181,12 +187,13 @@ class KeepRaw<out T> private constructor(
          */
         @JvmStatic
         @JvmOverloads
+        @Throws(CborException::class)
         fun <T> of(
             value: T,
             era: CardanoEra = CardanoEra.CONWAY,
-            encoder: Function<in T, out CborDataItem>,
+            encoder: CborItemEncoder<T>,
         ): KeepRaw<T> {
-            val encoded = Cbor.encodeToByteArray(encoder.apply(value), era.encoderConfig)
+            val encoded = Cbor.encodeToByteArray(encoder.encode(value), era.encoderConfig)
             return KeepRaw(value, encoded)
         }
 

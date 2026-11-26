@@ -183,7 +183,7 @@ object CborTags {
     ): CborTag {
         val slice = orig.cbor
         return if (slice != null) {
-            CborTag(TrustedSlice, orig.ulongValue, enclosing, slice)
+            CborTag.trusted(orig.ulongValue, enclosing, slice)
         } else {
             CborTag(orig.ulongValue, enclosing)
         }
@@ -199,6 +199,7 @@ object CborTags {
         return chain
     }
 
+    @JvmSynthetic
     internal fun copyDataItemWithTag(
         item: CborDataItem,
         newTag: CborTag?,

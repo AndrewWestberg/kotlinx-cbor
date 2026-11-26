@@ -15,7 +15,7 @@ import java.math.BigInteger
  * into bounded byte chunks flushed to a synchronous target (`ByteArray`, [OutputStream],
  * or [LongByteBuffer]) or an asynchronous [CborBytePipe], honoring [CborEncoderConfig].
  */
-class CborGenerator internal constructor(
+class CborGenerator private constructor(
     val config: CborEncoderConfig,
     chunkSize: Int,
     private val closePipeOnClose: Boolean,
@@ -122,7 +122,7 @@ class CborGenerator internal constructor(
     private var pos = 0
     private var closed = false
 
-    private val rootContext = CborWriteContext(parent = null, nestingDepth = 0)
+    private val rootContext = CborWriteContext.create(parent = null, nestingDepth = 0)
     private val framePool = ArrayList<CborWriteContext>(8)
     private var depth = 0
     private var activeSpoolBuffer: ByteArrayOutputStream? = null
@@ -163,6 +163,7 @@ class CborGenerator internal constructor(
      * Returns the encoded CBOR bytes accumulated by an in-memory byte-array generator.
      * Can be called either before or after [close] once all open containers, tags, and payloads are complete.
      */
+    @Throws(CborException::class)
     fun toByteArray(): ByteArray {
         val target =
             byteArrayTarget
@@ -174,18 +175,24 @@ class CborGenerator internal constructor(
         return target.toByteArray()
     }
 
+    @JvmSynthetic
+    @Throws(CborException::class)
     suspend fun writeUnsignedInteger(value: ULong) {
         writeUnsignedIntegerInline(value) { flushBufferSuspend() }
     }
 
     /** Writes an unsigned 64-bit integer from raw unsigned `long` bits (convenient for Java callers). */
+    @Throws(CborException::class)
     suspend fun writeUnsignedLong(unsignedBits: Long) = writeUnsignedInteger(unsignedBits.toULong())
 
     /** Writes a Major Type 1 negative integer with wire argument [unsignedArg] representing `-1 - unsignedArg`. */
+    @JvmSynthetic
+    @Throws(CborException::class)
     suspend fun writeNegativeInteger(unsignedArg: ULong) {
         writeNegativeIntegerInline(unsignedArg) { flushBufferSuspend() }
     }
 
+    @Throws(CborException::class)
     suspend fun writeLong(value: Long) {
         if (value >= 0L) {
             writeUnsignedInteger(value.toULong())
@@ -194,8 +201,10 @@ class CborGenerator internal constructor(
         }
     }
 
+    @Throws(CborException::class)
     suspend fun writeInt(value: Int) = writeLong(value.toLong())
 
+    @Throws(CborException::class)
     suspend fun writeBigInteger(value: BigInteger) {
         writeBigIntegerInline(value) { flushBufferSuspend() }
     }
@@ -204,6 +213,7 @@ class CborGenerator internal constructor(
      * Writes a CBOR map field name (`Major Type 3` text string), enforcing map key-value pairing
      * and rejecting duplicate map keys.
      */
+    @Throws(CborException::class)
     suspend fun writeFieldName(name: String) {
         writeFieldNameInline(name) { flushBufferSuspend() }
     }
@@ -212,11 +222,13 @@ class CborGenerator internal constructor(
      * Writes an integer CBOR map field ID (`Major Type 0` or `Major Type 1`), enforcing map
      * key-value pairing and rejecting duplicate map keys.
      */
+    @Throws(CborException::class)
     suspend fun writeFieldId(id: Long) {
         writeFieldIdInline(id) { flushBufferSuspend() }
     }
 
     @JvmOverloads
+    @Throws(CborException::class)
     suspend fun writeByteString(
         bytes: ByteArray,
         offset: Int = 0,
@@ -228,6 +240,7 @@ class CborGenerator internal constructor(
     /**
      * Begins a definite-length byte string of [length] bytes whose payload is streamed via [writeRawPayload].
      */
+    @Throws(CborException::class)
     suspend fun writeByteStringHeader(length: Long) {
         writeByteStringHeaderInline(length) { flushBufferSuspend() }
     }
@@ -236,6 +249,7 @@ class CborGenerator internal constructor(
      * Streams payload bytes for an active [writeByteStringHeader] declaration.
      */
     @JvmOverloads
+    @Throws(CborException::class)
     suspend fun writeRawPayload(
         bytes: ByteArray,
         offset: Int = 0,
@@ -244,87 +258,111 @@ class CborGenerator internal constructor(
         writeRawPayloadInline(bytes, offset, length) { flushBufferSuspend() }
     }
 
+    @Throws(CborException::class)
     suspend fun writeStartIndefiniteByteString() {
         writeStartIndefiniteByteStringInline { flushBufferSuspend() }
     }
 
+    @Throws(CborException::class)
     suspend fun writeEndIndefiniteByteString() {
         writeEndIndefiniteByteStringInline { flushBufferSuspend() }
     }
 
+    @Throws(CborException::class)
     suspend fun writeTextString(text: String) {
         writeTextStringInline(text) { flushBufferSuspend() }
     }
 
+    @Throws(CborException::class)
     suspend fun writeStartIndefiniteTextString() {
         writeStartIndefiniteTextStringInline { flushBufferSuspend() }
     }
 
+    @Throws(CborException::class)
     suspend fun writeEndIndefiniteTextString() {
         writeEndIndefiniteTextStringInline { flushBufferSuspend() }
     }
 
+    @Throws(CborException::class)
     suspend fun writeStartArray(size: Long) {
         writeStartArrayInline(size) { flushBufferSuspend() }
     }
 
+    @Throws(CborException::class)
     suspend fun writeStartIndefiniteArray() {
         writeStartIndefiniteArrayInline { flushBufferSuspend() }
     }
 
+    @Throws(CborException::class)
     suspend fun writeEndArray() {
         writeEndArrayInline { flushBufferSuspend() }
     }
 
+    @Throws(CborException::class)
     suspend fun writeStartMap(size: Long) {
         writeStartMapInline(size) { flushBufferSuspend() }
     }
 
+    @Throws(CborException::class)
     suspend fun writeStartIndefiniteMap() {
         writeStartIndefiniteMapInline { flushBufferSuspend() }
     }
 
+    @Throws(CborException::class)
     suspend fun writeEndMap() {
         writeEndMapInline { flushBufferSuspend() }
     }
 
+    @JvmSynthetic
+    @Throws(CborException::class)
     suspend fun writeTag(tag: ULong) {
         writeTagInline(tag) { flushBufferSuspend() }
     }
 
     /** Writes a 64-bit unsigned tag from raw unsigned `long` bits (convenient for Java callers). */
+    @Throws(CborException::class)
     suspend fun writeTagLong(unsignedBits: Long) = writeTag(unsignedBits.toULong())
 
+    @Throws(CborException::class)
     suspend fun writeBoolean(value: Boolean) {
         writeBooleanInline(value) { flushBufferSuspend() }
     }
 
+    @Throws(CborException::class)
     suspend fun writeNull() {
         writeNullInline { flushBufferSuspend() }
     }
 
+    @Throws(CborException::class)
     suspend fun writeUndefined() {
         writeUndefinedInline { flushBufferSuspend() }
     }
 
+    @JvmSynthetic
+    @Throws(CborException::class)
     suspend fun writeSimpleValue(value: UByte) {
         writeSimpleValueInline(value) { flushBufferSuspend() }
     }
 
+    @Throws(CborException::class)
     suspend fun writeSimpleByte(value: Byte) = writeSimpleValue(value.toUByte())
 
+    @Throws(CborException::class)
     suspend fun writeFloat16(value: Double) {
         writeFloat16Inline(value) { flushBufferSuspend() }
     }
 
+    @Throws(CborException::class)
     suspend fun writeFloat32(value: Float) {
         writeFloat32Inline(value) { flushBufferSuspend() }
     }
 
+    @Throws(CborException::class)
     suspend fun writeFloat64(value: Double) {
         writeFloat64Inline(value) { flushBufferSuspend() }
     }
 
+    @Throws(CborException::class)
     suspend fun writeFloat(value: Double) {
         if (config.narrowFloats) {
             writeNarrowedFloatInline(value) { flushBufferSuspend() }
@@ -336,6 +374,7 @@ class CborGenerator internal constructor(
     /**
      * Copies [parser]'s current token (streaming large string payloads in bounded chunks).
      */
+    @Throws(CborException::class)
     suspend fun copyCurrentEvent(parser: CborParser) {
         val tok = parser.currentToken ?: throw CborException("Parser has no current token to copy")
         when (tok) {
@@ -437,6 +476,7 @@ class CborGenerator internal constructor(
      * Copies [parser]'s current token and, if positioned on a tag or structure start, all nested
      * tokens through the matching structure end in bounded chunks.
      */
+    @Throws(CborException::class)
     suspend fun copyCurrentStructure(parser: CborParser) {
         var tok = parser.currentToken ?: throw CborException("Parser has no current token to copy")
         while (tok == CborTokenType.TAG) {
@@ -465,6 +505,7 @@ class CborGenerator internal constructor(
      * Encodes [item] iteratively in bounded chunks according to [config] and flushes to the sink
      * whenever the chunk buffer fills, without allocating an unbounded pre-sized output buffer.
      */
+    @Throws(CborException::class)
     suspend fun writeDataItem(item: CborDataItem) {
         val effectiveItem = resolveDeferredBignumForDataItem(item) { flushBufferSuspend() }
         val parent = currentFrameOrNull()
@@ -478,6 +519,7 @@ class CborGenerator internal constructor(
     }
 
     /** Flushes any buffered bytes in this generator to the underlying pipe/sink. */
+    @Throws(CborException::class)
     suspend fun flush() {
         checkNotClosed()
         flushBufferSuspend()
@@ -487,6 +529,7 @@ class CborGenerator internal constructor(
      * Flushes remaining buffered bytes, marks this generator closed, and closes any managed target
      * (`closePipeOnClose` / `closeOutputOnClose`) in `finally` before propagating unclosed-scope errors.
      */
+    @Throws(CborException::class)
     suspend fun closeSuspend() {
         if (closed) return
         try {
@@ -502,6 +545,7 @@ class CborGenerator internal constructor(
         }
     }
 
+    @Throws(CborException::class)
     override fun close() {
         if (closed) return
         try {
@@ -518,14 +562,17 @@ class CborGenerator internal constructor(
     }
 
     // Synchronous / Blocking wrappers (execute directly without runBlocking on synchronous targets)
+    @Throws(CborException::class)
     fun writeUnsignedLongBlocking(unsignedBits: Long) {
         writeUnsignedIntegerInline(unsignedBits.toULong()) { flushBufferSync() }
     }
 
+    @Throws(CborException::class)
     fun writeNegativeIntegerBlocking(unsignedBits: Long) {
         writeNegativeIntegerInline(unsignedBits.toULong()) { flushBufferSync() }
     }
 
+    @Throws(CborException::class)
     fun writeLongBlocking(value: Long) {
         if (value >= 0L) {
             writeUnsignedIntegerInline(value.toULong()) { flushBufferSync() }
@@ -534,21 +581,26 @@ class CborGenerator internal constructor(
         }
     }
 
+    @Throws(CborException::class)
     fun writeIntBlocking(value: Int) = writeLongBlocking(value.toLong())
 
+    @Throws(CborException::class)
     fun writeBigIntegerBlocking(value: BigInteger) {
         writeBigIntegerInline(value) { flushBufferSync() }
     }
 
+    @Throws(CborException::class)
     fun writeFieldNameBlocking(name: String) {
         writeFieldNameInline(name) { flushBufferSync() }
     }
 
+    @Throws(CborException::class)
     fun writeFieldIdBlocking(id: Long) {
         writeFieldIdInline(id) { flushBufferSync() }
     }
 
     @JvmOverloads
+    @Throws(CborException::class)
     fun writeByteStringBlocking(
         bytes: ByteArray,
         offset: Int = 0,
@@ -557,11 +609,13 @@ class CborGenerator internal constructor(
         writeByteStringInline(bytes, offset, length) { flushBufferSync() }
     }
 
+    @Throws(CborException::class)
     fun writeByteStringHeaderBlocking(length: Long) {
         writeByteStringHeaderInline(length) { flushBufferSync() }
     }
 
     @JvmOverloads
+    @Throws(CborException::class)
     fun writeRawPayloadBlocking(
         bytes: ByteArray,
         offset: Int = 0,
@@ -570,82 +624,102 @@ class CborGenerator internal constructor(
         writeRawPayloadInline(bytes, offset, length) { flushBufferSync() }
     }
 
+    @Throws(CborException::class)
     fun writeStartIndefiniteByteStringBlocking() {
         writeStartIndefiniteByteStringInline { flushBufferSync() }
     }
 
+    @Throws(CborException::class)
     fun writeEndIndefiniteByteStringBlocking() {
         writeEndIndefiniteByteStringInline { flushBufferSync() }
     }
 
+    @Throws(CborException::class)
     fun writeTextStringBlocking(text: String) {
         writeTextStringInline(text) { flushBufferSync() }
     }
 
+    @Throws(CborException::class)
     fun writeStartIndefiniteTextStringBlocking() {
         writeStartIndefiniteTextStringInline { flushBufferSync() }
     }
 
+    @Throws(CborException::class)
     fun writeEndIndefiniteTextStringBlocking() {
         writeEndIndefiniteTextStringInline { flushBufferSync() }
     }
 
+    @Throws(CborException::class)
     fun writeStartArrayBlocking(size: Long) {
         writeStartArrayInline(size) { flushBufferSync() }
     }
 
+    @Throws(CborException::class)
     fun writeStartIndefiniteArrayBlocking() {
         writeStartIndefiniteArrayInline { flushBufferSync() }
     }
 
+    @Throws(CborException::class)
     fun writeEndArrayBlocking() {
         writeEndArrayInline { flushBufferSync() }
     }
 
+    @Throws(CborException::class)
     fun writeStartMapBlocking(size: Long) {
         writeStartMapInline(size) { flushBufferSync() }
     }
 
+    @Throws(CborException::class)
     fun writeStartIndefiniteMapBlocking() {
         writeStartIndefiniteMapInline { flushBufferSync() }
     }
 
+    @Throws(CborException::class)
     fun writeEndMapBlocking() {
         writeEndMapInline { flushBufferSync() }
     }
 
+    @Throws(CborException::class)
     fun writeTagBlocking(unsignedBits: Long) {
         writeTagInline(unsignedBits.toULong()) { flushBufferSync() }
     }
 
+    @Throws(CborException::class)
     fun writeBooleanBlocking(value: Boolean) {
         writeBooleanInline(value) { flushBufferSync() }
     }
 
+    @Throws(CborException::class)
     fun writeNullBlocking() {
         writeNullInline { flushBufferSync() }
     }
 
+    @Throws(CborException::class)
     fun writeUndefinedBlocking() {
         writeUndefinedInline { flushBufferSync() }
     }
 
+    @Throws(CborException::class)
     fun writeSimpleByteBlocking(value: Byte) {
         writeSimpleValueInline(value.toUByte()) { flushBufferSync() }
     }
 
+    @Throws(CborException::class)
     fun writeFloat16Blocking(value: Double) {
         writeFloat16Inline(value) { flushBufferSync() }
     }
 
+    @Throws(CborException::class)
     fun writeFloat32Blocking(value: Float) {
         writeFloat32Inline(value) { flushBufferSync() }
     }
 
+    @Throws(CborException::class)
     fun writeFloat64Blocking(value: Double) {
         writeFloat64Inline(value) { flushBufferSync() }
     }
 
+    @Throws(CborException::class)
     fun writeFloatBlocking(value: Double) {
         if (config.narrowFloats) {
             writeNarrowedFloatInline(value) { flushBufferSync() }
@@ -654,6 +728,7 @@ class CborGenerator internal constructor(
         }
     }
 
+    @Throws(CborException::class)
     fun copyCurrentEventBlocking(parser: CborParser) {
         if (syncSink != null && parser.isInMemorySlice) {
             copyCurrentEventSync(parser)
@@ -662,6 +737,7 @@ class CborGenerator internal constructor(
         }
     }
 
+    @Throws(CborException::class)
     fun copyCurrentStructureBlocking(parser: CborParser) {
         if (syncSink != null && parser.isInMemorySlice) {
             copyCurrentStructureSync(parser)
@@ -670,6 +746,7 @@ class CborGenerator internal constructor(
         }
     }
 
+    @Throws(CborException::class)
     fun writeDataItemBlocking(item: CborDataItem) {
         if (syncSink != null && !containsStreamingFlow(item)) {
             val effectiveItem = resolveDeferredBignumForDataItem(item) { flushBufferSync() }
@@ -686,6 +763,7 @@ class CborGenerator internal constructor(
         }
     }
 
+    @Throws(CborException::class)
     fun flushBlocking() {
         checkNotClosed()
         flushBufferSync()
@@ -2086,7 +2164,7 @@ class CborGenerator internal constructor(
                 framePool[idx]
             } else {
                 val parentCtx = if (idx == 0) rootContext else framePool[idx - 1]
-                CborWriteContext(parent = parentCtx, nestingDepth = idx + 1).also { framePool.add(it) }
+                CborWriteContext.create(parent = parentCtx, nestingDepth = idx + 1).also { framePool.add(it) }
             }
         frame.reset(major = major, indefinite = indefinite, size = size, useCanonicalSpool = useCanonicalSpool)
         depth = idx + 1
@@ -2241,7 +2319,7 @@ class CborGenerator internal constructor(
                 u = (u shl 8) or (rawMag[i].toInt() and 0xff).toULong()
             }
             val m = if (negative) CborMajorType.NEGATIVE_INTEGER else CborMajorType.POSITIVE_INTEGER
-            return CborInteger(trusted = TrustedSlice, ulongValue = u, majorType = m, tag = innerTag.tag, cbor = null)
+            return CborInteger.trusted(ulongValue = u, majorType = m, tag = innerTag.tag, cbor = null)
         }
         return CborByteString(rawMag.copyOfRange(firstNonZero, rawMag.size), tag = CborTag(innerTag.ulongValue, innerTag.tag))
     }
@@ -2551,7 +2629,7 @@ class CborGenerator internal constructor(
         runBlocking { sink!!.invoke(buffer, 0, count) }
     }
 
-    internal class GrowableByteSink(initialCapacity: Int) : ByteArrayOutputStream(maxOf(16, initialCapacity))
+    private class GrowableByteSink(initialCapacity: Int) : ByteArrayOutputStream(maxOf(16, initialCapacity))
 
     companion object {
         const val MIN_CHUNK_SIZE: Int = 16
@@ -2591,6 +2669,7 @@ class CborGenerator internal constructor(
          */
         @JvmStatic
         @JvmOverloads
+        @Throws(CborException::class)
         inline fun toByteArray(
             config: CborEncoderConfig = CborEncoderConfig.DEFAULT,
             initialCapacity: Int = DEFAULT_INITIAL_CAPACITY,
@@ -2634,6 +2713,21 @@ class CborGenerator internal constructor(
                 buffer = buffer,
                 config = config,
                 chunkSize = chunkSize,
+            )
+
+        @JvmSynthetic
+        internal fun createChannelGenerator(
+            config: CborEncoderConfig,
+            chunkSize: Int,
+            pipeOrNull: CborBytePipe?,
+            sink: suspend (ByteArray, Int, Int) -> Unit,
+        ): CborGenerator =
+            CborGenerator(
+                config = config,
+                chunkSize = chunkSize,
+                closePipeOnClose = false,
+                pipeOrNull = pipeOrNull,
+                sink = sink,
             )
 
         private fun utf8ByteLength(text: String): Long {

@@ -42,9 +42,11 @@ class CborChannel
         @Volatile
         private var closed = false
 
+        @get:JvmSynthetic
         internal val readPos: Long
             get() = bytePipe.readPos
 
+        @get:JvmSynthetic
         internal val writePos: Long
             get() = bytePipe.writePos
 
@@ -64,10 +66,9 @@ class CborChannel
         fun generator(
             chunkSize: Int = defaultGeneratorChunkSize(),
         ): CborGenerator =
-            CborGenerator(
+            CborGenerator.createChannelGenerator(
                 config = encoderConfig,
                 chunkSize = chunkSize,
-                closePipeOnClose = false,
                 pipeOrNull = bytePipe,
                 sink = { bytes, offset, length -> publishGeneratedChunk(bytes, offset, length) },
             )
@@ -143,6 +144,7 @@ class CborChannel
          * Reads the next root [CborDataItem] from this channel, suspending until bytes arrive or
          * throwing [CborException] at EOF or malformed/truncated input.
          */
+        @Throws(CborException::class)
         suspend fun read(tag: CborTag? = null): CborDataItem {
             activeItemReaders.incrementAndGet()
             try {
@@ -305,6 +307,7 @@ class CborChannel
          * without waiting for missing [asByteBufferFlow] subscribers or filling unconsumed parser
          * storage during byte-only collection.
          */
+        @Throws(CborException::class)
         suspend fun write(
             dataItem: CborDataItem,
             @Suppress("UNUSED_PARAMETER")

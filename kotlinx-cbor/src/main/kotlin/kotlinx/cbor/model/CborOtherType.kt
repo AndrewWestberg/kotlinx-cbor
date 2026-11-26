@@ -15,6 +15,8 @@ enum class CborOtherType {
     BREAK;
 
     companion object {
+        @JvmStatic
+        @Throws(CborException::class)
         fun fromByte(byte: Byte): CborOtherType {
             val unsigned = byte.toInt() and 0xff
             val info = unsigned and 0x1f

@@ -10,6 +10,7 @@ import java.util.IdentityHashMap
 
 private const val HEX_DIGITS = "0123456789abcdef"
 
+@JvmSynthetic
 internal fun formatCborDiagnostic(
     root: CborDataItem,
     includeEncodingIndicators: Boolean = true,
@@ -250,6 +251,7 @@ private fun appendTagChainPrefix(
     return count
 }
 
+@JvmSynthetic
 internal fun formatCborTagDiagnostic(
     tag: CborTag,
     includeEncodingIndicators: Boolean = true,
@@ -366,8 +368,8 @@ private fun appendDefiniteTextString(
         val encoded = item.cbor
         if (encoded != null && encoded.byteSize() > 0L) {
             val actualInfo = AdditionalInfo.ofByte(encoded.readByte(0L))
-            val headerLen = actualInfo.definiteHeaderSize("Invalid text string header")
-            val utf8Length = encoded.byteSize().toULong() - headerLen
+            val headerLen = actualInfo.definiteHeaderSize("Invalid text string header").toLong()
+            val utf8Length = (encoded.byteSize() - headerLen).toULong()
             widthIndicatorFor(actualInfo, AdditionalInfo.ofLength(utf8Length))?.let(sb::append)
         }
     }

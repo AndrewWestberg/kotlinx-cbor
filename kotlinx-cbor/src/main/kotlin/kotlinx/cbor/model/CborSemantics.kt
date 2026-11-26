@@ -1,6 +1,7 @@
 package kotlinx.cbor.model
 
 /** Container keys can nest arbitrarily; hashing and equality must not recurse on untrusted input. */
+@JvmSynthetic
 internal fun containerHashCode(root: CborDataItem): Int {
     val stack = ArrayDeque<HashFrame>()
     var item = root
@@ -67,6 +68,7 @@ private class HashFrame(private val item: CborDataItem) {
     fun finish(): Int = 31 * item.headerHashCode() + result
 }
 
+@JvmSynthetic
 internal fun containerEquals(
     left: CborDataItem,
     right: CborDataItem

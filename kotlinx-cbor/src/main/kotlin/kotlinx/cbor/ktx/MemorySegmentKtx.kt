@@ -1,3 +1,5 @@
+@file:JvmName("SegmentReadOps")
+
 package kotlinx.cbor.ktx
 
 import java.lang.foreign.MemorySegment
@@ -11,10 +13,14 @@ private val INT_BE_UNALIGNED: ValueLayout.OfInt =
 private val LONG_BE_UNALIGNED: ValueLayout.OfLong =
     ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.BIG_ENDIAN)
 
+@JvmSynthetic
 internal fun MemorySegment.readByte(readPos: Long): Byte = get(ValueLayout.JAVA_BYTE, readPos)
 
+@JvmSynthetic
 internal fun MemorySegment.readShort(readPos: Long): ULong = get(SHORT_BE_UNALIGNED, readPos).toUShort().toULong()
 
+@JvmSynthetic
 internal fun MemorySegment.readInt(readPos: Long): ULong = get(INT_BE_UNALIGNED, readPos).toUInt().toULong()
 
+@JvmSynthetic
 internal fun MemorySegment.readLong(readPos: Long): ULong = get(LONG_BE_UNALIGNED, readPos).toULong()

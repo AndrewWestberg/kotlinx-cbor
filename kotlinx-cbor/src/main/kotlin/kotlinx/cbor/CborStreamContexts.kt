@@ -6,7 +6,6 @@ import kotlinx.cbor.model.CborMajorType
 import kotlinx.cbor.model.CborTextString
 import kotlinx.cbor.model.MAX_CONTAINER_PATH_CHARS
 import kotlinx.cbor.model.MAX_CONTAINER_PATH_DEPTH
-import kotlinx.cbor.model.TrustedSlice
 import kotlinx.cbor.model.previewCborItem
 import kotlinx.cbor.model.simpleIdentifierOrNull
 import java.io.ByteArrayOutputStream
@@ -18,20 +17,48 @@ import java.io.ByteArrayOutputStream
  * Context instances are pooled per nesting depth inside [CborGenerator] so non-canonical scalar
  * and container writes perform zero per-token heap allocations.
  */
-class CborWriteContext internal constructor(
+class CborWriteContext private constructor(
     val parent: CborWriteContext?,
     val nestingDepth: Int,
 ) {
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var major: Int = ROOT_MAJOR
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var indefinite: Boolean = false
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var declaredLength: Long = -1L
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var remaining: Long = -1L
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var completedCount: Long = 0L
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var inValue: Boolean = false
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var explicitFieldMode: Boolean = false
 
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var activeFieldName: String? = null
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var activeHasFieldId: Boolean = false
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var activeFieldId: Long = 0L
 
     // Open-addressed String duplicate-key table (lazily allocated per pooled frame, zero Node allocations)
@@ -45,15 +72,31 @@ class CborWriteContext internal constructor(
 
     // Fallback semantic set for complex/tagged CBOR map keys or mixed-representation keys
     private var complexKeys: HashSet<CborDataItem>? = null
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var capturingComplexKey: Boolean = false
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var complexKeySpool: ByteArrayOutputStream? = null
 
     // Canonical map spool when CborEncoderConfig.canonicalMode != CanonicalMode.NONE
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var canonicalSpool: CanonicalMapSpool? = null
 
     // Indefinite bignum byte-string spool when normalizeBignums = true and definiteLengthsOnly = false
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var bignumIndefTag: Int = 0
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var bignumIndefHadOuterTags: Boolean = false
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var bignumIndefSpool: ByteArrayOutputStream? = null
 
     val inRoot: Boolean
@@ -160,6 +203,7 @@ class CborWriteContext internal constructor(
 
     override fun toString(): String = pathAsString()
 
+    @JvmSynthetic
     internal fun reset(
         major: Int,
         indefinite: Boolean,
@@ -215,19 +259,21 @@ class CborWriteContext internal constructor(
         complexKeySpool?.reset()
 
         if (useCanonicalSpool && (indefinite || size > 0L)) {
-            val spool = canonicalSpool ?: CanonicalMapSpool().also { canonicalSpool = it }
+            val spool = canonicalSpool ?: CanonicalMapSpool.create().also { canonicalSpool = it }
             spool.reset()
         } else {
             canonicalSpool?.reset()
         }
     }
 
+    @JvmSynthetic
     internal fun clearActiveEntryMetadata() {
         activeFieldName = null
         activeHasFieldId = false
         activeFieldId = 0L
     }
 
+    @JvmSynthetic
     internal fun recordStringKey(key: String) {
         activeFieldName = key
         activeHasFieldId = false
@@ -262,6 +308,7 @@ class CborWriteContext internal constructor(
         }
     }
 
+    @JvmSynthetic
     internal fun recordIntKey(
         major: Int,
         unsignedArg: ULong,
@@ -335,6 +382,7 @@ class CborWriteContext internal constructor(
         }
     }
 
+    @JvmSynthetic
     internal fun recordDataItemKey(item: CborDataItem) {
         when (item) {
             is CborTextString -> {
@@ -402,13 +450,27 @@ class CborWriteContext internal constructor(
         return next
     }
 
-    internal class CanonicalMapSpool {
+    internal class CanonicalMapSpool private constructor() {
+        companion object {
+            @JvmSynthetic
+            internal fun create(): CanonicalMapSpool = CanonicalMapSpool()
+        }
+
+        @get:JvmSynthetic
         val keyBuf = ByteArrayOutputStream(32)
+
+        @get:JvmSynthetic
         val valBuf = ByteArrayOutputStream(32)
+
+        @get:JvmSynthetic
         val entries = ArrayList<Pair<ByteArray, ByteArray>>(8)
         private val seenKeys = HashSet<CanonicalKeyBytes>(8)
+
+        @get:JvmSynthetic
+        @set:JvmSynthetic
         var pendingKeyBytes: ByteArray? = null
 
+        @JvmSynthetic
         fun reset() {
             keyBuf.reset()
             valBuf.reset()
@@ -417,6 +479,7 @@ class CborWriteContext internal constructor(
             pendingKeyBytes = null
         }
 
+        @JvmSynthetic
         fun finishKey(pathProvider: () -> String): ByteArray {
             val bytes = keyBuf.toByteArray()
             keyBuf.reset()
@@ -428,6 +491,7 @@ class CborWriteContext internal constructor(
             return bytes
         }
 
+        @JvmSynthetic
         fun finishValue() {
             val kBytes = pendingKeyBytes ?: error("Missing canonical key bytes")
             val vBytes = valBuf.toByteArray()
@@ -449,12 +513,17 @@ class CborWriteContext internal constructor(
         internal const val ROOT_MAJOR: Int = -1
         private const val MAX_RETAINED_TABLE_CAPACITY: Int = 512
 
+        @JvmSynthetic
+        internal fun create(
+            parent: CborWriteContext?,
+            nestingDepth: Int,
+        ): CborWriteContext = CborWriteContext(parent = parent, nestingDepth = nestingDepth)
+
         private fun buildUntaggedCborInteger(
             major: Int,
             unsignedArg: ULong,
         ): CborInteger =
-            CborInteger(
-                trusted = TrustedSlice,
+            CborInteger.trusted(
                 ulongValue = unsignedArg,
                 majorType = if (major == 0) CborMajorType.POSITIVE_INTEGER else CborMajorType.NEGATIVE_INTEGER,
                 tag = null,
@@ -522,21 +591,49 @@ class CborWriteContext internal constructor(
  * Context instances are pooled per nesting depth inside [CborParser] so pull-parser token
  * traversal performs zero per-token heap allocations.
  */
-class CborReadContext internal constructor(
+class CborReadContext private constructor(
     private val owner: CborParser,
     val parent: CborReadContext?,
     val nestingDepth: Int,
 ) {
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var major: Int = ROOT_MAJOR
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var startOffset: Long = 0L
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var indefinite: Boolean = false
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var declaredLength: Long = -1L
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var remaining: Long = -1L
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var index: Long = 0L
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var inValue: Boolean = false
 
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var cachedCurrentName: String? = null
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var hasFieldId: Boolean = false
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var fieldIdValue: Long = 0L
 
     val inRoot: Boolean
@@ -569,6 +666,7 @@ class CborReadContext internal constructor(
     val currentIndex: Long
         get() = index
 
+    @get:Throws(CborException::class)
     val currentName: String?
         get() {
             if (major != 5) return null
@@ -581,6 +679,7 @@ class CborReadContext internal constructor(
             return owner.resolveFrameCurrentName(this)
         }
 
+    @get:Throws(CborException::class)
     val hasCurrentName: Boolean
         get() = currentName != null
 
@@ -609,6 +708,7 @@ class CborReadContext internal constructor(
 
     override fun toString(): String = pathAsString()
 
+    @JvmSynthetic
     internal fun resetContext(
         major: Int,
         startOffset: Long,
@@ -627,6 +727,7 @@ class CborReadContext internal constructor(
         this.fieldIdValue = 0L
     }
 
+    @JvmSynthetic
     internal fun clearEntryKeyName() {
         cachedCurrentName = null
         hasFieldId = false
@@ -636,6 +737,14 @@ class CborReadContext internal constructor(
     companion object {
         internal const val ROOT_MAJOR: Int = -1
 
+        @JvmSynthetic
+        internal fun create(
+            owner: CborParser,
+            parent: CborReadContext?,
+            nestingDepth: Int,
+        ): CborReadContext = CborReadContext(owner = owner, parent = parent, nestingDepth = nestingDepth)
+
+        @JvmSynthetic
         internal fun appendPreviewKeySegment(
             sb: StringBuilder,
             keyItem: CborDataItem?,

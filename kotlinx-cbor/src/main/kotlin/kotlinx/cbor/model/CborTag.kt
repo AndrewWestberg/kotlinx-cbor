@@ -13,40 +13,41 @@ import java.lang.foreign.MemorySegment
  * [tag] points outward to any enclosing tag; encoding therefore visits outermost tags first.
  */
 class CborTag private constructor(
-    value: ULong?,
+    explicitBits: Long,
+    hasExplicitValue: Boolean,
     val tag: CborTag?,
-    @get:JvmSynthetic
-    internal val cbor: MemorySegment?,
+    rawSlice: Any?,
     trustedSlice: Boolean,
 ) {
-    internal constructor(
-        value: ULong? = null,
-        tag: CborTag? = null,
-        cbor: MemorySegment?,
-    ) : this(value, tag, cbor, trustedSlice = false)
-
-    internal constructor(
-        trusted: TrustedSlice,
-        ulongValue: ULong,
-        tag: CborTag?,
-        cbor: MemorySegment,
-    ) : this(ulongValue, tag, cbor, trustedSlice = trusted === TrustedSlice)
+    @get:JvmSynthetic
+    internal val cbor: MemorySegment? = rawSlice as? MemorySegment
 
     @JvmOverloads
     constructor(
         value: Long,
         tag: CborTag? = null,
-    ) : this(value.toULong(), tag, null, trustedSlice = true)
+    ) : this(value, true, tag, null, trustedSlice = true)
 
     @JvmOverloads
     constructor(
         value: Int,
         tag: CborTag? = null,
-    ) : this(value.toLong().toULong(), tag, null, trustedSlice = true)
+    ) : this(value.toLong(), true, tag, null, trustedSlice = true)
 
     /** Unsigned 64-bit CBOR tag number (`0..2^64-1`). */
-    val ulongValue: ULong = if (trustedSlice) value!! else decodeOrValidateTag(value, cbor)
+    @get:JvmName("getUlongValue")
+    val ulongValue: ULong =
+        if (trustedSlice) {
+            explicitBits.toULong()
+        } else {
+            decodeOrValidateTag(if (hasExplicitValue) explicitBits.toULong() else null, cbor)
+        }
 
+    /** Signed 64-bit representation of [ulongValue] for Java interoperability (`Long.compareUnsigned` / `Long.toUnsignedString`). */
+    val tagNumber: Long
+        get() = ulongValue.toLong()
+
+    @get:JvmSynthetic
     internal val additionalInfo: AdditionalInfo
         get() = AdditionalInfo.ofLength(ulongValue)
 
@@ -75,6 +76,8 @@ class CborTag private constructor(
                 onIndefinite = { throw CborException("Indefinite length not supported for CborTag") },
             )
 
+    @JvmName("encodedSize")
+    @Throws(CborException::class)
     fun encodedSize(): ULong {
         var length = 0uL
         var current: CborTag? = this
@@ -85,6 +88,7 @@ class CborTag private constructor(
         return length
     }
 
+    @Throws(CborException::class)
     suspend fun encodeCbor(buffer: LongByteBuffer? = null): LongByteBuffer {
         val buf = buffer ?: LongByteBuffer.allocate(encodedSize().toLong())
         val tags = ArrayList<CborTag>()
@@ -169,15 +173,31 @@ class CborTag private constructor(
     }
 
     companion object {
+        @JvmSynthetic
         operator fun invoke(
             value: ULong,
             tag: CborTag? = null,
         ): CborTag = CborTag(value.toLong(), tag)
 
+        @JvmSynthetic
         operator fun invoke(
             value: UInt,
             tag: CborTag? = null,
         ): CborTag = CborTag(value.toULong().toLong(), tag)
+
+        @JvmSynthetic
+        internal operator fun invoke(
+            value: ULong? = null,
+            tag: CborTag? = null,
+            cbor: MemorySegment?,
+        ): CborTag = CborTag(value?.toLong() ?: 0L, value != null, tag, cbor, trustedSlice = false)
+
+        @JvmSynthetic
+        internal fun trusted(
+            ulongValue: ULong,
+            tag: CborTag?,
+            cbor: MemorySegment,
+        ): CborTag = CborTag(ulongValue.toLong(), true, tag, cbor, trustedSlice = true)
 
         const val STANDARD_DATE_TIME: Long = 0L
         const val EPOCH_DATE_TIME: Long = 1L

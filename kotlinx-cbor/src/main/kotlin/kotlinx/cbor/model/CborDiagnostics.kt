@@ -10,8 +10,6 @@ import kotlinx.cbor.ktx.readShort
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
 
-internal object TrustedSlice
-
 internal const val MAX_CONTAINER_PATH_DEPTH = 16
 internal const val MAX_CONTAINER_PATH_CHARS = 256
 internal const val MAX_KEY_PREVIEW_DEPTH = 4
@@ -20,8 +18,10 @@ internal const val MAX_KEY_PREVIEW_STRING_CHARS = 32
 internal const val MAX_KEY_PREVIEW_BYTES = 16
 internal const val MAX_KEY_PREVIEW_CHARS = 96
 
+@JvmSynthetic
 internal fun Any.cborTypeName(fallback: String): String = javaClass.simpleName.ifEmpty { javaClass.superclass?.simpleName ?: fallback }
 
+@JvmSynthetic
 internal inline fun validateUtf8Slice(
     segment: MemorySegment,
     start: Long,
@@ -62,6 +62,7 @@ internal inline fun validateUtf8Slice(
     }
 }
 
+@JvmSynthetic
 internal fun validateDiscreteNumberSlice(
     cbor: MemorySegment,
     expectedMajorType: CborMajorType,
@@ -126,6 +127,7 @@ internal fun validateDiscreteNumberSlice(
     }
 }
 
+@JvmSynthetic
 internal fun resolveIntegerSliceMajorType(
     value: java.math.BigInteger?,
     cbor: MemorySegment?,
@@ -160,6 +162,7 @@ internal fun resolveIntegerSliceMajorType(
     return if (nonNullValue.signum() < 0) CborMajorType.NEGATIVE_INTEGER else CborMajorType.POSITIVE_INTEGER
 }
 
+@JvmSynthetic
 internal fun validateOtherSlice(
     cbor: MemorySegment,
     expectedType: CborOtherType,
@@ -231,6 +234,7 @@ internal fun validateOtherSlice(
     }
 }
 
+@JvmSynthetic
 internal fun validateStringSlice(
     cbor: MemorySegment,
     expectedMajorType: CborMajorType,
@@ -424,6 +428,7 @@ internal fun validateStringSlice(
     }
 }
 
+@JvmSynthetic
 internal fun validateContainerSlice(
     cbor: MemorySegment,
     expectedMajorType: CborMajorType,
@@ -480,6 +485,7 @@ internal fun validateContainerSlice(
     }
 }
 
+@JvmSynthetic
 internal fun previewCborItem(
     item: CborDataItem,
     maxChars: Int = MAX_KEY_PREVIEW_CHARS,
@@ -493,6 +499,7 @@ internal fun previewCborItem(
     return sb.toString()
 }
 
+@JvmSynthetic
 internal fun simpleIdentifierOrNull(text: CborTextString): String? {
     if (text.tag != null) return null
     val sample = sampleTextString(text, maxChars = MAX_KEY_PREVIEW_STRING_CHARS + 1)

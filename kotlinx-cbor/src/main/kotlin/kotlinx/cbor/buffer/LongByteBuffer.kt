@@ -3,6 +3,7 @@ package kotlinx.cbor.buffer
 import kotlinx.cbor.CborException
 import kotlinx.cbor.formatHexByte
 import kotlinx.cbor.model.validateUtf8Slice
+import java.io.IOException
 import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
@@ -18,22 +19,34 @@ import java.nio.file.StandardOpenOption
  * An [AutoCloseable] read-only memory-mapped [LongByteBuffer] backed by a file channel mapping
  * supporting payloads larger than 2 GiB without exposing `java.lang.foreign` preview types.
  */
-class MappedLongByteBuffer internal constructor(
+class MappedLongByteBuffer private constructor(
     val buffer: LongByteBuffer,
-    private val arena: Arena,
+    rawArena: Any,
 ) : AutoCloseable {
+    private val arena: Arena = rawArena as Arena
+
     override fun close() {
         arena.close()
     }
+
+    companion object {
+        @JvmSynthetic
+        internal fun create(
+            buffer: LongByteBuffer,
+            arena: Arena,
+        ): MappedLongByteBuffer = MappedLongByteBuffer(buffer, arena)
+    }
 }
 
-class LongByteBuffer internal constructor(
-    var mark: Long = -1,
-    var position: Long = 0,
-    var limit: Long = 0,
-    var capacity: Long = 0,
-    private val memorySegment: MemorySegment,
+class LongByteBuffer private constructor(
+    var mark: Long,
+    var position: Long,
+    var limit: Long,
+    var capacity: Long,
+    rawSegment: Any,
 ) {
+    private val memorySegment: MemorySegment = rawSegment as MemorySegment
+
     fun flip(): LongByteBuffer {
         limit = position
         position = 0
@@ -166,11 +179,14 @@ class LongByteBuffer internal constructor(
         return asSlice().toArray(ValueLayout.JAVA_BYTE)
     }
 
+    @JvmSynthetic
     internal fun contentSlice(): MemorySegment = memorySegment.asSlice(0, limit)
 
+    @JvmSynthetic
     internal fun contentEquals(other: LongByteBuffer): Boolean =
         limit == other.limit && MemorySegment.mismatch(memorySegment, 0, limit, other.memorySegment, 0, other.limit) < 0
 
+    @JvmSynthetic
     internal fun contentHashCode(seed: Int): Int {
         var result = seed
         var offset = 0L
@@ -179,6 +195,7 @@ class LongByteBuffer internal constructor(
     }
 
     @JvmOverloads
+    @Throws(CborException::class)
     fun asString(throwOnInvalidSequence: Boolean = true): String {
         val rem = remaining()
         require(rem <= Int.MAX_VALUE) { "The buffer is too large" }
@@ -260,28 +277,38 @@ class LongByteBuffer internal constructor(
         private val LONG_BE_UNALIGNED: ValueLayout.OfLong =
             ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.BIG_ENDIAN)
 
+        @JvmSynthetic
+        internal operator fun invoke(
+            mark: Long = -1,
+            position: Long = 0,
+            limit: Long = 0,
+            capacity: Long = 0,
+            memorySegment: MemorySegment,
+        ): LongByteBuffer = LongByteBuffer(mark, position, limit, capacity, memorySegment)
+
         @JvmStatic
         fun allocate(capacity: Long): LongByteBuffer {
             require(capacity in 0..Int.MAX_VALUE.toLong()) { "Capacity must fit a JVM byte array" }
             val memorySegment = MemorySegment.ofArray(ByteArray(capacity.toInt()))
             // Arena.ofAuto().allocate(capacity)
-            return LongByteBuffer(limit = capacity, capacity = capacity, memorySegment = memorySegment)
+            return LongByteBuffer(-1, 0, capacity, capacity, memorySegment)
         }
 
         @JvmStatic
         fun wrap(array: ByteArray): LongByteBuffer {
             val memorySegment = MemorySegment.ofArray(array)
-            return LongByteBuffer(limit = array.size.toLong(), capacity = array.size.toLong(), memorySegment = memorySegment)
+            return LongByteBuffer(-1, 0, array.size.toLong(), array.size.toLong(), memorySegment)
         }
 
         @JvmStatic
+        @Throws(IOException::class)
         fun mapReadOnly(path: Path): MappedLongByteBuffer {
             val arena = Arena.ofShared()
             try {
                 FileChannel.open(path, StandardOpenOption.READ).use { file ->
                     val size = file.size()
                     val segment = file.map(FileChannel.MapMode.READ_ONLY, 0, size, arena)
-                    return MappedLongByteBuffer(segment.asLongByteBuffer(), arena)
+                    return MappedLongByteBuffer.create(segment.asLongByteBuffer(), arena)
                 }
             } catch (t: Throwable) {
                 try {
@@ -295,7 +322,7 @@ class LongByteBuffer internal constructor(
 
         @JvmSynthetic
         internal fun MemorySegment.asLongByteBuffer(): LongByteBuffer {
-            return LongByteBuffer(limit = this.byteSize(), capacity = this.byteSize(), memorySegment = this)
+            return LongByteBuffer(-1, 0, this.byteSize(), this.byteSize(), this)
         }
     }
 }

@@ -7,6 +7,8 @@ import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.w3c.dom.Element
+import java.io.ByteArrayInputStream
+import java.io.DataInputStream
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
@@ -212,6 +214,7 @@ class PublishingAndJavaApiTest {
             javaSource,
             """
             import java.io.ByteArrayOutputStream;
+            import java.io.IOException;
             import java.math.BigInteger;
             import java.net.URI;
             import java.nio.ByteBuffer;
@@ -225,6 +228,8 @@ class PublishingAndJavaApiTest {
             import kotlinx.cbor.Cbor;
             import kotlinx.cbor.CborBytePipe;
             import kotlinx.cbor.CborChannel;
+            import kotlinx.cbor.CborCodec;
+            import kotlinx.cbor.CborDecodeResult;
             import kotlinx.cbor.CborDecoderConfig;
             import kotlinx.cbor.CborEncoderConfig;
             import kotlinx.cbor.CborException;
@@ -242,7 +247,15 @@ class PublishingAndJavaApiTest {
             import kotlinx.coroutines.flow.Flow;
 
             public class JavaConsumer {
-                public static void main(String[] args) {
+                public static void main(String[] args) throws CborException {
+                    if (!IOException.class.isAssignableFrom(CborException.class)) {
+                        throw new AssertionError("CborException must extend IOException");
+                    }
+                    CborException oneArg = new CborException("one-arg");
+                    CborException twoArg = new CborException("two-arg", new IOException("io-cause"));
+                    if (!"one-arg".equals(oneArg.getMessage()) || twoArg.getCause() == null) {
+                        throw new AssertionError("CborException 1-arg / 2-arg constructors failed");
+                    }
                     CborChannel channel = new CborChannel(1024L);
                     Flow<LongByteBuffer> byteFlow = channel.asByteBufferFlow();
                     if (byteFlow == null) throw new AssertionError("Expected non-null Flow");
@@ -259,6 +272,17 @@ class PublishingAndJavaApiTest {
 
                     CborTag outerTag = new CborTag(1L);
                     CborTag innerTag = new CborTag(2L, outerTag);
+                    CborTag maxTag = new CborTag(-1L);
+                    if (outerTag.getUlongValue() != 1L ||
+                        outerTag.getTagNumber() != 1L ||
+                        outerTag.encodedSize() != 1L ||
+                        innerTag.encodedSize() != 2L ||
+                        maxTag.getUlongValue() != -1L ||
+                        maxTag.getTagNumber() != -1L ||
+                        maxTag.encodedSize() != 9L ||
+                        !"18446744073709551615".equals(Long.toUnsignedString(maxTag.getUlongValue()))) {
+                        throw new AssertionError("CborTag Java 21 getters or encodedSize failed");
+                    }
 
                     CborInteger iByte = new CborInteger((byte) -8);
                     CborInteger iShort = new CborInteger((short) 1024);
@@ -268,13 +292,23 @@ class PublishingAndJavaApiTest {
                     if (iByte.byteValueExact() != (byte) -8 ||
                         iShort.shortValueExact() != (short) 1024 ||
                         iInt.intValueExact() != 42 ||
-                        iLong.longValueExact() != 42L) {
-                        throw new AssertionError("Exact integer extractors failed in Java");
+                        iLong.longValueExact() != 42L ||
+                        iInt.ubyteValueExact() != (byte) 42 ||
+                        iInt.ushortValueExact() != (short) 42 ||
+                        iInt.uintValueExact() != 42 ||
+                        iInt.ulongValueExact() != 42L ||
+                        iLongTagged.encodedSize() != 4L) {
+                        throw new AssertionError("Exact integer extractors or encodedSize failed in Java");
                     }
                     CborInteger iBig = new CborInteger(BigInteger.valueOf(100L));
                     CborInteger iBigTagged = new CborInteger(BigInteger.TEN, outerTag);
                     CborInteger iStr = new CborInteger("18446744073709551615");
                     CborInteger iStrTagged = new CborInteger("-18446744073709551616", outerTag);
+                    if (iStr.getUlongValue() != -1L ||
+                        iStr.getRawWireArgument() != -1L ||
+                        iStr.ulongValueExact() != -1L) {
+                        throw new AssertionError("Unsigned 64-bit CborDiscreteNumber getters failed in Java");
+                    }
 
                     CborTextString text = new CborTextString("hello");
                     CborTextString textTagged = new CborTextString("world", outerTag);
@@ -293,8 +327,17 @@ class PublishingAndJavaApiTest {
                     CborSimpleValue svByteTagged = new CborSimpleValue((byte) 32, outerTag);
                     CborSimpleValue svType = new CborSimpleValue(CborSimpleValueType.TRUE);
                     CborSimpleValue svTypeTagged = new CborSimpleValue(CborSimpleValueType.NULL, outerTag);
-                    if (!svBool.getBooleanValue() || svTypeTagged.getBooleanValueOrNull() != null) {
-                        throw new AssertionError("Boolean simple value readers failed in Java");
+                    CborSimpleValue sv200 = CborSimpleValue.ofUnsigned(200);
+                    if (!svBool.getBooleanValue() ||
+                        svTypeTagged.getBooleanValueOrNull() != null ||
+                        !CborSimpleValue.TRUE.equals(svBool) ||
+                        CborSimpleValue.FALSE.getBooleanValue() ||
+                        CborSimpleValue.NULL.getIntValue() != 22 ||
+                        CborSimpleValue.UNDEFINED.getIntValue() != 23 ||
+                        CborSimpleValue.RESERVED.getCborSimpleValueType() != CborSimpleValueType.RESERVED ||
+                        sv200.getIntValue() != 200 ||
+                        Byte.toUnsignedInt(sv200.getUnsignedValue()) != 200) {
+                        throw new AssertionError("CborSimpleValue constants or unsigned readers failed in Java");
                     }
 
                     CborArray array = new CborArray(new ArrayList<>());
@@ -321,7 +364,12 @@ class PublishingAndJavaApiTest {
                     array.add(svByteTagged);
                     array.add(svType);
                     array.add(svTypeTagged);
-                    if (array.getByte(0) != (byte) -8 || array.getInt(2) != 42) {
+                    if (array.getByte(0) != (byte) -8 ||
+                        array.getInt(2) != 42 ||
+                        array.getUShort(1) != (short) 1024 ||
+                        array.getUByte(2) != (byte) 42 ||
+                        array.getUInt(2) != 42 ||
+                        array.getULong(7) != -1L) {
                         throw new AssertionError("Typed CborArray getters failed in Java");
                     }
 
@@ -329,8 +377,41 @@ class PublishingAndJavaApiTest {
                     map.put(text, array);
                     map.put("count", 99);
                     map.put(7L, true);
-                    if (map.getInt("count") != 99 || !map.getBoolean(7L) || !map.containsKey("count") || !map.containsKey(7L)) {
+                    if (map.getInt("count") != 99 ||
+                        map.getUByte("count") != (byte) 99 ||
+                        map.getUShort("count") != (short) 99 ||
+                        map.getUInt("count") != 99 ||
+                        map.getULong("count") != 99L ||
+                        !map.getBoolean(7L) ||
+                        !map.containsKey("count") ||
+                        !map.containsKey(7L)) {
                         throw new AssertionError("Typed CborMap operations failed in Java");
+                    }
+
+                    // Verify 1-argument and 3-argument static Cbor codecs and configured CborCodec instances
+                    byte[] single42 = Cbor.encodeToByteArray(iLong);
+                    byte[] padded42 = new byte[] { (byte) 0xff, single42[0], single42[1], (byte) 0xee };
+                    if (!Cbor.decodeFull(single42).equals(iLong) ||
+                        !Cbor.decodeFull(padded42, 1, 2).equals(iLong)) {
+                        throw new AssertionError("1-arg or 3-arg static Cbor.decodeFull failed in Java");
+                    }
+                    CborDecodeResult first1Arg = Cbor.decodeFirst(new byte[] { 0x01, 0x02 });
+                    CborDecodeResult first3Arg = Cbor.decodeFirst(new byte[] { (byte) 0xaa, 0x01, 0x02 }, 1, 2);
+                    if (first1Arg.getBytesConsumed() != 1L ||
+                        first3Arg.getBytesConsumed() != 1L ||
+                        !first1Arg.getItem().equals(new CborInteger(1L)) ||
+                        !first3Arg.getItem().equals(new CborInteger(1L))) {
+                        throw new AssertionError("1-arg or 3-arg static Cbor.decodeFirst failed in Java");
+                    }
+                    if (Cbor.decodeSequence(new byte[] { 0x01, 0x02 }).size() != 2) {
+                        throw new AssertionError("1-arg static Cbor.decodeSequence failed in Java");
+                    }
+                    CborCodec configuredCodec = Cbor.configured(
+                        CborDecoderConfig.LENGTH_FIRST_CANONICAL,
+                        CborEncoderConfig.LENGTH_FIRST_CANONICAL
+                    );
+                    if (!Cbor.LENGTH_FIRST_CANONICAL.decodeFull(configuredCodec.encodeToByteArray(iLong)).equals(iLong)) {
+                        throw new AssertionError("Cbor.configured / LENGTH_FIRST_CANONICAL round-trip failed");
                     }
 
                     CanonicalMap canonical = new CanonicalMap();
@@ -542,10 +623,8 @@ class PublishingAndJavaApiTest {
                     boolean caughtStrictDefault = false;
                     try {
                         badUtf8.asString();
-                    } catch (Exception expected) {
-                        if (expected instanceof CborException cborEx) {
-                            caughtStrictDefault = cborEx.getOffendingByte() != null && cborEx.getOffendingByte() == 0xff;
-                        }
+                    } catch (CborException cborEx) {
+                        caughtStrictDefault = cborEx.getOffendingByte() != null && cborEx.getOffendingByte() == 0xff;
                     }
                     if (!caughtStrictDefault || badUtf8.position() != 1L || badUtf8.limit() != 3L || badUtf8.getMark() != 1L) {
                         throw new AssertionError("Expected LongByteBuffer.asString() to throw CborException without mutating state");
@@ -553,8 +632,8 @@ class PublishingAndJavaApiTest {
                     boolean caughtStrictExplicit = false;
                     try {
                         badUtf8.asString(true);
-                    } catch (Exception expected) {
-                        caughtStrictExplicit = expected instanceof CborException;
+                    } catch (CborException expected) {
+                        caughtStrictExplicit = true;
                     }
                     if (!caughtStrictExplicit) {
                         throw new AssertionError("Expected LongByteBuffer.asString(true) to throw CborException");
@@ -571,8 +650,8 @@ class PublishingAndJavaApiTest {
                     boolean caughtHeader = false;
                     try {
                         recParser.readDataItemBlocking();
-                    } catch (Exception expected) {
-                        caughtHeader = expected instanceof CborException;
+                    } catch (CborException expected) {
+                        caughtHeader = true;
                     }
                     if (!caughtHeader) {
                         throw new AssertionError("Expected CborException on reserved 0x1c");
@@ -595,6 +674,70 @@ class PublishingAndJavaApiTest {
                     recPipe.close();
                     if (!new CborInteger(7L).equals(recParser.readDataItemBlocking())) {
                         throw new AssertionError("Expected 7 after pipe and parser reset()");
+                    }
+
+                    // Exercise CborParser unsigned token getters (getTagValue, getUlongValue, getSimpleValue)
+                    try (CborParser unsignedParser = CborParser.fromBytes(new byte[] {
+                        (byte) 0xd8, 0x2a, (byte) 0x18, (byte) 0xc8, (byte) 0xf8, (byte) 0xc8
+                    })) {
+                        if (unsignedParser.nextTokenBlocking() != CborTokenType.TAG || unsignedParser.getTagValue() != 42L) {
+                            throw new AssertionError("Expected getTagValue() == 42L");
+                        }
+                        if (unsignedParser.nextTokenBlocking() != CborTokenType.UNSIGNED_INTEGER || unsignedParser.getUlongValue() != 200L) {
+                            throw new AssertionError("Expected getUlongValue() == 200L");
+                        }
+                        if (unsignedParser.nextTokenBlocking() != CborTokenType.SIMPLE_VALUE ||
+                            Byte.toUnsignedInt(unsignedParser.getSimpleValue()) != 200) {
+                            throw new AssertionError("Expected getSimpleValue() == 200");
+                        }
+                    }
+
+                    // Exercise checked catch (CborException) across Cbor, CborDateTime, CborBignum, CborRational, CborEmbedded, CborUri
+                    try {
+                        Cbor.decodeFull(new byte[] { (byte) 0x82, 0x01, 0x1c });
+                        throw new AssertionError("Expected CborException from Cbor.decodeFull");
+                    } catch (CborException e) {
+                        if (e.getOffset() == null || e.getOffset() != 2L ||
+                            e.getOffendingByte() == null || e.getOffendingByte() != 0x1c ||
+                            !"$[1]".equals(e.getContainerPath())) {
+                            throw new AssertionError("Unexpected CborException diagnostics: " + e);
+                        }
+                    }
+                    try {
+                        CborDateTime.decodeInstant(new byte[] { 0x01 });
+                        throw new AssertionError("Expected CborException from CborDateTime.decodeInstant");
+                    } catch (CborException expected) {
+                        if (expected.getMessage() == null) throw new AssertionError("Missing message");
+                    }
+                    try {
+                        CborBignum.decode(new byte[] { 0x60 });
+                        throw new AssertionError("Expected CborException from CborBignum.decode");
+                    } catch (CborException expected) {
+                        if (expected.getMessage() == null) throw new AssertionError("Missing message");
+                    }
+                    try {
+                        CborRational.decode(new byte[] { 0x01 });
+                        throw new AssertionError("Expected CborException from CborRational.decode");
+                    } catch (CborException expected) {
+                        if (expected.getMessage() == null) throw new AssertionError("Missing message");
+                    }
+                    try {
+                        CborEmbedded.decode(new byte[] { 0x01 });
+                        throw new AssertionError("Expected CborException from CborEmbedded.decode");
+                    } catch (CborException expected) {
+                        if (expected.getMessage() == null) throw new AssertionError("Missing message");
+                    }
+                    try {
+                        CborUri.decode(new byte[] { 0x01 });
+                        throw new AssertionError("Expected CborException from CborUri.decode");
+                    } catch (CborException expected) {
+                        if (expected.getMessage() == null) throw new AssertionError("Missing message");
+                    }
+                    try {
+                        CborSimpleValue.ofUnsigned(24);
+                        throw new AssertionError("Expected CborException for reserved simple value 24");
+                    } catch (CborException expected) {
+                        if (expected.getMessage() == null) throw new AssertionError("Missing message");
                     }
                 }
             }
@@ -866,6 +1009,7 @@ class PublishingAndJavaApiTest {
             assertTrue("kotlinx/cbor/cardano/CborOrderedMap.kt" in entries)
             assertTrue("kotlinx/cbor/cardano/CardanoIntervals.kt" in entries)
             assertTrue("kotlinx/cbor/cardano/CardanoEra.kt" in entries)
+            assertTrue("kotlinx/cbor/cardano/CborItemCodecs.kt" in entries)
             assertTrue("kotlinx/cbor/cardano/ledger/CardanoLedgerModels.kt" in entries)
             assertTrue("kotlinx/cbor/cardano/ledger/CardanoDijkstraModels.kt" in entries)
             assertFalse(entries.any { it.startsWith("kotlinx/cbor/cardano/ouroboros/") })
@@ -896,13 +1040,14 @@ class PublishingAndJavaApiTest {
             import java.util.List;
             import java.util.Map;
             import kotlinx.cbor.Cbor;
+            import kotlinx.cbor.CborException;
             import kotlinx.cbor.buffer.LongByteBuffer;
             import kotlinx.cbor.cardano.*;
             import kotlinx.cbor.cardano.ledger.*;
             import kotlinx.cbor.model.*;
 
             public class CardanoJavaConsumer {
-                public static void main(String[] args) {
+                public static void main(String[] args) throws CborException {
                     PlutusData datum = PlutusData.constrOf(
                         0L,
                         PlutusData.I(BigInteger.ONE.shiftLeft(70)),
@@ -1011,6 +1156,39 @@ class PublishingAndJavaApiTest {
                     if (!multiAsset.equals(body.getRawFields().get(9L))) {
                         throw new AssertionError("Expected rawFields key 9 to be retained");
                     }
+
+                    // Exercise checked-exception method references and lambdas with CborItemDecoder / CborItemEncoder
+                    CborItemDecoder<CardanoTxInput> txInDecoder = CardanoTxInput::fromDataItem;
+                    CborItemEncoder<CardanoTxInput> txInEncoder = CardanoTxInput::toDataItem;
+                    CardanoTxInput sampleInput = new CardanoTxInput(new byte[32], 7L);
+                    CborSet<CardanoTxInput> inputSet = CborSet.of(List.of(sampleInput));
+                    CborSet<CardanoTxInput> decodedInputs = CardanoCbor.CONWAY.decodeSet(
+                        inputSet.encodeToByteArray(txInEncoder),
+                        txInDecoder
+                    );
+                    if (!decodedInputs.toList().equals(List.of(sampleInput))) {
+                        throw new AssertionError("CborSet checked method-reference round-trip failed");
+                    }
+
+                    CborOrderedMap<Long, PlutusData> orderedMap = CborOrderedMap.ofMap(Map.of(1L, datum), true);
+                    byte[] orderedBytes = orderedMap.encodeToByteArray(CborInteger::new, PlutusData::toDataItem);
+                    CborOrderedMap<Long, PlutusData> decodedOrdered = CardanoCbor.DIJKSTRA.decodeNonEmptyOrderedMap(
+                        orderedBytes,
+                        item -> ((CborInteger) item).longValueExact(),
+                        item -> PlutusData.fromDataItem(item, CardanoEra.DIJKSTRA)
+                    );
+                    if (!datum.equals(decodedOrdered.get(1L))) {
+                        throw new AssertionError("CborOrderedMap checked lambda round-trip failed");
+                    }
+
+                    try {
+                        CardanoCbor.CONWAY.decodePlutusData(new byte[] { (byte) 0xf6 });
+                        throw new AssertionError("Expected CborException from CardanoCbor.CONWAY.decodePlutusData");
+                    } catch (CborException expected) {
+                        if (expected.getMessage() == null) {
+                            throw new AssertionError("Expected diagnostic message on CborException");
+                        }
+                    }
                 }
             }
             """.trimIndent(),
@@ -1101,5 +1279,323 @@ class PublishingAndJavaApiTest {
                 ),
             )
         assertEquals(0, ktRunExit, "CardanoKotlinConsumerKt failed:\n$ktRunOut")
+    }
+
+    private data class BytecodeMemberInfo(
+        val owner: String,
+        val kind: String,
+        val accessFlags: Int,
+        val name: String,
+        val descriptor: String,
+        val signature: String?,
+        val synthetic: Boolean,
+        val exceptions: List<String>,
+    )
+
+    private data class BytecodeClassInfo(
+        val name: String,
+        val accessFlags: Int,
+        val signature: String?,
+        val synthetic: Boolean,
+        val fields: List<BytecodeMemberInfo>,
+        val methods: List<BytecodeMemberInfo>,
+    )
+
+    private fun parseClassBytes(bytes: ByteArray): BytecodeClassInfo {
+        DataInputStream(ByteArrayInputStream(bytes)).use { input ->
+            val magic = input.readInt()
+            assertEquals(0xCAFEBABE.toInt(), magic, "Invalid classfile magic")
+            input.readUnsignedShort() // minor
+            input.readUnsignedShort() // major
+            val cpCount = input.readUnsignedShort()
+            val utf8Pool = arrayOfNulls<String>(cpCount)
+            val classNameIndexPool = IntArray(cpCount)
+            var cpIdx = 1
+            while (cpIdx < cpCount) {
+                when (val tag = input.readUnsignedByte()) {
+                    1 -> utf8Pool[cpIdx] = input.readUTF()
+                    3, 4, 9, 10, 11, 12, 17, 18 -> input.skipBytes(4)
+                    5, 6 -> {
+                        input.skipBytes(8)
+                        cpIdx++
+                    }
+                    7 -> classNameIndexPool[cpIdx] = input.readUnsignedShort()
+                    8, 16, 19, 20 -> input.skipBytes(2)
+                    15 -> input.skipBytes(3)
+                    else -> error("Unsupported constant pool tag $tag at index $cpIdx")
+                }
+                cpIdx++
+            }
+
+            fun cpUtf8(index: Int): String = utf8Pool[index] ?: ""
+
+            fun cpClassName(index: Int): String = if (index == 0) "" else cpUtf8(classNameIndexPool[index])
+
+            val accessFlags = input.readUnsignedShort()
+            val thisClass = cpClassName(input.readUnsignedShort())
+            input.readUnsignedShort() // superClass
+            val interfacesCount = input.readUnsignedShort()
+            input.skipBytes(interfacesCount * 2)
+
+            fun readMembers(kind: String): List<BytecodeMemberInfo> {
+                val count = input.readUnsignedShort()
+                val members = ArrayList<BytecodeMemberInfo>(count)
+                repeat(count) {
+                    val mFlags = input.readUnsignedShort()
+                    val name = cpUtf8(input.readUnsignedShort())
+                    val descriptor = cpUtf8(input.readUnsignedShort())
+                    val attrCount = input.readUnsignedShort()
+                    var isSynthetic = (mFlags and 0x1000) != 0
+                    var signature: String? = null
+                    val thrown = ArrayList<String>()
+                    repeat(attrCount) {
+                        val attrName = cpUtf8(input.readUnsignedShort())
+                        val attrLen = input.readInt()
+                        when (attrName) {
+                            "Synthetic" -> {
+                                isSynthetic = true
+                                input.skipBytes(attrLen)
+                            }
+                            "Signature" -> signature = cpUtf8(input.readUnsignedShort())
+                            "Exceptions" -> {
+                                val exCount = input.readUnsignedShort()
+                                repeat(exCount) {
+                                    thrown.add(cpClassName(input.readUnsignedShort()))
+                                }
+                            }
+                            else -> input.skipBytes(attrLen)
+                        }
+                    }
+                    members.add(
+                        BytecodeMemberInfo(
+                            owner = thisClass,
+                            kind = kind,
+                            accessFlags = mFlags,
+                            name = name,
+                            descriptor = descriptor,
+                            signature = signature,
+                            synthetic = isSynthetic,
+                            exceptions = thrown,
+                        ),
+                    )
+                }
+                return members
+            }
+
+            val fields = readMembers("field")
+            val methods = readMembers("method")
+            val classAttrCount = input.readUnsignedShort()
+            var classSynthetic = (accessFlags and 0x1000) != 0
+            var classSignature: String? = null
+            repeat(classAttrCount) {
+                val attrName = cpUtf8(input.readUnsignedShort())
+                val attrLen = input.readInt()
+                when (attrName) {
+                    "Synthetic" -> {
+                        classSynthetic = true
+                        input.skipBytes(attrLen)
+                    }
+                    "Signature" -> classSignature = cpUtf8(input.readUnsignedShort())
+                    else -> input.skipBytes(attrLen)
+                }
+            }
+            return BytecodeClassInfo(
+                name = thisClass,
+                accessFlags = accessFlags,
+                signature = classSignature,
+                synthetic = classSynthetic,
+                fields = fields,
+                methods = methods,
+            )
+        }
+    }
+
+    @Test
+    fun `published core and cardano jars expose zero non-synthetic internal slice or hyphenated signatures and declare checked CborException`() {
+        val forbiddenTokens =
+            listOf(
+                "java/lang/foreign/MemorySegment",
+                "MemorySegment",
+                "java/lang/foreign/Arena",
+                "Arena",
+                "TrustedSlice",
+                "\$kotlinx_cbor",
+            )
+        val classesByName = LinkedHashMap<String, BytecodeClassInfo>()
+
+        for (jarProp in listOf("kotlinx.cbor.mainJar", "kotlinx.cbor.cardano.mainJar")) {
+            val jarFile = File(requiredProperty(jarProp))
+            assertTrue(jarFile.isFile, "Missing JAR for $jarProp: $jarFile")
+            val violations = ArrayList<String>()
+            JarFile(jarFile).use { jar ->
+                for (entry in jar.entries()) {
+                    assertFalse(
+                        entry.name.contains("TrustedSlice"),
+                        "TrustedSlice must not exist in published JAR ${jarFile.name}: ${entry.name}",
+                    )
+                    if (!entry.name.endsWith(".class") || entry.name == "module-info.class") continue
+                    val cls = jar.getInputStream(entry).use { parseClassBytes(it.readBytes()) }
+                    classesByName[cls.name] = cls
+                    val isPublicClass = (cls.accessFlags and 0x0001) != 0 && !cls.synthetic
+                    if (!isPublicClass) continue
+
+                    val classSig = cls.signature.orEmpty()
+                    for (token in forbiddenTokens) {
+                        if (cls.name.contains(token) || classSig.contains(token)) {
+                            violations.add("${cls.name} (class signature): contains $token in '$classSig'")
+                        }
+                    }
+
+                    for (member in cls.fields + cls.methods) {
+                        val isPublicOrProtected = (member.accessFlags and (0x0001 or 0x0004)) != 0
+                        if (!isPublicOrProtected || member.synthetic) continue
+                        val combined = "${member.name} ${member.descriptor} ${member.signature.orEmpty()}"
+                        for (token in forbiddenTokens) {
+                            if (combined.contains(token)) {
+                                violations.add("${cls.name}.${member.name} (${member.kind}): contains '$token' in '$combined'")
+                            }
+                        }
+                        if ('-' in member.name) {
+                            violations.add("${cls.name}.${member.name}${member.descriptor} (${member.kind}): hyphen-mangled name")
+                        }
+                    }
+                }
+            }
+            assertTrue(
+                violations.isEmpty(),
+                "ABI bytecode violations in ${jarFile.name}:\n${violations.joinToString("\n")}",
+            )
+        }
+
+        fun requireMethod(
+            owner: String,
+            name: String,
+            descriptor: String,
+        ): BytecodeMemberInfo {
+            val cls = requireNotNull(classesByName[owner]) { "Missing class $owner in published JARs" }
+            return requireNotNull(
+                cls.methods.firstOrNull { !it.synthetic && it.name == name && it.descriptor == descriptor },
+            ) {
+                "Missing non-synthetic method $owner.$name$descriptor; available=${
+                    cls.methods.filter { !it.synthetic }.map { "${it.name}${it.descriptor}" }
+                }"
+            }
+        }
+
+        // Verify unmangled Java descriptors and checked CborException declarations in bytecode
+        val checkedMethods =
+            listOf(
+                requireMethod("kotlinx/cbor/Cbor", "decodeFull", "([B)Lkotlinx/cbor/model/CborDataItem;"),
+                requireMethod("kotlinx/cbor/Cbor", "decodeFull", "([BII)Lkotlinx/cbor/model/CborDataItem;"),
+                requireMethod("kotlinx/cbor/CborCodec", "decodeFull", "([B)Lkotlinx/cbor/model/CborDataItem;"),
+                requireMethod("kotlinx/cbor/buffer/LongByteBuffer", "asString", "()Ljava/lang/String;"),
+                requireMethod("kotlinx/cbor/buffer/LongByteBuffer", "asString", "(Z)Ljava/lang/String;"),
+                requireMethod("kotlinx/cbor/model/CborDataItem", "encodedSize", "()J"),
+                requireMethod("kotlinx/cbor/model/CborTag", "encodedSize", "()J"),
+                requireMethod("kotlinx/cbor/model/CborDateTime", "decodeInstant", "([B)Ljava/time/Instant;"),
+                requireMethod("kotlinx/cbor/model/CborBignum", "decode", "([B)Ljava/math/BigInteger;"),
+                requireMethod("kotlinx/cbor/model/CborRational", "decode", "([B)Lkotlinx/cbor/model/CborRational;"),
+                requireMethod("kotlinx/cbor/model/CborEmbedded", "decode", "([B)Lkotlinx/cbor/model/CborDataItem;"),
+                requireMethod("kotlinx/cbor/model/CborUri", "decode", "([B)Ljava/net/URI;"),
+                requireMethod("kotlinx/cbor/model/CborSimpleValue", "ofUnsigned", "(I)Lkotlinx/cbor/model/CborSimpleValue;"),
+                requireMethod("kotlinx/cbor/cardano/CardanoCbor", "decodePlutusData", "([B)Lkotlinx/cbor/cardano/PlutusData;"),
+                requireMethod("kotlinx/cbor/cardano/CborItemDecoder", "decode", "(Lkotlinx/cbor/model/CborDataItem;)Ljava/lang/Object;"),
+                requireMethod("kotlinx/cbor/cardano/CborItemEncoder", "encode", "(Ljava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;"),
+            )
+        for (method in checkedMethods) {
+            assertTrue(
+                "kotlinx/cbor/CborException" in method.exceptions,
+                "Expected ${method.owner}.${method.name}${method.descriptor} to declare throws CborException, got ${method.exceptions}",
+            )
+        }
+
+        requireMethod("kotlinx/cbor/model/CborTag", "getUlongValue", "()J")
+        requireMethod("kotlinx/cbor/model/CborTag", "getTagNumber", "()J")
+        requireMethod("kotlinx/cbor/model/CborSimpleValue", "getIntValue", "()I")
+        requireMethod("kotlinx/cbor/model/CborSimpleValue", "getUnsignedValue", "()B")
+
+        val simpleValueClass = requireNotNull(classesByName["kotlinx/cbor/model/CborSimpleValue"])
+        for (constantName in listOf("FALSE", "TRUE", "NULL", "UNDEFINED", "RESERVED")) {
+            val field =
+                requireNotNull(simpleValueClass.fields.firstOrNull { it.name == constantName }) {
+                    "Missing @JvmField $constantName on CborSimpleValue"
+                }
+            val expectedMask = 0x0001 or 0x0008 or 0x0010 // public static final
+            assertEquals(expectedMask, field.accessFlags and expectedMask, "Expected CborSimpleValue.$constantName to be public static final")
+        }
+    }
+
+    @Test
+    fun `javac release 21 rejects TrustedSlice and raw MemorySegment UTF-8 forgery and enforces checked CborException`(
+        @TempDir tempDir: Path,
+    ) {
+        val (compileClasspath, _) = compileConsumerClasspath()
+        val negativeJavaSnippets =
+            listOf(
+                "TrustedSliceRef.java" to
+                    """
+                    import kotlinx.cbor.model.TrustedSlice;
+                    public class TrustedSliceRef {
+                        public Object leak() { return TrustedSlice.INSTANCE; }
+                    }
+                    """.trimIndent(),
+                "ForgeInvalidUtf8Slice.java" to
+                    """
+                    import java.lang.foreign.MemorySegment;
+                    import kotlinx.cbor.model.CborTextString;
+                    public class ForgeInvalidUtf8Slice {
+                        public CborTextString forge() {
+                            MemorySegment bad = MemorySegment.ofArray(new byte[] { 0x62, (byte) 0xff, (byte) 0xfe });
+                            return new CborTextString(null, null, bad, false, null, null);
+                        }
+                    }
+                    """.trimIndent(),
+                "ForgeIntegerSlice.java" to
+                    """
+                    import java.lang.foreign.MemorySegment;
+                    import kotlinx.cbor.model.CborInteger;
+                    public class ForgeIntegerSlice {
+                        public CborInteger forge() {
+                            return new CborInteger(1L, null, MemorySegment.ofArray(new byte[] { 0x1c }));
+                        }
+                    }
+                    """.trimIndent(),
+                "UncaughtCheckedCborException.java" to
+                    """
+                    import kotlinx.cbor.Cbor;
+                    import kotlinx.cbor.model.CborDataItem;
+                    public class UncaughtCheckedCborException {
+                        public CborDataItem mustFailToCompile(byte[] input) {
+                            return Cbor.decodeFull(input);
+                        }
+                    }
+                    """.trimIndent(),
+            )
+
+        for ((fileName, sourceCode) in negativeJavaSnippets) {
+            val srcFile = tempDir.resolve(fileName)
+            Files.writeString(srcFile, sourceCode)
+            val outDir = tempDir.resolve("neg-java-$fileName").also { Files.createDirectories(it) }
+            val (exitCode, compilerOut) =
+                runProcess(
+                    listOf(
+                        javaExecutable("javac"),
+                        "--release",
+                        "21",
+                        "-cp",
+                        compileClasspath,
+                        "-d",
+                        outDir.toString(),
+                        srcFile.toString(),
+                    ),
+                )
+            assertNotEquals(0, exitCode, "Expected javac --release 21 to reject $fileName, but it succeeded:\n$compilerOut")
+        }
+
+        // Confirm invalid UTF-8 62fffe is strictly rejected at runtime through the public decoder with exact diagnostics
+        val invalidUtf8Bytes = byteArrayOf(0x62, 0xff.toByte(), 0xfe.toByte())
+        val ex = kotlin.test.assertFailsWith<CborException> { Cbor.decodeFull(invalidUtf8Bytes) }
+        assertEquals(1L, ex.offset)
+        assertEquals(0xff, ex.offendingByte)
     }
 }

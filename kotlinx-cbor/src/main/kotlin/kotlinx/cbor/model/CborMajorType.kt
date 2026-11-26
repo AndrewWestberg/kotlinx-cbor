@@ -48,6 +48,8 @@ enum class CborMajorType(val value: Int) {
     OTHER(7), ;
 
     companion object {
+        @JvmStatic
+        @Throws(CborException::class)
         fun fromByte(value: Byte): CborMajorType {
             val majorType = value.toUByte().toInt() shr 5
             return when (majorType) {

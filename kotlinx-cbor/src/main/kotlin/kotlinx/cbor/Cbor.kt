@@ -18,10 +18,10 @@ data class CborDecodeResult(
 )
 
 /**
- * Synchronous and buffer-oriented RFC 8949 CBOR codec supporting configurable [CborDecoderConfig]
- * and [CborEncoderConfig] (including Core Deterministic and length-first canonical modes).
+ * Configured instance RFC 8949 CBOR codec pairing a [CborDecoderConfig] with a [CborEncoderConfig]
+ * (including Core Deterministic and length-first canonical modes).
  */
-class Cbor
+class CborCodec
     @JvmOverloads
     constructor(
         val decoderConfig: CborDecoderConfig = CborDecoderConfig.DEFAULT,
@@ -30,71 +30,93 @@ class Cbor
         /**
          * Decodes a single CBOR data item from [bytes] and fails with [CborException] if trailing bytes remain.
          */
-        fun decodeFull(bytes: ByteArray): CborDataItem = decodeFull(bytes, 0, bytes.size, decoderConfig)
+        @Throws(CborException::class)
+        fun decodeFull(bytes: ByteArray): CborDataItem = Cbor.decodeFull(bytes, 0, bytes.size, decoderConfig)
+
+        /**
+         * Decodes a single CBOR data item from `bytes[offset .. offset + length)` and fails with [CborException]
+         * if trailing bytes remain.
+         */
+        @Throws(CborException::class)
+        fun decodeFull(
+            bytes: ByteArray,
+            offset: Int,
+            length: Int,
+        ): CborDataItem = Cbor.decodeFull(bytes, offset, length, decoderConfig)
 
         /**
          * Decodes a single CBOR data item from [buffer] (`position..limit`), advancing `position` to `limit`,
          * and fails with [CborException] if trailing bytes remain.
          */
-        fun decodeFull(buffer: LongByteBuffer): CborDataItem = decodeFull(buffer, decoderConfig)
+        @Throws(CborException::class)
+        fun decodeFull(buffer: LongByteBuffer): CborDataItem = Cbor.decodeFull(buffer, decoderConfig)
 
         /**
          * Decodes a single CBOR data item from [buffer] (`position..limit`), advancing `position` to `limit`,
          * and fails with [CborException] if trailing bytes remain.
          */
-        fun decodeFull(buffer: ByteBuffer): CborDataItem = decodeFull(buffer, decoderConfig)
+        @Throws(CborException::class)
+        fun decodeFull(buffer: ByteBuffer): CborDataItem = Cbor.decodeFull(buffer, decoderConfig)
 
         /**
          * Decodes the first CBOR data item from `bytes[offset .. offset + length)` and returns both
          * the decoded item and the number of bytes consumed without rejecting trailing bytes.
          */
         @JvmOverloads
+        @Throws(CborException::class)
         fun decodeFirst(
             bytes: ByteArray,
             offset: Int = 0,
             length: Int = bytes.size - offset,
-        ): CborDecodeResult = decodeFirst(bytes, offset, length, decoderConfig)
+        ): CborDecodeResult = Cbor.decodeFirst(bytes, offset, length, decoderConfig)
 
         /**
          * Decodes the first CBOR data item from [buffer] (`position..limit`), advancing `buffer.position`
          * by the exact number of bytes consumed while leaving any trailing bytes unread.
          */
-        fun decodeFirst(buffer: LongByteBuffer): CborDataItem = decodeFirst(buffer, decoderConfig)
+        @Throws(CborException::class)
+        fun decodeFirst(buffer: LongByteBuffer): CborDataItem = Cbor.decodeFirst(buffer, decoderConfig)
 
         /**
          * Decodes the first CBOR data item from [buffer] (`position..limit`), advancing `buffer.position`
          * by the exact number of bytes consumed while leaving any trailing bytes unread.
          */
-        fun decodeFirst(buffer: ByteBuffer): CborDataItem = decodeFirst(buffer, decoderConfig)
+        @Throws(CborException::class)
+        fun decodeFirst(buffer: ByteBuffer): CborDataItem = Cbor.decodeFirst(buffer, decoderConfig)
 
         /**
          * Decodes an RFC 8742 CBOR Sequence (zero or more concatenated root CBOR data items) from [bytes].
          */
-        fun decodeSequence(bytes: ByteArray): List<CborDataItem> = decodeSequence(bytes, decoderConfig)
+        @Throws(CborException::class)
+        fun decodeSequence(bytes: ByteArray): List<CborDataItem> = Cbor.decodeSequence(bytes, decoderConfig)
 
         /**
          * Decodes an RFC 8742 CBOR Sequence (zero or more concatenated root CBOR data items) from [buffer].
          */
-        fun decodeSequence(buffer: LongByteBuffer): List<CborDataItem> = decodeSequence(buffer, decoderConfig)
+        @Throws(CborException::class)
+        fun decodeSequence(buffer: LongByteBuffer): List<CborDataItem> = Cbor.decodeSequence(buffer, decoderConfig)
 
         /**
          * Encodes [item] according to [encoderConfig], writing into [buffer] if provided or allocating a new [LongByteBuffer].
          */
         @JvmOverloads
+        @Throws(CborException::class)
         fun encode(
             item: CborDataItem,
             buffer: LongByteBuffer? = null,
-        ): LongByteBuffer = encode(item, encoderConfig, buffer)
+        ): LongByteBuffer = Cbor.encode(item, encoderConfig, buffer)
 
         /**
          * Encodes [item] according to [encoderConfig] into a newly allocated [ByteArray].
          */
-        fun encodeToByteArray(item: CborDataItem): ByteArray = encodeToByteArray(item, encoderConfig)
+        @Throws(CborException::class)
+        fun encodeToByteArray(item: CborDataItem): ByteArray = Cbor.encodeToByteArray(item, encoderConfig)
 
         /**
          * Encodes [item] according to [encoderConfig] and wraps the encoded bytes in a `Tag 24` [CborByteString].
          */
         @JvmOverloads
+        @Throws(CborException::class)
         fun encodeEmbeddedCbor(
             item: CborDataItem,
             enclosingTag: CborTag? = null,
@@ -105,6 +127,7 @@ class Cbor
          * in a `Tag 24` [CborByteString].
          */
         @JvmOverloads
+        @Throws(CborException::class)
         fun encodeEmbeddedCborSequence(
             items: Iterable<CborDataItem>,
             enclosingTag: CborTag? = null,
@@ -115,6 +138,7 @@ class Cbor
          * according to [decoderConfig].
          */
         @JvmOverloads
+        @Throws(CborException::class)
         fun decodeEmbeddedCbor(
             item: CborDataItem,
             requireTag: Boolean = true,
@@ -125,6 +149,7 @@ class Cbor
          * Decodes outer CBOR wire [bytes] and the enclosed `Tag 24` embedded CBOR item according to [decoderConfig].
          */
         @JvmOverloads
+        @Throws(CborException::class)
         fun decodeEmbeddedCbor(
             bytes: ByteArray,
             requireTag: Boolean = true,
@@ -136,6 +161,7 @@ class Cbor
          * embedded CBOR items according to [decoderConfig].
          */
         @JvmOverloads
+        @Throws(CborException::class)
         fun decodeEmbeddedCborSequence(
             item: CborDataItem,
             requireTag: Boolean = true,
@@ -146,6 +172,7 @@ class Cbor
          * Decodes outer CBOR wire [bytes] and the enclosed `Tag 24` embedded CBOR sequence according to [decoderConfig].
          */
         @JvmOverloads
+        @Throws(CborException::class)
         fun decodeEmbeddedCborSequence(
             bytes: ByteArray,
             requireTag: Boolean = true,
@@ -218,390 +245,403 @@ class Cbor
             chunkSize: Int = CborBytePipe.DEFAULT_CHUNK_SIZE,
             closePipeOnClose: Boolean = false,
         ): CborGenerator = CborGenerator(pipe, encoderConfig, chunkSize, closePipeOnClose)
+    }
 
-        companion object {
-            /** Default RFC 8949 generic codec instance. */
-            @JvmField
-            val DEFAULT = Cbor(CborDecoderConfig.DEFAULT, CborEncoderConfig.DEFAULT)
+/**
+ * Static RFC 8949 CBOR codec entry point and preset [CborCodec] factory.
+ */
+object Cbor {
+    /** Default RFC 8949 generic codec instance. */
+    @JvmField
+    val DEFAULT: CborCodec = CborCodec(CborDecoderConfig.DEFAULT, CborEncoderConfig.DEFAULT)
 
-            /** RFC 8949 Core Deterministic codec instance (Section 4.2.1). */
-            @JvmField
-            val CORE_DETERMINISTIC = Cbor(CborDecoderConfig.CORE_DETERMINISTIC, CborEncoderConfig.CORE_DETERMINISTIC)
+    /** RFC 8949 Core Deterministic codec instance (Section 4.2.1). */
+    @JvmField
+    val CORE_DETERMINISTIC: CborCodec = CborCodec(CborDecoderConfig.CORE_DETERMINISTIC, CborEncoderConfig.CORE_DETERMINISTIC)
 
-            /** RFC 8949 Section 4.2.3 / RFC 7049 length-first canonical codec instance. */
-            @JvmField
-            val LENGTH_FIRST_CANONICAL =
-                Cbor(CborDecoderConfig.LENGTH_FIRST_CANONICAL, CborEncoderConfig.LENGTH_FIRST_CANONICAL)
+    /** RFC 8949 Section 4.2.3 / RFC 7049 length-first canonical codec instance. */
+    @JvmField
+    val LENGTH_FIRST_CANONICAL: CborCodec =
+        CborCodec(CborDecoderConfig.LENGTH_FIRST_CANONICAL, CborEncoderConfig.LENGTH_FIRST_CANONICAL)
 
-            @JvmStatic
-            fun decodeFull(
-                bytes: ByteArray,
-                config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
-            ): CborDataItem = decodeFull(bytes, 0, bytes.size, config)
+    /**
+     * Returns a configured [CborCodec] instance for Java and Kotlin callers.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun configured(
+        decoderConfig: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+        encoderConfig: CborEncoderConfig = CborEncoderConfig.DEFAULT,
+    ): CborCodec = CborCodec(decoderConfig, encoderConfig)
 
-            @JvmStatic
-            fun decodeFull(
-                bytes: ByteArray,
-                offset: Int,
-                length: Int,
-                config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
-            ): CborDataItem {
-                validateArrayBounds(bytes.size, offset, length)
-                val segment = MemorySegment.ofArray(bytes).asSlice(offset.toLong(), length.toLong())
-                val (item, consumed) = decodeSegmentFirst(segment, baseOffset = 0L, config = config)
-                if (consumed != segment.byteSize()) {
-                    val trailing = segment.get(ValueLayout.JAVA_BYTE, consumed).toInt() and 0xff
-                    throw CborException(
-                        message = "Trailing bytes after CBOR data item at offset $consumed (${formatHexByte(trailing)}) in $",
-                        offset = consumed,
-                        offendingByte = trailing,
-                        containerPath = "$",
-                    )
-                }
-                return item
+    @JvmSynthetic
+    operator fun invoke(
+        decoderConfig: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+        encoderConfig: CborEncoderConfig = CborEncoderConfig.DEFAULT,
+    ): CborCodec = CborCodec(decoderConfig, encoderConfig)
+
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    fun decodeFull(
+        bytes: ByteArray,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+    ): CborDataItem = decodeFull(bytes, 0, bytes.size, config)
+
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    fun decodeFull(
+        bytes: ByteArray,
+        offset: Int,
+        length: Int,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+    ): CborDataItem {
+        validateArrayBounds(bytes.size, offset, length)
+        val segment = MemorySegment.ofArray(bytes).asSlice(offset.toLong(), length.toLong())
+        val (item, consumed) = decodeSegmentFirst(segment, baseOffset = 0L, config = config)
+        if (consumed != segment.byteSize()) {
+            val trailing = segment.get(ValueLayout.JAVA_BYTE, consumed).toInt() and 0xff
+            throw CborException(
+                message = "Trailing bytes after CBOR data item at offset $consumed (${formatHexByte(trailing)}) in $",
+                offset = consumed,
+                offendingByte = trailing,
+                containerPath = "$",
+            )
+        }
+        return item
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    fun decodeFull(
+        buffer: LongByteBuffer,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+    ): CborDataItem {
+        val slice = copyIndependentSegment(buffer.asSlice())
+        val (item, consumed) = decodeSegmentFirst(slice, baseOffset = 0L, config = config)
+        if (consumed != slice.byteSize()) {
+            val trailing = slice.get(ValueLayout.JAVA_BYTE, consumed).toInt() and 0xff
+            throw CborException(
+                message = "Trailing bytes after CBOR data item at offset $consumed (${formatHexByte(trailing)}) in $",
+                offset = consumed,
+                offendingByte = trailing,
+                containerPath = "$",
+            )
+        }
+        buffer.position(buffer.position() + consumed)
+        return item
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    fun decodeFull(
+        buffer: ByteBuffer,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+    ): CborDataItem {
+        val remaining = buffer.remaining()
+        val copy = ByteArray(remaining)
+        buffer.duplicate().get(copy)
+        val item = decodeFull(copy, 0, copy.size, config)
+        buffer.position(buffer.limit())
+        return item
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    fun decodeFirst(
+        bytes: ByteArray,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+    ): CborDecodeResult = decodeFirst(bytes, 0, bytes.size, config)
+
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    fun decodeFirst(
+        bytes: ByteArray,
+        offset: Int,
+        length: Int,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+    ): CborDecodeResult {
+        validateArrayBounds(bytes.size, offset, length)
+        val segment = MemorySegment.ofArray(bytes).asSlice(offset.toLong(), length.toLong())
+        return decodeSegmentFirst(segment, baseOffset = 0L, config = config)
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    fun decodeFirst(
+        buffer: LongByteBuffer,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+    ): CborDataItem {
+        val slice = copyIndependentSegment(buffer.asSlice())
+        val (item, consumed) = decodeSegmentFirst(slice, baseOffset = 0L, config = config)
+        buffer.position(buffer.position() + consumed)
+        return item
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    fun decodeFirst(
+        buffer: ByteBuffer,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+    ): CborDataItem {
+        val remaining = buffer.remaining()
+        val copy = ByteArray(remaining)
+        buffer.duplicate().get(copy)
+        val result = decodeFirst(copy, 0, copy.size, config)
+        buffer.position(buffer.position() + result.bytesConsumed.toInt())
+        return result.item
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    fun decodeSequence(
+        bytes: ByteArray,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+    ): List<CborDataItem> {
+        if (bytes.isEmpty()) return emptyList()
+        val total = bytes.size.toLong()
+        val fullSegment = MemorySegment.ofArray(bytes)
+        val items = ArrayList<CborDataItem>()
+        var cursor = 0L
+        while (cursor < total) {
+            val slice = fullSegment.asSlice(cursor, total - cursor)
+            val (item, consumed) = decodeSegmentFirst(slice, baseOffset = cursor, config = config)
+            items.add(item)
+            cursor += consumed
+        }
+        return items
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    fun decodeSequence(
+        buffer: LongByteBuffer,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+    ): List<CborDataItem> {
+        if (!buffer.hasRemaining()) return emptyList()
+        val baseSegment = copyIndependentSegment(buffer.asSlice())
+        val total = baseSegment.byteSize()
+        val items = ArrayList<CborDataItem>()
+        var cursor = 0L
+        while (cursor < total) {
+            val slice = baseSegment.asSlice(cursor, total - cursor)
+            val (item, consumed) = decodeSegmentFirst(slice, baseOffset = cursor, config = config)
+            items.add(item)
+            cursor += consumed
+        }
+        buffer.position(buffer.position() + total)
+        return items
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    fun encode(
+        item: CborDataItem,
+        config: CborEncoderConfig = CborEncoderConfig.DEFAULT,
+        buffer: LongByteBuffer? = null,
+    ): LongByteBuffer {
+        val encodedBytes = encodeToByteArray(item, config)
+        if (buffer == null) {
+            return LongByteBuffer.wrap(encodedBytes)
+        }
+        buffer.put(LongByteBuffer.wrap(encodedBytes))
+        return buffer.flip()
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    fun encodeToByteArray(
+        item: CborDataItem,
+        config: CborEncoderConfig = CborEncoderConfig.DEFAULT,
+    ): ByteArray {
+        if (config == CborEncoderConfig.DEFAULT) {
+            rawBytesOrNull(item)?.let { return it }
+        }
+        val out = ByteArrayOutputStream(64)
+        writeConfiguredItem(out, item, config)
+        return out.toByteArray()
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    fun encodeEmbeddedCbor(
+        item: CborDataItem,
+        config: CborEncoderConfig = CborEncoderConfig.DEFAULT,
+        enclosingTag: CborTag? = null,
+    ): CborByteString = CborEmbedded.encode(item, config, enclosingTag)
+
+    @JvmStatic
+    @JvmOverloads
+    fun encodeEmbeddedCborBytes(
+        rawCborBytes: ByteArray,
+        enclosingTag: CborTag? = null,
+    ): CborByteString = CborEmbedded.encodeBytes(rawCborBytes, enclosingTag)
+
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    fun encodeEmbeddedCborSequence(
+        items: Iterable<CborDataItem>,
+        config: CborEncoderConfig = CborEncoderConfig.DEFAULT,
+        enclosingTag: CborTag? = null,
+    ): CborByteString = CborEmbedded.encodeSequence(items, config, enclosingTag)
+
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    fun decodeEmbeddedCbor(
+        item: CborDataItem,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+        requireTag: Boolean = true,
+        ignoreOuterTags: Boolean = false,
+    ): CborDataItem = CborEmbedded.decode(item, config, requireTag, ignoreOuterTags)
+
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    fun decodeEmbeddedCbor(
+        bytes: ByteArray,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+        requireTag: Boolean = true,
+        ignoreOuterTags: Boolean = false,
+    ): CborDataItem = CborEmbedded.decode(bytes, config, requireTag, ignoreOuterTags)
+
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    fun decodeEmbeddedCborSequence(
+        item: CborDataItem,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+        requireTag: Boolean = true,
+        ignoreOuterTags: Boolean = false,
+    ): List<CborDataItem> = CborEmbedded.decodeSequence(item, config, requireTag, ignoreOuterTags)
+
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    fun decodeEmbeddedCborSequence(
+        bytes: ByteArray,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+        requireTag: Boolean = true,
+        ignoreOuterTags: Boolean = false,
+    ): List<CborDataItem> = CborEmbedded.decodeSequence(bytes, config, requireTag, ignoreOuterTags)
+
+    /**
+     * Returns a read-only [LongByteBuffer] over the exact parsed CBOR bytes of [item] (including any
+     * enclosing tags) if [item] and its tag chain were decoded from wire input, or `null` if constructed in memory.
+     */
+    @JvmStatic
+    fun rawSliceOrNull(item: CborDataItem): LongByteBuffer? {
+        val body = item.cbor ?: return null
+        val firstTag = item.tag ?: return body.asLongByteBuffer()
+        val tagSegments = ArrayList<MemorySegment>(2)
+        var current: CborTag? = firstTag
+        var totalBytes = body.byteSize()
+        while (current != null) {
+            val tagSeg = current.cbor ?: return null
+            tagSegments.add(tagSeg)
+            totalBytes += tagSeg.byteSize()
+            current = current.tag
+        }
+        if (totalBytes > Int.MAX_VALUE) {
+            val combined = java.lang.foreign.Arena.ofAuto().allocate(totalBytes)
+            var pos = 0L
+            for (i in tagSegments.lastIndex downTo 0) {
+                val seg = tagSegments[i]
+                MemorySegment.copy(seg, 0L, combined, pos, seg.byteSize())
+                pos += seg.byteSize()
             }
+            MemorySegment.copy(body, 0L, combined, pos, body.byteSize())
+            return combined.asLongByteBuffer()
+        }
+        val combined = ByteArray(totalBytes.toInt())
+        var pos = 0
+        for (i in tagSegments.lastIndex downTo 0) {
+            val seg = tagSegments[i]
+            val len = seg.byteSize().toInt()
+            MemorySegment.copy(seg, ValueLayout.JAVA_BYTE, 0L, combined, pos, len)
+            pos += len
+        }
+        val bodyLen = body.byteSize().toInt()
+        MemorySegment.copy(body, ValueLayout.JAVA_BYTE, 0L, combined, pos, bodyLen)
+        return LongByteBuffer.wrap(combined)
+    }
 
-            @JvmStatic
-            fun decodeFull(
-                buffer: LongByteBuffer,
-                config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
-            ): CborDataItem {
-                val slice = copyIndependentSegment(buffer.asSlice())
-                val (item, consumed) = decodeSegmentFirst(slice, baseOffset = 0L, config = config)
-                if (consumed != slice.byteSize()) {
-                    val trailing = slice.get(ValueLayout.JAVA_BYTE, consumed).toInt() and 0xff
-                    throw CborException(
-                        message = "Trailing bytes after CBOR data item at offset $consumed (${formatHexByte(trailing)}) in $",
-                        offset = consumed,
-                        offendingByte = trailing,
-                        containerPath = "$",
-                    )
-                }
-                buffer.position(buffer.position() + consumed)
-                return item
-            }
+    /**
+     * Returns a [ByteArray] copy of the exact parsed CBOR bytes of [item] (including enclosing tags)
+     * if [item] was decoded from wire input, or `null` if constructed in memory.
+     */
+    @JvmStatic
+    fun rawBytesOrNull(item: CborDataItem): ByteArray? = rawSliceOrNull(item)?.toByteArray()
 
-            @JvmStatic
-            fun decodeFull(
-                buffer: ByteBuffer,
-                config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
-            ): CborDataItem {
-                val remaining = buffer.remaining()
-                val copy = ByteArray(remaining)
-                buffer.duplicate().get(copy)
-                val item = decodeFull(copy, 0, copy.size, config)
-                buffer.position(buffer.limit())
-                return item
-            }
-
-            @JvmStatic
-            fun decodeFirst(
-                bytes: ByteArray,
-                config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
-            ): CborDecodeResult = decodeFirst(bytes, 0, bytes.size, config)
-
-            @JvmStatic
-            fun decodeFirst(
-                bytes: ByteArray,
-                offset: Int,
-                length: Int,
-                config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
-            ): CborDecodeResult {
-                validateArrayBounds(bytes.size, offset, length)
-                val segment = MemorySegment.ofArray(bytes).asSlice(offset.toLong(), length.toLong())
-                return decodeSegmentFirst(segment, baseOffset = 0L, config = config)
-            }
-
-            @JvmStatic
-            fun decodeFirst(
-                buffer: LongByteBuffer,
-                config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
-            ): CborDataItem {
-                val slice = copyIndependentSegment(buffer.asSlice())
-                val (item, consumed) = decodeSegmentFirst(slice, baseOffset = 0L, config = config)
-                buffer.position(buffer.position() + consumed)
-                return item
-            }
-
-            @JvmStatic
-            fun decodeFirst(
-                buffer: ByteBuffer,
-                config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
-            ): CborDataItem {
-                val remaining = buffer.remaining()
-                val copy = ByteArray(remaining)
-                buffer.duplicate().get(copy)
-                val result = decodeFirst(copy, 0, copy.size, config)
-                buffer.position(buffer.position() + result.bytesConsumed.toInt())
-                return result.item
-            }
-
-            @JvmStatic
-            fun decodeSequence(
-                bytes: ByteArray,
-                config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
-            ): List<CborDataItem> {
-                if (bytes.isEmpty()) return emptyList()
-                val total = bytes.size.toLong()
-                val fullSegment = MemorySegment.ofArray(bytes)
-                val items = ArrayList<CborDataItem>()
-                var cursor = 0L
-                while (cursor < total) {
-                    val slice = fullSegment.asSlice(cursor, total - cursor)
-                    val (item, consumed) = decodeSegmentFirst(slice, baseOffset = cursor, config = config)
-                    items.add(item)
-                    cursor += consumed
-                }
-                return items
-            }
-
-            @JvmStatic
-            fun decodeSequence(
-                buffer: LongByteBuffer,
-                config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
-            ): List<CborDataItem> {
-                if (!buffer.hasRemaining()) return emptyList()
-                val baseSegment = copyIndependentSegment(buffer.asSlice())
-                val total = baseSegment.byteSize()
-                val items = ArrayList<CborDataItem>()
-                var cursor = 0L
-                while (cursor < total) {
-                    val slice = baseSegment.asSlice(cursor, total - cursor)
-                    val (item, consumed) = decodeSegmentFirst(slice, baseOffset = cursor, config = config)
-                    items.add(item)
-                    cursor += consumed
-                }
-                buffer.position(buffer.position() + total)
-                return items
-            }
-
-            @JvmStatic
-            fun encode(
-                item: CborDataItem,
-                config: CborEncoderConfig,
-            ): LongByteBuffer = encode(item, config, null)
-
-            @JvmStatic
-            fun encode(
-                item: CborDataItem,
-                config: CborEncoderConfig = CborEncoderConfig.DEFAULT,
-                buffer: LongByteBuffer? = null,
-            ): LongByteBuffer {
-                val encodedBytes = encodeToByteArray(item, config)
-                if (buffer == null) {
-                    return LongByteBuffer.wrap(encodedBytes)
-                }
-                buffer.put(LongByteBuffer.wrap(encodedBytes))
-                return buffer.flip()
-            }
-
-            @JvmStatic
-            fun encodeToByteArray(
-                item: CborDataItem,
-                config: CborEncoderConfig = CborEncoderConfig.DEFAULT,
-            ): ByteArray {
-                if (config == CborEncoderConfig.DEFAULT) {
-                    rawBytesOrNull(item)?.let { return it }
-                }
-                val out = ByteArrayOutputStream(64)
-                writeConfiguredItem(out, item, config)
-                return out.toByteArray()
-            }
-
-            @JvmStatic
-            fun encodeEmbeddedCbor(
-                item: CborDataItem,
-                config: CborEncoderConfig,
-            ): CborByteString = CborEmbedded.encode(item, config, null)
-
-            @JvmStatic
-            fun encodeEmbeddedCbor(
-                item: CborDataItem,
-                config: CborEncoderConfig = CborEncoderConfig.DEFAULT,
-                enclosingTag: CborTag? = null,
-            ): CborByteString = CborEmbedded.encode(item, config, enclosingTag)
-
-            @JvmStatic
-            @JvmOverloads
-            fun encodeEmbeddedCborBytes(
-                rawCborBytes: ByteArray,
-                enclosingTag: CborTag? = null,
-            ): CborByteString = CborEmbedded.encodeBytes(rawCborBytes, enclosingTag)
-
-            @JvmStatic
-            fun encodeEmbeddedCborSequence(
-                items: Iterable<CborDataItem>,
-                config: CborEncoderConfig,
-            ): CborByteString = CborEmbedded.encodeSequence(items, config, null)
-
-            @JvmStatic
-            fun encodeEmbeddedCborSequence(
-                items: Iterable<CborDataItem>,
-                config: CborEncoderConfig = CborEncoderConfig.DEFAULT,
-                enclosingTag: CborTag? = null,
-            ): CborByteString = CborEmbedded.encodeSequence(items, config, enclosingTag)
-
-            @JvmStatic
-            fun decodeEmbeddedCbor(
-                item: CborDataItem,
-                config: CborDecoderConfig,
-            ): CborDataItem = CborEmbedded.decode(item, config)
-
-            @JvmStatic
-            fun decodeEmbeddedCbor(
-                item: CborDataItem,
-                config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
-                requireTag: Boolean = true,
-                ignoreOuterTags: Boolean = false,
-            ): CborDataItem = CborEmbedded.decode(item, config, requireTag, ignoreOuterTags)
-
-            @JvmStatic
-            fun decodeEmbeddedCbor(
-                bytes: ByteArray,
-                config: CborDecoderConfig,
-            ): CborDataItem = CborEmbedded.decode(bytes, config)
-
-            @JvmStatic
-            fun decodeEmbeddedCbor(
-                bytes: ByteArray,
-                config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
-                requireTag: Boolean = true,
-                ignoreOuterTags: Boolean = false,
-            ): CborDataItem = CborEmbedded.decode(bytes, config, requireTag, ignoreOuterTags)
-
-            @JvmStatic
-            fun decodeEmbeddedCborSequence(
-                item: CborDataItem,
-                config: CborDecoderConfig,
-            ): List<CborDataItem> = CborEmbedded.decodeSequence(item, config)
-
-            @JvmStatic
-            fun decodeEmbeddedCborSequence(
-                item: CborDataItem,
-                config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
-                requireTag: Boolean = true,
-                ignoreOuterTags: Boolean = false,
-            ): List<CborDataItem> = CborEmbedded.decodeSequence(item, config, requireTag, ignoreOuterTags)
-
-            @JvmStatic
-            fun decodeEmbeddedCborSequence(
-                bytes: ByteArray,
-                config: CborDecoderConfig,
-            ): List<CborDataItem> = CborEmbedded.decodeSequence(bytes, config)
-
-            @JvmStatic
-            fun decodeEmbeddedCborSequence(
-                bytes: ByteArray,
-                config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
-                requireTag: Boolean = true,
-                ignoreOuterTags: Boolean = false,
-            ): List<CborDataItem> = CborEmbedded.decodeSequence(bytes, config, requireTag, ignoreOuterTags)
-
-            /**
-             * Returns a read-only [LongByteBuffer] over the exact parsed CBOR bytes of [item] (including any
-             * enclosing tags) if [item] and its tag chain were decoded from wire input, or `null` if constructed in memory.
-             */
-            @JvmStatic
-            fun rawSliceOrNull(item: CborDataItem): LongByteBuffer? {
-                val body = item.cbor ?: return null
-                val firstTag = item.tag ?: return body.asLongByteBuffer()
-                val tagSegments = ArrayList<MemorySegment>(2)
-                var current: CborTag? = firstTag
-                var totalBytes = body.byteSize()
-                while (current != null) {
-                    val tagSeg = current.cbor ?: return null
-                    tagSegments.add(tagSeg)
-                    totalBytes += tagSeg.byteSize()
-                    current = current.tag
-                }
-                if (totalBytes > Int.MAX_VALUE) {
-                    val combined = java.lang.foreign.Arena.ofAuto().allocate(totalBytes)
-                    var pos = 0L
-                    for (i in tagSegments.lastIndex downTo 0) {
-                        val seg = tagSegments[i]
-                        MemorySegment.copy(seg, 0L, combined, pos, seg.byteSize())
-                        pos += seg.byteSize()
-                    }
-                    MemorySegment.copy(body, 0L, combined, pos, body.byteSize())
-                    return combined.asLongByteBuffer()
-                }
-                val combined = ByteArray(totalBytes.toInt())
-                var pos = 0
-                for (i in tagSegments.lastIndex downTo 0) {
-                    val seg = tagSegments[i]
-                    val len = seg.byteSize().toInt()
-                    MemorySegment.copy(seg, ValueLayout.JAVA_BYTE, 0L, combined, pos, len)
-                    pos += len
-                }
-                val bodyLen = body.byteSize().toInt()
-                MemorySegment.copy(body, ValueLayout.JAVA_BYTE, 0L, combined, pos, bodyLen)
-                return LongByteBuffer.wrap(combined)
-            }
-
-            /**
-             * Returns a [ByteArray] copy of the exact parsed CBOR bytes of [item] (including enclosing tags)
-             * if [item] was decoded from wire input, or `null` if constructed in memory.
-             */
-            @JvmStatic
-            fun rawBytesOrNull(item: CborDataItem): ByteArray? = rawSliceOrNull(item)?.toByteArray()
-
-            private fun validateArrayBounds(
-                size: Int,
-                offset: Int,
-                length: Int,
-            ) {
-                require(offset >= 0 && length >= 0 && offset <= size - length) {
-                    "Slice (offset=$offset, length=$length) out of bounds for array of size $size"
-                }
-            }
-
-            private fun copyIndependentSegment(slice: MemorySegment): MemorySegment {
-                val size = slice.byteSize()
-                if (size == 0L) return MemorySegment.ofArray(ByteArray(0))
-                if (size <= Int.MAX_VALUE) {
-                    return MemorySegment.ofArray(slice.toArray(ValueLayout.JAVA_BYTE))
-                }
-                val copy = java.lang.foreign.Arena.ofAuto().allocate(size)
-                MemorySegment.copy(slice, 0L, copy, 0L, size)
-                return copy
-            }
-
-            private fun decodeSegmentFirst(
-                segment: MemorySegment,
-                baseOffset: Long,
-                config: CborDecoderConfig,
-            ): CborDecodeResult {
-                if (segment.byteSize() == 0L) {
-                    throw CborException(
-                        message = "End of CBOR input at offset $baseOffset",
-                        offset = baseOffset,
-                        containerPath = "$",
-                    )
-                }
-                val reader = CborReader(segment, baseOffset = baseOffset, config = config)
-                val item =
-                    try {
-                        reader.read()
-                    } catch (_: CborReader.Incomplete) {
-                        val streamOffset = baseOffset + segment.byteSize()
-                        val path = reader.currentContainerPath()
-                        val offending =
-                            if (reader.position < segment.byteSize()) {
-                                segment.get(ValueLayout.JAVA_BYTE, reader.position).toInt() and 0xff
-                            } else {
-                                null
-                            }
-                        throw CborException(
-                            message = "Truncated CBOR input at offset $streamOffset in $path",
-                            offset = streamOffset,
-                            offendingByte = offending,
-                            containerPath = path,
-                        )
-                    }
-                return CborDecodeResult(item, reader.position)
-            }
+    private fun validateArrayBounds(
+        size: Int,
+        offset: Int,
+        length: Int,
+    ) {
+        require(offset >= 0 && length >= 0 && offset <= size - length) {
+            "Slice (offset=$offset, length=$length) out of bounds for array of size $size"
         }
     }
+
+    private fun copyIndependentSegment(slice: MemorySegment): MemorySegment {
+        val size = slice.byteSize()
+        if (size == 0L) return MemorySegment.ofArray(ByteArray(0))
+        if (size <= Int.MAX_VALUE) {
+            return MemorySegment.ofArray(slice.toArray(ValueLayout.JAVA_BYTE))
+        }
+        val copy = java.lang.foreign.Arena.ofAuto().allocate(size)
+        MemorySegment.copy(slice, 0L, copy, 0L, size)
+        return copy
+    }
+
+    private fun decodeSegmentFirst(
+        segment: MemorySegment,
+        baseOffset: Long,
+        config: CborDecoderConfig,
+    ): CborDecodeResult {
+        if (segment.byteSize() == 0L) {
+            throw CborException(
+                message = "End of CBOR input at offset $baseOffset",
+                offset = baseOffset,
+                containerPath = "$",
+            )
+        }
+        val reader = CborReader(segment, baseOffset = baseOffset, config = config)
+        val item =
+            try {
+                reader.read()
+            } catch (_: CborReader.Incomplete) {
+                val streamOffset = baseOffset + segment.byteSize()
+                val path = reader.currentContainerPath()
+                val offending =
+                    if (reader.position < segment.byteSize()) {
+                        segment.get(ValueLayout.JAVA_BYTE, reader.position).toInt() and 0xff
+                    } else {
+                        null
+                    }
+                throw CborException(
+                    message = "Truncated CBOR input at offset $streamOffset in $path",
+                    offset = streamOffset,
+                    offendingByte = offending,
+                    containerPath = path,
+                )
+            }
+        return CborDecodeResult(item, reader.position)
+    }
+}
 
 private sealed interface ConfiguredWriteTask {
     data object BreakByte : ConfiguredWriteTask
@@ -625,6 +665,7 @@ private sealed interface ConfiguredWriteTask {
     ) : ConfiguredWriteTask
 }
 
+@JvmSynthetic
 internal fun writeConfiguredItem(
     out: ByteArrayOutputStream,
     root: CborDataItem,
@@ -913,6 +954,7 @@ private fun writeFixedBigEndian(
     }
 }
 
+@JvmSynthetic
 internal fun compareEncodedBytes(
     left: ByteArray,
     right: ByteArray,
@@ -930,6 +972,7 @@ internal fun compareEncodedBytes(
     return left.size.compareTo(right.size)
 }
 
+@JvmSynthetic
 internal fun compareEncodedSlices(
     segment: MemorySegment,
     leftStart: Long,
@@ -939,6 +982,7 @@ internal fun compareEncodedSlices(
     order: CanonicalSortOrder,
 ): Int = compareEncodedSlices(segment, leftStart, leftEnd, segment, rightStart, rightEnd, order)
 
+@JvmSynthetic
 internal fun compareEncodedSlices(
     leftSegment: MemorySegment,
     leftStart: Long,
@@ -964,6 +1008,7 @@ internal fun compareEncodedSlices(
     return leftLen.compareTo(rightLen)
 }
 
+@JvmSynthetic
 internal fun singleBitsToDoublePreservingNaN(bits: Int): Double =
     if ((bits and 0x7fffffff) > 0x7f800000) {
         Double.fromBits(
@@ -978,6 +1023,7 @@ internal fun singleBitsToDoublePreservingNaN(bits: Int): Double =
  * Returns the shortest lossless IEEE 754 byte width (`2`, `4`, or `8`) for [value]
  * under RFC 8949 section 4.1 / 4.2.1 rules (preserving `-0.0` sign and NaN sign/payload bits).
  */
+@JvmSynthetic
 internal fun shortestFloatByteWidth(
     value: Double,
     canonicalizeNaN: Boolean = false,
@@ -1057,6 +1103,7 @@ private fun floatBitsPreservingNaN(value: Double): Int {
     return (signBit shl 31) or 0x7f800000 or frac23
 }
 
+@JvmSynthetic
 internal fun halfBitsToDouble(bits: Int): Double {
     val sign = (bits and 0x8000).toLong() shl 48
     val exponent = (bits ushr 10) and 31
@@ -1073,6 +1120,7 @@ internal fun halfBitsToDouble(bits: Int): Double {
     }
 }
 
+@JvmSynthetic
 internal fun doubleToHalfBits(value: Double): Int {
     val bits = value.toRawBits()
     val sign = ((bits ushr 48) and 0x8000).toInt()
