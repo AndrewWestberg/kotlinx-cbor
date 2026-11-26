@@ -1,7 +1,7 @@
 package kotlinx.cbor.model
 
 import kotlinx.cbor.CborException
-import kotlinx.cbor.CborReader
+import kotlinx.cbor.CborSliceParsers
 import kotlinx.cbor.formatHexByte
 import kotlinx.cbor.ktx.readByte
 import kotlinx.cbor.ktx.readInt
@@ -464,25 +464,11 @@ internal fun validateContainerSlice(
             offendingByte = unsignedInitial,
         )
     }
-    val reader = CborReader(cbor)
-    try {
-        reader.read()
-    } catch (_: CborReader.Incomplete) {
-        throw CborException(
-            "Truncated $typeName slice at offset ${reader.position} ($size bytes)",
-            offset = reader.position,
-            offendingByte = unsignedInitial,
-            containerPath = reader.currentContainerPath(),
-        )
-    }
-    if (reader.position != size) {
-        val trailing = cbor.readByte(reader.position).toInt() and 0xff
-        throw CborException(
-            "Invalid $typeName slice length: item ended at offset ${reader.position}, got $size bytes",
-            offset = reader.position,
-            offendingByte = trailing,
-        )
-    }
+    CborSliceParsers.validateCompleteSlice(
+        cbor = cbor,
+        unsignedInitial = unsignedInitial,
+        typeName = typeName,
+    )
 }
 
 @JvmSynthetic
@@ -685,7 +671,7 @@ private fun appendItemPreview(
             }
         }
         is CborMap -> {
-            val entries = item.semanticItems()
+            val entries = item.entryPairs
             if (entries.isEmpty()) {
                 sb.append("{}")
             } else if (depth >= MAX_KEY_PREVIEW_DEPTH) {

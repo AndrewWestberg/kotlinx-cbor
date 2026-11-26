@@ -274,6 +274,49 @@ class CborWriteContext private constructor(
     }
 
     @JvmSynthetic
+    internal fun setStringKeyMetadataOnly(key: String) {
+        activeFieldName = key
+        activeHasFieldId = false
+    }
+
+    @JvmSynthetic
+    internal fun setIntKeyMetadataOnly(
+        major: Int,
+        unsignedArg: ULong,
+    ) {
+        if (unsignedArg <= Long.MAX_VALUE.toULong()) {
+            activeHasFieldId = true
+            activeFieldId = if (major == 0) unsignedArg.toLong() else unsignedArg.toLong().inv()
+            activeFieldName = null
+        } else {
+            activeHasFieldId = false
+            val item = buildUntaggedCborInteger(major, unsignedArg)
+            activeFieldName = item.value.toString()
+        }
+    }
+
+    @JvmSynthetic
+    internal fun setDataItemKeyMetadataOnly(item: CborDataItem) {
+        when (item) {
+            is CborTextString -> {
+                if (item.tag == null) {
+                    setStringKeyMetadataOnly(item.value)
+                    return
+                }
+            }
+            is CborInteger -> {
+                if (item.tag == null) {
+                    setIntKeyMetadataOnly(item.majorType.value, item.ulongValue)
+                    return
+                }
+            }
+            else -> {}
+        }
+        activeHasFieldId = false
+        activeFieldName = previewCborItem(item)
+    }
+
+    @JvmSynthetic
     internal fun recordStringKey(key: String) {
         activeFieldName = key
         activeHasFieldId = false

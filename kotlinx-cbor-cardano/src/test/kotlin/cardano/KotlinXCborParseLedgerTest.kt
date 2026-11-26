@@ -17,6 +17,7 @@ import kotlinx.cbor.model.decodeEmbeddedCbor
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
@@ -70,6 +71,12 @@ class KotlinXCborParseLedgerTest {
             val inner = embedded.decodeEmbeddedCbor(requireTag = false)
             assertThat(inner).isInstanceOf(CborArray::class.java)
             assertThat(inner.encodedSize()).isEqualTo(size.toULong())
+
+            // Also verify synchronous zero-pipe Cbor.decodeFull over guild snapshot when present
+            val guildBytes = Files.readAllBytes(path)
+            val syncDecoded = Cbor.decodeFull(guildBytes, CborDecoderConfig(mapKeyTracking = MapKeyTracking.NONE)) as CborArray
+            assertThat(syncDecoded.size).isEqualTo(2)
+            assertThat(syncDecoded.encodedSize()).isEqualTo(guildBytes.size.toULong())
         }
 
     @Tag("ledger")
@@ -190,6 +197,77 @@ class KotlinXCborParseLedgerTest {
         }
     }
 
+    @Test
+    fun `test readLedger rejects trailing bytes via readFull and wakes blocked writer without deadlock`(
+        @TempDir tempDir: Path,
+    ) {
+        val validPrefix = byteArrayOf(0x82.toByte(), 0x04, 0x18, 0x2a)
+        val trailing = ByteArray((BOUNDED_PIPE_BYTES * 4).toInt()) { 0xef.toByte() }
+        val payloadWithTrailing = validPrefix + trailing
+        Files.write(tempDir.resolve("trailing.cbor"), payloadWithTrailing)
+
+        assertThrows<CborException> {
+            runBlocking {
+                withTimeout(5_000L) {
+                    readLedger("trailing", tempDir.toString())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `test synchronous Cbor decodeFull throughput on ledger-shaped CBOR snapshot`() {
+        val blockCount = 64
+        val txsPerBlock = 32
+        val blocks = ArrayList<CborByteString>(blockCount)
+        for (b in 0 until blockCount) {
+            val txs = ArrayList<CborArray>(txsPerBlock)
+            for (t in 0 until txsPerBlock) {
+                val txHash = ByteArray(32) { ((b * 31 + t + it) and 0xff).toByte() }
+                txs.add(
+                    CborArray(
+                        mutableListOf(
+                            CborInteger((b * txsPerBlock + t).toLong()),
+                            CborByteString(LongByteBuffer.wrap(txHash)),
+                            CborInteger(2_000_000L + t),
+                        ),
+                    ),
+                )
+            }
+            val blockBytes = Cbor.encodeToByteArray(CborArray(txs.toMutableList()))
+            blocks.add(CborByteString(LongByteBuffer.wrap(blockBytes)))
+        }
+        val snapshotBytes =
+            Cbor.encodeToByteArray(
+                CborArray(
+                    mutableListOf(
+                        CborInteger(4L),
+                        CborArray(blocks.toMutableList()),
+                    ),
+                ),
+            )
+
+        val config = CborDecoderConfig(mapKeyTracking = MapKeyTracking.NONE)
+        // Warmup
+        repeat(3) {
+            val warm = Cbor.decodeFull(snapshotBytes, config) as CborArray
+            assertThat(warm.size).isEqualTo(2)
+        }
+
+        val iterations = 10
+        val startNanos = System.nanoTime()
+        repeat(iterations) {
+            val ledger = Cbor.decodeFull(snapshotBytes, config) as CborArray
+            assertThat(ledger.size).isEqualTo(2)
+            assertThat(ledger.encodedSize()).isEqualTo(snapshotBytes.size.toULong())
+            val firstBlock = (ledger[1] as CborArray)[0] as CborByteString
+            val decodedFirstBlock = firstBlock.decodeEmbeddedCbor(config = config, requireTag = false) as CborArray
+            assertThat(decodedFirstBlock.size).isEqualTo(txsPerBlock)
+        }
+        val elapsedMillis = (System.nanoTime() - startNanos) / 1_000_000L
+        assertThat(elapsedMillis).isLessThan(10_000L)
+    }
+
     internal suspend fun readLedger(
         name: String,
         ledgerDir: String? = System.getProperty(LEDGER_DIR_PROPERTY)
@@ -214,13 +292,17 @@ class KotlinXCborParseLedgerTest {
                             if (n < 0) break
                             if (n > 0) {
                                 chunk.flip()
-                                channel.write(chunk)
+                                try {
+                                    channel.write(chunk)
+                                } catch (_: CborException) {
+                                    break
+                                }
                             }
                         }
                     }
                     channel.close()
                 }
-                channel.read() as CborArray
+                channel.readFull() as CborArray
             }
         assertThat(ledger.encodedSize()).isEqualTo(fileSize.toULong())
         return ledger

@@ -1,6 +1,7 @@
 package kotlinx.cbor.cardano.ledger
 
 import kotlinx.cbor.Cbor
+import kotlinx.cbor.CborDecoderConfig
 import kotlinx.cbor.CborException
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.cardano.*
@@ -367,11 +368,33 @@ class MultiEraHeaderEnvelope(
         @JvmStatic
         @Throws(CborException::class)
         fun decode(bytes: ByteArray): MultiEraHeaderEnvelope =
-            fromDataItem(Cbor.decodeFull(bytes, CardanoEra.BYRON.decoderConfig))
+            decode(bytes, CardanoEra.BYRON.decoderConfig)
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        fun decode(
+            bytes: ByteArray,
+            config: CborDecoderConfig,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): MultiEraHeaderEnvelope {
+            val effectiveConfig = KeepRaw.constrainMaxMessageBytes(config, maxMessageBytes)
+            if (bytes.size.toLong() > maxMessageBytes) {
+                throw CborException("MultiEraHeaderEnvelope payload length (${bytes.size} bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+            }
+            return fromDataItem(Cbor.decodeFull(bytes, effectiveConfig), effectiveConfig, maxMessageBytes)
+        }
 
         @JvmStatic
         @Throws(CborException::class)
-        fun fromDataItem(item: CborDataItem): MultiEraHeaderEnvelope {
+        fun fromDataItem(item: CborDataItem): MultiEraHeaderEnvelope =
+            fromDataItem(item, customConfig = null, maxMessageBytes = Long.MAX_VALUE)
+
+        private fun fromDataItem(
+            item: CborDataItem,
+            customConfig: CborDecoderConfig?,
+            maxMessageBytes: Long,
+        ): MultiEraHeaderEnvelope {
             val outer = requireArray(item, "MultiEraHeaderEnvelope", minSize = 2, maxSize = 2)
             val eraTag = requireUint(outer[0], "MultiEraHeaderEnvelope.eraTag").toInt()
             if (eraTag == 0) {
@@ -385,9 +408,11 @@ class MultiEraHeaderEnvelope(
                     } else {
                         false to second
                     }
+                val byronConfig = customConfig ?: CardanoEra.BYRON.decoderConfig
+                val byronMax = minOf(maxMessageBytes, byronConfig.streamConstraints.maxDocumentBytes)
                 val rawHeader =
                     if (embeddedItem.tag?.ulongValue == CborTag.ENCODED_CBOR.toULong()) {
-                        KeepRaw.decodeEmbeddedTag24(embeddedItem, CardanoEra.BYRON) {
+                        KeepRaw.decodeEmbeddedTag24(embeddedItem, byronConfig, CardanoEra.BYRON, byronMax) {
                             ByronBlockHeader.fromDataItem(it, isEpochBoundary = isEbb)
                         }
                     } else {
@@ -400,9 +425,11 @@ class MultiEraHeaderEnvelope(
 
             val era = CardanoEra.fromEraId(eraTag)
             val payload = outer[1]
+            val eraConfig = customConfig ?: era.decoderConfig
+            val eraMax = minOf(maxMessageBytes, eraConfig.streamConstraints.maxDocumentBytes)
             val rawHeader: KeepRaw<CardanoBlockHeader> =
                 if (payload.tag?.ulongValue == CborTag.ENCODED_CBOR.toULong()) {
-                    KeepRaw.decodeEmbeddedTag24(payload, era) { ShelleyFamilyBlockHeader.fromDataItem(it, era) }
+                    KeepRaw.decodeEmbeddedTag24(payload, eraConfig, era, eraMax) { ShelleyFamilyBlockHeader.fromDataItem(it, era) }
                 } else {
                     KeepRaw.fromDataItem(payload, era) { ShelleyFamilyBlockHeader.fromDataItem(it, era) }
                 }
@@ -781,6 +808,16 @@ class CardanoTxBody
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
+            fun decodeKeepRaw(
+                bytes: ByteArray,
+                config: CborDecoderConfig,
+                era: CardanoEra = CardanoEra.CONWAY,
+                maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+            ): KeepRaw<CardanoTxBody> = KeepRaw.decodeFull(bytes, config, maxMessageBytes) { fromDataItem(it, era) }
+
+            @JvmStatic
+            @JvmOverloads
+            @Throws(CborException::class)
             fun fromDataItem(
                 item: CborDataItem,
                 era: CardanoEra = CardanoEra.CONWAY,
@@ -1019,17 +1056,25 @@ object CardanoTransactionReader {
     fun decode(
         bytes: ByteArray,
         era: CardanoEra,
+    ): KeepRaw<CardanoTransaction> = decode(bytes, era, era.decoderConfig)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    fun decode(
+        bytes: ByteArray,
+        era: CardanoEra,
+        config: CborDecoderConfig,
     ): KeepRaw<CardanoTransaction> {
         if (era == CardanoEra.BYRON) {
             throw CborException("Byron transactions are not supported by CardanoTransactionReader; use CardanoTxBody.decodeKeepRaw")
         }
-        val root = Cbor.decodeFull(bytes, era.decoderConfig)
+        val root = Cbor.decodeFull(bytes, config)
         if (root is CborArray && root.size == 2 && root[0] is CborInteger) {
             val tagEra = parseHfcTagEra(root[0], "CardanoTransaction.hfcTag")
             if (tagEra != era) {
                 throw CborException("Expected $era HFC transaction wrapper, got $tagEra")
             }
-            return unwrapPayloadKeepRaw(root[1], era) { decodeTuple(it, era) }
+            return unwrapPayloadKeepRaw(root[1], era, config) { decodeTuple(it, era) }
         }
         return KeepRaw.unsafeFromRawBytes(decodeTuple(root, era), bytes)
     }
@@ -1136,6 +1181,29 @@ object CardanoTransactionReader {
     }
 
     /**
+     * Decodes all transactions from a Shelley..Dijkstra block or HFC-wrapped `[hfc_tag, block]` envelope
+     * using an explicit [config].
+     */
+    @JvmStatic
+    @Throws(CborException::class)
+    fun decodeBlockTransactions(
+        bytes: ByteArray,
+        config: CborDecoderConfig,
+    ): List<CardanoTransaction> {
+        val peekedHfcEra = peekHfcWrapperEraOrNull(bytes, config)
+        if (peekedHfcEra != null) {
+            if (peekedHfcEra == CardanoEra.BYRON) {
+                throw CborException("Byron blocks are not supported by CardanoTransactionReader")
+            }
+            val root = Cbor.decodeFull(bytes, config)
+            return fromBlockDataItem(root, peekedHfcEra, config)
+        }
+        val inferredEra = peekRawBlockEra(bytes, config)
+        val root = Cbor.decodeFull(bytes, config)
+        return fromBlockDataItem(root, inferredEra, config)
+    }
+
+    /**
      * Decodes all transactions from a Shelley..Dijkstra block (or matching HFC-wrapped `[hfc_tag, block]` envelope)
      * under [era] rules.
      */
@@ -1144,12 +1212,24 @@ object CardanoTransactionReader {
     fun decodeBlockTransactions(
         bytes: ByteArray,
         era: CardanoEra,
+    ): List<CardanoTransaction> = decodeBlockTransactions(bytes, era, era.decoderConfig)
+
+    /**
+     * Decodes all transactions from a Shelley..Dijkstra block (or matching HFC-wrapped `[hfc_tag, block]` envelope)
+     * under [era] rules and custom [config].
+     */
+    @JvmStatic
+    @Throws(CborException::class)
+    fun decodeBlockTransactions(
+        bytes: ByteArray,
+        era: CardanoEra,
+        config: CborDecoderConfig,
     ): List<CardanoTransaction> {
         if (era == CardanoEra.BYRON) {
             throw CborException("Byron blocks are not supported by CardanoTransactionReader")
         }
-        val root = Cbor.decodeFull(bytes, era.decoderConfig)
-        return fromBlockDataItem(root, era)
+        val root = Cbor.decodeFull(bytes, config)
+        return fromBlockDataItem(root, era, config)
     }
 
     /**
@@ -1186,6 +1266,12 @@ object CardanoTransactionReader {
     fun fromBlockDataItem(
         item: CborDataItem,
         era: CardanoEra,
+    ): List<CardanoTransaction> = fromBlockDataItem(item, era, era.decoderConfig)
+
+    private fun fromBlockDataItem(
+        item: CborDataItem,
+        era: CardanoEra,
+        config: CborDecoderConfig,
     ): List<CardanoTransaction> {
         if (era == CardanoEra.BYRON) {
             throw CborException("Byron blocks are not supported by CardanoTransactionReader")
@@ -1196,7 +1282,7 @@ object CardanoTransactionReader {
             if (tagEra != era) {
                 throw CborException("Expected $era HFC block wrapper, got $tagEra")
             }
-            val inner = unwrapTag24IfPresent(arr[1], era)
+            val inner = unwrapTag24IfPresent(arr[1], era, config)
             return decodeUnwrappedBlockTransactions(inner, era)
         }
         return decodeUnwrappedBlockTransactions(arr, era)
@@ -1336,7 +1422,10 @@ object CardanoTransactionReader {
         return CardanoEra.CONWAY
     }
 
-    private fun peekHfcWrapperEraOrNull(bytes: ByteArray): CardanoEra? {
+    private fun peekHfcWrapperEraOrNull(
+        bytes: ByteArray,
+        fallbackConfig: CborDecoderConfig = CardanoEra.BYRON.decoderConfig,
+    ): CardanoEra? {
         if (bytes.size < 2) return null
         val b0 = bytes[0].toInt() and 0xff
         val b1 = bytes[1].toInt() and 0xff
@@ -1354,7 +1443,7 @@ object CardanoTransactionReader {
         // Fallback for indefinite (0x9f) or non-preferred definite array encodings
         if (b0 != 0x9f && b0 !in 0x98..0x9b) return null
         return try {
-            val item = Cbor.decodeFull(bytes, CardanoEra.BYRON.decoderConfig) as? CborArray ?: return null
+            val item = Cbor.decodeFull(bytes, fallbackConfig) as? CborArray ?: return null
             if (item.tag != null || item.size != 2) return null
             val tagInt = item[0] as? CborInteger ?: return null
             if (tagInt.tag != null) return null
@@ -1366,7 +1455,10 @@ object CardanoTransactionReader {
         }
     }
 
-    private fun peekRawBlockEra(bytes: ByteArray): CardanoEra {
+    private fun peekRawBlockEra(
+        bytes: ByteArray,
+        fallbackConfig: CborDecoderConfig = CardanoEra.BYRON.decoderConfig,
+    ): CardanoEra {
         if (bytes.isEmpty()) return CardanoEra.CONWAY
         return when (val b0 = bytes[0].toInt() and 0xff) {
             0x82 -> CardanoEra.DIJKSTRA
@@ -1374,7 +1466,7 @@ object CardanoTransactionReader {
             0x85 -> CardanoEra.CONWAY
             0x9f, in 0x98..0x9b -> {
                 try {
-                    val arr = Cbor.decodeFull(bytes, CardanoEra.BYRON.decoderConfig) as? CborArray
+                    val arr = Cbor.decodeFull(bytes, fallbackConfig) as? CborArray
                     when (arr?.size) {
                         2 -> CardanoEra.DIJKSTRA
                         4 -> CardanoEra.SHELLEY
@@ -1408,10 +1500,11 @@ object CardanoTransactionReader {
     internal fun <T> unwrapPayloadKeepRaw(
         payload: CborDataItem,
         era: CardanoEra,
+        config: CborDecoderConfig = era.decoderConfig,
         decoder: (CborDataItem) -> T,
     ): KeepRaw<T> =
         if (payload.tag?.ulongValue == CborTag.ENCODED_CBOR.toULong()) {
-            KeepRaw.decodeEmbeddedTag24(payload, era) { decoder(it) }
+            KeepRaw.decodeEmbeddedTag24(payload, config, era) { decoder(it) }
         } else {
             KeepRaw.fromDataItem(payload, era) { decoder(it) }
         }
@@ -1420,9 +1513,10 @@ object CardanoTransactionReader {
     internal fun unwrapTag24IfPresent(
         payload: CborDataItem,
         era: CardanoEra,
+        config: CborDecoderConfig = era.decoderConfig,
     ): CborDataItem =
         if (payload.tag?.ulongValue == CborTag.ENCODED_CBOR.toULong()) {
-            KeepRaw.decodeEmbeddedTag24(payload, era) { it }.toDataItem(era)
+            KeepRaw.decodeEmbeddedTag24(payload, config, era) { it }.toDataItem(config)
         } else {
             payload
         }

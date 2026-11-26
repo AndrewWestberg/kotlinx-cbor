@@ -165,6 +165,28 @@ class CborChannel
         }
 
         /**
+         * Reads a single root [CborDataItem] from this channel and verifies clean stream exhaustion,
+         * aborting [bytePipe] to wake blocked writers and throwing [CborException] on EOF, parse errors,
+         * or trailing bytes after the root item.
+         */
+        @Throws(CborException::class)
+        suspend fun readFull(tag: CborTag? = null): CborDataItem {
+            activeItemReaders.incrementAndGet()
+            try {
+                return readerMutex.withLock {
+                    try {
+                        sharedParser.readRootFullWithPendingTag(tag)
+                    } catch (e: Throwable) {
+                        abortChannel(e)
+                        throw e
+                    }
+                }
+            } finally {
+                activeItemReaders.decrementAndGet()
+            }
+        }
+
+        /**
          * Skips up to [maxBytes] bytes from this channel's stream cursor under [readerMutex],
          * suspending across chunk refills until [maxBytes] bytes are skipped or EOF is reached.
          */
@@ -203,6 +225,18 @@ class CborChannel
                     bytePipe.reset()
                 }
                 sharedParser.reset()
+            }
+        }
+
+        private fun abortChannel(cause: Throwable) {
+            val subscribersToClose: List<Channel<LongByteBuffer>>
+            synchronized(subscriberLock) {
+                closed = true
+                bytePipe.abort(cause)
+                subscribersToClose = byteSubscribers.toList()
+            }
+            for (sub in subscribersToClose) {
+                sub.close(cause)
             }
         }
 
@@ -371,7 +405,8 @@ class CborChannel
                 .coerceAtLeast(CborGenerator.MIN_CHUNK_SIZE)
 
         private fun ensureOpen() {
-            check(!closed && !bytePipe.isClosed) { "Channel is closed" }
+            bytePipe.ensureOpenForWrite()
+            check(!closed) { "Channel is closed" }
         }
 
         companion object {

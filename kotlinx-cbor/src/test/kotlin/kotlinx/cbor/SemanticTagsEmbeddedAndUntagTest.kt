@@ -382,7 +382,12 @@ class SemanticTagsEmbeddedAndUntagTest {
         val depth = 20_000
         // Outermost tag 55799 (d9d9f7), followed by 19,998 tags of 1 (c1), innermost tag 0 (c0), wrapping "2013-03-21T20:04:00Z"
         val deepHex = "d9d9f7" + "c1".repeat(depth - 2) + "c074323031332d30332d32315432303a30343a30305a"
-        val deepItem = Cbor.decodeFull(deepHex.hexToByteArray())
+        assertFailsWith<CborException> { Cbor.decodeFull(deepHex.hexToByteArray()) }
+        val deepItem =
+            Cbor.decodeFull(
+                deepHex.hexToByteArray(),
+                CborDecoderConfig(streamConstraints = CborStreamConstraints.UNBOUNDED),
+            )
 
         assertEquals(55799L, deepItem.outermostTag())
         assertEquals(0L, deepItem.innermostTag())

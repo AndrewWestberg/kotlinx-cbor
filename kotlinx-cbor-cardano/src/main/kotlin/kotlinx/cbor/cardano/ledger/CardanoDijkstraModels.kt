@@ -1,6 +1,7 @@
 package kotlinx.cbor.cardano.ledger
 
 import kotlinx.cbor.Cbor
+import kotlinx.cbor.CborDecoderConfig
 import kotlinx.cbor.CborException
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.cardano.CardanoEra
@@ -1727,16 +1728,30 @@ class DijkstraBlock(
 
         @JvmStatic
         @Throws(CborException::class)
-        fun decode(bytes: ByteArray): KeepRaw<DijkstraBlock> {
+        fun decode(bytes: ByteArray): KeepRaw<DijkstraBlock> =
+            decode(bytes, CardanoEra.DIJKSTRA.decoderConfig)
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        fun decode(
+            bytes: ByteArray,
+            config: CborDecoderConfig,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<DijkstraBlock> {
             val era = CardanoEra.DIJKSTRA
-            val root = Cbor.decodeFull(bytes, era.decoderConfig)
+            val effectiveConfig = KeepRaw.constrainMaxMessageBytes(config, maxMessageBytes)
+            if (bytes.size.toLong() > maxMessageBytes) {
+                throw CborException("DijkstraBlock payload length (${bytes.size} bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+            }
+            val root = Cbor.decodeFull(bytes, effectiveConfig)
             val arr = requireArray(root, "DijkstraBlock", minSize = 2, maxSize = 2)
             if (arr[0] is CborInteger) {
                 val tagEra = CardanoTransactionReader.parseHfcTagEra(arr[0], "DijkstraBlock.hfcTag")
                 if (tagEra != era) {
                     throw CborException("Expected Dijkstra HFC block tag $HFC_BLOCK_TAG, got $tagEra (${arr[0]})")
                 }
-                return CardanoTransactionReader.unwrapPayloadKeepRaw(arr[1], era) { decodeUnwrappedDataItem(it) }
+                return CardanoTransactionReader.unwrapPayloadKeepRaw(arr[1], era, effectiveConfig) { decodeUnwrappedDataItem(it) }
             }
             return KeepRaw.unsafeFromRawBytes(decodeUnwrappedDataItem(arr), bytes)
         }

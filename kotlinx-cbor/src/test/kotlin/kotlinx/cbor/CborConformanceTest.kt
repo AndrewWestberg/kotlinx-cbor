@@ -14,9 +14,12 @@ import java.nio.ByteBuffer
 import kotlin.test.*
 
 class CborConformanceTest {
-    private suspend fun decode(hex: String): CborDataItem {
+    private suspend fun decode(
+        hex: String,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+    ): CborDataItem {
         val bytes = hex.hexToByteArray()
-        val channel = CborChannel(maxOf(bytes.size, 1).toLong())
+        val channel = CborChannel(maxOf(bytes.size, 1).toLong(), decoderConfig = config)
         channel.write(LongByteBuffer.wrap(bytes))
         channel.close()
         return channel.read()
@@ -112,14 +115,18 @@ class CborConformanceTest {
     @Test
     fun `deep containers and tag chains do not consume call stack`() =
         runBlocking {
-            var item = decode("81".repeat(20000) + "00")
+            val unbounded = CborDecoderConfig(streamConstraints = CborStreamConstraints.UNBOUNDED)
+            assertFailsWith<CborException> { decode("81".repeat(20000) + "00") }
+            var item = decode("81".repeat(20000) + "00", unbounded)
             repeat(20000) { item = (item as CborArray)[0] }
             assertEquals(0.toBigInteger(), (item as CborInteger).value)
-            item = decode("c1".repeat(20000) + "00")
+            assertFailsWith<CborException> { decode("c1".repeat(20000) + "00") }
+            item = decode("c1".repeat(20000) + "00", unbounded)
             var tag = item.tag
             repeat(20000) {
-                assertEquals(1uL, tag!!.ulongValue)
-                tag = tag.tag
+                val nonNullTag = assertNotNull(tag)
+                assertEquals(1uL, nonNullTag.ulongValue)
+                tag = nonNullTag.tag
             }
             assertNull(tag)
         }
@@ -319,14 +326,16 @@ class CborConformanceTest {
     @Test
     fun `deep array and map keys hash and compare without recursion`() =
         runBlocking {
+            val unbounded = CborDecoderConfig(streamConstraints = CborStreamConstraints.UNBOUNDED)
             val arrayKey = "81".repeat(20000) + "00"
-            val map = decode("a1" + arrayKey + "01") as CborMap
-            val equivalent = decode(arrayKey)
+            assertFailsWith<CborException> { decode("a1" + arrayKey + "01") }
+            val map = decode("a1" + arrayKey + "01", unbounded) as CborMap
+            val equivalent = decode(arrayKey, unbounded)
             assertEquals(1.toBigInteger(), (map[equivalent] as CborInteger).value)
-            assertFailsWith<CborException> { decode("a2" + arrayKey + "00" + arrayKey + "01") }
+            assertFailsWith<CborException> { decode("a2" + arrayKey + "00" + arrayKey + "01", unbounded) }
             val mapKey = "a1".repeat(1500) + "00" + "00".repeat(1500)
-            val left = decode(mapKey)
-            val right = decode(mapKey)
+            val left = decode(mapKey, unbounded)
+            val right = decode(mapKey, unbounded)
             assertEquals(left.hashCode(), right.hashCode())
             assertTrue(left == right)
         }

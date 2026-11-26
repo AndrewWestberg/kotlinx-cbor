@@ -12,7 +12,102 @@ enum class DuplicateMapKeyPolicy {
 
     /** Overwrite the previous entry with the last occurrence of a duplicate key (legacy permissive behavior). */
     OVERWRITE_WITH_LAST,
+
+    /** Retain all entries in wire order on [kotlinx.cbor.model.CborMap.entryPairs], including duplicate keys. */
+    KEEP_ALL,
 }
+
+/**
+ * Resource bounds enforced during CBOR token and tree decoding (RFC 8949 section 10).
+ */
+class CborStreamConstraints
+    @JvmOverloads
+    constructor(
+        val maxNestingDepth: Int = DEFAULT_MAX_NESTING_DEPTH,
+        val maxPreallocationBytes: Int = DEFAULT_MAX_PREALLOCATION_BYTES,
+        val maxCollectionLength: Long = DEFAULT_MAX_COLLECTION_LENGTH,
+        val maxStringBytes: Long = DEFAULT_MAX_STRING_BYTES,
+        val maxChunks: Long = DEFAULT_MAX_CHUNKS,
+        val maxDocumentBytes: Long = DEFAULT_MAX_DOCUMENT_BYTES,
+    ) {
+        init {
+            require(maxNestingDepth >= 0) { "maxNestingDepth must be non-negative, got $maxNestingDepth" }
+            require(maxPreallocationBytes > 0) { "maxPreallocationBytes must be positive, got $maxPreallocationBytes" }
+            require(maxCollectionLength >= 0L) { "maxCollectionLength must be non-negative, got $maxCollectionLength" }
+            require(maxStringBytes >= 0L) { "maxStringBytes must be non-negative, got $maxStringBytes" }
+            require(maxChunks >= 0L) { "maxChunks must be non-negative, got $maxChunks" }
+            require(maxDocumentBytes >= 0L) { "maxDocumentBytes must be non-negative, got $maxDocumentBytes" }
+        }
+
+        @JvmOverloads
+        fun copy(
+            maxNestingDepth: Int = this.maxNestingDepth,
+            maxPreallocationBytes: Int = this.maxPreallocationBytes,
+            maxCollectionLength: Long = this.maxCollectionLength,
+            maxStringBytes: Long = this.maxStringBytes,
+            maxChunks: Long = this.maxChunks,
+            maxDocumentBytes: Long = this.maxDocumentBytes,
+        ): CborStreamConstraints =
+            CborStreamConstraints(
+                maxNestingDepth = maxNestingDepth,
+                maxPreallocationBytes = maxPreallocationBytes,
+                maxCollectionLength = maxCollectionLength,
+                maxStringBytes = maxStringBytes,
+                maxChunks = maxChunks,
+                maxDocumentBytes = maxDocumentBytes,
+            )
+
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is CborStreamConstraints) return false
+            return maxNestingDepth == other.maxNestingDepth &&
+                maxPreallocationBytes == other.maxPreallocationBytes &&
+                maxCollectionLength == other.maxCollectionLength &&
+                maxStringBytes == other.maxStringBytes &&
+                maxChunks == other.maxChunks &&
+                maxDocumentBytes == other.maxDocumentBytes
+        }
+
+        override fun hashCode(): Int {
+            var result = maxNestingDepth
+            result = 31 * result + maxPreallocationBytes
+            result = 31 * result + maxCollectionLength.hashCode()
+            result = 31 * result + maxStringBytes.hashCode()
+            result = 31 * result + maxChunks.hashCode()
+            result = 31 * result + maxDocumentBytes.hashCode()
+            return result
+        }
+
+        override fun toString(): String =
+            "CborStreamConstraints(maxNestingDepth=$maxNestingDepth, maxPreallocationBytes=$maxPreallocationBytes, " +
+                "maxCollectionLength=$maxCollectionLength, maxStringBytes=$maxStringBytes, " +
+                "maxChunks=$maxChunks, maxDocumentBytes=$maxDocumentBytes)"
+
+        companion object {
+            const val DEFAULT_MAX_NESTING_DEPTH: Int = 1_000
+            const val DEFAULT_MAX_PREALLOCATION_BYTES: Int = 65_536
+            const val DEFAULT_MAX_COLLECTION_LENGTH: Long = 33_554_432L
+            const val DEFAULT_MAX_STRING_BYTES: Long = 134_217_728L
+            const val DEFAULT_MAX_CHUNKS: Long = 1_048_576L
+            const val DEFAULT_MAX_DOCUMENT_BYTES: Long = 17_179_869_184L
+
+            /** Default RFC 8949 section 10 resource bounds for untrusted CBOR streams. */
+            @JvmField
+            val DEFAULT = CborStreamConstraints()
+
+            /** Unbounded nesting, collection, string, chunk, and document limits (retaining incremental 64 KiB preallocation). */
+            @JvmField
+            val UNBOUNDED =
+                CborStreamConstraints(
+                    maxNestingDepth = Int.MAX_VALUE,
+                    maxPreallocationBytes = DEFAULT_MAX_PREALLOCATION_BYTES,
+                    maxCollectionLength = Long.MAX_VALUE,
+                    maxStringBytes = Long.MAX_VALUE,
+                    maxChunks = Long.MAX_VALUE,
+                    maxDocumentBytes = Long.MAX_VALUE,
+                )
+        }
+    }
 
 /**
  * Canonical map key ordering rules defined by RFC 8949 section 4.2.1 and section 4.2.3 (RFC 7049 section 3.9).
@@ -70,13 +165,32 @@ class CborDecoderConfig
         val requirePreferredSerialization: Boolean = false,
         val mapOrderValidation: CanonicalSortOrder? = null,
         val validateBignumTags: Boolean = false,
-        val maxNestingDepth: Int = Int.MAX_VALUE,
+        maxNestingDepth: Int = CborStreamConstraints.DEFAULT_MAX_NESTING_DEPTH,
         val mapKeyTracking: MapKeyTracking = MapKeyTracking.FULL,
         val maxTrackedMapKeys: Int = DEFAULT_MAX_TRACKED_MAP_KEYS,
+        streamConstraints: CborStreamConstraints = CborStreamConstraints.DEFAULT,
+        val requireCanonicalNaN: Boolean = requirePreferredSerialization || mapOrderValidation != null,
     ) {
+        val streamConstraints: CborStreamConstraints
+        val maxNestingDepth: Int
+
         init {
             require(maxNestingDepth >= 0) { "maxNestingDepth must be non-negative, got $maxNestingDepth" }
             require(maxTrackedMapKeys >= 0) { "maxTrackedMapKeys must be non-negative, got $maxTrackedMapKeys" }
+            val syncedConstraints =
+                when {
+                    maxNestingDepth != CborStreamConstraints.DEFAULT_MAX_NESTING_DEPTH &&
+                        streamConstraints.maxNestingDepth == CborStreamConstraints.DEFAULT_MAX_NESTING_DEPTH ->
+                        streamConstraints.copy(maxNestingDepth = maxNestingDepth)
+                    streamConstraints.maxNestingDepth != CborStreamConstraints.DEFAULT_MAX_NESTING_DEPTH &&
+                        maxNestingDepth == CborStreamConstraints.DEFAULT_MAX_NESTING_DEPTH ->
+                        streamConstraints
+                    maxNestingDepth != streamConstraints.maxNestingDepth ->
+                        streamConstraints.copy(maxNestingDepth = maxNestingDepth)
+                    else -> streamConstraints
+                }
+            this.streamConstraints = syncedConstraints
+            this.maxNestingDepth = syncedConstraints.maxNestingDepth
         }
 
         @JvmOverloads
@@ -89,17 +203,30 @@ class CborDecoderConfig
             maxNestingDepth: Int = this.maxNestingDepth,
             mapKeyTracking: MapKeyTracking = this.mapKeyTracking,
             maxTrackedMapKeys: Int = this.maxTrackedMapKeys,
-        ): CborDecoderConfig =
-            CborDecoderConfig(
+            streamConstraints: CborStreamConstraints = this.streamConstraints,
+            requireCanonicalNaN: Boolean = this.requireCanonicalNaN,
+        ): CborDecoderConfig {
+            val syncedConstraints =
+                if (streamConstraints !== this.streamConstraints && maxNestingDepth == this.maxNestingDepth) {
+                    streamConstraints
+                } else if (maxNestingDepth != streamConstraints.maxNestingDepth) {
+                    streamConstraints.copy(maxNestingDepth = maxNestingDepth)
+                } else {
+                    streamConstraints
+                }
+            return CborDecoderConfig(
                 duplicateMapKeyPolicy = duplicateMapKeyPolicy,
                 allowIndefiniteLength = allowIndefiniteLength,
                 requirePreferredSerialization = requirePreferredSerialization,
                 mapOrderValidation = mapOrderValidation,
                 validateBignumTags = validateBignumTags,
-                maxNestingDepth = maxNestingDepth,
+                maxNestingDepth = syncedConstraints.maxNestingDepth,
                 mapKeyTracking = mapKeyTracking,
                 maxTrackedMapKeys = maxTrackedMapKeys,
+                streamConstraints = syncedConstraints,
+                requireCanonicalNaN = requireCanonicalNaN,
             )
+        }
 
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
@@ -111,7 +238,9 @@ class CborDecoderConfig
                 validateBignumTags == other.validateBignumTags &&
                 maxNestingDepth == other.maxNestingDepth &&
                 mapKeyTracking == other.mapKeyTracking &&
-                maxTrackedMapKeys == other.maxTrackedMapKeys
+                maxTrackedMapKeys == other.maxTrackedMapKeys &&
+                streamConstraints == other.streamConstraints &&
+                requireCanonicalNaN == other.requireCanonicalNaN
         }
 
         override fun hashCode(): Int {
@@ -123,6 +252,8 @@ class CborDecoderConfig
             result = 31 * result + maxNestingDepth
             result = 31 * result + mapKeyTracking.hashCode()
             result = 31 * result + maxTrackedMapKeys
+            result = 31 * result + streamConstraints.hashCode()
+            result = 31 * result + requireCanonicalNaN.hashCode()
             return result
         }
 
@@ -130,7 +261,8 @@ class CborDecoderConfig
             "CborDecoderConfig(duplicateMapKeyPolicy=$duplicateMapKeyPolicy, allowIndefiniteLength=$allowIndefiniteLength, " +
                 "requirePreferredSerialization=$requirePreferredSerialization, mapOrderValidation=$mapOrderValidation, " +
                 "validateBignumTags=$validateBignumTags, maxNestingDepth=$maxNestingDepth, " +
-                "mapKeyTracking=$mapKeyTracking, maxTrackedMapKeys=$maxTrackedMapKeys)"
+                "mapKeyTracking=$mapKeyTracking, maxTrackedMapKeys=$maxTrackedMapKeys, " +
+                "streamConstraints=$streamConstraints, requireCanonicalNaN=$requireCanonicalNaN)"
 
         companion object {
             const val DEFAULT_MAX_TRACKED_MAP_KEYS: Int = 4096
@@ -189,7 +321,14 @@ class CborEncoderConfig
                 !normalizeBignums,
         val canonicalizeNaN: Boolean = false,
         val canonicalizeNegativeZero: Boolean = false,
+        val allowDuplicateMapKeys: Boolean = false,
     ) {
+        init {
+            require(!allowDuplicateMapKeys || canonicalMode == CanonicalMode.NONE) {
+                "allowDuplicateMapKeys cannot be enabled in deterministic canonical encoding mode ($canonicalMode)"
+            }
+        }
+
         @JvmOverloads
         fun copy(
             canonicalMode: CanonicalMode = this.canonicalMode,
@@ -199,6 +338,7 @@ class CborEncoderConfig
             retainParsedSlices: Boolean = this.retainParsedSlices,
             canonicalizeNaN: Boolean = this.canonicalizeNaN,
             canonicalizeNegativeZero: Boolean = this.canonicalizeNegativeZero,
+            allowDuplicateMapKeys: Boolean = this.allowDuplicateMapKeys,
         ): CborEncoderConfig =
             CborEncoderConfig(
                 canonicalMode = canonicalMode,
@@ -208,6 +348,7 @@ class CborEncoderConfig
                 retainParsedSlices = retainParsedSlices,
                 canonicalizeNaN = canonicalizeNaN,
                 canonicalizeNegativeZero = canonicalizeNegativeZero,
+                allowDuplicateMapKeys = allowDuplicateMapKeys,
             )
 
         override fun equals(other: Any?): Boolean {
@@ -219,7 +360,8 @@ class CborEncoderConfig
                 normalizeBignums == other.normalizeBignums &&
                 retainParsedSlices == other.retainParsedSlices &&
                 canonicalizeNaN == other.canonicalizeNaN &&
-                canonicalizeNegativeZero == other.canonicalizeNegativeZero
+                canonicalizeNegativeZero == other.canonicalizeNegativeZero &&
+                allowDuplicateMapKeys == other.allowDuplicateMapKeys
         }
 
         override fun hashCode(): Int {
@@ -230,6 +372,7 @@ class CborEncoderConfig
             result = 31 * result + retainParsedSlices.hashCode()
             result = 31 * result + canonicalizeNaN.hashCode()
             result = 31 * result + canonicalizeNegativeZero.hashCode()
+            result = 31 * result + allowDuplicateMapKeys.hashCode()
             return result
         }
 
@@ -237,7 +380,7 @@ class CborEncoderConfig
             "CborEncoderConfig(canonicalMode=$canonicalMode, narrowFloats=$narrowFloats, " +
                 "definiteLengthsOnly=$definiteLengthsOnly, normalizeBignums=$normalizeBignums, " +
                 "retainParsedSlices=$retainParsedSlices, canonicalizeNaN=$canonicalizeNaN, " +
-                "canonicalizeNegativeZero=$canonicalizeNegativeZero)"
+                "canonicalizeNegativeZero=$canonicalizeNegativeZero, allowDuplicateMapKeys=$allowDuplicateMapKeys)"
 
         companion object {
             /** Default encoder preserving parsed wire snapshots, chunking, float widths, and map order. */

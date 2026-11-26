@@ -702,34 +702,42 @@ class CardanoPatchConformanceTest {
                 write(0x80) // [] invalid_transactions
             }.toByteArray()
 
-        val preprodTxs = CardanoTransactionReader.decodeBlockTransactions(preprod5183974Bytes)
+        // Default Conway preset enforces maxNestingDepth = 1000; opt into UNBOUNDED for 5,383-deep stack-safety check
+        assertFailsWith<CborException> {
+            CardanoTransactionReader.decodeBlockTransactions(preprod5183974Bytes)
+        }
+        val unboundedConwayConfig =
+            CardanoEra.CONWAY.decoderConfig.copy(
+                streamConstraints = kotlinx.cbor.CborStreamConstraints.UNBOUNDED,
+            )
+        val preprodTxs = CardanoTransactionReader.decodeBlockTransactions(preprod5183974Bytes, unboundedConwayConfig)
         assertEquals(1, preprodTxs.size)
         val decodedDeepScript = assertNotNull(preprodTxs.single().witnessSet.nativeScripts).single()
         assertIs<CardanoNativeScript.All>(decodedDeepScript)
 
         // Iterative toDataItem, equals, and hashCode on 5,383-deep AST without StackOverflowError
         val redecodedCopy =
-            CardanoNativeScript.fromDataItem(Cbor.decodeFull(deepScriptBytes, CardanoEra.CONWAY.decoderConfig))
+            CardanoNativeScript.fromDataItem(Cbor.decodeFull(deepScriptBytes, unboundedConwayConfig))
         assertEquals(decodedDeepScript, redecodedCopy)
         assertEquals(decodedDeepScript.hashCode(), redecodedCopy.hashCode())
         assertEquals(decodedDeepScript, CardanoNativeScript.fromDataItem(decodedDeepScript.toDataItem()))
 
         val differentLeafScript =
             CardanoNativeScript.fromDataItem(
-                Cbor.decodeFull(buildNestedNativeScriptCbor(depth, tag = 1, leafKeyHash = hash28B), CardanoEra.CONWAY.decoderConfig),
+                Cbor.decodeFull(buildNestedNativeScriptCbor(depth, tag = 1, leafKeyHash = hash28B), unboundedConwayConfig),
             )
         assertNotEquals(decodedDeepScript, differentLeafScript)
 
         // Also verify 5,383-deep AnyScript (tag 2) and NOfK (tag 3) iterative round-trips
         val deepAny =
             CardanoNativeScript.fromDataItem(
-                Cbor.decodeFull(buildNestedNativeScriptCbor(depth, tag = 2, leafKeyHash = hash28A), CardanoEra.CONWAY.decoderConfig),
+                Cbor.decodeFull(buildNestedNativeScriptCbor(depth, tag = 2, leafKeyHash = hash28A), unboundedConwayConfig),
             )
         assertEquals(deepAny, CardanoNativeScript.fromDataItem(deepAny.toDataItem()))
 
         val deepNOfK =
             CardanoNativeScript.fromDataItem(
-                Cbor.decodeFull(buildNestedNOfKNativeScriptCbor(depth, leafKeyHash = hash28A), CardanoEra.CONWAY.decoderConfig),
+                Cbor.decodeFull(buildNestedNOfKNativeScriptCbor(depth, leafKeyHash = hash28A), unboundedConwayConfig),
             )
         assertEquals(deepNOfK, CardanoNativeScript.fromDataItem(deepNOfK.toDataItem()))
     }

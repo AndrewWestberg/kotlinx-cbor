@@ -110,7 +110,12 @@ internal class InvalidatingMutableMap<K, V>(
     @set:JvmSynthetic
     internal var owner: CborDataItem? = null
 
+    @get:JvmSynthetic
+    @set:JvmSynthetic
+    internal var beforeInvalidate: (() -> Unit)? = null
+
     private fun onMutate() {
+        beforeInvalidate?.invoke()
         owner?.invalidateCbor()
     }
 

@@ -462,6 +462,11 @@ class CborGenerator private constructor(
                         2 -> writeFloat16(parser.floatValue)
                         4 -> {
                             val effectiveFloat = normalizeDoubleZeroIfConfigured(parser.floatValue)
+                            if (config.canonicalMode != CanonicalMode.NONE && effectiveFloat.isNaN()) {
+                                throw CborException(
+                                    "Non-canonical NaN encoding is not permitted in ${config.canonicalMode} mode; only 0xf97e00 is valid",
+                                )
+                            }
                             prepareValueWrite(major = 7, indefinite = false)
                             val bits = floatBitsPreservingNaNGenerator(effectiveFloat)
                             writeHeaderWithFixedWidthInline(0xfa, bits.toUInt().toULong(), 4) { flushBufferSuspend() }
@@ -856,6 +861,11 @@ class CborGenerator private constructor(
                         2 -> writeFloat16Blocking(parser.floatValue)
                         4 -> {
                             val effectiveFloat = normalizeDoubleZeroIfConfigured(parser.floatValue)
+                            if (config.canonicalMode != CanonicalMode.NONE && effectiveFloat.isNaN()) {
+                                throw CborException(
+                                    "Non-canonical NaN encoding is not permitted in ${config.canonicalMode} mode; only 0xf97e00 is valid",
+                                )
+                            }
                             prepareValueWrite(major = 7, indefinite = false)
                             val bits = floatBitsPreservingNaNGenerator(effectiveFloat)
                             writeHeaderWithFixedWidthInline(0xfa, bits.toUInt().toULong(), 4) { flushBufferSync() }
@@ -968,11 +978,10 @@ class CborGenerator private constructor(
             throw CborException("Definite container has already received all declared items")
         }
         top.explicitFieldMode = true
-        if (config.canonicalMode == CanonicalMode.NONE) {
+        if (config.canonicalMode == CanonicalMode.NONE && !config.allowDuplicateMapKeys) {
             top.recordStringKey(name)
         } else {
-            top.activeFieldName = name
-            top.activeHasFieldId = false
+            top.setStringKeyMetadataOnly(name)
         }
         val utf8Len = utf8ByteLength(name)
         writeHeaderInline(3, utf8Len.toULong(), flush)
@@ -1004,12 +1013,10 @@ class CborGenerator private constructor(
         top.explicitFieldMode = true
         val major = if (id >= 0L) 0 else 1
         val uArg = if (id >= 0L) id.toULong() else id.inv().toULong()
-        if (config.canonicalMode == CanonicalMode.NONE) {
+        if (config.canonicalMode == CanonicalMode.NONE && !config.allowDuplicateMapKeys) {
             top.recordIntKey(major, uArg)
         } else {
-            top.activeHasFieldId = true
-            top.activeFieldId = id
-            top.activeFieldName = null
+            top.setIntKeyMetadataOnly(major, uArg)
         }
         writeHeaderInline(major, uArg, flush)
         completeValueWrite(flush)
@@ -1103,7 +1110,8 @@ class CborGenerator private constructor(
                 // Ensure non-canonical map key capture begins if this is a map key
                 val top = currentFrameOrNull()
                 if (top != null && top.major == 5 && !top.inValue && !top.explicitFieldMode &&
-                    config.canonicalMode == CanonicalMode.NONE && !top.capturingComplexKey && !hadOuterTags
+                    config.canonicalMode == CanonicalMode.NONE && !config.allowDuplicateMapKeys &&
+                    !top.capturingComplexKey && !hadOuterTags
                 ) {
                     beginComplexKeyCapture(top)
                 }
@@ -1231,7 +1239,8 @@ class CborGenerator private constructor(
             deferredBignumTag = 0
             val top = currentFrameOrNull()
             if (top != null && top.major == 5 && !top.inValue && !top.explicitFieldMode &&
-                config.canonicalMode == CanonicalMode.NONE && !top.capturingComplexKey && !hadOuterTags
+                config.canonicalMode == CanonicalMode.NONE && !config.allowDuplicateMapKeys &&
+                !top.capturingComplexKey && !hadOuterTags
             ) {
                 beginComplexKeyCapture(top)
             }
@@ -1438,7 +1447,7 @@ class CborGenerator private constructor(
                 if (parent.explicitFieldMode) {
                     throw CborException("Expected writeFieldName or writeFieldId before map value in ${parent.pathAsString()}")
                 }
-                if (config.canonicalMode == CanonicalMode.NONE && !parent.capturingComplexKey) {
+                if (config.canonicalMode == CanonicalMode.NONE && !config.allowDuplicateMapKeys && !parent.capturingComplexKey) {
                     beginComplexKeyCapture(parent)
                 }
             }
@@ -1529,8 +1538,13 @@ class CborGenerator private constructor(
             writeNarrowedFloatInline(effectiveValue, flush)
             return
         }
-        prepareValueWrite(major = 7, indefinite = false)
         val half = doubleToHalfBits(effectiveValue)
+        if (config.canonicalMode != CanonicalMode.NONE && effectiveValue.isNaN() && (half and 0xffff) != 0x7e00) {
+            throw CborException(
+                "Non-canonical NaN encoding is not permitted in ${config.canonicalMode} mode; only 0xf97e00 is valid",
+            )
+        }
+        prepareValueWrite(major = 7, indefinite = false)
         ensureSpaceInline(3, flush)
         buffer[pos++] = 0xf9.toByte()
         buffer[pos++] = ((half ushr 8) and 0xff).toByte()
@@ -1554,6 +1568,11 @@ class CborGenerator private constructor(
             writeNarrowedFloatInline(singleBitsToDoublePreservingNaN(effectiveBits), flush)
             return
         }
+        if (config.canonicalMode != CanonicalMode.NONE && value.isNaN()) {
+            throw CborException(
+                "Non-canonical NaN encoding is not permitted in ${config.canonicalMode} mode; only 0xf97e00 is valid",
+            )
+        }
         prepareValueWrite(major = 7, indefinite = false)
         writeHeaderWithFixedWidthInline(0xfa, effectiveBits.toUInt().toULong(), 4, flush)
         completeValueWrite(flush)
@@ -1568,6 +1587,11 @@ class CborGenerator private constructor(
             writeNarrowedFloatInline(effectiveValue, flush)
             return
         }
+        if (config.canonicalMode != CanonicalMode.NONE && value.isNaN()) {
+            throw CborException(
+                "Non-canonical NaN encoding is not permitted in ${config.canonicalMode} mode; only 0xf97e00 is valid",
+            )
+        }
         prepareValueWrite(major = 7, indefinite = false)
         writeHeaderWithFixedWidthInline(0xfb, effectiveValue.toRawBits().toULong(), 8, flush)
         completeValueWrite(flush)
@@ -1578,6 +1602,20 @@ class CborGenerator private constructor(
         flush: () -> Unit,
     ) {
         val effectiveValue = normalizeDoubleZeroIfConfigured(value)
+        if (config.canonicalMode != CanonicalMode.NONE && effectiveValue.isNaN() && !config.canonicalizeNaN) {
+            val raw = effectiveValue.toRawBits()
+            val signBit = (raw ushr 63).toInt() and 1
+            val frac52 = raw and 0x000fffffffffffffL
+            val isCanonicalHalfNaN =
+                signBit == 0 &&
+                    (frac52 and ((1L shl 42) - 1L)) == 0L &&
+                    (frac52 ushr 42) == 0x0200L
+            if (!isCanonicalHalfNaN) {
+                throw CborException(
+                    "Non-canonical NaN encoding is not permitted in ${config.canonicalMode} mode; only 0xf97e00 is valid",
+                )
+            }
+        }
         prepareValueWrite(major = 7, indefinite = false)
         writeNarrowedFloatBodyInline(effectiveValue, flush)
         completeValueWrite(flush)
@@ -1601,12 +1639,22 @@ class CborGenerator private constructor(
             val frac52 = raw and 0x000fffffffffffffL
             if ((frac52 and ((1L shl 42) - 1L)) == 0L && (frac52 ushr 42) != 0L) {
                 val half = (signBit shl 15) or 0x7c00 or (frac52 ushr 42).toInt()
+                if (config.canonicalMode != CanonicalMode.NONE && (half and 0xffff) != 0x7e00) {
+                    throw CborException(
+                        "Non-canonical NaN encoding is not permitted in ${config.canonicalMode} mode; only 0xf97e00 is valid",
+                    )
+                }
                 ensureSpaceInline(3, flush)
                 buffer[pos++] = 0xf9.toByte()
                 buffer[pos++] = ((half ushr 8) and 0xff).toByte()
                 buffer[pos++] = (half and 0xff).toByte()
                 bytesWritten += 3L
                 return
+            }
+            if (config.canonicalMode != CanonicalMode.NONE) {
+                throw CborException(
+                    "Non-canonical NaN encoding is not permitted in ${config.canonicalMode} mode; only 0xf97e00 is valid",
+                )
             }
             if ((frac52 and ((1L shl 29) - 1L)) == 0L && (frac52 ushr 29) != 0L) {
                 val single = (signBit shl 31) or 0x7f800000 or (frac52 ushr 29).toInt()
@@ -1656,6 +1704,12 @@ class CborGenerator private constructor(
             val inMapKey: Boolean,
         ) : WriteTask
 
+        class MapEntryPairs(
+            val pairs: List<Pair<CborDataItem, CborDataItem>>,
+            val inMapKey: Boolean,
+            var index: Int = 0,
+        ) : WriteTask
+
         class CanonicalMapEntries(
             val sorted: List<Pair<ByteArray, CborDataItem>>,
             val inMapKey: Boolean,
@@ -1677,9 +1731,17 @@ class CborGenerator private constructor(
                 }
                 is CborMap -> {
                     if (cur.streamingFlowOrNull() != null) return true
-                    for ((k, v) in cur.semanticItems()) {
-                        stack.addLast(k)
-                        stack.addLast(v)
+                    val rawPairs = cur.internalEntryPairs()
+                    if (rawPairs != null) {
+                        for ((k, v) in rawPairs) {
+                            stack.addLast(k)
+                            stack.addLast(v)
+                        }
+                    } else {
+                        for ((k, v) in cur.semanticItems()) {
+                            stack.addLast(k)
+                            stack.addLast(v)
+                        }
                     }
                 }
                 else -> {}
@@ -1717,6 +1779,16 @@ class CborGenerator private constructor(
                         stack.addLast(WriteTask.Item(entry.key, true))
                     }
                 }
+                is WriteTask.MapEntryPairs -> {
+                    if (task.index < task.pairs.size) {
+                        val (keyItem, valueItem) = task.pairs[task.index++]
+                        if (task.index < task.pairs.size) {
+                            stack.addLast(task)
+                        }
+                        stack.addLast(WriteTask.Item(valueItem, task.inMapKey))
+                        stack.addLast(WriteTask.Item(keyItem, true))
+                    }
+                }
                 is WriteTask.CanonicalMapEntries -> {
                     if (task.index < task.sorted.size) {
                         val (keyBytes, valueItem) = task.sorted[task.index++]
@@ -1731,11 +1803,12 @@ class CborGenerator private constructor(
                     val item = task.item
                     val curInMapKey = task.inMapKey
                     val rawBody = item.cbor
+                    val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
                     val bypassSlicesForZero =
-                        config.retainParsedSlices &&
+                        retainSlices &&
                             shouldCanonicalizeNegativeZero(curInMapKey) &&
                             containsNegativeZeroForEncoding(item, curInMapKey, config)
-                    if (config.retainParsedSlices && !bypassSlicesForZero && rawBody != null && hasCompleteRawChain(item)) {
+                    if (retainSlices && !bypassSlicesForZero && rawBody != null && hasCompleteRawChain(item)) {
                         writeTagChainInline(item.tag, retainSlices = true) { flushBufferSuspend() }
                         writeSegmentChunkedInline(rawBody) { flushBufferSuspend() }
                         continue
@@ -1749,9 +1822,9 @@ class CborGenerator private constructor(
                         }
                     }
 
-                    writeTagChainInline(item.tag, retainSlices = config.retainParsedSlices) { flushBufferSuspend() }
+                    writeTagChainInline(item.tag, retainSlices = retainSlices) { flushBufferSuspend() }
 
-                    if (config.retainParsedSlices && !bypassSlicesForZero && rawBody != null) {
+                    if (retainSlices && !bypassSlicesForZero && rawBody != null) {
                         writeSegmentChunkedInline(rawBody) { flushBufferSuspend() }
                         continue
                     }
@@ -1799,7 +1872,7 @@ class CborGenerator private constructor(
                         throw CborException("Byte string chunks must be untagged and definite")
                     }
                     val chunkSlice = chunk.cbor
-                    if (config.retainParsedSlices && chunkSlice != null) {
+                    if (config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE && chunkSlice != null) {
                         writeSegmentChunkedInline(chunkSlice) { flushBufferSuspend() }
                     } else {
                         val seg = chunk.longByteBuffer.contentSlice()
@@ -1813,7 +1886,7 @@ class CborGenerator private constructor(
                         throw CborException("Byte string chunks must be untagged and definite")
                     }
                     val chunkSlice = chunk.cbor
-                    if (config.retainParsedSlices && chunkSlice != null) {
+                    if (config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE && chunkSlice != null) {
                         writeSegmentChunkedInline(chunkSlice) { flushBufferSuspend() }
                     } else {
                         val seg = chunk.longByteBuffer.contentSlice()
@@ -1885,18 +1958,20 @@ class CborGenerator private constructor(
         curInMapKey: Boolean,
     ) {
         writeByteInline(0xbf) { flushBufferSuspend() }
-        val seenFlowKeys = HashSet<CborDataItem>()
+        val seenFlowKeys = if (config.allowDuplicateMapKeys) null else HashSet<CborDataItem>()
         streamingFlow.collect { (k, v) ->
-            val checkKey =
-                if (config.normalizeBignums && k is CborByteString &&
-                    k.tag != null && (k.tag.ulongValue == 2uL || k.tag.ulongValue == 3uL)
-                ) {
-                    normalizeBignumItemForKey(k)
-                } else {
-                    k
+            if (seenFlowKeys != null) {
+                val checkKey =
+                    if (config.normalizeBignums && k is CborByteString &&
+                        k.tag != null && (k.tag.ulongValue == 2uL || k.tag.ulongValue == 3uL)
+                    ) {
+                        normalizeBignumItemForKey(k)
+                    } else {
+                        k
+                    }
+                if (!seenFlowKeys.add(checkKey)) {
+                    throw CborException("Duplicate map key ${previewCborItem(checkKey)}")
                 }
-            if (!seenFlowKeys.add(checkKey)) {
-                throw CborException("Duplicate map key ${previewCborItem(checkKey)}")
             }
             writeDataItemTreeSuspend(k, true)
             writeDataItemTreeSuspend(v, curInMapKey)
@@ -1930,6 +2005,16 @@ class CborGenerator private constructor(
                         stack.addLast(WriteTask.Item(entry.key, true))
                     }
                 }
+                is WriteTask.MapEntryPairs -> {
+                    if (task.index < task.pairs.size) {
+                        val (k, v) = task.pairs[task.index++]
+                        if (task.index < task.pairs.size) {
+                            stack.addLast(task)
+                        }
+                        stack.addLast(WriteTask.Item(v, task.inMapKey))
+                        stack.addLast(WriteTask.Item(k, true))
+                    }
+                }
                 is WriteTask.CanonicalMapEntries -> {
                     if (task.index < task.sorted.size) {
                         val (keyBytes, valueItem) = task.sorted[task.index++]
@@ -1944,11 +2029,12 @@ class CborGenerator private constructor(
                     val item = task.item
                     val curInMapKey = task.inMapKey
                     val rawBody = item.cbor
+                    val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
                     val bypassSlicesForZero =
-                        config.retainParsedSlices &&
+                        retainSlices &&
                             shouldCanonicalizeNegativeZero(curInMapKey) &&
                             containsNegativeZeroForEncoding(item, curInMapKey, config)
-                    if (config.retainParsedSlices && !bypassSlicesForZero && rawBody != null && hasCompleteRawChain(item)) {
+                    if (retainSlices && !bypassSlicesForZero && rawBody != null && hasCompleteRawChain(item)) {
                         writeTagChainInline(item.tag, retainSlices = true) { flushBufferSync() }
                         writeSegmentChunkedInline(rawBody) { flushBufferSync() }
                         continue
@@ -1962,9 +2048,9 @@ class CborGenerator private constructor(
                         }
                     }
 
-                    writeTagChainInline(item.tag, retainSlices = config.retainParsedSlices) { flushBufferSync() }
+                    writeTagChainInline(item.tag, retainSlices = retainSlices) { flushBufferSync() }
 
-                    if (config.retainParsedSlices && !bypassSlicesForZero && rawBody != null) {
+                    if (retainSlices && !bypassSlicesForZero && rawBody != null) {
                         writeSegmentChunkedInline(rawBody) { flushBufferSync() }
                         continue
                     }
@@ -2086,25 +2172,47 @@ class CborGenerator private constructor(
         stack: ArrayDeque<WriteTask>,
         flush: () -> Unit,
     ) {
-        item.semanticItems()
-        val entries = item.rawItems
+        val rawPairs = item.internalEntryPairs()
         if (config.canonicalMode == CanonicalMode.NONE) {
-            validatePlainMapUniqueKeys(entries, config.normalizeBignums)
-            if (item.chunked && !config.definiteLengthsOnly) {
-                writeByteInline(0xbf, flush)
-                stack.addLast(WriteTask.BreakByte)
-                if (entries.isNotEmpty()) {
-                    stack.addLast(WriteTask.MapEntries(entries.entries.iterator(), inMapKey))
+            if (rawPairs != null) {
+                if (!config.allowDuplicateMapKeys) {
+                    validatePlainMapPairUniqueKeys(rawPairs, config.normalizeBignums)
+                }
+                if (item.chunked && !config.definiteLengthsOnly) {
+                    writeByteInline(0xbf, flush)
+                    stack.addLast(WriteTask.BreakByte)
+                    if (rawPairs.isNotEmpty()) {
+                        stack.addLast(WriteTask.MapEntryPairs(rawPairs, inMapKey, 0))
+                    }
+                } else {
+                    writeHeaderInline(5, rawPairs.size.toULong(), flush)
+                    if (rawPairs.isNotEmpty()) {
+                        stack.addLast(WriteTask.MapEntryPairs(rawPairs, inMapKey, 0))
+                    }
                 }
             } else {
-                writeHeaderInline(5, entries.size.toULong(), flush)
-                if (entries.isNotEmpty()) {
-                    stack.addLast(WriteTask.MapEntries(entries.entries.iterator(), inMapKey))
+                item.semanticItems()
+                val entries = item.rawItems
+                if (!config.allowDuplicateMapKeys) {
+                    validatePlainMapUniqueKeys(entries, config.normalizeBignums)
+                }
+                if (item.chunked && !config.definiteLengthsOnly) {
+                    writeByteInline(0xbf, flush)
+                    stack.addLast(WriteTask.BreakByte)
+                    if (entries.isNotEmpty()) {
+                        stack.addLast(WriteTask.MapEntries(entries.entries.iterator(), inMapKey))
+                    }
+                } else {
+                    writeHeaderInline(5, entries.size.toULong(), flush)
+                    if (entries.isNotEmpty()) {
+                        stack.addLast(WriteTask.MapEntries(entries.entries.iterator(), inMapKey))
+                    }
                 }
             }
         } else {
-            val encodedEntries = ArrayList<Pair<ByteArray, CborDataItem>>(entries.size)
-            for ((k, v) in entries) {
+            val entryPairs = item.entryPairs
+            val encodedEntries = ArrayList<Pair<ByteArray, CborDataItem>>(entryPairs.size)
+            for ((k, v) in entryPairs) {
                 val keyOut = ByteArrayOutputStream(32)
                 writeConfiguredItem(keyOut, k, config, inMapKey = true)
                 encodedEntries.add(keyOut.toByteArray() to v)
@@ -2155,6 +2263,15 @@ class CborGenerator private constructor(
         if (config.narrowFloats) {
             writeNarrowedFloatBodyInline(effectiveValue, flush)
         } else {
+            if (config.canonicalMode != CanonicalMode.NONE && item.value.isNaN()) {
+                if (item.type != CborOtherType.IEEE_754_HALF_PRECISION_FLOAT ||
+                    (doubleToHalfBits(item.value) and 0xffff) != 0x7e00
+                ) {
+                    throw CborException(
+                        "Non-canonical NaN encoding is not permitted in ${config.canonicalMode} mode; only 0xf97e00 is valid",
+                    )
+                }
+            }
             when (item.type) {
                 CborOtherType.IEEE_754_HALF_PRECISION_FLOAT -> {
                     val half = doubleToHalfBits(effectiveValue)
@@ -2361,12 +2478,19 @@ class CborGenerator private constructor(
                 if (parent.explicitFieldMode) {
                     throw CborException("Expected writeFieldName or writeFieldId before writing map value in ${parent.pathAsString()}")
                 }
-                if (config.canonicalMode == CanonicalMode.NONE && !parent.capturingComplexKey) {
+                if (config.canonicalMode == CanonicalMode.NONE && !config.allowDuplicateMapKeys && !parent.capturingComplexKey) {
                     when (keyKind) {
                         KEY_UNTAGGED_STRING -> parent.recordStringKey(rawKeyString!!)
                         KEY_UNTAGGED_INT -> parent.recordIntKey(major, rawKeyUArg)
                         KEY_DATA_ITEM -> parent.recordDataItemKey(rawKeyItem!!)
                         else -> beginComplexKeyCapture(parent)
+                    }
+                } else if (config.canonicalMode == CanonicalMode.NONE && config.allowDuplicateMapKeys) {
+                    when (keyKind) {
+                        KEY_UNTAGGED_STRING -> parent.setStringKeyMetadataOnly(rawKeyString!!)
+                        KEY_UNTAGGED_INT -> parent.setIntKeyMetadataOnly(major, rawKeyUArg)
+                        KEY_DATA_ITEM -> parent.setDataItemKeyMetadataOnly(rawKeyItem!!)
+                        else -> {}
                     }
                 }
             }

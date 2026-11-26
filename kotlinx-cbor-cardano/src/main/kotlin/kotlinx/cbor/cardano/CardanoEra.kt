@@ -2,6 +2,7 @@ package kotlinx.cbor.cardano
 
 import kotlinx.cbor.CborDecoderConfig
 import kotlinx.cbor.CborEncoderConfig
+import kotlinx.cbor.CborStreamConstraints
 import kotlinx.cbor.DuplicateMapKeyPolicy
 
 /**
@@ -27,6 +28,7 @@ enum class CardanoEra(
                 duplicateMapKeyPolicy = DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST,
                 allowIndefiniteLength = true,
                 validateBignumTags = false,
+                streamConstraints = CborStreamConstraints.DEFAULT,
             ),
         encoderConfig = CborEncoderConfig.DEFAULT,
         requireSetTag258 = false,
@@ -44,6 +46,7 @@ enum class CardanoEra(
                 duplicateMapKeyPolicy = DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST,
                 allowIndefiniteLength = true,
                 validateBignumTags = false,
+                streamConstraints = CborStreamConstraints.DEFAULT,
             ),
         encoderConfig = CborEncoderConfig.LENGTH_FIRST_CANONICAL,
         requireSetTag258 = false,
@@ -109,6 +112,7 @@ enum class CardanoEra(
                 duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
                 allowIndefiniteLength = true,
                 validateBignumTags = true,
+                streamConstraints = CborStreamConstraints.DEFAULT,
             ),
         encoderConfig = CborEncoderConfig.LENGTH_FIRST_CANONICAL,
         requireSetTag258 = false,
