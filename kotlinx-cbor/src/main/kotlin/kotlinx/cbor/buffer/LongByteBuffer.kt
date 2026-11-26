@@ -106,6 +106,26 @@ class LongByteBuffer internal constructor(
         return this
     }
 
+    @JvmSynthetic
+    internal fun put(
+        src: ByteArray,
+        offset: Int,
+        length: Int,
+    ): LongByteBuffer {
+        require(offset >= 0 && length >= 0 && offset <= src.size - length) {
+            "Slice (offset=$offset, length=$length) out of bounds for array of size ${src.size}"
+        }
+        if (length == 0) return this
+        if (remaining() < length.toLong()) {
+            throw kotlinx.cbor.CborException(
+                "LongByteBuffer overflow: attempted to write $length byte(s) with ${remaining()} byte(s) remaining (position=$position, limit=$limit)",
+            )
+        }
+        MemorySegment.copy(src, offset, memorySegment, ValueLayout.JAVA_BYTE, position, length)
+        position += length
+        return this
+    }
+
     fun get(): Byte {
         val b = memorySegment.get(ValueLayout.JAVA_BYTE, position)
         position++

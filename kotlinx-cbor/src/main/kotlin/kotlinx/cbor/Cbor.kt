@@ -3,8 +3,8 @@ package kotlinx.cbor
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import kotlinx.cbor.model.*
-import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
+import java.io.OutputStream
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
 import java.nio.ByteBuffer
@@ -151,6 +151,73 @@ class Cbor
             requireTag: Boolean = true,
             ignoreOuterTags: Boolean = false,
         ): List<CborDataItem> = CborEmbedded.decodeSequence(bytes, decoderConfig, requireTag, ignoreOuterTags)
+
+        /**
+         * Creates a zero-copy [CborParser] configured with [decoderConfig] over `bytes[offset .. offset + length)`.
+         */
+        @JvmOverloads
+        fun createParser(
+            bytes: ByteArray,
+            offset: Int = 0,
+            length: Int = bytes.size - offset,
+        ): CborParser = CborParser.fromBytes(bytes, offset, length, decoderConfig)
+
+        /**
+         * Creates a zero-copy [CborParser] configured with [decoderConfig] over [buffer]'s remaining bytes.
+         */
+        fun createParser(buffer: LongByteBuffer): CborParser = CborParser.fromBuffer(buffer, decoderConfig)
+
+        /**
+         * Creates a [CborParser] configured with [decoderConfig] over [buffer]'s remaining bytes.
+         */
+        fun createParser(buffer: ByteBuffer): CborParser = CborParser.fromBuffer(buffer, decoderConfig)
+
+        /**
+         * Creates a streaming [CborParser] configured with [decoderConfig] over [pipe].
+         */
+        @JvmOverloads
+        fun createParser(
+            pipe: CborBytePipe,
+            closePipeOnClose: Boolean = false,
+        ): CborParser = CborParser(pipe, decoderConfig, closePipeOnClose)
+
+        /**
+         * Creates a synchronous growable byte-array [CborGenerator] configured with [encoderConfig].
+         */
+        @JvmOverloads
+        fun createGenerator(
+            initialCapacity: Int = CborGenerator.DEFAULT_INITIAL_CAPACITY,
+            chunkSize: Int = CborBytePipe.DEFAULT_CHUNK_SIZE,
+        ): CborGenerator = CborGenerator.forByteArray(encoderConfig, initialCapacity, chunkSize)
+
+        /**
+         * Creates a synchronous [CborGenerator] configured with [encoderConfig] writing to [output].
+         */
+        @JvmOverloads
+        fun createGenerator(
+            output: OutputStream,
+            chunkSize: Int = CborBytePipe.DEFAULT_CHUNK_SIZE,
+            closeOutputOnClose: Boolean = false,
+        ): CborGenerator = CborGenerator.toOutputStream(output, encoderConfig, chunkSize, closeOutputOnClose)
+
+        /**
+         * Creates a synchronous [CborGenerator] configured with [encoderConfig] writing into [buffer].
+         */
+        @JvmOverloads
+        fun createGenerator(
+            buffer: LongByteBuffer,
+            chunkSize: Int = CborBytePipe.DEFAULT_CHUNK_SIZE,
+        ): CborGenerator = CborGenerator.toBuffer(buffer, encoderConfig, chunkSize)
+
+        /**
+         * Creates an asynchronous [CborGenerator] configured with [encoderConfig] writing into [pipe].
+         */
+        @JvmOverloads
+        fun createGenerator(
+            pipe: CborBytePipe,
+            chunkSize: Int = CborBytePipe.DEFAULT_CHUNK_SIZE,
+            closePipeOnClose: Boolean = false,
+        ): CborGenerator = CborGenerator(pipe, encoderConfig, chunkSize, closePipeOnClose)
 
         companion object {
             /** Default RFC 8949 generic codec instance. */

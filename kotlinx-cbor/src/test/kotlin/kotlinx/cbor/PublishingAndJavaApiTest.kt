@@ -211,6 +211,7 @@ class PublishingAndJavaApiTest {
         Files.writeString(
             javaSource,
             """
+            import java.io.ByteArrayOutputStream;
             import java.math.BigInteger;
             import java.net.URI;
             import java.nio.ByteBuffer;
@@ -228,7 +229,9 @@ class PublishingAndJavaApiTest {
             import kotlinx.cbor.CborEncoderConfig;
             import kotlinx.cbor.CborGenerator;
             import kotlinx.cbor.CborParser;
+            import kotlinx.cbor.CborReadContext;
             import kotlinx.cbor.CborTokenType;
+            import kotlinx.cbor.CborWriteContext;
             import kotlinx.cbor.DuplicateMapKeyPolicy;
             import kotlinx.cbor.MapKeyTracking;
             import kotlinx.cbor.buffer.LongByteBuffer;
@@ -442,6 +445,88 @@ class PublishingAndJavaApiTest {
                     }
                     if (!CborBignum.decode(CborTag.untag(selfDescBig)).equals(bigVal)) {
                         throw new AssertionError("CborTag.untag + CborBignum.decode failed in Java");
+                    }
+
+                    // Exercise single-threaded synchronous CborGenerator (>20KB) and AutoCloseable slice CborParser in Java 21
+                    byte[] twentyKb = new byte[20_000];
+                    Arrays.fill(twentyKb, (byte) 0x5a);
+                    ByteArrayOutputStream syncOut = new ByteArrayOutputStream();
+                    try (CborGenerator syncGen = CborGenerator.toOutputStream(syncOut, CborEncoderConfig.CORE_DETERMINISTIC)) {
+                        syncGen.writeStartMapBlocking(3L);
+                        syncGen.writeFieldNameBlocking("zzSkip");
+                        syncGen.writeTagBlocking(258L);
+                        syncGen.writeStartArrayBlocking(2L);
+                        syncGen.writeIntBlocking(1);
+                        syncGen.writeIntBlocking(2);
+                        syncGen.writeEndArrayBlocking();
+
+                        syncGen.writeFieldNameBlocking("blob");
+                        CborWriteContext wctx = syncGen.getWriteContext();
+                        if (!"blob".equals(syncGen.getCurrentName()) || !wctx.getInMap() || wctx.getExpectedLength() != 3L) {
+                            throw new AssertionError("Unexpected CborWriteContext state in Java");
+                        }
+                        syncGen.writeByteStringBlocking(twentyKb);
+
+                        syncGen.writeFieldIdBlocking(7L);
+                        syncGen.writeTagBlocking(0L);
+                        syncGen.writeTextStringBlocking("2026-01-01T00:00:00Z");
+                        syncGen.writeEndMapBlocking();
+                    }
+                    byte[] syncEncoded = syncOut.toByteArray();
+                    byte[] paddedSlice = new byte[4 + syncEncoded.length + 3];
+                    System.arraycopy(syncEncoded, 0, paddedSlice, 4, syncEncoded.length);
+
+                    try (CborParser sliceParser = CborParser.fromBytes(paddedSlice, 4, syncEncoded.length)) {
+                        if (sliceParser.nextTokenBlocking() != CborTokenType.START_MAP) {
+                            throw new AssertionError("Expected START_MAP from slice parser");
+                        }
+                        CborReadContext rctx = sliceParser.getReadContext();
+                        if (!rctx.getInMap() || sliceParser.getExpectedLength() != 3L) {
+                            throw new AssertionError("Unexpected CborReadContext state in Java");
+                        }
+                        // Deterministic order sorted keys: 7, "blob", "zzSkip"
+                        if (!"7".equals(sliceParser.nextFieldNameBlocking())) {
+                            throw new AssertionError("Expected canonical key 7 first");
+                        }
+                        if (sliceParser.nextTokenBlocking() != CborTokenType.TAG ||
+                            sliceParser.nextTokenBlocking() != CborTokenType.TEXT_STRING) {
+                            throw new AssertionError("Expected tagged text string for key 7");
+                        }
+                        if (!sliceParser.getCurrentTags().equals(List.of(0L)) || !"7".equals(sliceParser.getCurrentName())) {
+                            throw new AssertionError("Expected retained tag 0 and currentName 7 in Java");
+                        }
+                        String ts1 = sliceParser.readTextBlocking();
+                        String ts2 = sliceParser.readTextBlocking();
+                        if (!"2026-01-01T00:00:00Z".equals(ts1) || !ts1.equals(ts2)) {
+                            throw new AssertionError("Expected idempotent readTextBlocking in Java");
+                        }
+
+                        if (!"blob".equals(sliceParser.nextFieldNameBlocking())) {
+                            throw new AssertionError("Expected canonical key blob second");
+                        }
+                        if (sliceParser.nextTokenBlocking() != CborTokenType.BYTE_STRING) {
+                            throw new AssertionError("Expected BYTE_STRING for blob");
+                        }
+                        byte[] b1 = sliceParser.readBytesBlocking();
+                        byte[] b2 = sliceParser.readBytesBlocking();
+                        if (!Arrays.equals(twentyKb, b1) || !Arrays.equals(b1, b2)) {
+                            throw new AssertionError("Expected idempotent 20KB readBytesBlocking in Java");
+                        }
+
+                        if (!"zzSkip".equals(sliceParser.nextFieldNameBlocking())) {
+                            throw new AssertionError("Expected canonical key zzSkip third");
+                        }
+                        if (sliceParser.nextTokenBlocking() != CborTokenType.TAG) {
+                            throw new AssertionError("Expected TAG 258 on zzSkip");
+                        }
+                        sliceParser.skipChildrenBlocking();
+
+                        if (sliceParser.nextFieldNameBlocking() != null || sliceParser.getCurrentToken() != CborTokenType.END_MAP) {
+                            throw new AssertionError("Expected END_MAP after skipping zzSkip");
+                        }
+                        if (sliceParser.readDataItemOrNullBlocking() != null) {
+                            throw new AssertionError("Expected clean null EOF from readDataItemOrNullBlocking");
+                        }
                     }
                 }
             }
