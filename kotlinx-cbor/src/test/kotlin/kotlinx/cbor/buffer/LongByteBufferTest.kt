@@ -1,11 +1,15 @@
 package kotlinx.cbor.buffer
 
+import kotlinx.cbor.CborException
 import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import org.junit.jupiter.api.Test
 import java.lang.foreign.Arena
+import java.nio.charset.CharacterCodingException
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
 
 class LongByteBufferTest {
     @Test
@@ -254,6 +258,116 @@ class LongByteBufferTest {
         val oversized = LongByteBuffer.allocate(0)
         oversized.limit(Int.MAX_VALUE.toLong() + 1L)
         assertFailsWith<IllegalArgumentException> { oversized.asString() }
+    }
+
+    @Test
+    fun testAsStringStrictUtf8ByDefaultAndOptionalReplacementWithoutMutatingState() {
+        // Invalid bytes outside [position, limit) must be ignored when slice itself is valid UTF-8
+        val validMid = byteArrayOf(0xff.toByte()) + "valid-utf8-✓".encodeToByteArray() + byteArrayOf(0xfe.toByte())
+        val validSlice = LongByteBuffer.wrap(validMid)
+        validSlice.position(1L)
+        validSlice.limit((validMid.size - 1).toLong())
+        validSlice.mark()
+        assertEquals("valid-utf8-✓", validSlice.asString())
+        assertEquals("valid-utf8-✓", validSlice.asString(true))
+        assertEquals("valid-utf8-✓", validSlice.asString(false))
+        assertEquals(1L, validSlice.position)
+        assertEquals((validMid.size - 1).toLong(), validSlice.limit)
+        assertEquals(1L, validSlice.mark)
+
+        data class BadUtf8Case(
+            val name: String,
+            val payload: ByteArray,
+            val expectedLocalOffsetFromStart: Long,
+            val expectedOffendingByte: Int,
+            val expectedReplacement: String,
+        )
+
+        val cases =
+            listOf(
+                BadUtf8Case(
+                    name = "invalid leading byte 0xff",
+                    payload = byteArrayOf('a'.code.toByte(), 0xff.toByte(), 'b'.code.toByte()),
+                    expectedLocalOffsetFromStart = 1L,
+                    expectedOffendingByte = 0xff,
+                    expectedReplacement = "a\uFFFDb",
+                ),
+                BadUtf8Case(
+                    name = "overlong 2-byte sequence c0 80",
+                    payload = byteArrayOf(0xc0.toByte(), 0x80.toByte()),
+                    expectedLocalOffsetFromStart = 0L,
+                    expectedOffendingByte = 0xc0,
+                    expectedReplacement = "\uFFFD\uFFFD",
+                ),
+                BadUtf8Case(
+                    name = "UTF-16 surrogate ed a0 80",
+                    payload = byteArrayOf(0xed.toByte(), 0xa0.toByte(), 0x80.toByte()),
+                    expectedLocalOffsetFromStart = 1L,
+                    expectedOffendingByte = 0xa0,
+                    expectedReplacement = "\uFFFD",
+                ),
+                BadUtf8Case(
+                    name = "invalid continuation byte e2 82 41",
+                    payload = byteArrayOf(0xe2.toByte(), 0x82.toByte(), 0x41),
+                    expectedLocalOffsetFromStart = 2L,
+                    expectedOffendingByte = 0x41,
+                    expectedReplacement = "\uFFFDA",
+                ),
+                BadUtf8Case(
+                    name = "truncated 3-byte sequence e2 82",
+                    payload = byteArrayOf('z'.code.toByte(), 0xe2.toByte(), 0x82.toByte()),
+                    expectedLocalOffsetFromStart = 1L,
+                    expectedOffendingByte = 0xe2,
+                    expectedReplacement = "z\uFFFD",
+                ),
+            )
+
+        for (case in cases) {
+            val padded = byteArrayOf(0x58, 0x59) + case.payload + byteArrayOf(0x5a)
+            val start = 2L
+            val end = start + case.payload.size
+
+            // 1. Heap-backed LongByteBuffer
+            val heap = LongByteBuffer.wrap(padded)
+            heap.position(start)
+            heap.limit(end)
+            heap.mark()
+
+            val exDefault = assertFailsWith<CborException>(case.name) { heap.asString() }
+            assertEquals(start + case.expectedLocalOffsetFromStart, exDefault.offset, case.name)
+            assertEquals(case.expectedOffendingByte, exDefault.offendingByte, case.name)
+            assertIs<CharacterCodingException>(exDefault.cause, case.name)
+            assertTrue(exDefault.message!!.contains("LongByteBuffer"), case.name)
+            assertEquals(start, heap.position, case.name)
+            assertEquals(end, heap.limit, case.name)
+            assertEquals(start, heap.mark, case.name)
+
+            val exExplicit = assertFailsWith<CborException>(case.name) { heap.asString(true) }
+            assertEquals(start + case.expectedLocalOffsetFromStart, exExplicit.offset, case.name)
+            assertEquals(case.expectedOffendingByte, exExplicit.offendingByte, case.name)
+
+            assertEquals(case.expectedReplacement, heap.asString(false), case.name)
+            assertEquals(start, heap.position, case.name)
+            assertEquals(end, heap.limit, case.name)
+            assertEquals(start, heap.mark, case.name)
+
+            // 2. Native MemorySegment-backed LongByteBuffer
+            Arena.ofConfined().use { arena ->
+                val native = arena.allocate(padded.size.toLong()).asLongByteBuffer()
+                for (b in padded) native.put(b)
+                native.position(start)
+                native.limit(end)
+                native.mark()
+
+                val nativeEx = assertFailsWith<CborException>(case.name) { native.asString() }
+                assertEquals(start + case.expectedLocalOffsetFromStart, nativeEx.offset, case.name)
+                assertEquals(case.expectedOffendingByte, nativeEx.offendingByte, case.name)
+                assertEquals(case.expectedReplacement, native.asString(false), case.name)
+                assertEquals(start, native.position, case.name)
+                assertEquals(end, native.limit, case.name)
+                assertEquals(start, native.mark, case.name)
+            }
+        }
     }
 
     @Test

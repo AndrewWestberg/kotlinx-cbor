@@ -30,6 +30,11 @@ class CborBytePipe
         private var bytesReadTotal = 0L
         private var pendingEmptyChunks = 0
 
+        @Volatile
+        @get:JvmSynthetic
+        internal var readEpoch = 0L
+            private set
+
         // Lightweight continuation slots under `lock` (zero StateFlow/AbortFlowException overhead)
         private var singleWaiter: CancellableContinuation<Unit>? = null
         private var extraWaiters: ArrayList<CancellableContinuation<Unit>>? = null
@@ -262,6 +267,7 @@ class CborBytePipe
                         if (ring.currentSize > 0L) {
                             val n = ring.readAvailable(dst, offset, maxLength)
                             bytesReadTotal += n
+                            readEpoch++
                             wakeSingle = singleWaiter
                             singleWaiter = null
                             wakeList = takeExtraWaitersLocked()
@@ -297,6 +303,7 @@ class CborBytePipe
                                 val out = ByteArray(size)
                                 ring.readAvailable(out, 0, size)
                                 bytesReadTotal += size
+                                readEpoch++
                                 wakeSingle = singleWaiter
                                 singleWaiter = null
                                 wakeList = takeExtraWaitersLocked()
@@ -376,13 +383,87 @@ class CborBytePipe
             }
 
         @JvmSynthetic
-        internal fun consumeUnread(count: Long) {
-            if (count == 0L) return
+        internal fun tryPeekWindow(metaOut: LongArray): MemorySegment? =
+            synchronized(lock) {
+                metaOut[0] = readEpoch
+                metaOut[1] = bytesReadTotal
+                if (ring.currentSize == 0L) null else ring.peekContiguousUnread(retainSlice = false)
+            }
+
+        @JvmSynthetic
+        internal fun consumeUnread(count: Long): Long {
+            if (count == 0L) return readEpoch
             var wakeSingle: CancellableContinuation<Unit>? = null
             var wakeList: ArrayList<CancellableContinuation<Unit>>? = null
+            val epoch: Long
             synchronized(lock) {
                 ring.readSkip(count)
                 bytesReadTotal += count
+                epoch = ++readEpoch
+                wakeSingle = singleWaiter
+                singleWaiter = null
+                wakeList = takeExtraWaitersLocked()
+            }
+            resumeWaiters(wakeSingle, wakeList)
+            return epoch
+        }
+
+        @JvmSynthetic
+        internal fun retainAndConsumeUnread(count: Long): Long {
+            if (count == 0L) return readEpoch
+            var wakeSingle: CancellableContinuation<Unit>? = null
+            var wakeList: ArrayList<CancellableContinuation<Unit>>? = null
+            val epoch: Long
+            synchronized(lock) {
+                ring.retainAndReadSkip(count)
+                bytesReadTotal += count
+                epoch = ++readEpoch
+                wakeSingle = singleWaiter
+                singleWaiter = null
+                wakeList = takeExtraWaitersLocked()
+            }
+            resumeWaiters(wakeSingle, wakeList)
+            return epoch
+        }
+
+        /**
+         * Skips up to [maxBytes] unread bytes currently buffered in this pipe without copying,
+         * waking any suspended writers and returning the exact number of bytes skipped.
+         */
+        fun skipBytes(maxBytes: Long): Long {
+            require(maxBytes >= 0L) { "maxBytes must be non-negative, got $maxBytes" }
+            if (maxBytes == 0L) return 0L
+            var wakeSingle: CancellableContinuation<Unit>? = null
+            var wakeList: ArrayList<CancellableContinuation<Unit>>? = null
+            val skipped: Long
+            synchronized(lock) {
+                skipped = minOf(maxBytes, ring.currentSize)
+                if (skipped > 0L) {
+                    ring.readSkip(skipped)
+                    bytesReadTotal += skipped
+                    readEpoch++
+                    wakeSingle = singleWaiter
+                    singleWaiter = null
+                    wakeList = takeExtraWaitersLocked()
+                }
+            }
+            resumeWaiters(wakeSingle, wakeList)
+            return skipped
+        }
+
+        /**
+         * Discards all unread bytes and pending empty chunks currently buffered in this pipe while
+         * preserving zero-copy slice guards for previously materialized items, and wakes any waiters.
+         */
+        fun clear() {
+            var wakeSingle: CancellableContinuation<Unit>? = null
+            var wakeList: ArrayList<CancellableContinuation<Unit>>? = null
+            synchronized(lock) {
+                val discarded = ring.currentSize
+                ring.clear()
+                pendingEmptyChunks = 0
+                bytesReadTotal += discarded
+                readEpoch++
                 wakeSingle = singleWaiter
                 singleWaiter = null
                 wakeList = takeExtraWaitersLocked()
@@ -390,14 +471,20 @@ class CborBytePipe
             resumeWaiters(wakeSingle, wakeList)
         }
 
-        @JvmSynthetic
-        internal fun retainAndConsumeUnread(count: Long) {
-            if (count == 0L) return
+        /**
+         * Discards all buffered bytes, resets read/write counters, and reopens this pipe if closed
+         * while preserving zero-copy slice guards for previously materialized items.
+         */
+        fun reset() {
             var wakeSingle: CancellableContinuation<Unit>? = null
             var wakeList: ArrayList<CancellableContinuation<Unit>>? = null
             synchronized(lock) {
-                ring.retainAndReadSkip(count)
-                bytesReadTotal += count
+                ring.clear()
+                pendingEmptyChunks = 0
+                closed = false
+                bytesWrittenTotal = 0L
+                bytesReadTotal = 0L
+                readEpoch++
                 wakeSingle = singleWaiter
                 singleWaiter = null
                 wakeList = takeExtraWaitersLocked()

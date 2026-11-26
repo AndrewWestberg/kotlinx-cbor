@@ -462,4 +462,77 @@ class CborDiagnosticsAndSliceValidationTest {
             assertEquals(0xf9, floatKeyEx.offendingByte)
             assertTrue(floatKeyEx.message!!.contains("-0.0"), "Msg: ${floatKeyEx.message}")
         }
+
+    @Test
+    fun `channel advances past malformed items and supports skipBytes clear and reset recovery`(): Unit =
+        runBlocking {
+            // 1. Automatic cursor advancement past malformed root items preserves exact diagnostic offsets
+            val channel = CborChannel(16)
+            // Stream: "ok" (626f6b, 3B) + reserved 0x1c (1B at offset 3) + bad UTF-8 6261ff (3B, 0xff at offset 6) + 42 (182a, 2B)
+            channel.write(LongByteBuffer.wrap("626f6b1c6261ff182a".hexToByteArray()))
+            val okItem = channel.read()
+            assertEquals("ok", (okItem as CborTextString).value)
+            val okRawSlice = Cbor.rawSliceOrNull(okItem)
+            assertNotNull(okRawSlice)
+            assertContentEquals("626f6b".hexToByteArray(), okRawSlice.toByteArray())
+
+            val reservedEx = assertFailsWith<CborException> { channel.read() }
+            assertEquals(3L, reservedEx.offset)
+            assertEquals(0x1c, reservedEx.offendingByte)
+
+            val utf8Ex = assertFailsWith<CborException> { channel.read() }
+            assertEquals(6L, utf8Ex.offset)
+            assertEquals(0xff, utf8Ex.offendingByte)
+
+            assertEquals(CborInteger(42), channel.read())
+
+            // 2. skipBytes skips trailing sibling bytes when an item inside a container fails mid-way
+            // Array [1c, 01, 02] (83 1c 01 02) followed by "after" (656166746572):
+            // Failing on 831c consumes 2 bytes (83 + 1c), leaving 2 sibling bytes (01, 02) before "after".
+            channel.write(LongByteBuffer.wrap("831c0102656166746572".hexToByteArray()))
+            val containerEx = assertFailsWith<CborException> { channel.read() }
+            assertEquals(9L + 1L, containerEx.offset)
+            assertEquals(0x1c, containerEx.offendingByte)
+            assertEquals("$[0]", containerEx.containerPath)
+
+            assertEquals(2L, channel.skipBytes(2L))
+            val retainedZeroCopy = channel.read()
+            assertEquals("after", (retainedZeroCopy as CborTextString).value)
+            val rawSlice = Cbor.rawSliceOrNull(retainedZeroCopy)
+            assertNotNull(rawSlice)
+            assertContentEquals("656166746572".hexToByteArray(), rawSlice.toByteArray())
+
+            // 3. clear() drains corrupt unread bytes, wakes suspended writers, preserves monotonic offsets and zero-copy slices
+            val corruptFill = ByteArray(16) { 0x1c }
+            channel.write(LongByteBuffer.wrap(corruptFill))
+            val blockedWriter =
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    // Valid item (3 bytes) + malformed 0x1d (1 byte)
+                    channel.write(LongByteBuffer.wrap("6268691d".hexToByteArray()))
+                }
+            assertFalse(blockedWriter.isCompleted, "Writer should suspend on full 16-byte channel")
+            channel.clear()
+            blockedWriter.await()
+
+            assertEquals("hi", (channel.read() as CborTextString).value)
+            // Offset is monotonic: 9 + 10 + 16 (cleared) + 3 ("hi") = 38
+            val postClearEx = assertFailsWith<CborException> { channel.read() }
+            assertEquals(38L, postClearEx.offset)
+            assertEquals(0x1d, postClearEx.offendingByte)
+            // Previously materialized zero-copy item slices remain intact after clear() + new writes!
+            assertContentEquals("626f6b".hexToByteArray(), okRawSlice.toByteArray())
+            assertContentEquals("656166746572".hexToByteArray(), rawSlice.toByteArray())
+
+            // 4. reset() reopens a closed channel and resets streamOffset back to 0
+            channel.write(LongByteBuffer.wrap("1c".hexToByteArray()))
+            channel.close()
+            channel.reset()
+
+            channel.write(LongByteBuffer.wrap("636e65771c".hexToByteArray()))
+            channel.close()
+            assertEquals("new", (channel.read() as CborTextString).value)
+            val postResetEx = assertFailsWith<CborException> { channel.read() }
+            assertEquals(4L, postResetEx.offset)
+            assertEquals(0x1c, postResetEx.offendingByte)
+        }
 }

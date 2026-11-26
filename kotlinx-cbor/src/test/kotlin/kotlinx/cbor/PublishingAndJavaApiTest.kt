@@ -227,6 +227,7 @@ class PublishingAndJavaApiTest {
             import kotlinx.cbor.CborChannel;
             import kotlinx.cbor.CborDecoderConfig;
             import kotlinx.cbor.CborEncoderConfig;
+            import kotlinx.cbor.CborException;
             import kotlinx.cbor.CborGenerator;
             import kotlinx.cbor.CborParser;
             import kotlinx.cbor.CborReadContext;
@@ -527,6 +528,73 @@ class PublishingAndJavaApiTest {
                         if (sliceParser.readDataItemOrNullBlocking() != null) {
                             throw new AssertionError("Expected clean null EOF from readDataItemOrNullBlocking");
                         }
+                        sliceParser.reset();
+                        if (sliceParser.getStreamOffset() != 0L || sliceParser.nextTokenBlocking() != CborTokenType.START_MAP) {
+                            throw new AssertionError("Expected sliceParser.reset() to rewind to offset 0");
+                        }
+                    }
+
+                    // Exercise LongByteBuffer.asString() strict UTF-8 default and replacement overload from Java 21
+                    LongByteBuffer badUtf8 = LongByteBuffer.wrap(new byte[] {(byte) 'x', (byte) 'a', (byte) 0xff, (byte) 'z'});
+                    badUtf8.position(1L);
+                    badUtf8.limit(3L);
+                    badUtf8.mark();
+                    boolean caughtStrictDefault = false;
+                    try {
+                        badUtf8.asString();
+                    } catch (Exception expected) {
+                        if (expected instanceof CborException cborEx) {
+                            caughtStrictDefault = cborEx.getOffendingByte() != null && cborEx.getOffendingByte() == 0xff;
+                        }
+                    }
+                    if (!caughtStrictDefault || badUtf8.position() != 1L || badUtf8.limit() != 3L || badUtf8.getMark() != 1L) {
+                        throw new AssertionError("Expected LongByteBuffer.asString() to throw CborException without mutating state");
+                    }
+                    boolean caughtStrictExplicit = false;
+                    try {
+                        badUtf8.asString(true);
+                    } catch (Exception expected) {
+                        caughtStrictExplicit = expected instanceof CborException;
+                    }
+                    if (!caughtStrictExplicit) {
+                        throw new AssertionError("Expected LongByteBuffer.asString(true) to throw CborException");
+                    }
+                    String replaced = badUtf8.asString(false);
+                    if (!"a\uFFFD".equals(replaced) || badUtf8.position() != 1L || badUtf8.limit() != 3L) {
+                        throw new AssertionError("Expected LongByteBuffer.asString(false) to decode U+FFFD without mutating state");
+                    }
+
+                    // Exercise CborBytePipe and CborParser recovery methods (skipBytes, clear, reset) from Java 21
+                    CborBytePipe recPipe = new CborBytePipe(64L);
+                    recPipe.writeBlocking(new byte[] {0x1c, 0x01, 0x02, 0x18, 0x2a}, 0, 5);
+                    CborParser recParser = new CborParser(recPipe);
+                    boolean caughtHeader = false;
+                    try {
+                        recParser.readDataItemBlocking();
+                    } catch (Exception expected) {
+                        caughtHeader = expected instanceof CborException;
+                    }
+                    if (!caughtHeader) {
+                        throw new AssertionError("Expected CborException on reserved 0x1c");
+                    }
+                    if (recParser.skipBytesBlocking(2L) != 2L) {
+                        throw new AssertionError("Expected skipBytesBlocking(2L) to skip 2 bytes");
+                    }
+                    if (!new CborInteger(42L).equals(recParser.readDataItemBlocking())) {
+                        throw new AssertionError("Expected 42 after cursor recovery + skipBytesBlocking");
+                    }
+                    recPipe.writeBlocking(new byte[] {0x1d, 0x1e, 0x1f}, 0, 3);
+                    if (recPipe.skipBytes(1L) != 1L) {
+                        throw new AssertionError("Expected CborBytePipe.skipBytes(1L) == 1L");
+                    }
+                    recPipe.clear();
+                    recPipe.close();
+                    recPipe.reset();
+                    recParser.reset();
+                    recPipe.writeBlocking(new byte[] {0x07}, 0, 1);
+                    recPipe.close();
+                    if (!new CborInteger(7L).equals(recParser.readDataItemBlocking())) {
+                        throw new AssertionError("Expected 7 after pipe and parser reset()");
                     }
                 }
             }

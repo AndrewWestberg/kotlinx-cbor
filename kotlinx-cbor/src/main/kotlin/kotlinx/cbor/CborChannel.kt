@@ -163,6 +163,48 @@ class CborChannel
         }
 
         /**
+         * Skips up to [maxBytes] bytes from this channel's stream cursor under [readerMutex],
+         * suspending across chunk refills until [maxBytes] bytes are skipped or EOF is reached.
+         */
+        suspend fun skipBytes(maxBytes: Long): Long {
+            require(maxBytes >= 0L) { "maxBytes must be non-negative, got $maxBytes" }
+            activeItemReaders.incrementAndGet()
+            try {
+                return readerMutex.withLock {
+                    sharedParser.skipBytes(maxBytes)
+                }
+            } finally {
+                activeItemReaders.decrementAndGet()
+            }
+        }
+
+        /**
+         * Discards all unread bytes currently buffered in this channel and clears any partial
+         * parser framing state under [readerMutex] while preserving zero-copy slice guards.
+         */
+        suspend fun clear() {
+            readerMutex.withLock {
+                bytePipe.clear()
+                sharedParser.clearBufferedState()
+            }
+        }
+
+        /**
+         * Clears buffered bytes, resets parser framing and stream offsets to zero, and reopens
+         * this channel under [readerMutex] if previously closed.
+         */
+        suspend fun reset() {
+            readerMutex.withLock {
+                synchronized(subscriberLock) {
+                    closed = false
+                    byteSubscribers.removeIf { it.isClosedForSend }
+                    bytePipe.reset()
+                }
+                sharedParser.reset()
+            }
+        }
+
+        /**
          * Marks end of input, delivers remaining buffered chunks, and completes all active readers and
          * [asByteBufferFlow] collectors.
          */
