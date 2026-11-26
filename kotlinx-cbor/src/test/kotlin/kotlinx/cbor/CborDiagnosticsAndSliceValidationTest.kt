@@ -133,8 +133,8 @@ class CborDiagnosticsAndSliceValidationTest {
             assertEquals(40L, pathEx.offset)
             assertEquals(0x1c, pathEx.offendingByte)
             assertNotNull(pathEx.containerPath)
-            assertTrue(pathEx.containerPath!!.contains("..."), "Expected elided deep path: ${pathEx.containerPath}")
-            assertTrue(pathEx.containerPath!!.length <= 256)
+            assertTrue(pathEx.containerPath.contains("..."), "Expected elided deep path: ${pathEx.containerPath}")
+            assertTrue(pathEx.containerPath.length <= 256)
         }
 
     @Test

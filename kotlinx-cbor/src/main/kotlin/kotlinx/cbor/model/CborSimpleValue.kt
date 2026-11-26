@@ -13,24 +13,25 @@ class CborSimpleValue private constructor(
     val value: Byte,
     type: CborOtherType,
     tag: CborTag?,
-    cbor: MemorySegment?,
+    rawSlice: Any?,
     trustedSlice: Boolean,
     allowReserved: Boolean,
-) : CborOther(type, tag, cbor, trustedSlice) {
+) : CborOther(type, tag, rawSlice, trustedSlice) {
     init {
         if (!trustedSlice) {
             val expected = value.toUByte().toInt()
             require(allowReserved || expected !in 24..31) { "Simple values 24 through 31 are reserved" }
-            if (cbor != null) {
+            val slice = cbor
+            if (slice != null) {
                 val actual =
                     if (expected <= 23) {
-                        cbor.readByte(0L).toInt() and 0x1f
+                        slice.readByte(0L).toInt() and 0x1f
                     } else {
-                        cbor.readByte(1L).toInt() and 0xff
+                        slice.readByte(1L).toInt() and 0xff
                     }
                 if (actual != expected) {
                     val offendingOffset = if (expected <= 23) 0L else 1L
-                    val offending = cbor.readByte(offendingOffset).toInt() and 0xff
+                    val offending = slice.readByte(offendingOffset).toInt() and 0xff
                     throw CborException(
                         "CborSimpleValue ($expected) does not match CBOR slice value ($actual, ${formatHexByte(offending)})",
                         offset = offendingOffset,
@@ -41,35 +42,13 @@ class CborSimpleValue private constructor(
         }
     }
 
-    val unsignedValue: UByte get() = value.toUByte()
+    @get:JvmName("getUnsignedValue")
+    val unsignedValue: UByte
+        get() = value.toUByte()
 
-    internal constructor(
-        value: Byte,
-        tag: CborTag? = null,
-        cbor: MemorySegment?,
-    ) : this(
-        value = value,
-        type = otherTypeFor(value),
-        tag = tag,
-        cbor = cbor,
-        trustedSlice = false,
-        allowReserved = false,
-    )
-
-    internal constructor(
-        trusted: TrustedSlice,
-        value: Byte,
-        type: CborOtherType,
-        tag: CborTag?,
-        cbor: MemorySegment?,
-    ) : this(
-        value = value,
-        type = type,
-        tag = tag,
-        cbor = cbor,
-        trustedSlice = trusted === TrustedSlice,
-        allowReserved = false,
-    )
+    /** Unsigned simple value in the range `0..255` for Java interoperability. */
+    val intValue: Int
+        get() = value.toInt() and 0xff
 
     @JvmOverloads
     constructor(
@@ -88,7 +67,7 @@ class CborSimpleValue private constructor(
         value = value,
         type = otherTypeFor(value),
         tag = tag,
-        cbor = null,
+        rawSlice = null,
         trustedSlice = false,
         allowReserved = false,
     )
@@ -101,22 +80,9 @@ class CborSimpleValue private constructor(
         value = cborSimpleValueType.value.toByte(),
         type = otherTypeFor(cborSimpleValueType.value.toByte()),
         tag = tag,
-        cbor = null,
+        rawSlice = null,
         trustedSlice = false,
         allowReserved = cborSimpleValueType == CborSimpleValueType.RESERVED,
-    )
-
-    internal constructor(
-        cborSimpleValueType: CborSimpleValueType,
-        tag: CborTag? = null,
-        cbor: MemorySegment?,
-    ) : this(
-        value = cborSimpleValueType.value.toByte(),
-        type = otherTypeFor(cborSimpleValueType.value.toByte()),
-        tag = tag,
-        cbor = cbor,
-        trustedSlice = false,
-        allowReserved = cborSimpleValueType == CborSimpleValueType.RESERVED && cbor == null,
     )
 
     val cborSimpleValueType: CborSimpleValueType = CborSimpleValueType.ofByte(value)
@@ -131,17 +97,19 @@ class CborSimpleValue private constructor(
             }
 
     /** Returns the boolean value of this simple value, or throws [CborException] if not `false` (20) or `true` (21). */
+    @get:Throws(CborException::class)
     val booleanValue: Boolean
         get() =
             booleanValueOrNull
                 ?: throw CborException("Expected CBOR boolean simple value (false or true), got $this")
 
+    @JvmSynthetic
     internal fun copyWithTag(newTag: CborTag?): CborSimpleValue =
         CborSimpleValue(
             value = value,
             type = type,
             tag = newTag,
-            cbor = cbor,
+            rawSlice = cbor,
             trustedSlice = cbor != null,
             allowReserved = cborSimpleValueType == CborSimpleValueType.RESERVED && cbor == null,
         )
@@ -159,10 +127,73 @@ class CborSimpleValue private constructor(
     override fun hashCode(): Int = 31 * super.hashCode() + unsignedValue.hashCode()
 
     companion object {
+        @JvmSynthetic
         operator fun invoke(
             value: UByte,
             tag: CborTag? = null,
         ): CborSimpleValue = CborSimpleValue(value.toByte(), tag)
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        fun ofUnsigned(
+            value: Int,
+            tag: CborTag? = null,
+        ): CborSimpleValue {
+            if (value !in 0..255) {
+                throw CborException("CBOR simple value $value out of range 0..255")
+            }
+            if (value in 24..31) {
+                throw CborException("Simple values 24 through 31 are reserved (got $value)")
+            }
+            return CborSimpleValue(value.toByte(), tag)
+        }
+
+        @JvmSynthetic
+        internal operator fun invoke(
+            value: Byte,
+            tag: CborTag? = null,
+            cbor: MemorySegment?,
+        ): CborSimpleValue =
+            CborSimpleValue(
+                value = value,
+                type = otherTypeFor(value),
+                tag = tag,
+                rawSlice = cbor,
+                trustedSlice = false,
+                allowReserved = false,
+            )
+
+        @JvmSynthetic
+        internal operator fun invoke(
+            cborSimpleValueType: CborSimpleValueType,
+            tag: CborTag? = null,
+            cbor: MemorySegment?,
+        ): CborSimpleValue =
+            CborSimpleValue(
+                value = cborSimpleValueType.value.toByte(),
+                type = otherTypeFor(cborSimpleValueType.value.toByte()),
+                tag = tag,
+                rawSlice = cbor,
+                trustedSlice = false,
+                allowReserved = cborSimpleValueType == CborSimpleValueType.RESERVED && cbor == null,
+            )
+
+        @JvmSynthetic
+        internal fun trusted(
+            value: Byte,
+            type: CborOtherType,
+            tag: CborTag?,
+            cbor: MemorySegment?,
+        ): CborSimpleValue =
+            CborSimpleValue(
+                value = value,
+                type = type,
+                tag = tag,
+                rawSlice = cbor,
+                trustedSlice = true,
+                allowReserved = false,
+            )
 
         private fun otherTypeFor(value: Byte): CborOtherType =
             if (value.toUByte() <= 23u) {
@@ -171,19 +202,27 @@ class CborSimpleValue private constructor(
                 CborOtherType.SIMPLE_VALUE_NEXT_BYTE
             }
 
-        val FALSE by lazy { CborSimpleValue(CborSimpleValueType.FALSE) }
-        val TRUE by lazy { CborSimpleValue(CborSimpleValueType.TRUE) }
-        val NULL by lazy { CborSimpleValue(CborSimpleValueType.NULL) }
-        val UNDEFINED by lazy { CborSimpleValue(CborSimpleValueType.UNDEFINED) }
-        val RESERVED by lazy {
+        @JvmField
+        val FALSE: CborSimpleValue = CborSimpleValue(CborSimpleValueType.FALSE)
+
+        @JvmField
+        val TRUE: CborSimpleValue = CborSimpleValue(CborSimpleValueType.TRUE)
+
+        @JvmField
+        val NULL: CborSimpleValue = CborSimpleValue(CborSimpleValueType.NULL)
+
+        @JvmField
+        val UNDEFINED: CborSimpleValue = CborSimpleValue(CborSimpleValueType.UNDEFINED)
+
+        @JvmField
+        val RESERVED: CborSimpleValue =
             CborSimpleValue(
                 value = CborSimpleValueType.RESERVED.value.toByte(),
                 type = CborOtherType.SIMPLE_VALUE_NEXT_BYTE,
                 tag = null,
-                cbor = null,
+                rawSlice = null,
                 trustedSlice = false,
                 allowReserved = true,
             )
-        }
     }
 }

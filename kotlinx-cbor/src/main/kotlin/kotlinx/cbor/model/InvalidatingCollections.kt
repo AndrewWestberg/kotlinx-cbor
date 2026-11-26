@@ -10,7 +10,8 @@ internal class InvalidatingMutableList<E>(
     private val delegate: MutableList<E>,
     private val beforeInvalidate: (() -> Unit)? = null,
 ) : MutableList<E> {
-    @JvmSynthetic
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var owner: CborDataItem? = null
 
     private fun onMutate() {
@@ -105,7 +106,8 @@ internal class InvalidatingMutableList<E>(
 internal class InvalidatingMutableMap<K, V>(
     private val delegate: MutableMap<K, V>,
 ) : MutableMap<K, V> {
-    @JvmSynthetic
+    @get:JvmSynthetic
+    @set:JvmSynthetic
     internal var owner: CborDataItem? = null
 
     private fun onMutate() {

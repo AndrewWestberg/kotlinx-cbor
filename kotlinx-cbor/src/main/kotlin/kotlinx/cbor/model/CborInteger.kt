@@ -14,20 +14,22 @@ import java.math.BigInteger
 class CborInteger : CborDiscreteNumber {
     private var cachedValue: BigInteger?
 
-    internal constructor(
-        value: BigInteger? = null,
-        tag: CborTag? = null,
-        cbor: MemorySegment?,
+    private constructor(
+        value: BigInteger?,
+        tag: CborTag?,
+        rawSlice: Any?,
     ) : super(
         value?.let {
             require(it >= MIN_VALUE && it <= MAX_VALUE) {
                 "Integer outside 64-bit CBOR range [-2^64, 2^64-1]; use CborInteger.fromBigInteger or CborBignum for Tag 2/3 bignums"
             }
-            if (it.signum() < 0) it.not().toLong().toULong() else it.toLong().toULong()
-        },
-        resolveIntegerSliceMajorType(value, cbor),
+            if (it.signum() < 0) it.not().toLong() else it.toLong()
+        } ?: 0L,
+        value != null,
+        resolveIntegerSliceMajorType(value, rawSlice as? MemorySegment),
         tag,
-        cbor,
+        rawSlice,
+        trustedSlice = false,
     ) {
         if (majorType != CborMajorType.POSITIVE_INTEGER && majorType != CborMajorType.NEGATIVE_INTEGER) {
             throw CborException("Expected CborInteger major type POSITIVE_INTEGER or NEGATIVE_INTEGER, got $majorType")
@@ -35,14 +37,14 @@ class CborInteger : CborDiscreteNumber {
         cachedValue = value
     }
 
-    internal constructor(
-        trusted: TrustedSlice,
-        ulongValue: ULong,
+    private constructor(
+        rawBits: Long,
         majorType: CborMajorType,
         tag: CborTag?,
-        cbor: MemorySegment?,
-        cachedBigInt: BigInteger? = null,
-    ) : super(ulongValue, majorType, tag, cbor, trustedSlice = trusted === TrustedSlice) {
+        rawSlice: Any?,
+        cachedBigInt: BigInteger?,
+        trustedSlice: Boolean,
+    ) : super(rawBits, true, majorType, tag, rawSlice, trustedSlice = trustedSlice) {
         cachedValue = cachedBigInt
     }
 
@@ -69,7 +71,8 @@ class CborInteger : CborDiscreteNumber {
 
     @JvmOverloads
     constructor(value: Long, tag: CborTag? = null) : super(
-        if (value < 0L) value.inv().toULong() else value.toULong(),
+        if (value < 0L) value.inv() else value,
+        true,
         if (value < 0L) CborMajorType.NEGATIVE_INTEGER else CborMajorType.POSITIVE_INTEGER,
         tag,
         null,
@@ -78,44 +81,54 @@ class CborInteger : CborDiscreteNumber {
         cachedValue = null
     }
 
-    private constructor(
-        unsignedBits: Long,
-        tag: CborTag?,
-        unsignedMarker: Boolean,
-    ) : super(
-        unsignedBits.toULong(),
-        CborMajorType.POSITIVE_INTEGER,
+    @JvmOverloads
+    constructor(value: BigInteger, tag: CborTag? = null) : super(
+        run {
+            require(value >= MIN_VALUE && value <= MAX_VALUE) {
+                "Integer outside 64-bit CBOR range [-2^64, 2^64-1]; use CborInteger.fromBigInteger or CborBignum for Tag 2/3 bignums"
+            }
+            if (value.signum() < 0) value.not().toLong() else value.toLong()
+        },
+        true,
+        if (value.signum() < 0) CborMajorType.NEGATIVE_INTEGER else CborMajorType.POSITIVE_INTEGER,
         tag,
         null,
-        trustedSlice = unsignedMarker,
+        trustedSlice = true,
     ) {
-        cachedValue = null
+        cachedValue = value
     }
 
     @JvmOverloads
-    constructor(value: BigInteger, tag: CborTag? = null) : this(value, tag, null)
+    constructor(value: String, tag: CborTag? = null) : this(BigInteger(value), tag)
 
-    @JvmOverloads
-    constructor(value: String, tag: CborTag? = null) : this(BigInteger(value), tag, null)
-
-    internal constructor(value: Long, tag: CborTag? = null, cbor: MemorySegment?) : super(
-        if (value < 0L) value.inv().toULong() else value.toULong(),
-        if (cbor != null) {
-            resolveIntegerSliceMajorType(null, cbor).also { sliceMajor ->
-                val expectedMajor = if (value < 0L) CborMajorType.NEGATIVE_INTEGER else CborMajorType.POSITIVE_INTEGER
-                if ((sliceMajor == CborMajorType.POSITIVE_INTEGER || sliceMajor == CborMajorType.NEGATIVE_INTEGER) &&
-                    sliceMajor != expectedMajor
-                ) {
-                    throw CborException("CborInteger value ($value) sign does not match CBOR slice major type ($sliceMajor)")
+    private constructor(
+        value: Long,
+        tag: CborTag?,
+        rawSlice: Any?,
+        validateLongSlice: Boolean,
+    ) : super(
+        if (value < 0L) value.inv() else value,
+        validateLongSlice,
+        run {
+            val seg = rawSlice as? MemorySegment
+            if (seg != null) {
+                resolveIntegerSliceMajorType(null, seg).also { sliceMajor ->
+                    val expectedMajor = if (value < 0L) CborMajorType.NEGATIVE_INTEGER else CborMajorType.POSITIVE_INTEGER
+                    if ((sliceMajor == CborMajorType.POSITIVE_INTEGER || sliceMajor == CborMajorType.NEGATIVE_INTEGER) &&
+                        sliceMajor != expectedMajor
+                    ) {
+                        throw CborException("CborInteger value ($value) sign does not match CBOR slice major type ($sliceMajor)")
+                    }
                 }
+            } else if (value < 0L) {
+                CborMajorType.NEGATIVE_INTEGER
+            } else {
+                CborMajorType.POSITIVE_INTEGER
             }
-        } else if (value < 0L) {
-            CborMajorType.NEGATIVE_INTEGER
-        } else {
-            CborMajorType.POSITIVE_INTEGER
         },
         tag,
-        cbor,
+        rawSlice,
+        trustedSlice = false,
     ) {
         if (majorType != CborMajorType.POSITIVE_INTEGER && majorType != CborMajorType.NEGATIVE_INTEGER) {
             throw CborException("Expected CborInteger major type POSITIVE_INTEGER or NEGATIVE_INTEGER, got $majorType")
@@ -123,16 +136,15 @@ class CborInteger : CborDiscreteNumber {
         cachedValue = null
     }
 
-    internal constructor(value: String, tag: CborTag? = null, cbor: MemorySegment?) : this(BigInteger(value), tag, cbor)
-
+    @JvmSynthetic
     internal fun copyWithTag(newTag: CborTag?): CborInteger =
         CborInteger(
-            trusted = TrustedSlice,
-            ulongValue = ulongValue,
+            rawBits = ulongValue.toLong(),
             majorType = majorType,
             tag = newTag,
-            cbor = cbor,
+            rawSlice = cbor,
             cachedBigInt = cachedValue,
+            trustedSlice = true,
         )
 
     companion object {
@@ -140,25 +152,59 @@ class CborInteger : CborDiscreteNumber {
         val MIN_VALUE: BigInteger = BigInteger.ONE.shiftLeft(64).negate()
         val MAX_VALUE: BigInteger = BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE)
 
+        @JvmSynthetic
         operator fun invoke(
             value: UByte,
             tag: CborTag? = null,
-        ): CborInteger = CborInteger(value.toULong().toLong(), tag, unsignedMarker = true)
+        ): CborInteger = CborInteger(value.toULong().toLong(), CborMajorType.POSITIVE_INTEGER, tag, null, null, trustedSlice = true)
 
+        @JvmSynthetic
         operator fun invoke(
             value: UShort,
             tag: CborTag? = null,
-        ): CborInteger = CborInteger(value.toULong().toLong(), tag, unsignedMarker = true)
+        ): CborInteger = CborInteger(value.toULong().toLong(), CborMajorType.POSITIVE_INTEGER, tag, null, null, trustedSlice = true)
 
+        @JvmSynthetic
         operator fun invoke(
             value: UInt,
             tag: CborTag? = null,
-        ): CborInteger = CborInteger(value.toULong().toLong(), tag, unsignedMarker = true)
+        ): CborInteger = CborInteger(value.toULong().toLong(), CborMajorType.POSITIVE_INTEGER, tag, null, null, trustedSlice = true)
 
+        @JvmSynthetic
         operator fun invoke(
             value: ULong,
             tag: CborTag? = null,
-        ): CborInteger = CborInteger(value.toLong(), tag, unsignedMarker = true)
+        ): CborInteger = CborInteger(value.toLong(), CborMajorType.POSITIVE_INTEGER, tag, null, null, trustedSlice = true)
+
+        @JvmSynthetic
+        internal operator fun invoke(
+            value: BigInteger? = null,
+            tag: CborTag? = null,
+            cbor: MemorySegment?,
+        ): CborInteger = CborInteger(value, tag, cbor as Any?)
+
+        @JvmSynthetic
+        internal operator fun invoke(
+            value: Long,
+            tag: CborTag? = null,
+            cbor: MemorySegment?,
+        ): CborInteger = CborInteger(value, tag, cbor as Any?, validateLongSlice = true)
+
+        @JvmSynthetic
+        internal operator fun invoke(
+            value: String,
+            tag: CborTag? = null,
+            cbor: MemorySegment?,
+        ): CborInteger = CborInteger(BigInteger(value), tag, cbor as Any?)
+
+        @JvmSynthetic
+        internal fun trusted(
+            ulongValue: ULong,
+            majorType: CborMajorType,
+            tag: CborTag?,
+            cbor: MemorySegment?,
+            cachedBigInt: BigInteger? = null,
+        ): CborInteger = CborInteger(ulongValue.toLong(), majorType, tag, cbor, cachedBigInt, trustedSlice = true)
 
         @JvmStatic
         @JvmOverloads

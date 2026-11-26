@@ -23,6 +23,7 @@ sealed class PlutusData {
      * (including 64-byte chunking for large [Bytes] and [Int] bignum payloads).
      */
     @JvmOverloads
+    @Throws(CborException::class)
     fun toDataItem(indefiniteNonEmptyLists: Boolean = false): CborDataItem =
         when (this) {
             is Constr -> encodeConstr(this, indefiniteNonEmptyLists)
@@ -42,11 +43,13 @@ sealed class PlutusData {
 
     /** Encodes this [PlutusData] to CBOR bytes. */
     @JvmOverloads
+    @Throws(CborException::class)
     fun encodeToByteArray(indefiniteNonEmptyLists: Boolean = false): ByteArray =
         Cbor.encodeToByteArray(toDataItem(indefiniteNonEmptyLists), CborEncoderConfig.DEFAULT)
 
     /** Encodes this [PlutusData] into [buffer] (or allocates a new [LongByteBuffer] when `null`). */
     @JvmOverloads
+    @Throws(CborException::class)
     fun encode(
         buffer: LongByteBuffer? = null,
         indefiniteNonEmptyLists: Boolean = false,
@@ -55,8 +58,8 @@ sealed class PlutusData {
     /**
      * Plutus sum-type constructor (`Constr alternative [fields]`).
      */
-    class Constr internal constructor(
-        private val rawAlternative: ULong,
+    class Constr private constructor(
+        private val rawAlternativeBits: Long,
         fields: kotlin.collections.List<PlutusData>,
         @Suppress("UNUSED_PARAMETER")
         unsignedMarker: Boolean,
@@ -65,14 +68,14 @@ sealed class PlutusData {
 
         /** Signed view of the unsigned 64-bit constructor alternative (`0..Long.MAX_VALUE` for standard indices). */
         val alternative: Long
-            get() = rawAlternative.toLong()
+            get() = rawAlternativeBits
 
         @get:JvmSynthetic
         val ulongAlternative: ULong
-            get() = rawAlternative
+            get() = rawAlternativeBits.toULong()
 
         /** Unsigned decimal representation of the 64-bit constructor alternative. */
-        fun alternativeDecimal(): String = rawAlternative.toString()
+        fun alternativeDecimal(): String = rawAlternativeBits.toULong().toString()
 
         @JvmOverloads
         constructor(
@@ -83,7 +86,7 @@ sealed class PlutusData {
                 require(alternative >= 0L) {
                     "PlutusData.Constr alternative must be non-negative, got $alternative"
                 }
-                alternative.toULong()
+                alternative
             },
             fields,
             true,
@@ -92,12 +95,20 @@ sealed class PlutusData {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is Constr) return false
-            return rawAlternative == other.rawAlternative && fields == other.fields
+            return rawAlternativeBits == other.rawAlternativeBits && fields == other.fields
         }
 
-        override fun hashCode(): kotlin.Int = 31 * rawAlternative.hashCode() + fields.hashCode()
+        override fun hashCode(): kotlin.Int = 31 * rawAlternativeBits.hashCode() + fields.hashCode()
 
-        override fun toString(): String = "PlutusData.Constr(alternative=$rawAlternative, fields=$fields)"
+        override fun toString(): String = "PlutusData.Constr(alternative=${rawAlternativeBits.toULong()}, fields=$fields)"
+
+        companion object {
+            @JvmSynthetic
+            internal fun fromULong(
+                alternative: ULong,
+                fields: kotlin.collections.List<PlutusData>,
+            ): Constr = Constr(alternative.toLong(), fields, true)
+        }
     }
 
     /**
@@ -171,6 +182,7 @@ sealed class PlutusData {
     class Bytes(
         bytes: ByteArray,
     ) : PlutusData() {
+        @get:JvmSynthetic
         internal val rawBytes: ByteArray = bytes.copyOf()
 
         val size: kotlin.Int
@@ -212,7 +224,7 @@ sealed class PlutusData {
         fun constrUnsigned(
             alternativeDecimal: String,
             fields: kotlin.collections.List<PlutusData>,
-        ): Constr = Constr(alternativeDecimal.toULong(), fields, true)
+        ): Constr = Constr.fromULong(alternativeDecimal.toULong(), fields)
 
         @JvmStatic
         fun constrOf(
@@ -258,6 +270,7 @@ sealed class PlutusData {
 
         @JvmStatic
         @JvmOverloads
+        @Throws(CborException::class)
         fun decode(
             bytes: ByteArray,
             era: CardanoEra = CardanoEra.CONWAY,
@@ -265,6 +278,7 @@ sealed class PlutusData {
 
         @JvmStatic
         @JvmOverloads
+        @Throws(CborException::class)
         fun fromDataItem(
             item: CborDataItem,
             era: CardanoEra = CardanoEra.CONWAY,
@@ -278,11 +292,11 @@ sealed class PlutusData {
                 return when {
                     tagNum in COMPACT_CONSTR_FIRST..COMPACT_CONSTR_LAST -> {
                         val array = requireArray(item, "PlutusData Constr tag $tagNum")
-                        Constr(tagNum - COMPACT_CONSTR_FIRST, array.map { fromDataItem(it, era) }, true)
+                        Constr.fromULong(tagNum - COMPACT_CONSTR_FIRST, array.map { fromDataItem(it, era) })
                     }
                     tagNum in EXTENDED_CONSTR_FIRST..EXTENDED_CONSTR_LAST -> {
                         val array = requireArray(item, "PlutusData Constr tag $tagNum")
-                        Constr((tagNum - EXTENDED_CONSTR_FIRST) + 7uL, array.map { fromDataItem(it, era) }, true)
+                        Constr.fromULong((tagNum - EXTENDED_CONSTR_FIRST) + 7uL, array.map { fromDataItem(it, era) })
                     }
                     tagNum == GENERAL_CONSTR_TAG_ULONG -> {
                         val pair = requireArray(item, "PlutusData general Constr tag 102")
@@ -297,7 +311,7 @@ sealed class PlutusData {
                         if (fieldsArray.tag != null) {
                             throw CborException("PlutusData Constr tag 102 fields list must be untagged, got tag ${fieldsArray.tag!!.ulongValue}")
                         }
-                        Constr(discItem.ulongValue, fieldsArray.map { fromDataItem(it, era) }, true)
+                        Constr.fromULong(discItem.ulongValue, fieldsArray.map { fromDataItem(it, era) })
                     }
                     tagNum == 2uL || tagNum == 3uL -> {
                         if (item !is CborByteString) {

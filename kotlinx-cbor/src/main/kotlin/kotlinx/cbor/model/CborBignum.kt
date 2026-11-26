@@ -1,5 +1,7 @@
 package kotlinx.cbor.model
 
+import kotlinx.cbor.Cbor
+import kotlinx.cbor.CborDecoderConfig
 import kotlinx.cbor.CborException
 import kotlinx.cbor.buffer.LongByteBuffer
 import java.math.BigInteger
@@ -12,7 +14,10 @@ object CborBignum {
     const val UNSIGNED_TAG: Long = 2L
     const val NEGATIVE_TAG: Long = 3L
 
+    @get:JvmSynthetic
     internal val UNSIGNED_TAG_ULONG: ULong = 2uL
+
+    @get:JvmSynthetic
     internal val NEGATIVE_TAG_ULONG: ULong = 3uL
 
     /**
@@ -87,6 +92,7 @@ object CborBignum {
      */
     @JvmStatic
     @JvmOverloads
+    @Throws(CborException::class)
     fun decode(
         item: CborDataItem,
         requireMinimal: Boolean = false,
@@ -133,6 +139,20 @@ object CborBignum {
     }
 
     /**
+     * Decodes CBOR wire [bytes] using [config] and then decodes the resulting item via [decode].
+     */
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    fun decode(
+        bytes: ByteArray,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+        requireMinimal: Boolean = false,
+        allowBasicInteger: Boolean = true,
+        ignoreOuterTags: Boolean = false,
+    ): BigInteger = decode(Cbor.decodeFull(bytes, config), requireMinimal, allowBasicInteger, ignoreOuterTags)
+
+    /**
      * Returns the [BigInteger] value of [item] if it is an untagged [CborInteger] or an unenclosed
      * `Tag 2` / `Tag 3` [CborByteString] (ignoring outer tags when [ignoreOuterTags] is `true`), or `null` otherwise.
      */
@@ -155,11 +175,17 @@ object CborBignum {
         if ((tagValue != UNSIGNED_TAG_ULONG && tagValue != NEGATIVE_TAG_ULONG) || item !is CborByteString) {
             return null
         }
-        val magnitude = extractByteStringBytes(item)
+        val magnitude =
+            try {
+                extractByteStringBytes(item)
+            } catch (_: CborException) {
+                return null
+            }
         val unsigned = if (magnitude.isEmpty()) BigInteger.ZERO else BigInteger(1, magnitude)
         return if (tagValue == NEGATIVE_TAG_ULONG) unsigned.not() else unsigned
     }
 
+    @JvmSynthetic
     internal fun unsignedMagnitudeBytes(nonNegative: BigInteger): ByteArray {
         require(nonNegative.signum() >= 0) { "Magnitude must be non-negative" }
         if (nonNegative.signum() == 0) return ByteArray(0)
@@ -167,10 +193,12 @@ object CborBignum {
         return if (raw.size > 1 && raw[0] == 0.toByte()) raw.copyOfRange(1, raw.size) else raw
     }
 
+    @JvmSynthetic
     internal fun extractByteStringBytes(item: CborByteString): ByteArray = item.toByteArray()
 }
 
 /** Decodes this [CborDataItem] as a [BigInteger] via [CborBignum.decode]. */
+@Throws(CborException::class)
 fun CborDataItem.toBigInteger(
     requireMinimal: Boolean = false,
     ignoreOuterTags: Boolean = false,

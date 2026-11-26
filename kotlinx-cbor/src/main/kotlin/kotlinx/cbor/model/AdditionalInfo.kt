@@ -24,9 +24,10 @@ enum class AdditionalInfo(val value: Int) {
     // 31
     INDEFINITE(31), ;
 
-    internal inline fun headerSize(
-        onIndefinite: () -> ULong = { throw CborException("Indefinite length not supported") },
-        onReserved: () -> ULong = { throw CborException("Reserved additional information") },
+    @JvmSynthetic
+    internal fun headerSize(
+        onIndefinite: (() -> ULong)? = null,
+        onReserved: (() -> ULong)? = null,
     ): ULong =
         when (this) {
             DIRECT -> 1uL
@@ -34,10 +35,11 @@ enum class AdditionalInfo(val value: Int) {
             TWO_BYTES -> 3uL
             FOUR_BYTES -> 5uL
             EIGHT_BYTES -> 9uL
-            INDEFINITE -> onIndefinite()
-            RESERVED -> onReserved()
+            INDEFINITE -> onIndefinite?.invoke() ?: throw CborException("Indefinite length not supported")
+            RESERVED -> onReserved?.invoke() ?: throw CborException("Reserved additional information")
         }
 
+    @JvmSynthetic
     internal fun definiteHeaderSize(invalidMessage: String): ULong =
         headerSize(
             onIndefinite = { throw CborException(invalidMessage) },
@@ -58,6 +60,7 @@ enum class AdditionalInfo(val value: Int) {
             }
         }
 
+        @JvmSynthetic
         internal fun ofLength(length: ULong): AdditionalInfo =
             when (length) {
                 in 0uL..23uL -> DIRECT

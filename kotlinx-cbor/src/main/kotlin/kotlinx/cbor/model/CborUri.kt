@@ -20,6 +20,7 @@ object CborUri {
      */
     @JvmStatic
     @JvmOverloads
+    @Throws(CborException::class)
     fun encode(
         uri: URI,
         enclosingTag: CborTag? = null,
@@ -35,6 +36,7 @@ object CborUri {
      */
     @JvmStatic
     @JvmOverloads
+    @Throws(CborException::class)
     fun encode(
         uri: String,
         enclosingTag: CborTag? = null,
@@ -44,6 +46,7 @@ object CborUri {
     /** Encodes [uri] as `Tag 32` CBOR wire bytes according to [config]. */
     @JvmStatic
     @JvmOverloads
+    @Throws(CborException::class)
     fun encodeToByteArray(
         uri: URI,
         config: CborEncoderConfig = CborEncoderConfig.DEFAULT,
@@ -61,6 +64,7 @@ object CborUri {
      */
     @JvmStatic
     @JvmOverloads
+    @Throws(CborException::class)
     fun decode(
         item: CborDataItem,
         ignoreOuterTags: Boolean = false,
@@ -83,6 +87,7 @@ object CborUri {
     /** Decodes `Tag 32` CBOR wire [bytes] into a [URI]. */
     @JvmStatic
     @JvmOverloads
+    @Throws(CborException::class)
     fun decode(
         bytes: ByteArray,
         config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
@@ -132,12 +137,14 @@ object CborUri {
 }
 
 /** Encodes this [URI] as a `Tag 32` [CborTextString]. */
+@Throws(CborException::class)
 fun URI.toCborUri(
     enclosingTag: CborTag? = null,
     requireScheme: Boolean = true,
 ): CborTextString = CborUri.encode(this, enclosingTag, requireScheme)
 
 /** Decodes this `Tag 32` [CborDataItem] into a [URI]. */
+@Throws(CborException::class)
 fun CborDataItem.toUri(
     ignoreOuterTags: Boolean = false,
     requireScheme: Boolean = true,

@@ -6,12 +6,13 @@ import java.lang.foreign.ValueLayout
 import java.nio.ByteBuffer
 
 /** A bounded ring. Callers serialize access; published slices survive subsequent writes. */
-class LongCircularByteBuffer internal constructor(
-    private var _readPos: Long = 0,
-    private var _writePos: Long = 0,
-    private var _currentSize: Long = 0,
-    private var memorySegment: MemorySegment,
+class LongCircularByteBuffer private constructor(
+    private var _readPos: Long,
+    private var _writePos: Long,
+    private var _currentSize: Long,
+    rawSegment: Any,
 ) {
+    private var memorySegment: MemorySegment = rawSegment as MemorySegment
     val capacity: Long = memorySegment.byteSize()
     val readPos: Long get() = _readPos
     val writePos: Long get() = _writePos
@@ -307,10 +308,18 @@ class LongCircularByteBuffer internal constructor(
         private fun allocateSegment(size: Long): MemorySegment =
             if (size <= Int.MAX_VALUE) MemorySegment.ofArray(ByteArray(size.toInt())) else Arena.ofAuto().allocate(size)
 
+        @JvmSynthetic
+        internal operator fun invoke(
+            readPos: Long = 0,
+            writePos: Long = 0,
+            currentSize: Long = 0,
+            memorySegment: MemorySegment,
+        ): LongCircularByteBuffer = LongCircularByteBuffer(readPos, writePos, currentSize, memorySegment)
+
         @JvmStatic
         fun allocate(capacity: Long): LongCircularByteBuffer {
             require(capacity > 0) { "Capacity must be positive" }
-            return LongCircularByteBuffer(memorySegment = allocateSegment(capacity))
+            return LongCircularByteBuffer(0, 0, 0, allocateSegment(capacity))
         }
     }
 }

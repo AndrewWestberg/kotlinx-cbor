@@ -314,7 +314,11 @@ class CborModelFramingTest {
 
         val publicDataItemMethods =
             CborDataItem::class.java.declaredMethods
-                .filter { (Modifier.isPublic(it.modifiers) || Modifier.isProtected(it.modifiers)) && !it.name.contains('$') }
+                .filter {
+                    (Modifier.isPublic(it.modifiers) || Modifier.isProtected(it.modifiers)) &&
+                        !it.isSynthetic &&
+                        !it.name.contains('$')
+                }
                 .map { it.name }
                 .toSet()
         assertEquals(
@@ -323,7 +327,7 @@ class CborModelFramingTest {
                 "getTag",
                 "encodeCbor",
                 "getAdditionalInfo",
-                "encodedSize-s-VKNKU",
+                "encodedSize",
                 "equals",
                 "hashCode",
                 "toDiagnosticString",
@@ -334,7 +338,7 @@ class CborModelFramingTest {
 
         val publicCompanionMethods =
             AdditionalInfo.Companion::class.java.declaredMethods
-                .filter { Modifier.isPublic(it.modifiers) && !it.name.contains('$') }
+                .filter { Modifier.isPublic(it.modifiers) && !it.isSynthetic && !it.name.contains('$') }
                 .map { it.name }
                 .toSet()
         assertEquals(setOf("ofByte"), publicCompanionMethods)

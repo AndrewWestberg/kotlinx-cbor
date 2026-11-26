@@ -15,13 +15,13 @@ class CborByteString
     private constructor(
         buffer: LongByteBuffer?,
         tag: CborTag?,
-        cbor: MemorySegment?,
+        rawSlice: Any?,
         val chunked: Boolean,
         private val chunkWriterFlow: Flow<CborByteString>?,
         @get:JvmSynthetic
         internal val rawChunks: MutableList<CborByteString>?,
         trustedSlice: Boolean,
-    ) : CborDataItem(CborMajorType.BYTE_STRING, tag, cbor) {
+    ) : CborDataItem(CborMajorType.BYTE_STRING, tag, rawSlice) {
         @JvmOverloads
         constructor(
             buffer: LongByteBuffer? = null,
@@ -37,24 +37,9 @@ class CborByteString
             tag: CborTag? = null,
         ) : this(LongByteBuffer.wrap(bytes.copyOf()), tag, null, false, null, null, trustedSlice = false)
 
-        internal constructor(
-            buffer: LongByteBuffer? = null,
-            tag: CborTag? = null,
-            cbor: MemorySegment?,
-            chunked: Boolean = false,
-            chunkWriterFlow: Flow<CborByteString>? = null,
-            chunks: MutableList<CborByteString>? = null,
-        ) : this(buffer, tag, cbor, chunked, chunkWriterFlow, chunks, trustedSlice = false)
-
-        internal constructor(
-            trusted: TrustedSlice,
-            tag: CborTag?,
-            cbor: MemorySegment,
-            chunked: Boolean = false,
-            chunks: MutableList<CborByteString>? = null,
-        ) : this(null, tag, cbor, chunked, null, chunks, trustedSlice = trusted === TrustedSlice)
-
         private var cachedBuffer: LongByteBuffer? = buffer
+
+        @get:Throws(CborException::class)
         val longByteBuffer: LongByteBuffer
             get() =
                 cachedBuffer ?: run {
@@ -114,8 +99,10 @@ class CborByteString
             }
         }
 
+        @JvmSynthetic
         internal fun previewChunks(): List<CborByteString> = semanticChunks()
 
+        @JvmSynthetic
         internal fun previewSegments(): Sequence<MemorySegment> =
             if (chunked) {
                 semanticChunks().asSequence().map { it.longByteBuffer.contentSlice() }
@@ -136,6 +123,7 @@ class CborByteString
         override val additionalInfo: AdditionalInfo
             get() = if (chunked) AdditionalInfo.INDEFINITE else AdditionalInfo.ofLength(longByteBuffer.limit.toULong())
 
+        @JvmSynthetic
         override fun encodedSize(): ULong =
             encodedItemSize {
                 if (chunked) {
@@ -145,6 +133,7 @@ class CborByteString
                 }
             }
 
+        @Throws(CborException::class)
         override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer =
             encodeItem(buffer) { buf ->
                 if (chunked) {
@@ -166,6 +155,7 @@ class CborByteString
             }
 
         /** Total byte length of this byte string across definite or chunked segments. */
+        @get:Throws(CborException::class)
         val byteLength: Long
             get() = if (chunked) segments().sumOf { it.byteSize() } else longByteBuffer.limit
 
@@ -173,6 +163,7 @@ class CborByteString
          * Extracts the payload bytes of this byte string into a newly allocated [ByteArray],
          * concatenating chunks if [chunked] is `true` without mutating buffer cursors.
          */
+        @Throws(CborException::class)
         fun toByteArray(): ByteArray {
             val segs = segments()
             val totalLong = segs.sumOf { it.byteSize() }
@@ -195,6 +186,7 @@ class CborByteString
          * Returns a fresh [LongByteBuffer] (`position = 0`, `limit = byteLength`) over the payload bytes
          * of this byte string, handling both definite-length and chunked encodings without failing.
          */
+        @Throws(CborException::class)
         fun toLongByteBuffer(): LongByteBuffer {
             if (!chunked) {
                 return longByteBuffer.contentSlice().asLongByteBuffer()
@@ -216,12 +208,13 @@ class CborByteString
             return combined.asLongByteBuffer()
         }
 
+        @JvmSynthetic
         internal fun copyWithTag(newTag: CborTag?): CborByteString {
             val slice = cbor
             return CborByteString(
                 buffer = cachedBuffer,
                 tag = newTag,
-                cbor = slice,
+                rawSlice = slice,
                 chunked = chunked,
                 chunkWriterFlow = chunkWriterFlow,
                 rawChunks = rawChunks,
@@ -234,6 +227,7 @@ class CborByteString
             }
         }
 
+        @Throws(CborException::class)
         fun unchunked(): CborByteString {
             require(chunked) { "The byte string is already definite-length" }
             val segments = segments()
@@ -280,5 +274,25 @@ class CborByteString
                 result = chunk.longByteBuffer.contentHashCode(result)
             }
             return result
+        }
+
+        companion object {
+            @JvmSynthetic
+            internal operator fun invoke(
+                buffer: LongByteBuffer? = null,
+                tag: CborTag? = null,
+                cbor: MemorySegment?,
+                chunked: Boolean = false,
+                chunkWriterFlow: Flow<CborByteString>? = null,
+                chunks: MutableList<CborByteString>? = null,
+            ): CborByteString = CborByteString(buffer, tag, cbor, chunked, chunkWriterFlow, chunks, trustedSlice = false)
+
+            @JvmSynthetic
+            internal fun trusted(
+                tag: CborTag?,
+                cbor: MemorySegment,
+                chunked: Boolean = false,
+                chunks: MutableList<CborByteString>? = null,
+            ): CborByteString = CborByteString(null, tag, cbor, chunked, null, chunks, trustedSlice = true)
         }
     }

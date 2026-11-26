@@ -11,24 +11,9 @@ class CborFloat private constructor(
     value: Double?,
     type: CborOtherType,
     tag: CborTag?,
-    cbor: MemorySegment?,
+    rawSlice: Any?,
     trustedSlice: Boolean,
-) : CborOther(type, tag, cbor, trustedSlice) {
-    internal constructor(
-        value: Double? = null,
-        type: CborOtherType = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT,
-        tag: CborTag? = null,
-        cbor: MemorySegment?,
-    ) : this(value, type, tag, cbor, trustedSlice = false)
-
-    internal constructor(
-        trusted: TrustedSlice,
-        value: Double?,
-        type: CborOtherType,
-        tag: CborTag?,
-        cbor: MemorySegment?,
-    ) : this(value, type, tag, cbor, trustedSlice = trusted === TrustedSlice)
-
+) : CborOther(type, tag, rawSlice, trustedSlice) {
     @JvmOverloads
     constructor(
         value: Double,
@@ -86,6 +71,7 @@ class CborFloat private constructor(
     val doubleValue: Double
         get() = value
 
+    @JvmSynthetic
     internal fun floatRawBits(): Int {
         if (!value.isNaN()) return value.toFloat().toRawBits()
         val bits = value.toRawBits()
@@ -94,10 +80,11 @@ class CborFloat private constructor(
         return sign or 0x7f800000 or payload
     }
 
+    @JvmSynthetic
     internal fun copyWithTag(newTag: CborTag?): CborFloat {
         val slice = cbor
         return if (slice != null) {
-            CborFloat(TrustedSlice, value, type, newTag, slice)
+            trusted(value, type, newTag, slice)
         } else {
             CborFloat(value, type, newTag)
         }
@@ -118,8 +105,24 @@ class CborFloat private constructor(
 
     override fun hashCode(): Int = 31 * super.hashCode() + equalityBits().hashCode()
 
-    private companion object {
-        fun floatBitsToDoublePreservingNaN(bits: Int): Double =
+    companion object {
+        @JvmSynthetic
+        internal operator fun invoke(
+            value: Double? = null,
+            type: CborOtherType = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT,
+            tag: CborTag? = null,
+            cbor: MemorySegment?,
+        ): CborFloat = CborFloat(value, type, tag, cbor, trustedSlice = false)
+
+        @JvmSynthetic
+        internal fun trusted(
+            value: Double?,
+            type: CborOtherType,
+            tag: CborTag?,
+            cbor: MemorySegment?,
+        ): CborFloat = CborFloat(value, type, tag, cbor, trustedSlice = true)
+
+        private fun floatBitsToDoublePreservingNaN(bits: Int): Double =
             if ((bits and 0x7fffffff) > 0x7f800000) {
                 Double.fromBits(
                     ((bits.toLong() and 0x80000000L) shl 32) or

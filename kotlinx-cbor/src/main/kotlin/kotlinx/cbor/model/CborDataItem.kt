@@ -12,11 +12,11 @@ import java.lang.foreign.MemorySegment
 sealed class CborDataItem protected constructor(
     val majorType: CborMajorType,
     val tag: CborTag? = null,
-    cbor: MemorySegment?,
+    rawSlice: Any? = null,
 ) {
     @get:JvmSynthetic
     @set:JvmSynthetic
-    internal var cbor: MemorySegment? = cbor
+    internal var cbor: MemorySegment? = rawSlice as? MemorySegment
 
     private var cachedParents: Any? = null
 
@@ -25,6 +25,7 @@ sealed class CborDataItem protected constructor(
      * that buffer. If no buffer is provided, a new one will be allocated and re-allocated as needed. There
      * are performance benefits to providing a memory segment, so it is recommended to provide one if possible.
      */
+    @Throws(CborException::class)
     abstract suspend fun encodeCbor(buffer: LongByteBuffer? = null): LongByteBuffer
 
     /**
@@ -37,7 +38,22 @@ sealed class CborDataItem protected constructor(
      * Returns the length of the data item in bytes. This method is used to calculate the length of the data item when
      * encoding it to a CBOR byte array.
      */
+    @JvmSynthetic
     abstract fun encodedSize(): ULong
+
+    /**
+     * Java-friendly bridge returning the encoded CBOR byte length as a signed 64-bit [Long],
+     * or throwing [CborException] if the encoded length exceeds [Long.MAX_VALUE].
+     */
+    @JvmName("encodedSize")
+    @Throws(CborException::class)
+    fun encodedSizeJvm(): Long {
+        val size = encodedSize()
+        if (size > Long.MAX_VALUE.toULong()) {
+            throw CborException("Encoded CBOR size $size exceeds Long.MAX_VALUE")
+        }
+        return size.toLong()
+    }
 
     @JvmSynthetic
     internal fun cborSnapshot(): MemorySegment? = cbor
@@ -194,13 +210,16 @@ sealed class CborDataItem protected constructor(
         }
     }
 
+    @JvmSynthetic
     internal fun headerAdditionalInfo(): AdditionalInfo = additionalInfo
 
+    @JvmSynthetic
     internal inline fun encodedItemSize(bodySize: () -> ULong): ULong {
         val tagLength = tag?.encodedSize() ?: 0uL
         return (cborSnapshot()?.byteSize()?.toULong() ?: bodySize()) + tagLength
     }
 
+    @JvmSynthetic
     internal suspend inline fun encodeItem(
         buffer: LongByteBuffer?,
         encodeBody: (LongByteBuffer) -> Unit,
@@ -216,6 +235,7 @@ sealed class CborDataItem protected constructor(
         return buf.flip()
     }
 
+    @JvmSynthetic
     internal fun writeDefiniteHeader(
         buf: LongByteBuffer,
         argument: ULong,
@@ -248,6 +268,7 @@ sealed class CborDataItem protected constructor(
         }
     }
 
+    @JvmSynthetic
     internal fun writeDefiniteBytes(
         buf: LongByteBuffer,
         payload: LongByteBuffer,
@@ -256,11 +277,13 @@ sealed class CborDataItem protected constructor(
         buf.put(payload.contentSlice().asLongByteBuffer())
     }
 
+    @JvmSynthetic
     internal fun advanceWriteCursor(buf: LongByteBuffer) {
         buf.position = buf.limit
         buf.limit = buf.capacity
     }
 
+    @JvmSynthetic
     internal suspend fun encodeChild(
         buf: LongByteBuffer,
         child: CborDataItem,
@@ -269,14 +292,17 @@ sealed class CborDataItem protected constructor(
         advanceWriteCursor(buf)
     }
 
+    @JvmSynthetic
     internal fun writeIndefiniteStart(buf: LongByteBuffer) {
         buf.put(((majorType.value shl 5) or AdditionalInfo.INDEFINITE.value).toByte())
     }
 
+    @JvmSynthetic
     internal fun writeBreak(buf: LongByteBuffer) {
         buf.put(((CborMajorType.OTHER.value shl 5) or AdditionalInfo.INDEFINITE.value).toByte())
     }
 
+    @JvmSynthetic
     internal inline fun writeIndefinite(
         buf: LongByteBuffer,
         writeItems: () -> Unit,
@@ -288,6 +314,7 @@ sealed class CborDataItem protected constructor(
 
     override fun equals(other: Any?): Boolean = this === other || (other is CborDataItem && headerEquals(other))
 
+    @JvmSynthetic
     internal fun headerEquals(other: CborDataItem): Boolean {
         if (javaClass != other.javaClass || majorType != other.majorType) return false
         var left = tag
@@ -314,6 +341,7 @@ sealed class CborDataItem protected constructor(
 
     override fun toString(): String = toDiagnosticString(includeEncodingIndicators = true)
 
+    @JvmSynthetic
     internal fun headerHashCode(): Int {
         var result = majorType.value
         var current = tag

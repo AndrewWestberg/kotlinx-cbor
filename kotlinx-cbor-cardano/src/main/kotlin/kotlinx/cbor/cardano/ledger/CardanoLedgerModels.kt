@@ -90,6 +90,8 @@ class ByronBlockHeader(
          * or EBB header `[protocol_magic, prev_block, body_proof, [epoch, difficulty], extra]`.
          */
         @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
         fun fromDataItem(
             item: CborDataItem,
             isEpochBoundary: Boolean = false,
@@ -214,6 +216,7 @@ class ShelleyFamilyHeaderBody
 
         companion object {
             @JvmStatic
+            @Throws(CborException::class)
             fun fromDataItem(
                 item: CborDataItem,
                 era: CardanoEra,
@@ -334,6 +337,7 @@ class ShelleyFamilyBlockHeader(
 
     companion object {
         @JvmStatic
+        @Throws(CborException::class)
         fun fromDataItem(
             item: CborDataItem,
             era: CardanoEra,
@@ -361,10 +365,12 @@ class MultiEraHeaderEnvelope(
 
     companion object {
         @JvmStatic
+        @Throws(CborException::class)
         fun decode(bytes: ByteArray): MultiEraHeaderEnvelope =
             fromDataItem(Cbor.decodeFull(bytes, CardanoEra.BYRON.decoderConfig))
 
         @JvmStatic
+        @Throws(CborException::class)
         fun fromDataItem(item: CborDataItem): MultiEraHeaderEnvelope {
             val outer = requireArray(item, "MultiEraHeaderEnvelope", minSize = 2, maxSize = 2)
             val eraTag = requireUint(outer[0], "MultiEraHeaderEnvelope.eraTag").toInt()
@@ -408,16 +414,16 @@ class MultiEraHeaderEnvelope(
 /**
  * Cardano UTxO transaction input `[transaction_id, index]`.
  */
-class CardanoTxInput internal constructor(
+class CardanoTxInput private constructor(
     txHash: ByteArray,
-    rawIndex: ULong,
+    rawIndexBits: Long,
     @Suppress("UNUSED_PARAMETER")
     unsignedMarker: Boolean,
 ) {
     private val hashBytes = txHash.copyOf()
 
     /** Signed 64-bit representation of the output index (use [indexU64] for full unsigned `uint64` range). */
-    val index: Long = rawIndex.toLong()
+    val index: Long = rawIndexBits
 
     /** Unsigned 64-bit view of the output index (`0..2^64-1`). */
     @get:JvmName("getIndexU64")
@@ -428,6 +434,7 @@ class CardanoTxInput internal constructor(
         checkHashSize(hashBytes, 32, "CardanoTxInput.txHash")
     }
 
+    @Throws(CborException::class)
     constructor(
         txHash: ByteArray,
         index: Long,
@@ -435,7 +442,7 @@ class CardanoTxInput internal constructor(
         txHash,
         run {
             require(index >= 0L) { "CardanoTxInput.index must be non-negative, got $index" }
-            index.toULong()
+            index
         },
         true,
     )
@@ -461,17 +468,19 @@ class CardanoTxInput internal constructor(
     override fun toString(): String = "CardanoTxInput(${hashBytes.toHexString()}#$indexU64)"
 
     companion object {
+        @JvmSynthetic
         operator fun invoke(
             txHash: ByteArray,
             index: ULong,
-        ): CardanoTxInput = CardanoTxInput(txHash, index, true)
+        ): CardanoTxInput = CardanoTxInput(txHash, index.toLong(), true)
 
         @JvmStatic
+        @Throws(CborException::class)
         fun fromDataItem(item: CborDataItem): CardanoTxInput {
             val arr = requireArray(item, "CardanoTxInput", minSize = 2, maxSize = 2)
             val txHash = requireBytes(arr[0], "CardanoTxInput.txHash", expectedSize = 32)
             val ix = requireUintULong(arr[1], "CardanoTxInput.index")
-            return CardanoTxInput(txHash, ix, true)
+            return CardanoTxInput(txHash, ix.toLong(), true)
         }
     }
 }
@@ -480,20 +489,24 @@ class CardanoTxInput internal constructor(
  * Babbage/Conway `datum_option = [0, $hash32 // 1, #6.24(bytes .cbor plutus_data)]`.
  */
 sealed class DatumOption {
-    class Hash(hash: ByteArray) : DatumOption() {
-        private val hashBytes = hash.copyOf()
+    class Hash
+        @Throws(CborException::class)
+        constructor(
+            hash: ByteArray,
+        ) : DatumOption() {
+            private val hashBytes = hash.copyOf()
 
-        init {
-            checkHashSize(hashBytes, 32, "DatumOption.Hash")
+            init {
+                checkHashSize(hashBytes, 32, "DatumOption.Hash")
+            }
+
+            fun hash(): ByteArray = hashBytes.copyOf()
+
+            override fun equals(other: Any?): Boolean =
+                this === other || (other is Hash && hashBytes.contentEquals(other.hashBytes))
+
+            override fun hashCode(): Int = hashBytes.contentHashCode()
         }
-
-        fun hash(): ByteArray = hashBytes.copyOf()
-
-        override fun equals(other: Any?): Boolean =
-            this === other || (other is Hash && hashBytes.contentEquals(other.hashBytes))
-
-        override fun hashCode(): Int = hashBytes.contentHashCode()
-    }
 
     class Inline(val data: KeepRaw<PlutusData>) : DatumOption() {
         override fun equals(other: Any?): Boolean =
@@ -504,6 +517,8 @@ sealed class DatumOption {
 
     companion object {
         @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
         fun fromDataItem(
             item: CborDataItem,
             era: CardanoEra = CardanoEra.CONWAY,
@@ -572,6 +587,7 @@ class CardanoTxOutput
 
         companion object {
             @JvmStatic
+            @Throws(CborException::class)
             fun fromDataItem(
                 item: CborDataItem,
                 era: CardanoEra,
@@ -747,6 +763,7 @@ class CardanoTxBody
         }
 
         companion object {
+            @get:JvmSynthetic
             internal val DIJKSTRA_ONLY_KEYS = setOf(23L, 24L, 25L, 26L, 27L)
 
             /**
@@ -755,6 +772,7 @@ class CardanoTxBody
              */
             @JvmStatic
             @JvmOverloads
+            @Throws(CborException::class)
             fun decodeKeepRaw(
                 bytes: ByteArray,
                 era: CardanoEra = CardanoEra.CONWAY,
@@ -762,6 +780,7 @@ class CardanoTxBody
 
             @JvmStatic
             @JvmOverloads
+            @Throws(CborException::class)
             fun fromDataItem(
                 item: CborDataItem,
                 era: CardanoEra = CardanoEra.CONWAY,
@@ -935,18 +954,22 @@ class CardanoTransaction
 
         companion object {
             @JvmStatic
+            @Throws(CborException::class)
             fun decode(bytes: ByteArray): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decode(bytes)
 
             @JvmStatic
+            @Throws(CborException::class)
             fun decode(
                 bytes: ByteArray,
                 era: CardanoEra,
             ): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decode(bytes, era)
 
             @JvmStatic
+            @Throws(CborException::class)
             fun fromDataItem(item: CborDataItem): CardanoTransaction = CardanoTransactionReader.fromDataItem(item)
 
             @JvmStatic
+            @Throws(CborException::class)
             fun fromDataItem(
                 item: CborDataItem,
                 era: CardanoEra,
@@ -972,6 +995,7 @@ object CardanoTransactionReader {
      * or Dijkstra layout features and defaulting to [CardanoEra.CONWAY] otherwise.
      */
     @JvmStatic
+    @Throws(CborException::class)
     fun decode(bytes: ByteArray): KeepRaw<CardanoTransaction> {
         val peekedHfcEra = peekHfcWrapperEraOrNull(bytes)
         if (peekedHfcEra != null) {
@@ -991,6 +1015,7 @@ object CardanoTransactionReader {
      * Decodes a standalone transaction (or matching HFC-wrapped `[hfc_tag, tx]` envelope) under [era] rules.
      */
     @JvmStatic
+    @Throws(CborException::class)
     fun decode(
         bytes: ByteArray,
         era: CardanoEra,
@@ -1013,6 +1038,7 @@ object CardanoTransactionReader {
      * Decodes a standalone [CborDataItem] transaction (or HFC-wrapped `[hfc_tag, tx]` envelope).
      */
     @JvmStatic
+    @Throws(CborException::class)
     fun fromDataItem(item: CborDataItem): CardanoTransaction {
         if (item is CborArray && item.size == 2 && item[0] is CborInteger) {
             val tagEra = parseHfcTagEra(item[0], "CardanoTransaction.hfcTag")
@@ -1030,6 +1056,7 @@ object CardanoTransactionReader {
      * Decodes a standalone [CborDataItem] transaction (or matching HFC-wrapped `[hfc_tag, tx]` envelope) under [era] rules.
      */
     @JvmStatic
+    @Throws(CborException::class)
     fun fromDataItem(
         item: CborDataItem,
         era: CardanoEra,
@@ -1054,6 +1081,7 @@ object CardanoTransactionReader {
      */
     @JvmStatic
     @JvmOverloads
+    @Throws(CborException::class)
     fun decodeMempool(
         bytes: ByteArray,
         era: CardanoEra = CardanoEra.DIJKSTRA,
@@ -1069,6 +1097,7 @@ object CardanoTransactionReader {
      */
     @JvmStatic
     @JvmOverloads
+    @Throws(CborException::class)
     fun fromMempoolDataItem(
         item: CborDataItem,
         era: CardanoEra = CardanoEra.DIJKSTRA,
@@ -1091,6 +1120,7 @@ object CardanoTransactionReader {
      * selecting the era-appropriate [CborDecoderConfig] before parsing the block.
      */
     @JvmStatic
+    @Throws(CborException::class)
     fun decodeBlockTransactions(bytes: ByteArray): List<CardanoTransaction> {
         val peekedHfcEra = peekHfcWrapperEraOrNull(bytes)
         if (peekedHfcEra != null) {
@@ -1110,6 +1140,7 @@ object CardanoTransactionReader {
      * under [era] rules.
      */
     @JvmStatic
+    @Throws(CborException::class)
     fun decodeBlockTransactions(
         bytes: ByteArray,
         era: CardanoEra,
@@ -1125,6 +1156,7 @@ object CardanoTransactionReader {
      * Decodes all transactions from a parsed Shelley..Dijkstra block [CborDataItem] or HFC `[hfc_tag, block]` envelope.
      */
     @JvmStatic
+    @Throws(CborException::class)
     fun fromBlockDataItem(item: CborDataItem): List<CardanoTransaction> {
         val arr = requireArray(item, "CardanoBlock")
         if (arr.size == 2 && arr[0] is CborInteger) {
@@ -1150,6 +1182,7 @@ object CardanoTransactionReader {
      * under [era] rules.
      */
     @JvmStatic
+    @Throws(CborException::class)
     fun fromBlockDataItem(
         item: CborDataItem,
         era: CardanoEra,
@@ -1355,6 +1388,7 @@ object CardanoTransactionReader {
         }
     }
 
+    @JvmSynthetic
     internal fun parseHfcTagEra(
         tagItem: CborDataItem,
         context: String,
@@ -1370,6 +1404,7 @@ object CardanoTransactionReader {
         }
     }
 
+    @JvmSynthetic
     internal fun <T> unwrapPayloadKeepRaw(
         payload: CborDataItem,
         era: CardanoEra,
@@ -1381,6 +1416,7 @@ object CardanoTransactionReader {
             KeepRaw.fromDataItem(payload, era) { decoder(it) }
         }
 
+    @JvmSynthetic
     internal fun unwrapTag24IfPresent(
         payload: CborDataItem,
         era: CardanoEra,
@@ -1397,6 +1433,7 @@ object CardanoTransactionReader {
             (item.cborSimpleValueType == CborSimpleValueType.TRUE || item.cborSimpleValueType == CborSimpleValueType.FALSE)
 }
 
+@JvmSynthetic
 internal fun extractRawFields(map: CborMap): Map<Long, CborDataItem> {
     if (map.isEmpty()) return emptyMap()
     val out = LinkedHashMap<Long, CborDataItem>(map.size)
@@ -1418,9 +1455,11 @@ internal fun extractRawFields(map: CborMap): Map<Long, CborDataItem> {
 
 internal const val MAX_UINT32: Long = 0xffffffffL
 
+@JvmSynthetic
 internal fun isCborNull(item: CborDataItem): Boolean =
     item is CborSimpleValue && item.tag == null && item.cborSimpleValueType == CborSimpleValueType.NULL
 
+@JvmSynthetic
 internal fun requireBool(
     item: CborDataItem,
     context: String,
@@ -1436,6 +1475,7 @@ internal fun requireBool(
     }
 }
 
+@JvmSynthetic
 internal fun requireArray(
     item: CborDataItem,
     context: String,
@@ -1449,6 +1489,7 @@ internal fun requireArray(
     return arr
 }
 
+@JvmSynthetic
 internal fun requireCoinBigInt(
     item: CborDataItem,
     context: String,
@@ -1460,6 +1501,7 @@ internal fun requireCoinBigInt(
     return intItem.value
 }
 
+@JvmSynthetic
 internal fun requirePositiveCoinBigInt(
     item: CborDataItem,
     context: String,
@@ -1471,6 +1513,7 @@ internal fun requirePositiveCoinBigInt(
     return coin
 }
 
+@JvmSynthetic
 internal fun requireUintULong(
     item: CborDataItem,
     context: String,
@@ -1482,11 +1525,13 @@ internal fun requireUintULong(
     return intItem.ulongValue
 }
 
+@JvmSynthetic
 internal fun requireUint(
     item: CborDataItem,
     context: String,
 ): Long = requireUintULong(item, context).toLong()
 
+@JvmSynthetic
 internal fun requireUint32(
     item: CborDataItem,
     context: String,
@@ -1498,6 +1543,7 @@ internal fun requireUint32(
     return value.toLong()
 }
 
+@JvmSynthetic
 internal fun requireInt64NonNegative(
     item: CborDataItem,
     context: String,
@@ -1509,6 +1555,7 @@ internal fun requireInt64NonNegative(
     return value.toLong()
 }
 
+@JvmSynthetic
 internal fun requireBytes(
     item: CborDataItem,
     context: String,
@@ -1522,6 +1569,7 @@ internal fun requireBytes(
     return bytes
 }
 
+@JvmSynthetic
 internal fun checkHashSize(
     bytes: ByteArray,
     expectedSize: Int,

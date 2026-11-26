@@ -14,301 +14,329 @@ import java.math.BigInteger
  * Cardano CDDL `unit_interval = #6.30([uint, uint])` representing a bounded rational in `[0, 1]`
  * (enforcing `denominator > 0` and `0 <= numerator <= denominator`).
  */
-class UnitInterval(
-    val numerator: BigInteger,
-    val denominator: BigInteger,
-) {
-    init {
-        if (numerator < BigInteger.ZERO || numerator > CborInteger.MAX_VALUE) {
-            throw CborException("UnitInterval numerator must be in 0..2^64-1, got $numerator")
-        }
-        if (denominator <= BigInteger.ZERO || denominator > CborInteger.MAX_VALUE) {
-            throw CborException("UnitInterval denominator must be in 1..2^64-1, got $denominator")
-        }
-        if (numerator > denominator) {
-            throw CborException("UnitInterval requires numerator <= denominator, got $numerator / $denominator")
-        }
-    }
-
+class UnitInterval
+    @Throws(CborException::class)
     constructor(
-        numerator: Long,
-        denominator: Long,
-    ) : this(
-        run {
-            if (numerator < 0L) throw CborException("UnitInterval numerator must be non-negative, got $numerator")
-            BigInteger.valueOf(numerator)
-        },
-        run {
-            if (denominator <= 0L) throw CborException("UnitInterval denominator must be positive, got $denominator")
-            BigInteger.valueOf(denominator)
-        },
-    )
+        val numerator: BigInteger,
+        val denominator: BigInteger,
+    ) {
+        init {
+            if (numerator < BigInteger.ZERO || numerator > CborInteger.MAX_VALUE) {
+                throw CborException("UnitInterval numerator must be in 0..2^64-1, got $numerator")
+            }
+            if (denominator <= BigInteger.ZERO || denominator > CborInteger.MAX_VALUE) {
+                throw CborException("UnitInterval denominator must be in 1..2^64-1, got $denominator")
+            }
+            if (numerator > denominator) {
+                throw CborException("UnitInterval requires numerator <= denominator, got $numerator / $denominator")
+            }
+        }
 
-    fun toRational(): CborRational = CborRational(numerator, denominator)
-
-    fun toDouble(): Double = numerator.toDouble() / denominator.toDouble()
-
-    fun toDataItem(): CborArray =
-        CborArray(
-            mutableListOf(CborInteger(numerator), CborInteger(denominator)),
-            tag = CborTag(CborTag.RATIONAL),
-        )
-
-    @JvmOverloads
-    fun encodeToByteArray(era: CardanoEra = CardanoEra.CONWAY): ByteArray =
-        Cbor.encodeToByteArray(toDataItem(), era.encoderConfig)
-
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is UnitInterval) return false
-        return numerator == other.numerator && denominator == other.denominator
-    }
-
-    override fun hashCode(): Int = 31 * numerator.hashCode() + denominator.hashCode()
-
-    override fun toString(): String = "UnitInterval($numerator / $denominator)"
-
-    companion object {
-        const val TAG: Long = CborTag.RATIONAL
-        private val TAG_ULONG: ULong = CborTag.RATIONAL.toULong()
-
-        @JvmField
-        val ZERO = UnitInterval(0L, 1L)
-
-        @JvmField
-        val ONE = UnitInterval(1L, 1L)
-
-        @JvmStatic
-        fun of(
+        @Throws(CborException::class)
+        constructor(
             numerator: Long,
             denominator: Long,
-        ): UnitInterval = UnitInterval(numerator, denominator)
+        ) : this(
+            run {
+                if (numerator < 0L) throw CborException("UnitInterval numerator must be non-negative, got $numerator")
+                BigInteger.valueOf(numerator)
+            },
+            run {
+                if (denominator <= 0L) throw CborException("UnitInterval denominator must be positive, got $denominator")
+                BigInteger.valueOf(denominator)
+            },
+        )
 
-        @JvmStatic
-        @JvmOverloads
-        fun decode(
-            bytes: ByteArray,
-            era: CardanoEra = CardanoEra.CONWAY,
-        ): UnitInterval = fromDataItem(Cbor.decodeFull(bytes, era.decoderConfig), era)
+        @Throws(CborException::class)
+        fun toRational(): CborRational = CborRational(numerator, denominator)
 
-        @JvmStatic
+        fun toDouble(): Double = numerator.toDouble() / denominator.toDouble()
+
+        @Throws(CborException::class)
+        fun toDataItem(): CborArray =
+            CborArray(
+                mutableListOf(CborInteger(numerator), CborInteger(denominator)),
+                tag = CborTag(CborTag.RATIONAL),
+            )
+
         @JvmOverloads
-        fun fromDataItem(
-            item: CborDataItem,
-            era: CardanoEra = CardanoEra.CONWAY,
-        ): UnitInterval {
-            val tag = item.tag
-            if (tag == null || tag.ulongValue != TAG_ULONG || tag.tag != null) {
-                throw CborException("Expected CBOR Tag 30 (#6.30) for UnitInterval, got tag=$tag on ${item.majorType}")
-            }
-            val array =
-                item as? CborArray
-                    ?: throw CborException("UnitInterval Tag 30 must wrap a CBOR array, got ${item.majorType}")
-            if (array.chunked || array.size != 2) {
-                throw CborException("UnitInterval Tag 30 requires a definite 2-element array, got size=${array.size} chunked=${array.chunked}")
-            }
-            val numItem = array[0]
-            val denItem = array[1]
-            if (numItem !is CborInteger || numItem.tag != null || numItem.majorType != CborMajorType.POSITIVE_INTEGER) {
-                throw CborException("UnitInterval numerator must be an untagged unsigned 64-bit integer, got $numItem")
-            }
-            if (denItem !is CborInteger || denItem.tag != null || denItem.majorType != CborMajorType.POSITIVE_INTEGER) {
-                throw CborException("UnitInterval denominator must be an untagged unsigned 64-bit integer, got $denItem")
-            }
-            val num = numItem.value
-            val den = denItem.value
-            if (den <= BigInteger.ZERO) {
-                throw CborException("UnitInterval denominator must be > 0, got $den")
-            }
-            if (era.enforceStrictUnitInterval && num > den) {
-                throw CborException("$era UnitInterval requires numerator <= denominator, got $num / $den")
-            }
-            return if (num <= den) {
-                UnitInterval(num, den)
-            } else {
-                // Permissive pre-Conway fallback clamps only if caller explicitly requested UnitInterval;
-                // use CborRational or NonNegativeInterval for general > 1 intervals (`positive_interval` / `nonnegative_interval`).
-                throw CborException("UnitInterval value $num / $den exceeds 1; use CborRational or NonNegativeInterval for intervals > 1")
+        @Throws(CborException::class)
+        fun encodeToByteArray(era: CardanoEra = CardanoEra.CONWAY): ByteArray =
+            Cbor.encodeToByteArray(toDataItem(), era.encoderConfig)
+
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is UnitInterval) return false
+            return numerator == other.numerator && denominator == other.denominator
+        }
+
+        override fun hashCode(): Int = 31 * numerator.hashCode() + denominator.hashCode()
+
+        override fun toString(): String = "UnitInterval($numerator / $denominator)"
+
+        companion object {
+            const val TAG: Long = CborTag.RATIONAL
+            private val TAG_ULONG: ULong = CborTag.RATIONAL.toULong()
+
+            @JvmField
+            val ZERO = UnitInterval(0L, 1L)
+
+            @JvmField
+            val ONE = UnitInterval(1L, 1L)
+
+            @JvmStatic
+            @Throws(CborException::class)
+            fun of(
+                numerator: Long,
+                denominator: Long,
+            ): UnitInterval = UnitInterval(numerator, denominator)
+
+            @JvmStatic
+            @JvmOverloads
+            @Throws(CborException::class)
+            fun decode(
+                bytes: ByteArray,
+                era: CardanoEra = CardanoEra.CONWAY,
+            ): UnitInterval = fromDataItem(Cbor.decodeFull(bytes, era.decoderConfig), era)
+
+            @JvmStatic
+            @JvmOverloads
+            @Throws(CborException::class)
+            fun fromDataItem(
+                item: CborDataItem,
+                era: CardanoEra = CardanoEra.CONWAY,
+            ): UnitInterval {
+                val tag = item.tag
+                if (tag == null || tag.ulongValue != TAG_ULONG || tag.tag != null) {
+                    throw CborException("Expected CBOR Tag 30 (#6.30) for UnitInterval, got tag=$tag on ${item.majorType}")
+                }
+                val array =
+                    item as? CborArray
+                        ?: throw CborException("UnitInterval Tag 30 must wrap a CBOR array, got ${item.majorType}")
+                if (array.chunked || array.size != 2) {
+                    throw CborException("UnitInterval Tag 30 requires a definite 2-element array, got size=${array.size} chunked=${array.chunked}")
+                }
+                val numItem = array[0]
+                val denItem = array[1]
+                if (numItem !is CborInteger || numItem.tag != null || numItem.majorType != CborMajorType.POSITIVE_INTEGER) {
+                    throw CborException("UnitInterval numerator must be an untagged unsigned 64-bit integer, got $numItem")
+                }
+                if (denItem !is CborInteger || denItem.tag != null || denItem.majorType != CborMajorType.POSITIVE_INTEGER) {
+                    throw CborException("UnitInterval denominator must be an untagged unsigned 64-bit integer, got $denItem")
+                }
+                val num = numItem.value
+                val den = denItem.value
+                if (den <= BigInteger.ZERO) {
+                    throw CborException("UnitInterval denominator must be > 0, got $den")
+                }
+                if (era.enforceStrictUnitInterval && num > den) {
+                    throw CborException("$era UnitInterval requires numerator <= denominator, got $num / $den")
+                }
+                return if (num <= den) {
+                    UnitInterval(num, den)
+                } else {
+                    // Permissive pre-Conway fallback clamps only if caller explicitly requested UnitInterval;
+                    // use CborRational or NonNegativeInterval for general > 1 intervals (`positive_interval` / `nonnegative_interval`).
+                    throw CborException("UnitInterval value $num / $den exceeds 1; use CborRational or NonNegativeInterval for intervals > 1")
+                }
             }
         }
     }
-}
 
 /**
  * Cardano CDDL `nonnegative_interval = #6.30([uint, positive_int])` representing a non-negative
  * bounded-width rational (`0 <= numerator <= 2^64-1` and `1 <= denominator <= 2^64-1`).
  */
-class NonNegativeInterval(
-    val numerator: BigInteger,
-    val denominator: BigInteger,
-) {
-    init {
-        if (numerator < BigInteger.ZERO || numerator > CborInteger.MAX_VALUE) {
-            throw CborException("NonNegativeInterval numerator must be in 0..2^64-1, got $numerator")
-        }
-        if (denominator <= BigInteger.ZERO || denominator > CborInteger.MAX_VALUE) {
-            throw CborException("NonNegativeInterval denominator must be in 1..2^64-1, got $denominator")
-        }
-    }
-
+class NonNegativeInterval
+    @Throws(CborException::class)
     constructor(
-        numerator: Long,
-        denominator: Long,
-    ) : this(
-        run {
-            if (numerator < 0L) throw CborException("NonNegativeInterval numerator must be non-negative, got $numerator")
-            BigInteger.valueOf(numerator)
-        },
-        run {
-            if (denominator <= 0L) throw CborException("NonNegativeInterval denominator must be positive, got $denominator")
-            BigInteger.valueOf(denominator)
-        },
-    )
+        val numerator: BigInteger,
+        val denominator: BigInteger,
+    ) {
+        init {
+            if (numerator < BigInteger.ZERO || numerator > CborInteger.MAX_VALUE) {
+                throw CborException("NonNegativeInterval numerator must be in 0..2^64-1, got $numerator")
+            }
+            if (denominator <= BigInteger.ZERO || denominator > CborInteger.MAX_VALUE) {
+                throw CborException("NonNegativeInterval denominator must be in 1..2^64-1, got $denominator")
+            }
+        }
 
-    fun toRational(): CborRational = CborRational(numerator, denominator)
-
-    fun toDouble(): Double = numerator.toDouble() / denominator.toDouble()
-
-    fun toDataItem(): CborArray =
-        CborArray(
-            mutableListOf(CborInteger(numerator), CborInteger(denominator)),
-            tag = CborTag(CborTag.RATIONAL),
-        )
-
-    @JvmOverloads
-    fun encodeToByteArray(era: CardanoEra = CardanoEra.CONWAY): ByteArray =
-        Cbor.encodeToByteArray(toDataItem(), era.encoderConfig)
-
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is NonNegativeInterval) return false
-        return numerator == other.numerator && denominator == other.denominator
-    }
-
-    override fun hashCode(): Int = 31 * numerator.hashCode() + denominator.hashCode()
-
-    override fun toString(): String = "NonNegativeInterval($numerator / $denominator)"
-
-    companion object {
-        const val TAG: Long = CborTag.RATIONAL
-
-        @JvmField
-        val ZERO = NonNegativeInterval(0L, 1L)
-
-        @JvmStatic
-        fun of(
+        @Throws(CborException::class)
+        constructor(
             numerator: Long,
             denominator: Long,
-        ): NonNegativeInterval = NonNegativeInterval(numerator, denominator)
+        ) : this(
+            run {
+                if (numerator < 0L) throw CborException("NonNegativeInterval numerator must be non-negative, got $numerator")
+                BigInteger.valueOf(numerator)
+            },
+            run {
+                if (denominator <= 0L) throw CborException("NonNegativeInterval denominator must be positive, got $denominator")
+                BigInteger.valueOf(denominator)
+            },
+        )
 
-        @JvmStatic
+        @Throws(CborException::class)
+        fun toRational(): CborRational = CborRational(numerator, denominator)
+
+        fun toDouble(): Double = numerator.toDouble() / denominator.toDouble()
+
+        @Throws(CborException::class)
+        fun toDataItem(): CborArray =
+            CborArray(
+                mutableListOf(CborInteger(numerator), CborInteger(denominator)),
+                tag = CborTag(CborTag.RATIONAL),
+            )
+
         @JvmOverloads
-        fun decode(
-            bytes: ByteArray,
-            era: CardanoEra = CardanoEra.CONWAY,
-        ): NonNegativeInterval = fromDataItem(Cbor.decodeFull(bytes, era.decoderConfig))
+        @Throws(CborException::class)
+        fun encodeToByteArray(era: CardanoEra = CardanoEra.CONWAY): ByteArray =
+            Cbor.encodeToByteArray(toDataItem(), era.encoderConfig)
 
-        @JvmStatic
-        fun fromDataItem(item: CborDataItem): NonNegativeInterval {
-            val (num, den) = decodeUint64RationalPair(item, "NonNegativeInterval")
-            if (den <= BigInteger.ZERO) {
-                throw CborException("NonNegativeInterval denominator must be > 0, got $den")
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is NonNegativeInterval) return false
+            return numerator == other.numerator && denominator == other.denominator
+        }
+
+        override fun hashCode(): Int = 31 * numerator.hashCode() + denominator.hashCode()
+
+        override fun toString(): String = "NonNegativeInterval($numerator / $denominator)"
+
+        companion object {
+            const val TAG: Long = CborTag.RATIONAL
+
+            @JvmField
+            val ZERO = NonNegativeInterval(0L, 1L)
+
+            @JvmStatic
+            @Throws(CborException::class)
+            fun of(
+                numerator: Long,
+                denominator: Long,
+            ): NonNegativeInterval = NonNegativeInterval(numerator, denominator)
+
+            @JvmStatic
+            @JvmOverloads
+            @Throws(CborException::class)
+            fun decode(
+                bytes: ByteArray,
+                era: CardanoEra = CardanoEra.CONWAY,
+            ): NonNegativeInterval = fromDataItem(Cbor.decodeFull(bytes, era.decoderConfig))
+
+            @JvmStatic
+            @Throws(CborException::class)
+            fun fromDataItem(item: CborDataItem): NonNegativeInterval {
+                val (num, den) = decodeUint64RationalPair(item, "NonNegativeInterval")
+                if (den <= BigInteger.ZERO) {
+                    throw CborException("NonNegativeInterval denominator must be > 0, got $den")
+                }
+                return NonNegativeInterval(num, den)
             }
-            return NonNegativeInterval(num, den)
         }
     }
-}
 
 /**
  * Cardano CDDL `positive_interval = #6.30([positive_int, positive_int])` (used in Conway/Dijkstra
  * `refScript` cost multiplier and Peras healing factor) enforcing `1 <= numerator <= 2^64-1` and
  * `1 <= denominator <= 2^64-1`.
  */
-class PositiveInterval(
-    val numerator: BigInteger,
-    val denominator: BigInteger,
-) {
-    init {
-        if (numerator <= BigInteger.ZERO || numerator > CborInteger.MAX_VALUE) {
-            throw CborException("PositiveInterval numerator must be in 1..2^64-1, got $numerator")
-        }
-        if (denominator <= BigInteger.ZERO || denominator > CborInteger.MAX_VALUE) {
-            throw CborException("PositiveInterval denominator must be in 1..2^64-1, got $denominator")
-        }
-    }
-
+class PositiveInterval
+    @Throws(CborException::class)
     constructor(
-        numerator: Long,
-        denominator: Long,
-    ) : this(
-        run {
-            if (numerator <= 0L) throw CborException("PositiveInterval numerator must be positive (> 0), got $numerator")
-            BigInteger.valueOf(numerator)
-        },
-        run {
-            if (denominator <= 0L) throw CborException("PositiveInterval denominator must be positive (> 0), got $denominator")
-            BigInteger.valueOf(denominator)
-        },
-    )
+        val numerator: BigInteger,
+        val denominator: BigInteger,
+    ) {
+        init {
+            if (numerator <= BigInteger.ZERO || numerator > CborInteger.MAX_VALUE) {
+                throw CborException("PositiveInterval numerator must be in 1..2^64-1, got $numerator")
+            }
+            if (denominator <= BigInteger.ZERO || denominator > CborInteger.MAX_VALUE) {
+                throw CborException("PositiveInterval denominator must be in 1..2^64-1, got $denominator")
+            }
+        }
 
-    fun toRational(): CborRational = CborRational(numerator, denominator)
-
-    fun toNonNegativeInterval(): NonNegativeInterval = NonNegativeInterval(numerator, denominator)
-
-    fun toDouble(): Double = numerator.toDouble() / denominator.toDouble()
-
-    fun toDataItem(): CborArray =
-        CborArray(
-            mutableListOf(CborInteger(numerator), CborInteger(denominator)),
-            tag = CborTag(CborTag.RATIONAL),
-        )
-
-    @JvmOverloads
-    fun encodeToByteArray(era: CardanoEra = CardanoEra.DIJKSTRA): ByteArray =
-        Cbor.encodeToByteArray(toDataItem(), era.encoderConfig)
-
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is PositiveInterval) return false
-        return numerator == other.numerator && denominator == other.denominator
-    }
-
-    override fun hashCode(): Int = 31 * numerator.hashCode() + denominator.hashCode()
-
-    override fun toString(): String = "PositiveInterval($numerator / $denominator)"
-
-    companion object {
-        const val TAG: Long = CborTag.RATIONAL
-
-        @JvmField
-        val ONE = PositiveInterval(1L, 1L)
-
-        @JvmStatic
-        fun of(
+        @Throws(CborException::class)
+        constructor(
             numerator: Long,
             denominator: Long,
-        ): PositiveInterval = PositiveInterval(numerator, denominator)
+        ) : this(
+            run {
+                if (numerator <= 0L) throw CborException("PositiveInterval numerator must be positive (> 0), got $numerator")
+                BigInteger.valueOf(numerator)
+            },
+            run {
+                if (denominator <= 0L) throw CborException("PositiveInterval denominator must be positive (> 0), got $denominator")
+                BigInteger.valueOf(denominator)
+            },
+        )
 
-        @JvmStatic
+        @Throws(CborException::class)
+        fun toRational(): CborRational = CborRational(numerator, denominator)
+
+        @Throws(CborException::class)
+        fun toNonNegativeInterval(): NonNegativeInterval = NonNegativeInterval(numerator, denominator)
+
+        fun toDouble(): Double = numerator.toDouble() / denominator.toDouble()
+
+        @Throws(CborException::class)
+        fun toDataItem(): CborArray =
+            CborArray(
+                mutableListOf(CborInteger(numerator), CborInteger(denominator)),
+                tag = CborTag(CborTag.RATIONAL),
+            )
+
         @JvmOverloads
-        fun decode(
-            bytes: ByteArray,
-            era: CardanoEra = CardanoEra.DIJKSTRA,
-        ): PositiveInterval = fromDataItem(Cbor.decodeFull(bytes, era.decoderConfig))
+        @Throws(CborException::class)
+        fun encodeToByteArray(era: CardanoEra = CardanoEra.DIJKSTRA): ByteArray =
+            Cbor.encodeToByteArray(toDataItem(), era.encoderConfig)
 
-        @JvmStatic
-        fun fromDataItem(item: CborDataItem): PositiveInterval {
-            val (num, den) = decodeUint64RationalPair(item, "PositiveInterval")
-            if (num <= BigInteger.ZERO) {
-                throw CborException("PositiveInterval numerator must be > 0, got $num")
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is PositiveInterval) return false
+            return numerator == other.numerator && denominator == other.denominator
+        }
+
+        override fun hashCode(): Int = 31 * numerator.hashCode() + denominator.hashCode()
+
+        override fun toString(): String = "PositiveInterval($numerator / $denominator)"
+
+        companion object {
+            const val TAG: Long = CborTag.RATIONAL
+
+            @JvmField
+            val ONE = PositiveInterval(1L, 1L)
+
+            @JvmStatic
+            @Throws(CborException::class)
+            fun of(
+                numerator: Long,
+                denominator: Long,
+            ): PositiveInterval = PositiveInterval(numerator, denominator)
+
+            @JvmStatic
+            @JvmOverloads
+            @Throws(CborException::class)
+            fun decode(
+                bytes: ByteArray,
+                era: CardanoEra = CardanoEra.DIJKSTRA,
+            ): PositiveInterval = fromDataItem(Cbor.decodeFull(bytes, era.decoderConfig))
+
+            @JvmStatic
+            @Throws(CborException::class)
+            fun fromDataItem(item: CborDataItem): PositiveInterval {
+                val (num, den) = decodeUint64RationalPair(item, "PositiveInterval")
+                if (num <= BigInteger.ZERO) {
+                    throw CborException("PositiveInterval numerator must be > 0, got $num")
+                }
+                if (den <= BigInteger.ZERO) {
+                    throw CborException("PositiveInterval denominator must be > 0, got $den")
+                }
+                return PositiveInterval(num, den)
             }
-            if (den <= BigInteger.ZERO) {
-                throw CborException("PositiveInterval denominator must be > 0, got $den")
-            }
-            return PositiveInterval(num, den)
         }
     }
-}
 
 private fun decodeUint64RationalPair(
     item: CborDataItem,

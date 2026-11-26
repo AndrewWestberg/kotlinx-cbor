@@ -76,21 +76,25 @@ class CborArrayBuilder internal constructor(
         tag: CborTag? = null,
     ): Boolean = items.add(CborInteger(value, tag))
 
+    @JvmSynthetic
     fun add(
         value: UByte,
         tag: CborTag? = null,
     ): Boolean = items.add(CborInteger(value, tag))
 
+    @JvmSynthetic
     fun add(
         value: UShort,
         tag: CborTag? = null,
     ): Boolean = items.add(CborInteger(value, tag))
 
+    @JvmSynthetic
     fun add(
         value: UInt,
         tag: CborTag? = null,
     ): Boolean = items.add(CborInteger(value, tag))
 
+    @JvmSynthetic
     fun add(
         value: ULong,
         tag: CborTag? = null,
@@ -155,6 +159,7 @@ class CborArrayBuilder internal constructor(
         block: CborMapBuilder.() -> Unit,
     ): Boolean = items.add(cborMap(sortOrder = sortOrder, tag = tag, block = block))
 
+    @JvmSynthetic
     internal fun build(
         tag: CborTag?,
         chunked: Boolean,
@@ -222,12 +227,16 @@ class CborMapBuilder internal constructor(
     @JvmOverloads
     fun put(key: CborDataItem, value: Long, tag: CborTag? = null): CborDataItem? = items.put(key, CborInteger(value, tag))
 
+    @JvmSynthetic
     fun put(key: CborDataItem, value: UByte, tag: CborTag? = null): CborDataItem? = items.put(key, CborInteger(value, tag))
 
+    @JvmSynthetic
     fun put(key: CborDataItem, value: UShort, tag: CborTag? = null): CborDataItem? = items.put(key, CborInteger(value, tag))
 
+    @JvmSynthetic
     fun put(key: CborDataItem, value: UInt, tag: CborTag? = null): CborDataItem? = items.put(key, CborInteger(value, tag))
 
+    @JvmSynthetic
     fun put(key: CborDataItem, value: ULong, tag: CborTag? = null): CborDataItem? = items.put(key, CborInteger(value, tag))
 
     @JvmOverloads
@@ -278,18 +287,22 @@ class CborMapBuilder internal constructor(
         put(key, value)
     }
 
+    @JvmSynthetic
     operator fun set(key: CborDataItem, value: UByte) {
         put(key, value)
     }
 
+    @JvmSynthetic
     operator fun set(key: CborDataItem, value: UShort) {
         put(key, value)
     }
 
+    @JvmSynthetic
     operator fun set(key: CborDataItem, value: UInt) {
         put(key, value)
     }
 
+    @JvmSynthetic
     operator fun set(key: CborDataItem, value: ULong) {
         put(key, value)
     }
@@ -333,12 +346,16 @@ class CborMapBuilder internal constructor(
     @JvmOverloads
     fun put(key: String, value: Long, tag: CborTag? = null): CborDataItem? = put(CborTextString(key), value, tag)
 
+    @JvmSynthetic
     fun put(key: String, value: UByte, tag: CborTag? = null): CborDataItem? = put(CborTextString(key), value, tag)
 
+    @JvmSynthetic
     fun put(key: String, value: UShort, tag: CborTag? = null): CborDataItem? = put(CborTextString(key), value, tag)
 
+    @JvmSynthetic
     fun put(key: String, value: UInt, tag: CborTag? = null): CborDataItem? = put(CborTextString(key), value, tag)
 
+    @JvmSynthetic
     fun put(key: String, value: ULong, tag: CborTag? = null): CborDataItem? = put(CborTextString(key), value, tag)
 
     @JvmOverloads
@@ -386,18 +403,22 @@ class CborMapBuilder internal constructor(
         put(key, value)
     }
 
+    @JvmSynthetic
     operator fun set(key: String, value: UByte) {
         put(key, value)
     }
 
+    @JvmSynthetic
     operator fun set(key: String, value: UShort) {
         put(key, value)
     }
 
+    @JvmSynthetic
     operator fun set(key: String, value: UInt) {
         put(key, value)
     }
 
+    @JvmSynthetic
     operator fun set(key: String, value: ULong) {
         put(key, value)
     }
@@ -441,12 +462,16 @@ class CborMapBuilder internal constructor(
     @JvmOverloads
     fun put(key: Long, value: Long, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
 
+    @JvmSynthetic
     fun put(key: Long, value: UByte, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
 
+    @JvmSynthetic
     fun put(key: Long, value: UShort, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
 
+    @JvmSynthetic
     fun put(key: Long, value: UInt, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
 
+    @JvmSynthetic
     fun put(key: Long, value: ULong, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
 
     @JvmOverloads
@@ -494,18 +519,22 @@ class CborMapBuilder internal constructor(
         put(key, value)
     }
 
+    @JvmSynthetic
     operator fun set(key: Long, value: UByte) {
         put(key, value)
     }
 
+    @JvmSynthetic
     operator fun set(key: Long, value: UShort) {
         put(key, value)
     }
 
+    @JvmSynthetic
     operator fun set(key: Long, value: UInt) {
         put(key, value)
     }
 
+    @JvmSynthetic
     operator fun set(key: Long, value: ULong) {
         put(key, value)
     }
@@ -604,6 +633,7 @@ class CborMapBuilder internal constructor(
         block: CborMapBuilder.() -> Unit,
     ): CborDataItem? = putMap(CborInteger(key), sortOrder = sortOrder, tag = tag, block = block)
 
+    @JvmSynthetic
     internal fun build(
         tag: CborTag?,
         chunked: Boolean,

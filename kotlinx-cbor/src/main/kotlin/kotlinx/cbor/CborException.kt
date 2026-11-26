@@ -25,6 +25,7 @@ class CborException
         }
     }
 
+@JvmSynthetic
 internal fun formatHexByte(byte: Int): String {
     val unsigned = byte and 0xff
     val digits = "0123456789abcdef"

@@ -15,19 +15,13 @@ import java.lang.foreign.MemorySegment
  * [shortValueExact], [intValueExact], [longValueExact], [uintValueExact], or [ulongValueExact].
  */
 sealed class CborDiscreteNumber protected constructor(
-    value: ULong?,
+    explicitBits: Long,
+    hasExplicitValue: Boolean,
     majorType: CborMajorType,
     tag: CborTag?,
-    cbor: MemorySegment?,
+    rawSlice: Any?,
     trustedSlice: Boolean,
-) : CborDataItem(majorType, tag, cbor) {
-    protected constructor(
-        value: ULong? = null,
-        majorType: CborMajorType,
-        tag: CborTag? = null,
-        cbor: MemorySegment?,
-    ) : this(value, majorType, tag, cbor, trustedSlice = false)
-
+) : CborDataItem(majorType, tag, rawSlice) {
     /**
      * Raw unsigned 64-bit CBOR header argument (`n` in RFC 8949 Section 3.1).
      *
@@ -37,12 +31,19 @@ sealed class CborDiscreteNumber protected constructor(
      *
      * Prefer [ulongValueExact] or [longValueExact] when reading mathematical integer values.
      */
-    val ulongValue: ULong = if (trustedSlice) value!! else decodeOrValidate(value, cbor)
+    @get:JvmName("getUlongValue")
+    val ulongValue: ULong =
+        if (trustedSlice) {
+            explicitBits.toULong()
+        } else {
+            decodeOrValidate(if (hasExplicitValue) explicitBits.toULong() else null, cbor)
+        }
 
     /**
      * Explicit alias for [ulongValue] returning the raw unsigned 64-bit CBOR wire header argument
      * (`n` for major type 0, or `-1 - value` for major type 1).
      */
+    @get:JvmName("getRawWireArgument")
     val rawWireArgument: ULong
         get() = ulongValue
 
@@ -70,16 +71,19 @@ sealed class CborDiscreteNumber protected constructor(
             ?: throw ArithmeticException("CBOR integer ${toDecimalString()} out of Long range")
 
     /** Extracts this integer as an unsigned [UByte], or throws [ArithmeticException] if negative or `> 255`. */
+    @JvmName("ubyteValueExact")
     fun ubyteValueExact(): UByte =
         ubyteValueOrNull()
             ?: throw ArithmeticException("CBOR integer ${toDecimalString()} out of UByte range")
 
     /** Extracts this integer as an unsigned [UShort], or throws [ArithmeticException] if negative or `> 65535`. */
+    @JvmName("ushortValueExact")
     fun ushortValueExact(): UShort =
         ushortValueOrNull()
             ?: throw ArithmeticException("CBOR integer ${toDecimalString()} out of UShort range")
 
     /** Extracts this integer as an unsigned [UInt], or throws [ArithmeticException] if negative or `> UInt.MAX_VALUE`. */
+    @JvmName("uintValueExact")
     fun uintValueExact(): UInt =
         uintValueOrNull()
             ?: throw ArithmeticException("CBOR integer ${toDecimalString()} out of UInt range")
@@ -88,10 +92,12 @@ sealed class CborDiscreteNumber protected constructor(
      * Extracts the mathematical unsigned [ULong] value of this integer, or throws [ArithmeticException]
      * if this integer is negative (`majorType == CborMajorType.NEGATIVE_INTEGER`).
      */
+    @JvmName("ulongValueExact")
     fun ulongValueExact(): ULong =
         ulongValueOrNull()
             ?: throw ArithmeticException("Negative CBOR integer ${toDecimalString()} out of ULong range")
 
+    @JvmSynthetic
     internal fun byteValueOrNull(): Byte? =
         if (majorType == CborMajorType.NEGATIVE_INTEGER) {
             if (ulongValue <= 127uL) ulongValue.toLong().inv().toByte() else null
@@ -99,6 +105,7 @@ sealed class CborDiscreteNumber protected constructor(
             if (ulongValue <= 127uL) ulongValue.toByte() else null
         }
 
+    @JvmSynthetic
     internal fun shortValueOrNull(): Short? =
         if (majorType == CborMajorType.NEGATIVE_INTEGER) {
             if (ulongValue <= 32767uL) ulongValue.toLong().inv().toShort() else null
@@ -106,6 +113,7 @@ sealed class CborDiscreteNumber protected constructor(
             if (ulongValue <= 32767uL) ulongValue.toShort() else null
         }
 
+    @JvmSynthetic
     internal fun intValueOrNull(): Int? =
         if (majorType == CborMajorType.NEGATIVE_INTEGER) {
             if (ulongValue <= Int.MAX_VALUE.toULong()) ulongValue.toLong().inv().toInt() else null
@@ -113,6 +121,7 @@ sealed class CborDiscreteNumber protected constructor(
             if (ulongValue <= Int.MAX_VALUE.toULong()) ulongValue.toInt() else null
         }
 
+    @JvmSynthetic
     internal fun longValueOrNull(): Long? =
         if (majorType == CborMajorType.NEGATIVE_INTEGER) {
             if (ulongValue <= Long.MAX_VALUE.toULong()) ulongValue.toLong().inv() else null
@@ -120,6 +129,7 @@ sealed class CborDiscreteNumber protected constructor(
             if (ulongValue <= Long.MAX_VALUE.toULong()) ulongValue.toLong() else null
         }
 
+    @JvmSynthetic
     internal fun ubyteValueOrNull(): UByte? =
         if (majorType == CborMajorType.POSITIVE_INTEGER && ulongValue <= UByte.MAX_VALUE.toULong()) {
             ulongValue.toUByte()
@@ -127,6 +137,7 @@ sealed class CborDiscreteNumber protected constructor(
             null
         }
 
+    @JvmSynthetic
     internal fun ushortValueOrNull(): UShort? =
         if (majorType == CborMajorType.POSITIVE_INTEGER && ulongValue <= UShort.MAX_VALUE.toULong()) {
             ulongValue.toUShort()
@@ -134,6 +145,7 @@ sealed class CborDiscreteNumber protected constructor(
             null
         }
 
+    @JvmSynthetic
     internal fun uintValueOrNull(): UInt? =
         if (majorType == CborMajorType.POSITIVE_INTEGER && ulongValue <= UInt.MAX_VALUE.toULong()) {
             ulongValue.toUInt()
@@ -141,9 +153,11 @@ sealed class CborDiscreteNumber protected constructor(
             null
         }
 
+    @JvmSynthetic
     internal fun ulongValueOrNull(): ULong? =
         if (majorType == CborMajorType.POSITIVE_INTEGER) ulongValue else null
 
+    @JvmSynthetic
     internal fun toDecimalString(): String =
         if (majorType == CborMajorType.NEGATIVE_INTEGER) {
             if (ulongValue == ULong.MAX_VALUE) {
@@ -155,6 +169,7 @@ sealed class CborDiscreteNumber protected constructor(
             ulongValue.toString()
         }
 
+    @JvmSynthetic
     override fun encodedSize(): ULong =
         encodedItemSize {
             val typeName = cborTypeName("CborDiscreteNumber")
@@ -183,6 +198,7 @@ sealed class CborDiscreteNumber protected constructor(
         return explicitValue ?: throw CborException("No CBOR slice provided for $typeName")
     }
 
+    @Throws(CborException::class)
     override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer =
         encodeItem(buffer) { buf ->
             writeDefiniteHeader(buf, ulongValue)

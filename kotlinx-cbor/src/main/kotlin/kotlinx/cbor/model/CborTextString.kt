@@ -16,12 +16,13 @@ class CborTextString
     private constructor(
         value: String?,
         tag: CborTag?,
-        cbor: MemorySegment?,
+        rawSlice: Any?,
         val chunked: Boolean,
         private val chunkWriterFlow: Flow<CborTextString>,
+        @get:JvmSynthetic
         internal val chunks: MutableList<CborTextString>,
         trustedSlice: Boolean,
-    ) : CborDataItem(CborMajorType.TEXT_STRING, tag, cbor) {
+    ) : CborDataItem(CborMajorType.TEXT_STRING, tag, rawSlice) {
         @JvmOverloads
         constructor(
             value: String? = null,
@@ -31,27 +32,11 @@ class CborTextString
             chunks: MutableList<CborTextString> = mutableListOf(),
         ) : this(value, tag, null, chunked, chunkWriterFlow, chunks, trustedSlice = false)
 
-        internal constructor(
-            value: String? = null,
-            tag: CborTag? = null,
-            cbor: MemorySegment?,
-            chunked: Boolean = false,
-            chunkWriterFlow: Flow<CborTextString> = emptyFlow(),
-            chunks: MutableList<CborTextString> = mutableListOf(),
-        ) : this(value, tag, cbor, chunked, chunkWriterFlow, chunks, trustedSlice = false)
-
-        internal constructor(
-            trusted: TrustedSlice,
-            tag: CborTag?,
-            cbor: MemorySegment,
-            chunked: Boolean = false,
-            chunks: MutableList<CborTextString> = mutableListOf(),
-        ) : this(null, tag, cbor, chunked, emptyFlow(), chunks, trustedSlice = trusted === TrustedSlice)
-
         init {
-            if (!trustedSlice && cbor != null) {
+            val slice = cbor
+            if (!trustedSlice && slice != null) {
                 validateStringSlice(
-                    cbor = cbor,
+                    cbor = slice,
                     expectedMajorType = CborMajorType.TEXT_STRING,
                     chunked = chunked,
                     typeName = "CborTextString",
@@ -63,10 +48,13 @@ class CborTextString
         private var cachedValue: String? = value
         private var cachedBuffer: LongByteBuffer? = null
 
+        @JvmSynthetic
         internal fun cachedValueOrNull(): String? = cachedValue
 
+        @JvmSynthetic
         internal fun previewChunks(): List<CborTextString> = semanticChunks()
 
+        @get:Throws(CborException::class)
         val longByteBuffer: LongByteBuffer
             get() =
                 cachedBuffer ?: run {
@@ -107,6 +95,7 @@ class CborTextString
             return chunks
         }
 
+        @get:Throws(CborException::class)
         val value: String
             get() =
                 if (chunked) {
@@ -124,6 +113,7 @@ class CborTextString
         override val additionalInfo: AdditionalInfo
             get() = if (chunked) AdditionalInfo.INDEFINITE else AdditionalInfo.ofLength(longByteBuffer.limit.toULong())
 
+        @JvmSynthetic
         override fun encodedSize(): ULong =
             encodedItemSize {
                 if (chunked) {
@@ -133,6 +123,7 @@ class CborTextString
                 }
             }
 
+        @Throws(CborException::class)
         override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer =
             encodeItem(buffer) { buf ->
                 if (chunked) {
@@ -152,17 +143,19 @@ class CborTextString
                 }
             }
 
+        @JvmSynthetic
         internal fun copyWithTag(newTag: CborTag?): CborTextString =
             CborTextString(
                 value = cachedValue,
                 tag = newTag,
-                cbor = cbor,
+                rawSlice = cbor,
                 chunked = chunked,
                 chunkWriterFlow = chunkWriterFlow,
                 chunks = chunks,
                 trustedSlice = cbor != null,
             ).also { it.flowCollected = flowCollected }
 
+        @Throws(CborException::class)
         fun unchunked(): CborTextString {
             require(chunked) { "The text string is already definite-length" }
             return CborTextString(value, tag)
@@ -173,4 +166,24 @@ class CborTextString
                 (other is CborTextString && super.equals(other) && value == other.value)
 
         override fun hashCode(): Int = 31 * super.hashCode() + value.hashCode()
+
+        companion object {
+            @JvmSynthetic
+            internal operator fun invoke(
+                value: String? = null,
+                tag: CborTag? = null,
+                cbor: MemorySegment?,
+                chunked: Boolean = false,
+                chunkWriterFlow: Flow<CborTextString> = emptyFlow(),
+                chunks: MutableList<CborTextString> = mutableListOf(),
+            ): CborTextString = CborTextString(value, tag, cbor, chunked, chunkWriterFlow, chunks, trustedSlice = false)
+
+            @JvmSynthetic
+            internal fun trusted(
+                tag: CborTag?,
+                cbor: MemorySegment,
+                chunked: Boolean = false,
+                chunks: MutableList<CborTextString> = mutableListOf(),
+            ): CborTextString = CborTextString(null, tag, cbor, chunked, emptyFlow(), chunks, trustedSlice = true)
+        }
     }

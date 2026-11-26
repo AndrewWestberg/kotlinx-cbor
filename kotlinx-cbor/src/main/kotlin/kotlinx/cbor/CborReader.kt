@@ -5,25 +5,32 @@ import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
 
 /** A cursor over owned input; no coroutine or recursive call per data item. */
-internal class CborReader(
-    private var input: MemorySegment,
-    private var pendingTag: CborTag? = null,
-    private val baseOffset: Long = 0L,
-    private val config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+internal class CborReader private constructor(
+    rawInput: Any,
+    private var pendingTag: CborTag?,
+    private val baseOffset: Long,
+    private val config: CborDecoderConfig,
 ) {
+    private var input: MemorySegment = rawInput as MemorySegment
+
+    @get:JvmSynthetic
     var position = 0L
         private set
+
+    @get:JvmSynthetic
     internal val streamPosition: Long
         get() = baseOffset + position
     private val frames = ArrayList<Frame>()
     private var pendingTagDepth: Int = countTags(pendingTag)
 
+    @JvmSynthetic
     fun updateInput(input: MemorySegment) {
         this.input = input
     }
 
     internal class Incomplete : RuntimeException(null, null, false, false)
 
+    @JvmSynthetic
     internal fun currentContainerPath(frameCount: Int = frames.size): String {
         val count = frameCount.coerceIn(0, frames.size)
         if (count == 0) return "$"
@@ -180,13 +187,14 @@ internal class CborReader(
 
         fun finish(encoded: MemorySegment): CborDataItem =
             when (major) {
-                2 -> CborByteString(TrustedSlice, tag, encoded, chunked = true, chunks = bytes!!)
-                3 -> CborTextString(TrustedSlice, tag, encoded, chunked = true, chunks = texts!!)
-                4 -> CborArray(TrustedSlice, items!!, tag, encoded, chunked = indefinite)
-                else -> CborMap(TrustedSlice, pairs!!, tag, encoded, chunked = indefinite)
+                2 -> CborByteString.trusted(tag, encoded, chunked = true, chunks = bytes!!)
+                3 -> CborTextString.trusted(tag, encoded, chunked = true, chunks = texts!!)
+                4 -> CborArray.trusted(items!!, tag, encoded, chunked = indefinite)
+                else -> CborMap.trusted(pairs!!, tag, encoded, chunked = indefinite)
             }
     }
 
+    @JvmSynthetic
     fun read(): CborDataItem {
         while (true) {
             val start = position
@@ -263,7 +271,7 @@ internal class CborReader(
                         if (frames.size + pendingTagDepth + 1 > config.maxNestingDepth) {
                             fail("CBOR tag nesting depth exceeds maxNestingDepth (${config.maxNestingDepth})", start, initial)
                         }
-                        pendingTag = CborTag(TrustedSlice, value.toULong(), pendingTag, slice(start))
+                        pendingTag = CborTag.trusted(value.toULong(), pendingTag, slice(start))
                         pendingTagDepth++
                         continue
                     }
@@ -279,8 +287,8 @@ internal class CborReader(
                     }
                     completed =
                         when (major) {
-                            0 -> CborInteger(TrustedSlice, value.toULong(), CborMajorType.POSITIVE_INTEGER, itemTag, slice(start))
-                            1 -> CborInteger(TrustedSlice, value.toULong(), CborMajorType.NEGATIVE_INTEGER, itemTag, slice(start))
+                            0 -> CborInteger.trusted(value.toULong(), CborMajorType.POSITIVE_INTEGER, itemTag, slice(start))
+                            1 -> CborInteger.trusted(value.toULong(), CborMajorType.NEGATIVE_INTEGER, itemTag, slice(start))
                             2, 3 -> {
                                 if (info == 31) {
                                     if (frames.size + 1 > config.maxNestingDepth) {
@@ -320,9 +328,9 @@ internal class CborReader(
                                             )
                                         }
                                     }
-                                    CborByteString(TrustedSlice, itemTag, slice(start))
+                                    CborByteString.trusted(itemTag, slice(start))
                                 } else {
-                                    CborTextString(TrustedSlice, itemTag, slice(start))
+                                    CborTextString.trusted(itemTag, slice(start))
                                 }
                             }
                             4, 5 -> {
@@ -350,8 +358,7 @@ internal class CborReader(
                             else ->
                                 when (info) {
                                     in 0..23 ->
-                                        CborSimpleValue(
-                                            TrustedSlice,
+                                        CborSimpleValue.trusted(
                                             value.toByte(),
                                             CborOtherType.SIMPLE_VALUE,
                                             itemTag,
@@ -365,24 +372,23 @@ internal class CborReader(
                                                 value.toInt(),
                                             )
                                         }
-                                        CborSimpleValue(
-                                            TrustedSlice,
+                                        CborSimpleValue.trusted(
                                             value.toByte(),
                                             CborOtherType.SIMPLE_VALUE_NEXT_BYTE,
                                             itemTag,
                                             slice(start),
                                         )
                                     }
-                                    25 -> CborFloat(TrustedSlice, null, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT, itemTag, slice(start))
+                                    25 -> CborFloat.trusted(null, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT, itemTag, slice(start))
                                     26 -> {
-                                        val flt = CborFloat(TrustedSlice, null, CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT, itemTag, slice(start))
+                                        val flt = CborFloat.trusted(null, CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT, itemTag, slice(start))
                                         if (config.requirePreferredSerialization && shortestFloatByteWidth(flt.value) < 4) {
                                             fail("Non-preferred float32 encoding for ${flt.value}", start, initial)
                                         }
                                         flt
                                     }
                                     27 -> {
-                                        val dbl = CborFloat(TrustedSlice, null, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT, itemTag, slice(start))
+                                        val dbl = CborFloat.trusted(null, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT, itemTag, slice(start))
                                         if (config.requirePreferredSerialization && shortestFloatByteWidth(dbl.value) < 8) {
                                             fail("Non-preferred float64 encoding for ${dbl.value}", start, initial)
                                         }
@@ -483,6 +489,14 @@ internal class CborReader(
     }
 
     companion object {
+        @JvmSynthetic
+        internal operator fun invoke(
+            input: MemorySegment,
+            pendingTag: CborTag? = null,
+            baseOffset: Long = 0L,
+            config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+        ): CborReader = CborReader(input, pendingTag, baseOffset, config)
+
         private fun countTags(tag: CborTag?): Int {
             var count = 0
             var current = tag

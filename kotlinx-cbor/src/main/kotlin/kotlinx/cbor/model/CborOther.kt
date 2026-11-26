@@ -10,12 +10,13 @@ import java.lang.foreign.MemorySegment
 sealed class CborOther protected constructor(
     val type: CborOtherType,
     tag: CborTag?,
-    cbor: MemorySegment?,
+    rawSlice: Any?,
     trustedSlice: Boolean,
-) : CborDataItem(CborMajorType.OTHER, tag, cbor) {
+) : CborDataItem(CborMajorType.OTHER, tag, rawSlice) {
     init {
-        if (!trustedSlice && cbor != null) {
-            validateOtherSlice(cbor, type, cborTypeName("CborOther"))
+        val slice = cbor
+        if (!trustedSlice && slice != null) {
+            validateOtherSlice(slice, type, cborTypeName("CborOther"))
         }
     }
 
@@ -30,11 +31,13 @@ sealed class CborOther protected constructor(
                 CborOtherType.BREAK -> AdditionalInfo.DIRECT
             }
 
+    @JvmSynthetic
     override fun encodedSize(): ULong =
         encodedItemSize {
             additionalInfo.headerSize(onIndefinite = { 1uL })
         }
 
+    @Throws(CborException::class)
     override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer =
         encodeItem(buffer) { buf ->
             when (val self = this) {

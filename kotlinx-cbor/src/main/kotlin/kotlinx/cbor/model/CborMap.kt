@@ -19,11 +19,11 @@ class CborMap
         internal val rawItems: MutableMap<CborDataItem, CborDataItem>,
         private val items: InvalidatingMutableMap<CborDataItem, CborDataItem>,
         tag: CborTag?,
-        cbor: MemorySegment?,
+        rawSlice: Any?,
         val chunked: Boolean,
         private val chunkWriterFlow: Flow<Pair<CborDataItem, CborDataItem>>,
         trustedSlice: Boolean,
-    ) : CborDataItem(CborMajorType.MAP, tag, cbor), MutableMap<CborDataItem, CborDataItem> by items {
+    ) : CborDataItem(CborMajorType.MAP, tag, rawSlice), MutableMap<CborDataItem, CborDataItem> by items {
         @JvmOverloads
         constructor(
             items: MutableMap<CborDataItem, CborDataItem> = mutableMapOf(),
@@ -31,22 +31,6 @@ class CborMap
             chunked: Boolean = false,
             chunkWriterFlow: Flow<Pair<CborDataItem, CborDataItem>> = emptyFlow(),
         ) : this(items, InvalidatingMutableMap(items), tag, null, chunked, chunkWriterFlow, trustedSlice = false)
-
-        internal constructor(
-            items: MutableMap<CborDataItem, CborDataItem> = mutableMapOf(),
-            tag: CborTag? = null,
-            cbor: MemorySegment?,
-            chunked: Boolean = false,
-            chunkWriterFlow: Flow<Pair<CborDataItem, CborDataItem>> = emptyFlow(),
-        ) : this(items, InvalidatingMutableMap(items), tag, cbor, chunked, chunkWriterFlow, trustedSlice = false)
-
-        internal constructor(
-            trusted: TrustedSlice,
-            items: MutableMap<CborDataItem, CborDataItem>,
-            tag: CborTag?,
-            cbor: MemorySegment,
-            chunked: Boolean,
-        ) : this(items, InvalidatingMutableMap(items), tag, cbor, chunked, emptyFlow(), trustedSlice = trusted === TrustedSlice)
 
         init {
             items.owner = this
@@ -62,6 +46,7 @@ class CborMap
         override val additionalInfo: AdditionalInfo
             get() = if (chunked) AdditionalInfo.INDEFINITE else AdditionalInfo.ofLength(rawItems.size.toULong())
 
+        @JvmSynthetic
         override fun encodedSize(): ULong =
             encodedItemSize {
                 val entries = semanticItems()
@@ -69,6 +54,7 @@ class CborMap
                     entries.entries.sumOf { (key, value) -> key.encodedSize() + value.encodedSize() }
             }
 
+        @Throws(CborException::class)
         override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer =
             encodeItem(buffer) { buf ->
                 if (chunked) {
@@ -100,13 +86,14 @@ class CborMap
         internal fun streamingFlowOrNull(): Flow<Pair<CborDataItem, CborDataItem>>? =
             if (chunked && cbor == null && rawItems.isEmpty() && !flowCollected) chunkWriterFlow else null
 
+        @JvmSynthetic
         internal fun copyWithTag(newTag: CborTag?): CborMap {
             val slice = cbor
             return CborMap(
                 rawItems = rawItems,
                 items = InvalidatingMutableMap(rawItems),
                 tag = newTag,
-                cbor = slice,
+                rawSlice = slice,
                 chunked = chunked,
                 chunkWriterFlow = chunkWriterFlow,
                 trustedSlice = slice != null,
@@ -116,6 +103,7 @@ class CborMap
             }
         }
 
+        @JvmSynthetic
         internal fun semanticItems(): Map<CborDataItem, CborDataItem> = materializedItems()
 
         private fun materializedItems(): MutableMap<CborDataItem, CborDataItem> {
@@ -176,12 +164,16 @@ class CborMap
 
         fun put(key: CborDataItem, value: Long): CborDataItem? = materializedItems().put(key, CborInteger(value))
 
+        @JvmSynthetic
         fun put(key: CborDataItem, value: UByte): CborDataItem? = materializedItems().put(key, CborInteger(value))
 
+        @JvmSynthetic
         fun put(key: CborDataItem, value: UShort): CborDataItem? = materializedItems().put(key, CborInteger(value))
 
+        @JvmSynthetic
         fun put(key: CborDataItem, value: UInt): CborDataItem? = materializedItems().put(key, CborInteger(value))
 
+        @JvmSynthetic
         fun put(key: CborDataItem, value: ULong): CborDataItem? = materializedItems().put(key, CborInteger(value))
 
         fun put(key: CborDataItem, value: Float): CborDataItem? = materializedItems().put(key, CborFloat(value))
@@ -214,18 +206,22 @@ class CborMap
             put(key, value)
         }
 
+        @JvmSynthetic
         operator fun set(key: CborDataItem, value: UByte) {
             put(key, value)
         }
 
+        @JvmSynthetic
         operator fun set(key: CborDataItem, value: UShort) {
             put(key, value)
         }
 
+        @JvmSynthetic
         operator fun set(key: CborDataItem, value: UInt) {
             put(key, value)
         }
 
+        @JvmSynthetic
         operator fun set(key: CborDataItem, value: ULong) {
             put(key, value)
         }
@@ -260,12 +256,16 @@ class CborMap
 
         fun put(key: String, value: Long): CborDataItem? = put(CborTextString(key), CborInteger(value))
 
+        @JvmSynthetic
         fun put(key: String, value: UByte): CborDataItem? = put(CborTextString(key), CborInteger(value))
 
+        @JvmSynthetic
         fun put(key: String, value: UShort): CborDataItem? = put(CborTextString(key), CborInteger(value))
 
+        @JvmSynthetic
         fun put(key: String, value: UInt): CborDataItem? = put(CborTextString(key), CborInteger(value))
 
+        @JvmSynthetic
         fun put(key: String, value: ULong): CborDataItem? = put(CborTextString(key), CborInteger(value))
 
         fun put(key: String, value: Float): CborDataItem? = put(CborTextString(key), CborFloat(value))
@@ -298,18 +298,22 @@ class CborMap
             put(key, value)
         }
 
+        @JvmSynthetic
         operator fun set(key: String, value: UByte) {
             put(key, value)
         }
 
+        @JvmSynthetic
         operator fun set(key: String, value: UShort) {
             put(key, value)
         }
 
+        @JvmSynthetic
         operator fun set(key: String, value: UInt) {
             put(key, value)
         }
 
+        @JvmSynthetic
         operator fun set(key: String, value: ULong) {
             put(key, value)
         }
@@ -344,12 +348,16 @@ class CborMap
 
         fun put(key: Long, value: Long): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        @JvmSynthetic
         fun put(key: Long, value: UByte): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        @JvmSynthetic
         fun put(key: Long, value: UShort): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        @JvmSynthetic
         fun put(key: Long, value: UInt): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        @JvmSynthetic
         fun put(key: Long, value: ULong): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
         fun put(key: Long, value: Float): CborDataItem? = put(CborInteger(key), CborFloat(value))
@@ -382,18 +390,22 @@ class CborMap
             put(key, value)
         }
 
+        @JvmSynthetic
         operator fun set(key: Long, value: UByte) {
             put(key, value)
         }
 
+        @JvmSynthetic
         operator fun set(key: Long, value: UShort) {
             put(key, value)
         }
 
+        @JvmSynthetic
         operator fun set(key: Long, value: UInt) {
             put(key, value)
         }
 
+        @JvmSynthetic
         operator fun set(key: Long, value: ULong) {
             put(key, value)
         }
@@ -424,10 +436,13 @@ class CborMap
             materializedItems()[key]
                 ?: throw CborException("Missing required CBOR map key $key")
 
+        @Throws(CborException::class)
         fun getBoolean(key: CborDataItem): Boolean = extractStrictBoolean(requireEntry(key), "key $key")
 
+        @Throws(CborException::class)
         fun getBoolean(key: String): Boolean = getBoolean(CborTextString(key))
 
+        @Throws(CborException::class)
         fun getBoolean(key: Long): Boolean = getBoolean(CborInteger(key))
 
         fun getBooleanOrNull(key: CborDataItem): Boolean? = materializedItems()[key]?.let(::extractNullableBoolean)
@@ -436,10 +451,13 @@ class CborMap
 
         fun getBooleanOrNull(key: Long): Boolean? = getBooleanOrNull(CborInteger(key))
 
+        @Throws(CborException::class)
         fun getByte(key: CborDataItem): Byte = extractStrictInteger(requireEntry(key), "key $key").byteValueExact()
 
+        @Throws(CborException::class)
         fun getByte(key: String): Byte = getByte(CborTextString(key))
 
+        @Throws(CborException::class)
         fun getByte(key: Long): Byte = getByte(CborInteger(key))
 
         fun getByteOrNull(key: CborDataItem): Byte? = (materializedItems()[key] as? CborInteger)?.byteValueOrNull()
@@ -448,10 +466,13 @@ class CborMap
 
         fun getByteOrNull(key: Long): Byte? = getByteOrNull(CborInteger(key))
 
+        @Throws(CborException::class)
         fun getShort(key: CborDataItem): Short = extractStrictInteger(requireEntry(key), "key $key").shortValueExact()
 
+        @Throws(CborException::class)
         fun getShort(key: String): Short = getShort(CborTextString(key))
 
+        @Throws(CborException::class)
         fun getShort(key: Long): Short = getShort(CborInteger(key))
 
         fun getShortOrNull(key: CborDataItem): Short? = (materializedItems()[key] as? CborInteger)?.shortValueOrNull()
@@ -460,10 +481,13 @@ class CborMap
 
         fun getShortOrNull(key: Long): Short? = getShortOrNull(CborInteger(key))
 
+        @Throws(CborException::class)
         fun getInt(key: CborDataItem): Int = extractStrictInteger(requireEntry(key), "key $key").intValueExact()
 
+        @Throws(CborException::class)
         fun getInt(key: String): Int = getInt(CborTextString(key))
 
+        @Throws(CborException::class)
         fun getInt(key: Long): Int = getInt(CborInteger(key))
 
         fun getIntOrNull(key: CborDataItem): Int? = (materializedItems()[key] as? CborInteger)?.intValueOrNull()
@@ -472,10 +496,13 @@ class CborMap
 
         fun getIntOrNull(key: Long): Int? = getIntOrNull(CborInteger(key))
 
+        @Throws(CborException::class)
         fun getLong(key: CborDataItem): Long = extractStrictInteger(requireEntry(key), "key $key").longValueExact()
 
+        @Throws(CborException::class)
         fun getLong(key: String): Long = getLong(CborTextString(key))
 
+        @Throws(CborException::class)
         fun getLong(key: Long): Long = getLong(CborInteger(key))
 
         fun getLongOrNull(key: CborDataItem): Long? = (materializedItems()[key] as? CborInteger)?.longValueOrNull()
@@ -484,58 +511,97 @@ class CborMap
 
         fun getLongOrNull(key: Long): Long? = getLongOrNull(CborInteger(key))
 
+        @JvmName("getUByte")
+        @Throws(CborException::class)
         fun getUByte(key: CborDataItem): UByte = extractStrictInteger(requireEntry(key), "key $key").ubyteValueExact()
 
+        @JvmName("getUByte")
+        @Throws(CborException::class)
         fun getUByte(key: String): UByte = getUByte(CborTextString(key))
 
+        @JvmName("getUByte")
+        @Throws(CborException::class)
         fun getUByte(key: Long): UByte = getUByte(CborInteger(key))
 
+        @JvmSynthetic
         fun getUByteOrNull(key: CborDataItem): UByte? = (materializedItems()[key] as? CborInteger)?.ubyteValueOrNull()
 
+        @JvmSynthetic
         fun getUByteOrNull(key: String): UByte? = getUByteOrNull(CborTextString(key))
 
+        @JvmSynthetic
         fun getUByteOrNull(key: Long): UByte? = getUByteOrNull(CborInteger(key))
 
+        @JvmName("getUShort")
+        @Throws(CborException::class)
         fun getUShort(key: CborDataItem): UShort = extractStrictInteger(requireEntry(key), "key $key").ushortValueExact()
 
+        @JvmName("getUShort")
+        @Throws(CborException::class)
         fun getUShort(key: String): UShort = getUShort(CborTextString(key))
 
+        @JvmName("getUShort")
+        @Throws(CborException::class)
         fun getUShort(key: Long): UShort = getUShort(CborInteger(key))
 
+        @JvmSynthetic
         fun getUShortOrNull(key: CborDataItem): UShort? = (materializedItems()[key] as? CborInteger)?.ushortValueOrNull()
 
+        @JvmSynthetic
         fun getUShortOrNull(key: String): UShort? = getUShortOrNull(CborTextString(key))
 
+        @JvmSynthetic
         fun getUShortOrNull(key: Long): UShort? = getUShortOrNull(CborInteger(key))
 
+        @JvmName("getUInt")
+        @Throws(CborException::class)
         fun getUInt(key: CborDataItem): UInt = extractStrictInteger(requireEntry(key), "key $key").uintValueExact()
 
+        @JvmName("getUInt")
+        @Throws(CborException::class)
         fun getUInt(key: String): UInt = getUInt(CborTextString(key))
 
+        @JvmName("getUInt")
+        @Throws(CborException::class)
         fun getUInt(key: Long): UInt = getUInt(CborInteger(key))
 
+        @JvmSynthetic
         fun getUIntOrNull(key: CborDataItem): UInt? = (materializedItems()[key] as? CborInteger)?.uintValueOrNull()
 
+        @JvmSynthetic
         fun getUIntOrNull(key: String): UInt? = getUIntOrNull(CborTextString(key))
 
+        @JvmSynthetic
         fun getUIntOrNull(key: Long): UInt? = getUIntOrNull(CborInteger(key))
 
+        @JvmName("getULong")
+        @Throws(CborException::class)
         fun getULong(key: CborDataItem): ULong = extractStrictInteger(requireEntry(key), "key $key").ulongValueExact()
 
+        @JvmName("getULong")
+        @Throws(CborException::class)
         fun getULong(key: String): ULong = getULong(CborTextString(key))
 
+        @JvmName("getULong")
+        @Throws(CborException::class)
         fun getULong(key: Long): ULong = getULong(CborInteger(key))
 
+        @JvmSynthetic
         fun getULongOrNull(key: CborDataItem): ULong? = (materializedItems()[key] as? CborInteger)?.ulongValueOrNull()
 
+        @JvmSynthetic
         fun getULongOrNull(key: String): ULong? = getULongOrNull(CborTextString(key))
 
+        @JvmSynthetic
         fun getULongOrNull(key: Long): ULong? = getULongOrNull(CborInteger(key))
 
+        @Throws(CborException::class)
         fun getBigInteger(key: CborDataItem): BigInteger = extractStrictBigInteger(requireEntry(key), "key $key")
 
+        @Throws(CborException::class)
         fun getBigInteger(key: String): BigInteger = getBigInteger(CborTextString(key))
 
+        @Throws(CborException::class)
         fun getBigInteger(key: Long): BigInteger = getBigInteger(CborInteger(key))
 
         fun getBigIntegerOrNull(key: CborDataItem): BigInteger? = materializedItems()[key]?.let(::extractNullableBigInteger)
@@ -544,10 +610,13 @@ class CborMap
 
         fun getBigIntegerOrNull(key: Long): BigInteger? = getBigIntegerOrNull(CborInteger(key))
 
+        @Throws(CborException::class)
         fun getFloat(key: CborDataItem): Float = extractStrictFloat(requireEntry(key), "key $key").floatValue
 
+        @Throws(CborException::class)
         fun getFloat(key: String): Float = getFloat(CborTextString(key))
 
+        @Throws(CborException::class)
         fun getFloat(key: Long): Float = getFloat(CborInteger(key))
 
         fun getFloatOrNull(key: CborDataItem): Float? = (materializedItems()[key] as? CborFloat)?.floatValue
@@ -556,10 +625,13 @@ class CborMap
 
         fun getFloatOrNull(key: Long): Float? = getFloatOrNull(CborInteger(key))
 
+        @Throws(CborException::class)
         fun getDouble(key: CborDataItem): Double = extractStrictFloat(requireEntry(key), "key $key").doubleValue
 
+        @Throws(CborException::class)
         fun getDouble(key: String): Double = getDouble(CborTextString(key))
 
+        @Throws(CborException::class)
         fun getDouble(key: Long): Double = getDouble(CborInteger(key))
 
         fun getDoubleOrNull(key: CborDataItem): Double? = (materializedItems()[key] as? CborFloat)?.doubleValue
@@ -568,34 +640,49 @@ class CborMap
 
         fun getDoubleOrNull(key: Long): Double? = getDoubleOrNull(CborInteger(key))
 
+        @Throws(CborException::class)
         fun getString(key: CborDataItem): String = extractStrictString(requireEntry(key), "key $key")
 
+        @Throws(CborException::class)
         fun getString(key: String): String = getString(CborTextString(key))
 
+        @Throws(CborException::class)
         fun getString(key: Long): String = getString(CborInteger(key))
 
+        @Throws(CborException::class)
         fun getStringOrNull(key: CborDataItem): String? = (materializedItems()[key] as? CborTextString)?.value
 
+        @Throws(CborException::class)
         fun getStringOrNull(key: String): String? = getStringOrNull(CborTextString(key))
 
+        @Throws(CborException::class)
         fun getStringOrNull(key: Long): String? = getStringOrNull(CborInteger(key))
 
+        @Throws(CborException::class)
         fun getBytes(key: CborDataItem): ByteArray = extractStrictBytes(requireEntry(key), "key $key")
 
+        @Throws(CborException::class)
         fun getBytes(key: String): ByteArray = getBytes(CborTextString(key))
 
+        @Throws(CborException::class)
         fun getBytes(key: Long): ByteArray = getBytes(CborInteger(key))
 
+        @Throws(CborException::class)
         fun getBytesOrNull(key: CborDataItem): ByteArray? = (materializedItems()[key] as? CborByteString)?.toByteArray()
 
+        @Throws(CborException::class)
         fun getBytesOrNull(key: String): ByteArray? = getBytesOrNull(CborTextString(key))
 
+        @Throws(CborException::class)
         fun getBytesOrNull(key: Long): ByteArray? = getBytesOrNull(CborInteger(key))
 
+        @Throws(CborException::class)
         fun getArray(key: CborDataItem): CborArray = extractStrictArray(requireEntry(key), "key $key")
 
+        @Throws(CborException::class)
         fun getArray(key: String): CborArray = getArray(CborTextString(key))
 
+        @Throws(CborException::class)
         fun getArray(key: Long): CborArray = getArray(CborInteger(key))
 
         fun getArrayOrNull(key: CborDataItem): CborArray? = materializedItems()[key] as? CborArray
@@ -604,10 +691,13 @@ class CborMap
 
         fun getArrayOrNull(key: Long): CborArray? = getArrayOrNull(CborInteger(key))
 
+        @Throws(CborException::class)
         fun getMap(key: CborDataItem): CborMap = extractStrictMap(requireEntry(key), "key $key")
 
+        @Throws(CborException::class)
         fun getMap(key: String): CborMap = getMap(CborTextString(key))
 
+        @Throws(CborException::class)
         fun getMap(key: Long): CborMap = getMap(CborInteger(key))
 
         fun getMapOrNull(key: CborDataItem): CborMap? = materializedItems()[key] as? CborMap
@@ -621,8 +711,28 @@ class CborMap
                 (other is CborMap && containerEquals(this, other))
 
         override fun hashCode(): Int = containerHashCode(this)
+
+        companion object {
+            @JvmSynthetic
+            internal operator fun invoke(
+                items: MutableMap<CborDataItem, CborDataItem> = mutableMapOf(),
+                tag: CborTag? = null,
+                cbor: MemorySegment?,
+                chunked: Boolean = false,
+                chunkWriterFlow: Flow<Pair<CborDataItem, CborDataItem>> = emptyFlow(),
+            ): CborMap = CborMap(items, InvalidatingMutableMap(items), tag, cbor, chunked, chunkWriterFlow, trustedSlice = false)
+
+            @JvmSynthetic
+            internal fun trusted(
+                items: MutableMap<CborDataItem, CborDataItem>,
+                tag: CborTag?,
+                cbor: MemorySegment,
+                chunked: Boolean,
+            ): CborMap = CborMap(items, InvalidatingMutableMap(items), tag, cbor, chunked, emptyFlow(), trustedSlice = true)
+        }
     }
 
+@JvmSynthetic
 internal fun extractStrictBoolean(
     item: CborDataItem,
     location: String,
@@ -634,8 +744,10 @@ internal fun extractStrictBoolean(
         ?: throw CborException("Expected CBOR boolean at $location, got $sv")
 }
 
+@JvmSynthetic
 internal fun extractNullableBoolean(item: CborDataItem): Boolean? = (item as? CborSimpleValue)?.booleanValueOrNull
 
+@JvmSynthetic
 internal fun extractStrictInteger(
     item: CborDataItem,
     location: String,
@@ -643,6 +755,7 @@ internal fun extractStrictInteger(
     item as? CborInteger
         ?: throw CborException("Expected CborInteger at $location, got ${item.majorType} ($item)")
 
+@JvmSynthetic
 internal fun extractStrictBigInteger(
     item: CborDataItem,
     location: String,
@@ -653,6 +766,7 @@ internal fun extractStrictBigInteger(
         else -> throw CborException("Expected CBOR integer or Tag 2/3 bignum at $location, got ${item.majorType} ($item)")
     }
 
+@JvmSynthetic
 internal fun extractNullableBigInteger(item: CborDataItem): BigInteger? =
     when {
         item is CborInteger -> item.value
@@ -665,6 +779,7 @@ internal fun extractNullableBigInteger(item: CborDataItem): BigInteger? =
         else -> null
     }
 
+@JvmSynthetic
 internal fun extractStrictFloat(
     item: CborDataItem,
     location: String,
@@ -672,6 +787,7 @@ internal fun extractStrictFloat(
     item as? CborFloat
         ?: throw CborException("Expected CborFloat at $location, got ${item.majorType} ($item)")
 
+@JvmSynthetic
 internal fun extractStrictString(
     item: CborDataItem,
     location: String,
@@ -681,6 +797,7 @@ internal fun extractStrictString(
             ?: throw CborException("Expected CborTextString at $location, got ${item.majorType} ($item)")
     ).value
 
+@JvmSynthetic
 internal fun extractStrictBytes(
     item: CborDataItem,
     location: String,
@@ -690,6 +807,7 @@ internal fun extractStrictBytes(
             ?: throw CborException("Expected CborByteString at $location, got ${item.majorType} ($item)")
     ).toByteArray()
 
+@JvmSynthetic
 internal fun extractStrictArray(
     item: CborDataItem,
     location: String,
@@ -697,6 +815,7 @@ internal fun extractStrictArray(
     item as? CborArray
         ?: throw CborException("Expected CborArray at $location, got ${item.majorType} ($item)")
 
+@JvmSynthetic
 internal fun extractStrictMap(
     item: CborDataItem,
     location: String,

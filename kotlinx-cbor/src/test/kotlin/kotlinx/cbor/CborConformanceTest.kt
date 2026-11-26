@@ -119,7 +119,7 @@ class CborConformanceTest {
             var tag = item.tag
             repeat(20000) {
                 assertEquals(1uL, tag!!.ulongValue)
-                tag = tag!!.tag
+                tag = tag.tag
             }
             assertNull(tag)
         }

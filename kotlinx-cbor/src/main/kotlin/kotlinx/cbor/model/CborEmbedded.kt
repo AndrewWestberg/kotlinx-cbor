@@ -20,6 +20,7 @@ object CborEmbedded {
      */
     @JvmStatic
     @JvmOverloads
+    @Throws(CborException::class)
     fun encode(
         item: CborDataItem,
         config: CborEncoderConfig = CborEncoderConfig.DEFAULT,
@@ -46,6 +47,7 @@ object CborEmbedded {
      */
     @JvmStatic
     @JvmOverloads
+    @Throws(CborException::class)
     fun encodeSequence(
         items: Iterable<CborDataItem>,
         config: CborEncoderConfig = CborEncoderConfig.DEFAULT,
@@ -71,6 +73,7 @@ object CborEmbedded {
      */
     @JvmStatic
     @JvmOverloads
+    @Throws(CborException::class)
     fun decode(
         item: CborDataItem,
         config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
@@ -86,6 +89,7 @@ object CborEmbedded {
      */
     @JvmStatic
     @JvmOverloads
+    @Throws(CborException::class)
     fun decode(
         bytes: ByteArray,
         config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
@@ -99,6 +103,7 @@ object CborEmbedded {
      */
     @JvmStatic
     @JvmOverloads
+    @Throws(CborException::class)
     fun decodeSequence(
         item: CborDataItem,
         config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
@@ -114,6 +119,7 @@ object CborEmbedded {
      */
     @JvmStatic
     @JvmOverloads
+    @Throws(CborException::class)
     fun decodeSequence(
         bytes: ByteArray,
         config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
@@ -155,12 +161,14 @@ object CborEmbedded {
 }
 
 /** Encodes this [CborDataItem] as a `Tag 24` embedded CBOR [CborByteString] according to [config]. */
+@Throws(CborException::class)
 fun CborDataItem.encodeEmbeddedCbor(
     config: CborEncoderConfig = CborEncoderConfig.DEFAULT,
     enclosingTag: CborTag? = null,
 ): CborByteString = CborEmbedded.encode(this, config, enclosingTag)
 
 /** Decodes a single embedded CBOR item from this definite or chunked `Tag 24` [CborDataItem]. */
+@Throws(CborException::class)
 fun CborDataItem.decodeEmbeddedCbor(
     config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
     requireTag: Boolean = true,
@@ -168,6 +176,7 @@ fun CborDataItem.decodeEmbeddedCbor(
 ): CborDataItem = CborEmbedded.decode(this, config, requireTag, ignoreOuterTags)
 
 /** Decodes an embedded CBOR sequence from this definite or chunked `Tag 24` [CborDataItem]. */
+@Throws(CborException::class)
 fun CborDataItem.decodeEmbeddedCborSequence(
     config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
     requireTag: Boolean = true,

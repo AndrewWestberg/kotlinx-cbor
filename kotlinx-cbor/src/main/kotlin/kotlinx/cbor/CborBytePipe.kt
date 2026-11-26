@@ -57,9 +57,11 @@ class CborBytePipe
         val isClosed: Boolean
             get() = synchronized(lock) { closed }
 
+        @get:JvmSynthetic
         internal val readPos: Long
             get() = synchronized(lock) { ring.readPos }
 
+        @get:JvmSynthetic
         internal val writePos: Long
             get() = synchronized(lock) { ring.writePos }
 
