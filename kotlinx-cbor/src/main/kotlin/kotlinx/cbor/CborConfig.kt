@@ -182,8 +182,13 @@ class CborEncoderConfig
         val narrowFloats: Boolean = canonicalMode != CanonicalMode.NONE,
         val definiteLengthsOnly: Boolean = canonicalMode != CanonicalMode.NONE,
         val normalizeBignums: Boolean = canonicalMode != CanonicalMode.NONE,
-        val retainParsedSlices: Boolean = canonicalMode == CanonicalMode.NONE && !narrowFloats && !definiteLengthsOnly && !normalizeBignums,
+        val retainParsedSlices: Boolean =
+            canonicalMode == CanonicalMode.NONE &&
+                !narrowFloats &&
+                !definiteLengthsOnly &&
+                !normalizeBignums,
         val canonicalizeNaN: Boolean = false,
+        val canonicalizeNegativeZero: Boolean = false,
     ) {
         @JvmOverloads
         fun copy(
@@ -193,6 +198,7 @@ class CborEncoderConfig
             normalizeBignums: Boolean = this.normalizeBignums,
             retainParsedSlices: Boolean = this.retainParsedSlices,
             canonicalizeNaN: Boolean = this.canonicalizeNaN,
+            canonicalizeNegativeZero: Boolean = this.canonicalizeNegativeZero,
         ): CborEncoderConfig =
             CborEncoderConfig(
                 canonicalMode = canonicalMode,
@@ -201,6 +207,7 @@ class CborEncoderConfig
                 normalizeBignums = normalizeBignums,
                 retainParsedSlices = retainParsedSlices,
                 canonicalizeNaN = canonicalizeNaN,
+                canonicalizeNegativeZero = canonicalizeNegativeZero,
             )
 
         override fun equals(other: Any?): Boolean {
@@ -211,7 +218,8 @@ class CborEncoderConfig
                 definiteLengthsOnly == other.definiteLengthsOnly &&
                 normalizeBignums == other.normalizeBignums &&
                 retainParsedSlices == other.retainParsedSlices &&
-                canonicalizeNaN == other.canonicalizeNaN
+                canonicalizeNaN == other.canonicalizeNaN &&
+                canonicalizeNegativeZero == other.canonicalizeNegativeZero
         }
 
         override fun hashCode(): Int {
@@ -221,13 +229,15 @@ class CborEncoderConfig
             result = 31 * result + normalizeBignums.hashCode()
             result = 31 * result + retainParsedSlices.hashCode()
             result = 31 * result + canonicalizeNaN.hashCode()
+            result = 31 * result + canonicalizeNegativeZero.hashCode()
             return result
         }
 
         override fun toString(): String =
             "CborEncoderConfig(canonicalMode=$canonicalMode, narrowFloats=$narrowFloats, " +
                 "definiteLengthsOnly=$definiteLengthsOnly, normalizeBignums=$normalizeBignums, " +
-                "retainParsedSlices=$retainParsedSlices, canonicalizeNaN=$canonicalizeNaN)"
+                "retainParsedSlices=$retainParsedSlices, canonicalizeNaN=$canonicalizeNaN, " +
+                "canonicalizeNegativeZero=$canonicalizeNegativeZero)"
 
         companion object {
             /** Default encoder preserving parsed wire snapshots, chunking, float widths, and map order. */

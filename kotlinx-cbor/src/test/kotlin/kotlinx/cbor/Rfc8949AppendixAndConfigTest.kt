@@ -542,19 +542,29 @@ class Rfc8949AppendixAndConfigTest {
     }
 
     @Test
-    fun `CanonicalComparator and CoreDeterministicComparator are safe under concurrent multithreaded sorting`(): Unit =
-        runBlocking(Dispatchers.Default) {
+    fun `CanonicalComparator and CoreDeterministicComparator are safe under concurrent multithreaded sorting`() {
+        runBlocking<Unit>(Dispatchers.Default) {
             val sampleKeys =
                 (0 until 64).map { idx ->
-                    when (idx % 4) {
+                    when (idx % 6) {
                         0 -> CborInteger(idx.toLong() * 17L - 100L)
                         1 -> CborTextString("key-$idx-" + "x".repeat(idx % 7))
                         2 -> CborArray(mutableListOf(CborInteger(idx.toLong()), CborTextString("v$idx")))
-                        else -> CborFloat(idx * 0.5)
+                        3 -> CborBignum.encode(BigInteger.valueOf(idx.toLong() + 10_000L), preferBasicInteger = false)
+                        4 -> Cbor.decodeFull("19${(idx + 5000).toString(16).padStart(4, '0')}".hexToByteArray())
+                        else -> if (idx == 5) CborFloat(-0.0) else CborFloat(idx * 0.5)
                     }
                 }
-            val expectedLengthFirst = CanonicalMap(CanonicalComparator).apply { sampleKeys.forEach { put(it, CborInteger(1)) } }.keys.toList()
-            val expectedCore = CanonicalMap(CoreDeterministicComparator).apply { sampleKeys.forEach { put(it, CborInteger(1)) } }.keys.toList()
+            val expectedLengthFirst =
+                CanonicalMap(CanonicalComparator)
+                    .apply { sampleKeys.forEach { put(it, CborInteger(1)) } }
+                    .keys
+                    .toList()
+            val expectedCore =
+                CanonicalMap(CoreDeterministicComparator)
+                    .apply { sampleKeys.forEach { put(it, CborInteger(1)) } }
+                    .keys
+                    .toList()
 
             val jobs =
                 (0 until 24).map { worker ->
@@ -569,9 +579,12 @@ class Rfc8949AppendixAndConfigTest {
                             }
                             assertEquals(expectedLengthFirst, m1.keys.toList())
                             assertEquals(expectedCore, m2.keys.toList())
+                            assertEquals(0, CanonicalComparator.compare(CborFloat(-0.0), CborFloat(0.0)))
+                            assertEquals(0, CoreDeterministicComparator.compare(CborFloat(-0.0), CborFloat(0.0)))
                         }
                     }
                 }
             jobs.awaitAll()
         }
+    }
 }
