@@ -739,9 +739,13 @@ class PublishingAndJavaApiTest {
             """
             import java.math.BigInteger;
             import java.util.Arrays;
+            import java.util.LinkedHashMap;
             import java.util.List;
+            import java.util.Map;
             import kotlinx.cbor.Cbor;
+            import kotlinx.cbor.buffer.LongByteBuffer;
             import kotlinx.cbor.cardano.*;
+            import kotlinx.cbor.cardano.ledger.*;
             import kotlinx.cbor.model.*;
 
             public class CardanoJavaConsumer {
@@ -764,6 +768,16 @@ class PublishingAndJavaApiTest {
                     );
                     if (!Arrays.equals(encodedDatum, rawDatum.rawBytes())) {
                         throw new AssertionError("KeepRaw slice mismatch");
+                    }
+
+                    KeepRaw<String> slice1 = KeepRaw.unsafeFromRawBytes("a", new byte[] {1, 2});
+                    KeepRaw<String> slice2 = KeepRaw.unsafeFromRawBytes("b", new byte[] {5, 6, 7});
+                    LongByteBuffer concatBuf = LongByteBuffer.allocate(5L);
+                    slice1.encode(concatBuf);
+                    slice2.encode(concatBuf);
+                    concatBuf.flip();
+                    if (!Arrays.equals(new byte[] {1, 2, 5, 6, 7}, concatBuf.toByteArray())) {
+                        throw new AssertionError("KeepRaw.encode sequential write failed");
                     }
 
                     CborSet<Long> set = CborSet.of(List.of(10L, 20L));
@@ -793,6 +807,56 @@ class PublishingAndJavaApiTest {
                     }
                     if (CardanoEra.fromEraId(7) != CardanoEra.DIJKSTRA) {
                         throw new AssertionError("Expected DIJKSTRA era ID 7");
+                    }
+                    if (CardanoEra.fromHfcBlockTag(0) != CardanoEra.BYRON
+                            || CardanoEra.fromHfcBlockTag(7) != CardanoEra.CONWAY
+                            || CardanoEra.fromHfcBlockTag(8) != CardanoEra.DIJKSTRA) {
+                        throw new AssertionError("CardanoEra.fromHfcBlockTag mapping mismatch");
+                    }
+
+                    BigInteger maxU64 = new BigInteger("18446744073709551615");
+                    CborMap multiAsset = new CborMap(new LinkedHashMap<>(Map.of(
+                        new CborByteString(LongByteBuffer.wrap(new byte[28])),
+                        new CborMap(new LinkedHashMap<>(Map.of(
+                            new CborByteString(LongByteBuffer.wrap(new byte[] {0x41})),
+                            new CborInteger(1L)
+                        )))
+                    )));
+                    Map<CborDataItem, CborDataItem> txBodyEntries = new LinkedHashMap<>();
+                    txBodyEntries.put(
+                        new CborInteger(0L),
+                        new CborArray(List.of(new CardanoTxInput(new byte[32], 0L).toDataItem()), null, false)
+                    );
+                    txBodyEntries.put(
+                        new CborInteger(1L),
+                        new CborArray(List.of(
+                            new CborArray(List.of(
+                                new CborByteString(LongByteBuffer.wrap(new byte[29])),
+                                new CborArray(List.of(new CborInteger(maxU64), multiAsset), null, false)
+                            ), null, false)
+                        ), null, false)
+                    );
+                    txBodyEntries.put(new CborInteger(2L), new CborInteger(maxU64));
+                    txBodyEntries.put(new CborInteger(9L), multiAsset);
+                    CborArray conwayTxTuple = new CborArray(List.of(
+                        new CborMap(txBodyEntries),
+                        new CborMap(),
+                        new CborSimpleValue(true),
+                        new CborSimpleValue(CborSimpleValueType.NULL)
+                    ), null, false);
+                    KeepRaw<CardanoTransaction> decodedTx = CardanoTransactionReader.decode(
+                        Cbor.DEFAULT.encodeToByteArray(conwayTxTuple),
+                        CardanoEra.CONWAY
+                    );
+                    CardanoTxBody body = decodedTx.getValue().getBody().getValue();
+                    if (!"18446744073709551615".equals(Long.toUnsignedString(body.getFeeU64()))) {
+                        throw new AssertionError("Expected unsigned max uint64 fee");
+                    }
+                    if (!multiAsset.equals(body.getOutputs().get(0).getMultiAsset())) {
+                        throw new AssertionError("Expected multiAsset map to be retained");
+                    }
+                    if (!multiAsset.equals(body.getRawFields().get(9L))) {
+                        throw new AssertionError("Expected rawFields key 9 to be retained");
                     }
                 }
             }
@@ -834,6 +898,7 @@ class PublishingAndJavaApiTest {
             ktSource,
             """
             import kotlinx.cbor.cardano.*
+            import kotlinx.cbor.cardano.ledger.*
 
             fun main() {
                 val p = PlutusData.constrOf(8L, PlutusData.I(99L))
@@ -847,6 +912,9 @@ class PublishingAndJavaApiTest {
                     { (it as kotlinx.cbor.model.CborInteger).value.longValueExact() },
                 )
                 check(decodedOmap.toEntryList() == listOf("b" to 1L, "a" to 2L))
+                check(CardanoEra.fromHfcBlockTag(8) == CardanoEra.DIJKSTRA)
+                val maxInput = CardanoTxInput(ByteArray(32), ULong.MAX_VALUE)
+                check(CardanoTxInput.fromDataItem(maxInput.toDataItem()).indexU64 == ULong.MAX_VALUE)
             }
             """.trimIndent(),
         )

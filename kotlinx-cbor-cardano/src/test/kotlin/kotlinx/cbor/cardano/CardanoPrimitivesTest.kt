@@ -46,34 +46,52 @@ class CardanoPrimitivesTest {
     }
 
     @Test
-    fun `CborSet enforces Conway Tag 258 non-empty and duplicate-free rules while Shelley stays permissive`() {
+    fun `CborSet enforces cardano-ledger-binary set rules across Shelley Babbage and Conway`() {
         // Valid Conway Tag 258 set: 258([1, 2, 3]) -> d90102 83 01 02 03
         val set = CborSet.of(listOf(1L, 2L, 3L))
-        val encoded = Cbor.encodeToByteArray(set.toDataItem { CborInteger(it) })
+        val encoded = set.encodeToByteArray(CardanoEra.CONWAY) { CborInteger(it) }
         assertEquals("d9010283010203", encoded.toHexString())
+
+        // Shelley..Babbage omit Tag 258 by default on encode and forbid Tag 258 on decode
+        val shelleyEncoded = set.encodeToByteArray(CardanoEra.SHELLEY) { CborInteger(it) }
+        assertEquals("83010203", shelleyEncoded.toHexString())
+        assertEquals("83010203", set.encodeToByteArray(CardanoEra.BABBAGE) { CborInteger(it) }.toHexString())
+        assertFailsWith<CborException> {
+            CborSet.decode(encoded, CardanoEra.SHELLEY, nonEmpty = false) { (it as CborInteger).value.toLong() }
+        }
+        assertFailsWith<CborException> {
+            CborSet.decode(encoded, CardanoEra.BABBAGE, nonEmpty = false) { (it as CborInteger).value.toLong() }
+        }
 
         val conwaySet = CborSet.decodeNonEmpty(encoded, CardanoEra.CONWAY) { (it as CborInteger).value.toLong() }
         assertEquals(listOf(1L, 2L, 3L), conwaySet.toList())
         assertTrue(2L in conwaySet)
 
-        // Empty Tag 258 set: d90102 80 -> allowed when nonEmpty = false, rejected by decodeNonEmpty (Conway nonempty_set)
-        val emptyTag258 = "d9010280".hexToByteArray()
-        val allowedEmpty = CborSet.decode(emptyTag258, CardanoEra.CONWAY, nonEmpty = false) { (it as CborInteger).value.toLong() }
-        assertTrue(allowedEmpty.isEmpty())
-        assertFailsWith<CborException> {
-            CborSet.decodeNonEmpty(emptyTag258, CardanoEra.CONWAY) { (it as CborInteger).value.toLong() }
+        // Empty Tag 258 set (d9010280) and untagged empty set (80): allowed when nonEmpty = false, rejected by decodeNonEmpty
+        for (emptyBytes in listOf("d9010280".hexToByteArray(), "80".hexToByteArray())) {
+            val allowedEmpty = CborSet.decode(emptyBytes, CardanoEra.CONWAY, nonEmpty = false) { (it as CborInteger).value.toLong() }
+            assertTrue(allowedEmpty.isEmpty())
+            assertFailsWith<CborException> {
+                CborSet.decodeNonEmpty(emptyBytes, CardanoEra.CONWAY) { (it as CborInteger).value.toLong() }
+            }
         }
 
-        // Duplicate elements in Tag 258 set (including non-preferred CBOR duplicate: 1 and 0x18 0x01!)
-        val semanticDupSet = "d9010282011801".hexToByteArray()
+        // Duplicate elements in Conway (both Tag 258 and untagged, including non-preferred CBOR duplicate 1 and 0x18 0x01) are rejected
+        val taggedDupSet = "d9010282011801".hexToByteArray()
+        val untaggedDupSet = "82011801".hexToByteArray()
         assertFailsWith<CborException> {
-            CborSet.decode(semanticDupSet, CardanoEra.CONWAY, nonEmpty = false) { (it as CborInteger).value.toLong() }
+            CborSet.decode(taggedDupSet, CardanoEra.CONWAY, nonEmpty = false) { (it as CborInteger).value.toLong() }
         }
-        // Shelley permissive mode deduplicates while preserving first-seen order
-        val shelleyDedup = CborSet.decode(semanticDupSet, CardanoEra.SHELLEY, nonEmpty = false) { (it as CborInteger).value.toLong() }
+        assertFailsWith<CborException> {
+            CborSet.decode(untaggedDupSet, CardanoEra.CONWAY, nonEmpty = false) { (it as CborInteger).value.toLong() }
+        }
+        // Shelley and Babbage permissive mode deduplicates untagged arrays while preserving first-seen order
+        val shelleyDedup = CborSet.decode(untaggedDupSet, CardanoEra.SHELLEY, nonEmpty = false) { (it as CborInteger).value.toLong() }
         assertEquals(listOf(1L), shelleyDedup.toList())
+        val babbageDedup = CborSet.decode(untaggedDupSet, CardanoEra.BABBAGE, nonEmpty = false) { (it as CborInteger).value.toLong() }
+        assertEquals(listOf(1L), babbageDedup.toList())
 
-        // Untagged plain CBOR array [10, 20]: accepted in Shelley/Babbage, rejected in Conway where Tag 258 is mandatory
+        // Untagged plain CBOR array [10, 20]: accepted in Shelley, Babbage, AND Conway (set<a0> = #6.258([* a0]) / [* a0])
         val untaggedArray = "820a14".hexToByteArray()
         assertEquals(
             listOf(10L, 20L),
@@ -83,9 +101,10 @@ class CardanoPrimitivesTest {
             listOf(10L, 20L),
             CborSet.decode(untaggedArray, CardanoEra.BABBAGE, nonEmpty = true) { (it as CborInteger).value.toLong() }.toList(),
         )
-        assertFailsWith<CborException> {
-            CborSet.decode(untaggedArray, CardanoEra.CONWAY, nonEmpty = false) { (it as CborInteger).value.toLong() }
-        }
+        assertEquals(
+            listOf(10L, 20L),
+            CborSet.decode(untaggedArray, CardanoEra.CONWAY, nonEmpty = true) { (it as CborInteger).value.toLong() }.toList(),
+        )
     }
 
     @Test

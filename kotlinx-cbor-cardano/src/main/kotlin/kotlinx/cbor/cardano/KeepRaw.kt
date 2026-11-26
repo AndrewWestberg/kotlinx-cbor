@@ -9,12 +9,13 @@ import kotlinx.cbor.model.CborTag
 import java.util.function.Function
 
 /**
- * Hash-preserving CBOR slice wrapper matching `Annotated` in `cardano-ledger-binary` and `KeepRaw<T>`
+ * Wire-slice-preserving CBOR wrapper matching `Annotated` in `cardano-ledger-binary` and `KeepRaw<T>`
  * in `amaru` / `pallas-codec`.
  *
  * Retains the exact wire CBOR bytes of [value] (including non-preferred integer widths, indefinite-length
- * containers, or non-canonical map ordering from historical eras) so cryptographic digests (`Blake2b-256`)
- * and re-serialization match on-chain bytes verbatim.
+ * containers, or non-canonical map ordering from historical eras) so callers can re-emit verbatim wire bytes
+ * or compute cryptographic digests (such as `Blake2b-256`) externally over [rawBytes] / [rawSlice]
+ * (cryptographic hashing itself is outside the scope of `kotlinx-cbor`).
  */
 class KeepRaw<out T> private constructor(
     val value: T,
@@ -46,14 +47,17 @@ class KeepRaw<out T> private constructor(
     fun toEmbeddedCborTag24(): CborByteString =
         CborByteString(LongByteBuffer.wrap(retainedBytes.copyOf()), tag = CborTag(CborTag.ENCODED_CBOR))
 
-    /** Writes the exact retained CBOR wire bytes into [buffer] (or allocates a new [LongByteBuffer] if `null`). */
+    /**
+     * Appends the exact retained CBOR wire bytes into [buffer] without flipping its cursor
+     * (or allocates and returns a new readable [LongByteBuffer] if [buffer] is `null`).
+     */
     @JvmOverloads
     fun encode(buffer: LongByteBuffer? = null): LongByteBuffer {
         if (buffer == null) {
             return LongByteBuffer.wrap(retainedBytes.copyOf())
         }
         buffer.put(LongByteBuffer.wrap(retainedBytes))
-        return buffer.flip()
+        return buffer
     }
 
     /** Returns the exact retained CBOR wire bytes. */
@@ -66,10 +70,11 @@ class KeepRaw<out T> private constructor(
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is KeepRaw<*>) return false
-        return value == other.value && retainedBytes.contentEquals(other.retainedBytes)
+        if (!retainedBytes.contentEquals(other.retainedBytes)) return false
+        return valuesEqual(value, other.value)
     }
 
-    override fun hashCode(): Int = 31 * (value?.hashCode() ?: 0) + retainedBytes.contentHashCode()
+    override fun hashCode(): Int = retainedBytes.contentHashCode()
 
     override fun toString(): String = "KeepRaw(value=$value, byteLength=${retainedBytes.size}, rawHex=${rawHex()})"
 
@@ -193,5 +198,29 @@ class KeepRaw<out T> private constructor(
             value: T,
             rawBytes: ByteArray,
         ): KeepRaw<T> = KeepRaw(value, rawBytes.copyOf())
+
+        private fun valuesEqual(
+            a: Any?,
+            b: Any?,
+        ): Boolean {
+            if (a === b) return true
+            if (a == null || b == null) return false
+            if (a is ByteArray && b is ByteArray) return a.contentEquals(b)
+            if (a is IntArray && b is IntArray) return a.contentEquals(b)
+            if (a is LongArray && b is LongArray) return a.contentEquals(b)
+            if (a is ShortArray && b is ShortArray) return a.contentEquals(b)
+            if (a is BooleanArray && b is BooleanArray) return a.contentEquals(b)
+            if (a is CharArray && b is CharArray) return a.contentEquals(b)
+            if (a is FloatArray && b is FloatArray) return a.contentEquals(b)
+            if (a is DoubleArray && b is DoubleArray) return a.contentEquals(b)
+            if (a is Array<*> && b is Array<*>) return a.contentDeepEquals(b)
+            if (hasCustomEquals(a.javaClass) || hasCustomEquals(b.javaClass)) {
+                return a == b
+            }
+            return a.javaClass == b.javaClass
+        }
+
+        private fun hasCustomEquals(cls: Class<*>): Boolean =
+            cls.getMethod("equals", Any::class.java).declaringClass != Any::class.java
     }
 }

@@ -12,13 +12,15 @@ import java.util.function.Function
  * Cardano CDDL `set<T> = #6.258([* T]) / [* T]`, `nonempty_set<T> = #6.258([+ T]) / [+ T]`,
  * and `nonempty_oset<T> = #6.258([+ T]) / [+ T]` (CIP-0099 / Conway & Dijkstra ledgers).
  *
- * - Under [CardanoEra.CONWAY]: strictly requires CBOR Tag `258`, rejects duplicate elements,
- *   and rejects empty sets when `nonEmpty = true` (or via [decodeNonEmpty]).
- * - Under [CardanoEra.DIJKSTRA]: accepts both Tag `258` and untagged arrays per `dijkstra.cddl`,
+ * - Under [CardanoEra.CONWAY] and [CardanoEra.DIJKSTRA]: accepts both CBOR Tag `258` (`#6.258`)
+ *   and untagged arrays per `conway.cddl`, `dijkstra.cddl`, and `cardano-ledger-binary` (`decodeSetNamed`),
  *   emits Tag `258` on encode by default, strictly rejects duplicate elements, and rejects empty
- *   sets when `nonEmpty = true`.
- * - Under permissive eras ([CardanoEra.BYRON]..[CardanoEra.BABBAGE]): accepts both untagged arrays
- *   and Tag `258` arrays, deduplicating repeated elements in insertion order.
+ *   sets when `nonEmpty = true` (or via [decodeNonEmpty]).
+ * - Under [CardanoEra.SHELLEY] through [CardanoEra.BABBAGE] (protocol versions `2..8`): forbids CBOR
+ *   Tag `258` on decode, accepts untagged arrays (deduplicating repeated elements in insertion order),
+ *   and omits Tag `258` on encode by default.
+ * - Under [CardanoEra.BYRON]: accepts both untagged and Tag `258` arrays, deduplicating repeated elements
+ *   in insertion order and omitting Tag `258` on encode by default.
  */
 class CborSet<T> private constructor(
     private val backing: LinkedHashSet<T>,
@@ -54,7 +56,7 @@ class CborSet<T> private constructor(
     @JvmOverloads
     fun encodeToByteArray(
         era: CardanoEra = CardanoEra.CONWAY,
-        includeTag258: Boolean = era.encodeSetTag258 || hasTag258,
+        includeTag258: Boolean = era.encodeSetTag258,
         elementEncoder: Function<in T, out CborDataItem>,
     ): ByteArray = Cbor.encodeToByteArray(toDataItem(includeTag258, elementEncoder), era.encoderConfig)
 
@@ -63,6 +65,11 @@ class CborSet<T> private constructor(
     companion object {
         const val SET_TAG: Long = 258L
         private val SET_TAG_ULONG: ULong = 258uL
+
+        internal fun <T> create(
+            backing: LinkedHashSet<T>,
+            hasTag258: Boolean,
+        ): CborSet<T> = CborSet(backing, hasTag258 = hasTag258)
 
         @JvmStatic
         @JvmOverloads
@@ -117,6 +124,9 @@ class CborSet<T> private constructor(
                 if (tag != null) {
                     if (tag.ulongValue != SET_TAG_ULONG || tag.tag != null) {
                         throw CborException("Expected CBOR Tag 258 (#6.258) for CborSet, got tag=$tag")
+                    }
+                    if (!era.allowSetTag258) {
+                        throw CborException("Cardano era $era forbids CBOR Tag 258 (#6.258) on CborSet")
                     }
                     true
                 } else {
