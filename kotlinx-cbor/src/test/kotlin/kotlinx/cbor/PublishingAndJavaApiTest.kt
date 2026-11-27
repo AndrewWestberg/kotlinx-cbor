@@ -461,8 +461,29 @@ class PublishingAndJavaApiTest {
 
                     byte[] detBytes = Cbor.CORE_DETERMINISTIC.encodeToByteArray(new CborMap(canonical));
                     CborDataItem roundTripped = Cbor.decodeFull(detBytes, CborDecoderConfig.CORE_DETERMINISTIC);
-                    if (CborDiagnosticNotation.format(roundTripped).isEmpty()) {
+                    String formattedDiag = CborDiagnosticNotation.format(roundTripped);
+                    if (formattedDiag.isEmpty()) {
                         throw new AssertionError("Expected diagnostic notation");
+                    }
+                    CborDataItem parsedDiag = CborDiagnosticNotation.parse(formattedDiag);
+                    if (!Arrays.equals(detBytes, Cbor.CORE_DETERMINISTIC.encodeToByteArray(parsedDiag))) {
+                        throw new AssertionError("Expected CborDiagnosticNotation.parse round-trip in Java");
+                    }
+                    byte[] directDiagBytes = CborDiagnosticNotation.parseToByteArray("24(<< \"IETF\" >>)");
+                    if (!Arrays.equals(new byte[] {(byte) 0xd8, 0x18, 0x45, 0x64, 0x49, 0x45, 0x54, 0x46}, directDiagBytes)) {
+                        throw new AssertionError("Expected CborDiagnosticNotation.parseToByteArray embedded CBOR match in Java");
+                    }
+                    List<CborDataItem> parsedSeq = CborDiagnosticNotation.parseSequence("1, 'hi', b64'AQID'");
+                    if (parsedSeq.size() != 3 ||
+                        !Cbor.parseDiagnosticSequence("10 20").equals(List.of(new CborInteger(10L), new CborInteger(20L))) ||
+                        !Cbor.DEFAULT.parseDiagnosticSequence("30").equals(List.of(new CborInteger(30L)))) {
+                        throw new AssertionError("Expected diagnostic sequence parsing in Java");
+                    }
+                    CborDataItem cborDiagItem = Cbor.parseDiagnostic("[_0 0_0, true]");
+                    if (!"[_0 0_0, true]".equals(Cbor.formatDiagnostic(cborDiagItem, true, true)) ||
+                        !"[0, true]".equals(Cbor.DEFAULT.formatDiagnostic(cborDiagItem)) ||
+                        !Cbor.CORE_DETERMINISTIC.parseDiagnostic("[0, true]").equals(cborDiagItem)) {
+                        throw new AssertionError("Expected Cbor / CborCodec parseDiagnostic & formatDiagnostic round-trip in Java");
                     }
                     BigInteger bigVal = BigInteger.ONE.shiftLeft(72);
                     CborDataItem bigItem = CborBignum.encode(bigVal);
@@ -793,6 +814,24 @@ class PublishingAndJavaApiTest {
                     try {
                         CborSimpleValue.ofUnsigned(24);
                         throw new AssertionError("Expected CborException for reserved simple value 24");
+                    } catch (CborException expected) {
+                        if (expected.getMessage() == null) throw new AssertionError("Missing message");
+                    }
+                    try {
+                        CborDiagnosticNotation.parse("1(");
+                        throw new AssertionError("Expected CborException from CborDiagnosticNotation.parse");
+                    } catch (CborException expected) {
+                        if (expected.getOffset() == null) throw new AssertionError("Expected diagnostic offset on CborException");
+                    }
+                    try {
+                        Cbor.parseDiagnostic("invalid");
+                        throw new AssertionError("Expected CborException from Cbor.parseDiagnostic");
+                    } catch (CborException expected) {
+                        if (expected.getMessage() == null) throw new AssertionError("Missing message");
+                    }
+                    try {
+                        Cbor.CORE_DETERMINISTIC.parseDiagnostic("[_ 1]");
+                        throw new AssertionError("Expected CborException from CborCodec.parseDiagnostic");
                     } catch (CborException expected) {
                         if (expected.getMessage() == null) throw new AssertionError("Missing message");
                     }
@@ -1562,7 +1601,30 @@ class PublishingAndJavaApiTest {
             listOf(
                 requireMethod("kotlinx/cbor/Cbor", "decodeFull", "([B)Lkotlinx/cbor/model/CborDataItem;"),
                 requireMethod("kotlinx/cbor/Cbor", "decodeFull", "([BII)Lkotlinx/cbor/model/CborDataItem;"),
+                requireMethod("kotlinx/cbor/Cbor", "parseDiagnostic", "(Ljava/lang/String;)Lkotlinx/cbor/model/CborDataItem;"),
+                requireMethod(
+                    "kotlinx/cbor/Cbor",
+                    "parseDiagnostic",
+                    "(Ljava/lang/String;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/model/CborDataItem;",
+                ),
+                requireMethod("kotlinx/cbor/Cbor", "parseDiagnosticSequence", "(Ljava/lang/String;)Ljava/util/List;"),
+                requireMethod("kotlinx/cbor/Cbor", "formatDiagnostic", "(Lkotlinx/cbor/model/CborDataItem;)Ljava/lang/String;"),
                 requireMethod("kotlinx/cbor/CborCodec", "decodeFull", "([B)Lkotlinx/cbor/model/CborDataItem;"),
+                requireMethod("kotlinx/cbor/CborCodec", "parseDiagnostic", "(Ljava/lang/String;)Lkotlinx/cbor/model/CborDataItem;"),
+                requireMethod("kotlinx/cbor/CborCodec", "parseDiagnosticSequence", "(Ljava/lang/String;)Ljava/util/List;"),
+                requireMethod("kotlinx/cbor/CborCodec", "formatDiagnostic", "(Lkotlinx/cbor/model/CborDataItem;)Ljava/lang/String;"),
+                requireMethod(
+                    "kotlinx/cbor/model/CborDiagnosticNotation",
+                    "parse",
+                    "(Ljava/lang/String;)Lkotlinx/cbor/model/CborDataItem;",
+                ),
+                requireMethod(
+                    "kotlinx/cbor/model/CborDiagnosticNotation",
+                    "parse",
+                    "(Ljava/lang/String;ILkotlinx/cbor/DuplicateMapKeyPolicy;)Lkotlinx/cbor/model/CborDataItem;",
+                ),
+                requireMethod("kotlinx/cbor/model/CborDiagnosticNotation", "parseSequence", "(Ljava/lang/String;)Ljava/util/List;"),
+                requireMethod("kotlinx/cbor/model/CborDiagnosticNotation", "parseToByteArray", "(Ljava/lang/String;)[B"),
                 requireMethod("kotlinx/cbor/buffer/LongByteBuffer", "asString", "()Ljava/lang/String;"),
                 requireMethod("kotlinx/cbor/buffer/LongByteBuffer", "asString", "(Z)Ljava/lang/String;"),
                 requireMethod("kotlinx/cbor/model/CborDataItem", "encodedSize", "()J"),

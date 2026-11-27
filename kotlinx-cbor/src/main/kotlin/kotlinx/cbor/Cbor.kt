@@ -114,6 +114,30 @@ class CborCodec
         fun encodeToByteArray(item: CborDataItem): ByteArray = Cbor.encodeToByteArray(item, encoderConfig)
 
         /**
+         * Parses a single [CborDataItem] from RFC 8949 / RFC 8610 diagnostic notation using [decoderConfig].
+         */
+        @Throws(CborException::class)
+        fun parseDiagnostic(diagnostic: String): CborDataItem = Cbor.parseDiagnostic(diagnostic, decoderConfig)
+
+        /**
+         * Parses an RFC 8742 CBOR Sequence from diagnostic notation using [decoderConfig].
+         */
+        @Throws(CborException::class)
+        fun parseDiagnosticSequence(diagnostic: String): List<CborDataItem> =
+            Cbor.parseDiagnosticSequence(diagnostic, decoderConfig)
+
+        /**
+         * Formats [item] in RFC 8949 Section 8 diagnostic notation.
+         */
+        @JvmOverloads
+        @Throws(CborException::class)
+        fun formatDiagnostic(
+            item: CborDataItem,
+            interpretBignums: Boolean = true,
+            encodingIndicators: Boolean = false,
+        ): String = Cbor.formatDiagnostic(item, interpretBignums, encodingIndicators)
+
+        /**
          * Encodes [item] according to [encoderConfig] and wraps the encoded bytes in a `Tag 24` [CborByteString].
          */
         @JvmOverloads
@@ -455,6 +479,42 @@ object Cbor {
         writeConfiguredItem(out, item, config)
         return out.toByteArray()
     }
+
+    /**
+     * Parses a single [CborDataItem] from RFC 8949 Section 8 / RFC 8610 Appendix G diagnostic notation,
+     * applying [config] constraints and validation rules.
+     */
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    fun parseDiagnostic(
+        diagnostic: String,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+    ): CborDataItem = parseCborDiagnostic(diagnostic, config)
+
+    /**
+     * Parses an RFC 8742 CBOR Sequence from diagnostic notation (zero or more comma-separated or
+     * whitespace-separated root CBOR data items), applying [config] constraints and validation rules.
+     */
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    fun parseDiagnosticSequence(
+        diagnostic: String,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+    ): List<CborDataItem> = parseCborDiagnosticSequence(diagnostic, config)
+
+    /**
+     * Formats [item] in RFC 8949 Section 8 diagnostic notation.
+     */
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    fun formatDiagnostic(
+        item: CborDataItem,
+        interpretBignums: Boolean = true,
+        encodingIndicators: Boolean = false,
+    ): String = CborDiagnosticNotation.format(item, interpretBignums = interpretBignums, encodingIndicators = encodingIndicators)
 
     @JvmStatic
     @JvmOverloads
@@ -820,9 +880,14 @@ internal fun writeConfiguredItem(
                             curOut.write(0x7f)
                             for (chunk in cur.previewChunks()) {
                                 require(!chunk.chunked && chunk.tag == null) { "Text string chunks must be untagged and definite" }
-                                val utf8 = chunk.longByteBuffer.toByteArray()
-                                writeHeader(curOut, 3, utf8.size.toULong())
-                                curOut.write(utf8)
+                                val chunkSlice = if (retainSlices) chunk.cbor else null
+                                if (chunkSlice != null) {
+                                    curOut.write(chunkSlice.toArray(ValueLayout.JAVA_BYTE))
+                                } else {
+                                    val utf8 = chunk.longByteBuffer.toByteArray()
+                                    writeHeader(curOut, 3, utf8.size.toULong())
+                                    curOut.write(utf8)
+                                }
                             }
                             curOut.write(0xff)
                         } else {
@@ -1293,7 +1358,8 @@ private fun writeShortestFloat(
     writeFixedBigEndian(out, raw.toULong(), 8)
 }
 
-private fun floatBitsPreservingNaN(value: Double): Int {
+@JvmSynthetic
+internal fun floatBitsPreservingNaN(value: Double): Int {
     if (!value.isNaN()) return value.toFloat().toRawBits()
     val raw = value.toRawBits()
     val signBit = (raw ushr 63).toInt() and 1
