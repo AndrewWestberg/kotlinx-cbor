@@ -468,7 +468,7 @@ class CborGenerator private constructor(
                                 )
                             }
                             prepareValueWrite(major = 7, indefinite = false)
-                            val bits = floatBitsPreservingNaNGenerator(effectiveFloat)
+                            val bits = floatBitsPreservingNaN(effectiveFloat)
                             writeHeaderWithFixedWidthInline(0xfa, bits.toUInt().toULong(), 4) { flushBufferSuspend() }
                             completeValueWrite { flushBufferSuspend() }
                         }
@@ -867,7 +867,7 @@ class CborGenerator private constructor(
                                 )
                             }
                             prepareValueWrite(major = 7, indefinite = false)
-                            val bits = floatBitsPreservingNaNGenerator(effectiveFloat)
+                            val bits = floatBitsPreservingNaN(effectiveFloat)
                             writeHeaderWithFixedWidthInline(0xfa, bits.toUInt().toULong(), 4) { flushBufferSync() }
                             completeValueWrite { flushBufferSync() }
                         }
@@ -1602,19 +1602,14 @@ class CborGenerator private constructor(
         flush: () -> Unit,
     ) {
         val effectiveValue = normalizeDoubleZeroIfConfigured(value)
-        if (config.canonicalMode != CanonicalMode.NONE && effectiveValue.isNaN() && !config.canonicalizeNaN) {
-            val raw = effectiveValue.toRawBits()
-            val signBit = (raw ushr 63).toInt() and 1
-            val frac52 = raw and 0x000fffffffffffffL
-            val isCanonicalHalfNaN =
-                signBit == 0 &&
-                    (frac52 and ((1L shl 42) - 1L)) == 0L &&
-                    (frac52 ushr 42) == 0x0200L
-            if (!isCanonicalHalfNaN) {
-                throw CborException(
-                    "Non-canonical NaN encoding is not permitted in ${config.canonicalMode} mode; only 0xf97e00 is valid",
-                )
-            }
+        if (config.canonicalMode != CanonicalMode.NONE &&
+            effectiveValue.isNaN() &&
+            !config.canonicalizeNaN &&
+            effectiveValue.toRawBits() != 0x7ff8000000000000L
+        ) {
+            throw CborException(
+                "Non-canonical NaN encoding is not permitted in ${config.canonicalMode} mode; only 0xf97e00 is valid",
+            )
         }
         prepareValueWrite(major = 7, indefinite = false)
         writeNarrowedFloatBodyInline(effectiveValue, flush)
@@ -1625,62 +1620,24 @@ class CborGenerator private constructor(
         value: Double,
         flush: () -> Unit,
     ) {
-        if (value.isNaN()) {
-            if (config.canonicalizeNaN) {
-                ensureSpaceInline(3, flush)
-                buffer[pos++] = 0xf9.toByte()
-                buffer[pos++] = 0x7e.toByte()
-                buffer[pos++] = 0x00.toByte()
-                bytesWritten += 3L
-                return
-            }
-            val raw = value.toRawBits()
-            val signBit = (raw ushr 63).toInt() and 1
-            val frac52 = raw and 0x000fffffffffffffL
-            if ((frac52 and ((1L shl 42) - 1L)) == 0L && (frac52 ushr 42) != 0L) {
-                val half = (signBit shl 15) or 0x7c00 or (frac52 ushr 42).toInt()
-                if (config.canonicalMode != CanonicalMode.NONE && (half and 0xffff) != 0x7e00) {
-                    throw CborException(
-                        "Non-canonical NaN encoding is not permitted in ${config.canonicalMode} mode; only 0xf97e00 is valid",
-                    )
-                }
+        selectShortestFloat(
+            value = value,
+            canonicalizeNaN = config.canonicalizeNaN,
+            canonicalMode = config.canonicalMode,
+            onHalf = { half ->
                 ensureSpaceInline(3, flush)
                 buffer[pos++] = 0xf9.toByte()
                 buffer[pos++] = ((half ushr 8) and 0xff).toByte()
                 buffer[pos++] = (half and 0xff).toByte()
                 bytesWritten += 3L
-                return
-            }
-            if (config.canonicalMode != CanonicalMode.NONE) {
-                throw CborException(
-                    "Non-canonical NaN encoding is not permitted in ${config.canonicalMode} mode; only 0xf97e00 is valid",
-                )
-            }
-            if ((frac52 and ((1L shl 29) - 1L)) == 0L && (frac52 ushr 29) != 0L) {
-                val single = (signBit shl 31) or 0x7f800000 or (frac52 ushr 29).toInt()
+            },
+            onSingle = { single ->
                 writeHeaderWithFixedWidthInline(0xfa, single.toUInt().toULong(), 4, flush)
-                return
-            }
-            writeHeaderWithFixedWidthInline(0xfb, raw.toULong(), 8, flush)
-            return
-        }
-
-        val raw = value.toRawBits()
-        val half = doubleToHalfBits(value)
-        if (halfBitsToDouble(half).toRawBits() == raw) {
-            ensureSpaceInline(3, flush)
-            buffer[pos++] = 0xf9.toByte()
-            buffer[pos++] = ((half ushr 8) and 0xff).toByte()
-            buffer[pos++] = (half and 0xff).toByte()
-            bytesWritten += 3L
-            return
-        }
-        val single = value.toFloat()
-        if (single.toDouble().toRawBits() == raw) {
-            writeHeaderWithFixedWidthInline(0xfa, single.toRawBits().toUInt().toULong(), 4, flush)
-            return
-        }
-        writeHeaderWithFixedWidthInline(0xfb, raw.toULong(), 8, flush)
+            },
+            onDouble = { raw ->
+                writeHeaderWithFixedWidthInline(0xfb, raw.toULong(), 8, flush)
+            },
+        )
     }
 
     // --- Tree encoding (suspend & pure-sync variants) ---
@@ -2282,7 +2239,7 @@ class CborGenerator private constructor(
                     bytesWritten += 3L
                 }
                 CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT -> {
-                    val bits = floatBitsPreservingNaNGenerator(effectiveValue)
+                    val bits = floatBitsPreservingNaN(effectiveValue)
                     writeHeaderWithFixedWidthInline(0xfa, bits.toUInt().toULong(), 4, flush)
                 }
                 else -> {
@@ -2974,14 +2931,6 @@ class CborGenerator private constructor(
                 }
             }
             return bytes
-        }
-
-        private fun floatBitsPreservingNaNGenerator(value: Double): Int {
-            if (!value.isNaN()) return value.toFloat().toRawBits()
-            val raw = value.toRawBits()
-            val signBit = (raw ushr 63).toInt() and 1
-            val frac23 = ((raw and 0x000fffffffffffffL) ushr 29).toInt().coerceAtLeast(1)
-            return (signBit shl 31) or 0x7f800000 or frac23
         }
     }
 }

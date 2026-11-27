@@ -1003,7 +1003,7 @@ internal fun writeConfiguredItem(
                                 out = curOut,
                                 value = effectiveValue,
                                 canonicalizeNaN = config.canonicalizeNaN,
-                                requireCanonicalNaN = requireCanonicalNaN,
+                                canonicalMode = config.canonicalMode,
                             )
                         } else {
                             if (requireCanonicalNaN && effectiveValue.isNaN()) {
@@ -1276,6 +1276,60 @@ internal fun singleBitsToDoublePreservingNaN(bits: Int): Double =
     }
 
 /**
+ * Selects the shortest lossless IEEE 754 representation (`binary16`, `binary32`, or `binary64`)
+ * for [value] under RFC 8949 section 4.1 / 4.2.1 rules (preserving `-0.0` sign and NaN sign/payload bits).
+ * When [canonicalMode] is not [CanonicalMode.NONE] and [canonicalizeNaN] is `false`, rejects any NaN
+ * whose shortest representation is not canonical `0xf97e00`.
+ */
+@JvmSynthetic
+internal inline fun <R> selectShortestFloat(
+    value: Double,
+    canonicalizeNaN: Boolean = false,
+    canonicalMode: CanonicalMode = CanonicalMode.NONE,
+    onHalf: (Int) -> R,
+    onSingle: (Int) -> R,
+    onDouble: (Long) -> R,
+): R {
+    if (value.isNaN()) {
+        if (canonicalizeNaN) {
+            return onHalf(0x7e00)
+        }
+        val raw = value.toRawBits()
+        val signBit = (raw ushr 63).toInt() and 1
+        val frac52 = raw and 0x000fffffffffffffL
+        if ((frac52 and ((1L shl 42) - 1L)) == 0L && (frac52 ushr 42) != 0L) {
+            val half = (signBit shl 15) or 0x7c00 or (frac52 ushr 42).toInt()
+            if (canonicalMode != CanonicalMode.NONE && (half and 0xffff) != 0x7e00) {
+                throw CborException(
+                    "Non-canonical NaN encoding is not permitted in $canonicalMode mode; only 0xf97e00 is valid",
+                )
+            }
+            return onHalf(half)
+        }
+        if (canonicalMode != CanonicalMode.NONE) {
+            throw CborException(
+                "Non-canonical NaN encoding is not permitted in $canonicalMode mode; only 0xf97e00 is valid",
+            )
+        }
+        if ((frac52 and ((1L shl 29) - 1L)) == 0L && (frac52 ushr 29) != 0L) {
+            return onSingle((signBit shl 31) or 0x7f800000 or (frac52 ushr 29).toInt())
+        }
+        return onDouble(raw)
+    }
+
+    val raw = value.toRawBits()
+    val half = doubleToHalfBits(value)
+    if (halfBitsToDouble(half).toRawBits() == raw) {
+        return onHalf(half)
+    }
+    val single = value.toFloat()
+    if (single.toDouble().toRawBits() == raw) {
+        return onSingle(single.toRawBits())
+    }
+    return onDouble(raw)
+}
+
+/**
  * Returns the shortest lossless IEEE 754 byte width (`2`, `4`, or `8`) for [value]
  * under RFC 8949 section 4.1 / 4.2.1 rules (preserving `-0.0` sign and NaN sign/payload bits).
  */
@@ -1283,79 +1337,39 @@ internal fun singleBitsToDoublePreservingNaN(bits: Int): Double =
 internal fun shortestFloatByteWidth(
     value: Double,
     canonicalizeNaN: Boolean = false,
-): Int {
-    if (value.isNaN()) {
-        if (canonicalizeNaN) return 2
-        val raw = value.toRawBits()
-        val frac52 = raw and 0x000fffffffffffffL
-        if ((frac52 and ((1L shl 42) - 1L)) == 0L && (frac52 ushr 42) != 0L) return 2
-        if ((frac52 and ((1L shl 29) - 1L)) == 0L && (frac52 ushr 29) != 0L) return 4
-        return 8
-    }
-    val raw = value.toRawBits()
-    val half = doubleToHalfBits(value)
-    if (halfBitsToDouble(half).toRawBits() == raw) return 2
-    val single = value.toFloat()
-    if (!single.isNaN() && single.toDouble().toRawBits() == raw) return 4
-    return 8
-}
+): Int =
+    selectShortestFloat(
+        value = value,
+        canonicalizeNaN = canonicalizeNaN,
+        onHalf = { 2 },
+        onSingle = { 4 },
+        onDouble = { 8 },
+    )
 
 private fun writeShortestFloat(
     out: ByteArrayOutputStream,
     value: Double,
     canonicalizeNaN: Boolean,
-    requireCanonicalNaN: Boolean = false,
+    canonicalMode: CanonicalMode = CanonicalMode.NONE,
 ) {
-    if (value.isNaN()) {
-        if (canonicalizeNaN) {
-            out.write(0xf9)
-            out.write(0x7e)
-            out.write(0x00)
-            return
-        }
-        val raw = value.toRawBits()
-        val signBit = (raw ushr 63).toInt() and 1
-        val frac52 = raw and 0x000fffffffffffffL
-        if ((frac52 and ((1L shl 42) - 1L)) == 0L && (frac52 ushr 42) != 0L) {
-            val half = (signBit shl 15) or 0x7c00 or (frac52 ushr 42).toInt()
-            if (requireCanonicalNaN && (half and 0xffff) != 0x7e00) {
-                throw CborException("Non-canonical NaN encoding is not permitted in canonical mode; only 0xf97e00 is valid")
-            }
+    selectShortestFloat(
+        value = value,
+        canonicalizeNaN = canonicalizeNaN,
+        canonicalMode = canonicalMode,
+        onHalf = { half ->
             out.write(0xf9)
             out.write((half ushr 8) and 0xff)
             out.write(half and 0xff)
-            return
-        }
-        if (requireCanonicalNaN) {
-            throw CborException("Non-canonical NaN encoding is not permitted in canonical mode; only 0xf97e00 is valid")
-        }
-        if ((frac52 and ((1L shl 29) - 1L)) == 0L && (frac52 ushr 29) != 0L) {
-            val single = (signBit shl 31) or 0x7f800000 or (frac52 ushr 29).toInt()
+        },
+        onSingle = { single ->
             out.write(0xfa)
             writeFixedBigEndian(out, single.toUInt().toULong(), 4)
-            return
-        }
-        out.write(0xfb)
-        writeFixedBigEndian(out, raw.toULong(), 8)
-        return
-    }
-
-    val raw = value.toRawBits()
-    val half = doubleToHalfBits(value)
-    if (halfBitsToDouble(half).toRawBits() == raw) {
-        out.write(0xf9)
-        out.write((half ushr 8) and 0xff)
-        out.write(half and 0xff)
-        return
-    }
-    val single = value.toFloat()
-    if (single.toDouble().toRawBits() == raw) {
-        out.write(0xfa)
-        writeFixedBigEndian(out, single.toRawBits().toUInt().toULong(), 4)
-        return
-    }
-    out.write(0xfb)
-    writeFixedBigEndian(out, raw.toULong(), 8)
+        },
+        onDouble = { raw ->
+            out.write(0xfb)
+            writeFixedBigEndian(out, raw.toULong(), 8)
+        },
+    )
 }
 
 @JvmSynthetic

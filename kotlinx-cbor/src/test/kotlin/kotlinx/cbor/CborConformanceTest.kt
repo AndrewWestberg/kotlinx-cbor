@@ -324,6 +324,92 @@ class CborConformanceTest {
     }
 
     @Test
+    fun `all 65536 binary16 patterns and 1022 signaling NaNs preserve payload parity across codecs`(): Unit =
+        runBlocking {
+            var signalingNanCount = 0
+            val narrowOnlyConfig = CborEncoderConfig(narrowFloats = true, retainParsedSlices = false)
+            val wire = ByteArray(3)
+            wire[0] = 0xf9.toByte()
+            for (bits in 0..65535) {
+                wire[1] = (bits ushr 8).toByte()
+                wire[2] = bits.toByte()
+
+                val v = halfBitsToDouble(bits)
+                val raw = v.toRawBits()
+                assertEquals(bits, doubleToHalfBits(v), "doubleToHalfBits round-trip mismatch at 0x${bits.toString(16)}")
+                assertEquals(2, shortestFloatByteWidth(v, canonicalizeNaN = false), "shortestFloatByteWidth mismatch at 0x${bits.toString(16)}")
+
+                val exponent = (bits ushr 10) and 31
+                val fraction = bits and 1023
+                if (exponent == 31 && fraction != 0 && (fraction and 0x0200) == 0) {
+                    signalingNanCount++
+                    assertEquals(0L, raw and 0x0008000000000000L, "Signaling NaN quieted at 0x${bits.toString(16)}")
+                }
+
+                val floatItem = CborFloat(v, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT)
+                val cborBytes = Cbor.encodeToByteArray(floatItem, narrowOnlyConfig)
+                assertContentEquals(wire, cborBytes, "Cbor preferred narrowing mismatch at 0x${bits.toString(16)}")
+
+                val genBytes =
+                    CborGenerator.toByteArray(narrowOnlyConfig) {
+                        writeFloat64Blocking(v)
+                    }
+                assertContentEquals(wire, genBytes, "CborGenerator sync narrowing mismatch at 0x${bits.toString(16)}")
+
+                if (!v.isNaN() || bits == 0x7e00) {
+                    assertContentEquals(wire, Cbor.CORE_DETERMINISTIC.encodeToByteArray(floatItem))
+                    assertContentEquals(
+                        wire,
+                        CborGenerator.toByteArray(CborEncoderConfig.CORE_DETERMINISTIC) {
+                            writeFloat64Blocking(v)
+                        },
+                    )
+                } else {
+                    assertFailsWith<CborException> { Cbor.CORE_DETERMINISTIC.encodeToByteArray(floatItem) }
+                    assertFailsWith<CborException> {
+                        CborGenerator.toByteArray(CborEncoderConfig.CORE_DETERMINISTIC) {
+                            writeFloat64Blocking(v)
+                        }
+                    }
+                }
+
+                val modelBytes = CborFloat(v, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT).encodeCbor().toByteArray()
+                assertContentEquals(wire, modelBytes, "CborOther.encodeCbor mismatch at 0x${bits.toString(16)}")
+
+                val parsedRaw =
+                    CborParser.fromBytes(wire).use { parser ->
+                        assertEquals(CborTokenType.FLOAT, parser.nextTokenBlocking())
+                        parser.floatValue.toRawBits()
+                    }
+                assertEquals(raw, parsedRaw, "CborParser mismatch at 0x${bits.toString(16)}")
+                assertEquals(raw, (Cbor.decodeFull(wire) as CborFloat).value.toRawBits(), "CborReader mismatch at 0x${bits.toString(16)}")
+            }
+            assertEquals(1022, signalingNanCount)
+
+            // Verify coroutine CborGenerator narrowing and copyCurrentEvent on signaling NaN 0x7c01 and float32 sNaN
+            val sNanHalfWire = "f97c01".hexToByteArray()
+            val sNanHalfVal = halfBitsToDouble(0x7c01)
+            val pipe = CborBytePipe(64L)
+            CborGenerator(pipe, narrowOnlyConfig, closePipeOnClose = true).use { gen ->
+                gen.writeFloat64(sNanHalfVal)
+                gen.closeSuspend()
+            }
+            val out = java.io.ByteArrayOutputStream()
+            pipe.asByteBufferFlow().collect { out.write(it.toByteArray()) }
+            assertContentEquals(sNanHalfWire, out.toByteArray())
+
+            val sNanSingleWire = "fa7f800001".hexToByteArray()
+            val copiedSync =
+                CborGenerator.toByteArray(CborEncoderConfig.DEFAULT) {
+                    CborParser.fromBytes(sNanSingleWire).use { parser ->
+                        assertEquals(CborTokenType.FLOAT, parser.nextTokenBlocking())
+                        copyCurrentStructureBlocking(parser)
+                    }
+                }
+            assertContentEquals(sNanSingleWire, copiedSync)
+        }
+
+    @Test
     fun `deep array and map keys hash and compare without recursion`() =
         runBlocking {
             val unbounded = CborDecoderConfig(streamConstraints = CborStreamConstraints.UNBOUNDED)
