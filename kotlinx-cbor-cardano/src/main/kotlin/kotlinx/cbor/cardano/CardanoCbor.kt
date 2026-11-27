@@ -9,6 +9,7 @@ import kotlinx.cbor.CborException
 import kotlinx.cbor.DuplicateMapKeyPolicy
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.model.CborArray
+import kotlinx.cbor.model.CborBignum
 import kotlinx.cbor.model.CborDataItem
 import kotlinx.cbor.model.CborRational
 
@@ -135,8 +136,13 @@ class CardanoCbor
         fun decodeRational(bytes: ByteArray): CborRational {
             val item = decodeFull(bytes)
             val rational = CborRational.fromDataItem(item)
-            if ((item as CborArray).chunked) {
-                throw CborException("CborRational Tag 30 requires a definite 2-element array, got size=${item.size} chunked=true")
+            val array = item as CborArray
+            if (array.chunked) {
+                throw CborException("CborRational Tag 30 requires a definite 2-element array, got size=${array.size} chunked=true")
+            }
+            if (era >= CardanoEra.CONWAY || effectiveDecoderConfig.validateBignumTags) {
+                CborBignum.decode(array[0], requireMinimal = true)
+                CborBignum.decode(array[1], requireMinimal = true)
             }
             return rational
         }

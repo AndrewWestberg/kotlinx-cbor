@@ -111,7 +111,7 @@ enum class CardanoEra(
             CborDecoderConfig(
                 duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
                 allowIndefiniteLength = true,
-                validateBignumTags = true,
+                validateBignumTags = false,
                 streamConstraints = CborStreamConstraints.DEFAULT,
             ),
         encoderConfig = CborEncoderConfig.LENGTH_FIRST_CANONICAL,

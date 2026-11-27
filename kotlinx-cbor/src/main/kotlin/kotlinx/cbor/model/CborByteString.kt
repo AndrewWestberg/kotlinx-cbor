@@ -160,6 +160,29 @@ class CborByteString
             get() = if (chunked) segments().sumOf { it.byteSize() } else longByteBuffer.limit
 
         /**
+         * Returns an unmodifiable snapshot of the definite-length chunks when [chunked] is `true`
+         * (materializing any streaming `chunkWriterFlow` once), or an empty list when [chunked] is `false`.
+         */
+        @Throws(CborException::class)
+        fun chunkItems(): List<CborByteString> {
+            if (!chunked) return emptyList()
+            val list =
+                try {
+                    semanticChunks()
+                } catch (e: CborException) {
+                    throw e
+                } catch (e: IllegalArgumentException) {
+                    throw CborException(e.message ?: "Invalid chunked CborByteString", cause = e)
+                }
+            for (chunk in list) {
+                if (chunk.chunked || chunk.tag != null) {
+                    throw CborException("Byte string chunks must be untagged and definite")
+                }
+            }
+            return java.util.Collections.unmodifiableList(list)
+        }
+
+        /**
          * Extracts the payload bytes of this byte string into a newly allocated [ByteArray],
          * concatenating chunks if [chunked] is `true` without mutating buffer cursors.
          */

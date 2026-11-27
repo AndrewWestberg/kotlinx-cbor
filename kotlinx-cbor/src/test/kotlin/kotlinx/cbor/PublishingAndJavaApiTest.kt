@@ -1303,6 +1303,40 @@ class PublishingAndJavaApiTest {
                     if (!dupMap.equals(customCardano.decodePlutusData(dupMap.encodeToByteArray()))) {
                         throw new AssertionError("Expected custom CardanoCbor PlutusData round-trip in Java");
                     }
+
+                    // Exercise Comparable<PlutusData> (Constr < Map < List < Int < Bytes) and detailed JSON codecs in Java 21
+                    PlutusData maxAltConstr = PlutusData.constrUnsigned(
+                        "18446744073709551615",
+                        List.of(
+                            PlutusData.mapOf(new kotlin.Pair<>(PlutusData.I(1L), PlutusData.bytesOf(new byte[] {(byte) 0xab, (byte) 0xcd}))),
+                            PlutusData.listOf(PlutusData.I(BigInteger.ONE.shiftLeft(80).negate()))
+                        )
+                    );
+                    String detailedJson = maxAltConstr.toJson();
+                    String prettyJson = maxAltConstr.toJson(true);
+                    if (!maxAltConstr.equals(PlutusData.fromJson(detailedJson)) || !maxAltConstr.equals(PlutusData.fromJson(prettyJson, 64))) {
+                        throw new AssertionError("Expected detailed JSON round-trip in Java 21");
+                    }
+                    java.util.ArrayList<PlutusData> unsorted = new java.util.ArrayList<>(List.of(
+                        PlutusData.bytesOf(new byte[] {(byte) 0x80}),
+                        PlutusData.I(42L),
+                        PlutusData.listOf(PlutusData.I(1L)),
+                        PlutusData.mapOf(new kotlin.Pair<>(PlutusData.I(0L), PlutusData.I(1L))),
+                        PlutusData.constrOf(0L),
+                        maxAltConstr
+                    ));
+                    java.util.Collections.sort(unsorted);
+                    List<PlutusData> expectedOrder = List.of(
+                        PlutusData.constrOf(0L),
+                        maxAltConstr,
+                        PlutusData.mapOf(new kotlin.Pair<>(PlutusData.I(0L), PlutusData.I(1L))),
+                        PlutusData.listOf(PlutusData.I(1L)),
+                        PlutusData.I(42L),
+                        PlutusData.bytesOf(new byte[] {(byte) 0x80})
+                    );
+                    if (!unsorted.equals(expectedOrder)) {
+                        throw new AssertionError("Unexpected Comparable<PlutusData> order in Java 21: " + unsorted);
+                    }
                 }
             }
             """.trimIndent(),
@@ -1360,6 +1394,23 @@ class PublishingAndJavaApiTest {
                 check(CardanoEra.fromHfcBlockTag(8) == CardanoEra.DIJKSTRA)
                 val maxInput = CardanoTxInput(ByteArray(32), ULong.MAX_VALUE)
                 check(CardanoTxInput.fromDataItem(maxInput.toDataItem()).indexU64 == ULong.MAX_VALUE)
+                val rich = PlutusData.constrUnsigned(
+                    "18446744073709551615",
+                    listOf(
+                        PlutusData.mapOf(PlutusData.I(1L) to PlutusData.bytesFromHex("deadbeef")),
+                        PlutusData.listOf(PlutusData.I(java.math.BigInteger.ONE.shiftLeft(80))),
+                    ),
+                )
+                check(PlutusData.fromJson(rich.toJson()) == rich)
+                check(PlutusData.fromJson(rich.toJson(pretty = true)) == rich)
+                val variants = listOf(
+                    PlutusData.bytesFromHex("01"),
+                    PlutusData.I(1L),
+                    PlutusData.listOf(),
+                    PlutusData.mapOf(),
+                    PlutusData.constrOf(0L),
+                )
+                check(variants.sorted() == variants.reversed())
             }
             """.trimIndent(),
         )

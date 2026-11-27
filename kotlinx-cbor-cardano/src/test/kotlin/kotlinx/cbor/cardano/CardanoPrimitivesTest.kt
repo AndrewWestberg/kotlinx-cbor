@@ -181,11 +181,16 @@ class CardanoPrimitivesTest {
             CardanoCbor.CONWAY.decodeFull(duplicateMapBytes)
         }
 
-        // Conway also validates minimal Tag 2 / Tag 3 bignums at the CBOR decoder layer
-        val nonMinimalBignum = "c24101".hexToByteArray()
-        assertNotNull(CardanoCbor.SHELLEY.decodeFull(nonMinimalBignum))
+        // Conway and Dijkstra accept valid 0..64-byte Tag 2 / Tag 3 bounded_bytes bignums per conway.cddl
+        // (including <= 8-byte payloads, empty h'', and leading zero bytes), while decodeRational still enforces minimal bignums
+        for (bignumHex in listOf("c24101", "c240", "c24100", "c34100", "c249000000000000000001")) {
+            val bytes = bignumHex.hexToByteArray()
+            assertNotNull(CardanoCbor.SHELLEY.decodeFull(bytes))
+            assertNotNull(CardanoCbor.CONWAY.decodeFull(bytes))
+            assertNotNull(CardanoCbor.DIJKSTRA.decodeFull(bytes))
+        }
         assertFailsWith<CborException> {
-            CardanoCbor.CONWAY.decodeFull(nonMinimalBignum)
+            CardanoCbor.DIJKSTRA.decodeRational("d81e82c2410102".hexToByteArray())
         }
     }
 }
