@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -226,4 +227,31 @@ class CborByteStringTest {
             )
             assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")
         }
+
+    @Test
+    fun testChunkItemsMaterializesFlowAndRejectsTaggedOrChunkedSubchunks() {
+        val definite = CborByteString(byteArrayOf(1, 2, 3))
+        assertTrue(definite.chunkItems().isEmpty())
+
+        val fromFlow =
+            CborByteString(
+                chunked = true,
+                chunkWriterFlow =
+                    flow {
+                        emit(CborByteString(byteArrayOf(0x0a, 0x0b)))
+                        emit(CborByteString(byteArrayOf(0x0c)))
+                    },
+            )
+        assertEquals(listOf(2L, 1L), fromFlow.chunkItems().map { it.byteLength })
+        assertEquals("0a0b0c", fromFlow.toByteArray().toHexString())
+
+        val invalidNested =
+            CborByteString(
+                chunked = true,
+                chunks = mutableListOf(CborByteString(byteArrayOf(1), tag = CborTag(24uL))),
+            )
+        assertFailsWith<CborException> {
+            invalidNested.chunkItems()
+        }
+    }
 }
