@@ -1711,6 +1711,37 @@ class PublishingAndJavaApiTest {
             val expectedMask = 0x0001 or 0x0008 or 0x0010 // public static final
             assertEquals(expectedMask, field.accessFlags and expectedMask, "Expected CborSimpleValue.$constantName to be public static final")
         }
+
+        val cborKtClass = requireNotNull(classesByName["kotlinx/cbor/CborKt"]) { "Missing kotlinx/cbor/CborKt in core JAR" }
+        for (helperName in listOf(
+            "singleBitsToDoublePreservingNaN",
+            "selectShortestFloat",
+            "shortestFloatByteWidth",
+            "floatBitsPreservingNaN",
+            "halfBitsToDouble",
+            "doubleToHalfBits",
+        )) {
+            val matching = cborKtClass.methods.filter { it.name == helperName || it.name.startsWith("$helperName\$") }
+            assertTrue(matching.isNotEmpty(), "Expected helper $helperName on kotlinx/cbor/CborKt")
+            assertTrue(
+                matching.all { it.synthetic },
+                "Expected all JVM overloads of CborKt.$helperName to be @JvmSynthetic: $matching",
+            )
+        }
+
+        val cborFloatClass = requireNotNull(classesByName["kotlinx/cbor/model/CborFloat"])
+        val floatRawBitsMethods = cborFloatClass.methods.filter { it.name.startsWith("floatRawBits") }
+        assertTrue(floatRawBitsMethods.isNotEmpty(), "Expected floatRawBits on CborFloat")
+        assertTrue(floatRawBitsMethods.all { it.synthetic }, "Expected CborFloat.floatRawBits to be @JvmSynthetic: $floatRawBitsMethods")
+
+        for (companionName in listOf("kotlinx/cbor/model/CborFloat\$Companion", "kotlinx/cbor/CborGenerator\$Companion")) {
+            val companionCls = classesByName[companionName] ?: continue
+            val duplicateFloatHelpers = companionCls.methods.filter { "floatBits" in it.name }
+            assertTrue(
+                duplicateFloatHelpers.isEmpty(),
+                "Expected zero duplicate floatBits helpers or synthetic bridges on $companionName: $duplicateFloatHelpers",
+            )
+        }
     }
 
     @Test
@@ -1758,6 +1789,24 @@ class PublishingAndJavaApiTest {
                         }
                     }
                     """.trimIndent(),
+                "SyntheticCborKtFloatHelperRef.java" to
+                    """
+                    import kotlinx.cbor.CborKt;
+                    public class SyntheticCborKtFloatHelperRef {
+                        public int mustFailToCompile() {
+                            return CborKt.doubleToHalfBits(1.5);
+                        }
+                    }
+                    """.trimIndent(),
+                "SyntheticCborFloatRawBitsRef.java" to
+                    """
+                    import kotlinx.cbor.model.CborFloat;
+                    public class SyntheticCborFloatRawBitsRef {
+                        public int mustFailToCompile() {
+                            return new CborFloat(1.5f).floatRawBits();
+                        }
+                    }
+                    """.trimIndent(),
             )
 
         for ((fileName, sourceCode) in negativeJavaSnippets) {
@@ -1770,6 +1819,8 @@ class PublishingAndJavaApiTest {
                         javaExecutable("javac"),
                         "--release",
                         "21",
+                        "-Xlint:all",
+                        "-Werror",
                         "-cp",
                         compileClasspath,
                         "-d",
