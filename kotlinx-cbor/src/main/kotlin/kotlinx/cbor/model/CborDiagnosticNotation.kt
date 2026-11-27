@@ -1,9 +1,20 @@
 package kotlinx.cbor.model
 
+import kotlinx.cbor.Cbor
+import kotlinx.cbor.CborDecoderConfig
+import kotlinx.cbor.CborEncoderConfig
+import kotlinx.cbor.CborException
+import kotlinx.cbor.CborStreamConstraints
+import kotlinx.cbor.DuplicateMapKeyPolicy
+
 /**
- * Formats [CborDataItem] trees using RFC 8949 section 8 Diagnostic Notation.
+ * Two-way RFC 8949 Section 8 and RFC 8610 Appendix G Extended Diagnostic Notation (EDN)
+ * formatter and parser (`cbor -> diag` and `diag -> cbor`).
  */
 object CborDiagnosticNotation {
+    /**
+     * Formats [item] using RFC 8949 Section 8 Diagnostic Notation.
+     */
     @JvmStatic
     @JvmOverloads
     fun format(
@@ -16,6 +27,77 @@ object CborDiagnosticNotation {
             includeEncodingIndicators = encodingIndicators,
             interpretBignums = interpretBignums,
         )
+
+    /**
+     * Parses a single [CborDataItem] from RFC 8949 Section 8 / RFC 8610 Appendix G diagnostic notation,
+     * throwing [CborException] on empty input, syntax errors, or trailing tokens.
+     */
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    fun parse(
+        diagnostic: String,
+        maxNestingDepth: Int = CborStreamConstraints.DEFAULT_MAX_NESTING_DEPTH,
+        duplicateMapKeyPolicy: DuplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
+    ): CborDataItem {
+        val config =
+            CborDecoderConfig(
+                duplicateMapKeyPolicy = duplicateMapKeyPolicy,
+                maxNestingDepth = maxNestingDepth,
+                streamConstraints = CborStreamConstraints.UNBOUNDED.copy(maxNestingDepth = maxNestingDepth),
+            )
+        return parseCborDiagnostic(diagnostic, config)
+    }
+
+    /**
+     * Parses an RFC 8742 CBOR Sequence from diagnostic notation (zero or more comma-separated or
+     * whitespace-separated root CBOR data items; empty or comment-only input returns [emptyList]).
+     */
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    fun parseSequence(
+        diagnostic: String,
+        maxNestingDepth: Int = CborStreamConstraints.DEFAULT_MAX_NESTING_DEPTH,
+        duplicateMapKeyPolicy: DuplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
+    ): List<CborDataItem> {
+        val config =
+            CborDecoderConfig(
+                duplicateMapKeyPolicy = duplicateMapKeyPolicy,
+                maxNestingDepth = maxNestingDepth,
+                streamConstraints = CborStreamConstraints.UNBOUNDED.copy(maxNestingDepth = maxNestingDepth),
+            )
+        return parseCborDiagnosticSequence(diagnostic, config)
+    }
+
+    /**
+     * Parses [diagnostic] into a [CborDataItem] and encodes it to CBOR wire bytes using [encoderConfig].
+     */
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    fun parseToByteArray(
+        diagnostic: String,
+        encoderConfig: CborEncoderConfig = CborEncoderConfig.DEFAULT,
+        maxNestingDepth: Int = CborStreamConstraints.DEFAULT_MAX_NESTING_DEPTH,
+        duplicateMapKeyPolicy: DuplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
+    ): ByteArray {
+        val parsed =
+            parse(
+                diagnostic = diagnostic,
+                maxNestingDepth = maxNestingDepth,
+                duplicateMapKeyPolicy = duplicateMapKeyPolicy,
+            )
+        val effectiveEncoderConfig =
+            if (duplicateMapKeyPolicy == DuplicateMapKeyPolicy.KEEP_ALL &&
+                encoderConfig == CborEncoderConfig.DEFAULT
+            ) {
+                encoderConfig.copy(allowDuplicateMapKeys = true)
+            } else {
+                encoderConfig
+            }
+        return Cbor.encodeToByteArray(parsed, effectiveEncoderConfig)
+    }
 }
 
 /** Formats this [CborDataItem] in RFC 8949 section 8 Diagnostic Notation. */
