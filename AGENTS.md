@@ -33,7 +33,7 @@ Formatting rules for `*.kt` and `*.kts` files are configured in `.editorconfig` 
   ```
 - **Check formatting in CI / without pre-commit hook side effects** (matches `.github/workflows/ktlint.yml`):
   ```bash
-  ./gradlew ktlintCheck -PisGithubActions
+  ./gradlew ktlintCheck -PisGithubActions --build-cache --configuration-cache
   ```
 - **Auto-format Kotlin sources, `buildSrc`, and Gradle `.kts` scripts**:
   ```bash
@@ -46,23 +46,26 @@ Formatting rules for `*.kt` and `*.kts` files are configured in `.editorconfig` 
 
 ## Testing
 
-- **Run unit and property tests** (matches `jobs.build` in `.github/workflows/test.yml` on pushes and pull requests):
+- **Run unit and property tests and verify local Maven publication** (matches `jobs.build` in `.github/workflows/test.yml` on pushes and pull requests):
   ```bash
-  ./gradlew test -PisGithubActions --build-cache --continue
+  ./gradlew test -PisGithubActions --build-cache --configuration-cache --continue
+  ./gradlew publishToMavenLocal -PRELEASE_SIGNING_ENABLED=false -PisGithubActions --build-cache --configuration-cache
   ```
 - **Verify build and configuration cache serialization locally**:
   ```bash
+  ./gradlew ktlintCheck -PisGithubActions --build-cache --configuration-cache
   ./gradlew test -PisGithubActions --build-cache --configuration-cache --continue
+  ./gradlew publishToMavenLocal -PRELEASE_SIGNING_ENABLED=false -PisGithubActions --build-cache --configuration-cache
   ./gradlew ledgerTest -PisGithubActions --build-cache --configuration-cache --dry-run
   ```
 - **Run tests with local Cardano ledger snapshots** (forwards `-Dkotlinx.cbor.ledgerDir`; missing `guild.cbor`, `preprod.cbor`, or `mainnet.cbor` files are skipped via JUnit assumptions before buffer allocation, and blank `-PledgerDir` values fall back to `src/test/resources`):
   ```bash
-  ./gradlew test -PisGithubActions -PledgerDir=/path/to/ledgers --continue
+  ./gradlew test -PisGithubActions -PledgerDir=/path/to/ledgers --configuration-cache --continue
   ```
 - **Run dedicated ledger verification tests** (matches `jobs.ledger` in `.github/workflows/test.yml` after `jobs.build` on pushes, dispatches, and same-repository or public pull requests, skipping private fork pull requests; caches/downloads `guild` and `preprod` fixtures from GitHub releases into `build/fixtures` and fails if expected files are missing when `-PledgerDir` is omitted, while `-PledgerDir` skips absent files via JUnit assumptions; add `-PmainnetFixture` locally to include the 64 GiB heap `mainnet` run):
   ```bash
-  ./gradlew ledgerTest -PisGithubActions --build-cache --continue
-  ./gradlew ledgerTest -PisGithubActions -PledgerDir=/path/to/ledgers --continue
+  ./gradlew ledgerTest -PisGithubActions --build-cache --configuration-cache --continue
+  ./gradlew ledgerTest -PisGithubActions -PledgerDir=/path/to/ledgers --configuration-cache --continue
   ```
 - **Strict JUnit discovery**: All Gradle `Test` tasks (`test` and `ledgerTest`) configure `-Djunit.platform.discovery.issue.severity.critical=WARNING` in `build.gradle.kts` and fail on JUnit Platform discovery warnings or errors. `@Test` methods must return `Unit` (declare an explicit `: Unit` return type on expression-bodied tests such as `= runBlocking { ... }` when the trailing expression returns a non-`Unit` value).
 - **Strict Kotlin compiler warnings**: All `KotlinCompile` tasks across subprojects (`build.gradle.kts`) and `:buildSrc` (`buildSrc/build.gradle.kts`) configure `allWarningsAsErrors.set(true)` and fail on any Kotlin compiler warning. Because cached or `UP-TO-DATE` tasks skip compiler diagnostics, pass `--rerun-tasks` when re-verifying warnings across unchanged inputs:
