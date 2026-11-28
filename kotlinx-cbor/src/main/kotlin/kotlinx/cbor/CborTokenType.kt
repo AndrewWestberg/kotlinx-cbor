@@ -9,10 +9,10 @@ package kotlinx.cbor
  * zero or more definite [BYTE_STRING] / [TEXT_STRING] chunk tokens, and [END_INDEFINITE_BYTE_STRING] /
  * [END_INDEFINITE_TEXT_STRING].
  */
-enum class CborTokenType(
-    val isStructureStart: Boolean = false,
-    val isStructureEnd: Boolean = false,
-    val isScalar: Boolean = false,
+public enum class CborTokenType(
+    public val isStructureStart: Boolean = false,
+    public val isStructureEnd: Boolean = false,
+    public val isScalar: Boolean = false,
 ) {
     UNSIGNED_INTEGER(isScalar = true),
     NEGATIVE_INTEGER(isScalar = true),

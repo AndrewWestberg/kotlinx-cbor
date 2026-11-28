@@ -10,7 +10,7 @@ import kotlinx.cbor.singleBitsToDoublePreservingNaN
 import java.lang.foreign.MemorySegment
 
 /** Floating-point values compare across encoding widths; NaN payloads remain distinct. */
-class CborFloat private constructor(
+public class CborFloat private constructor(
     value: Double?,
     type: CborOtherType,
     tag: CborTag?,
@@ -18,14 +18,14 @@ class CborFloat private constructor(
     trustedSlice: Boolean,
 ) : CborOther(type, tag, rawSlice, trustedSlice) {
     @JvmOverloads
-    constructor(
+    public constructor(
         value: Double,
         type: CborOtherType = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT,
         tag: CborTag? = null,
     ) : this(value, type, tag, null, trustedSlice = false)
 
     @JvmOverloads
-    constructor(
+    public constructor(
         value: Float,
         type: CborOtherType = CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT,
         tag: CborTag? = null,
@@ -41,7 +41,7 @@ class CborFloat private constructor(
         }
     }
 
-    val value: Double =
+    public val value: Double =
         value ?: run {
             val encoded = cbor ?: throw CborException("No CBOR slice or value provided for CborFloat")
             when (type) {
@@ -52,11 +52,11 @@ class CborFloat private constructor(
         }
 
     /** Single-precision IEEE 754 view of [value] (preserving NaN sign and payload bits). */
-    val floatValue: Float
+    public val floatValue: Float
         get() = Float.fromBits(floatRawBits())
 
     /** Double-precision IEEE 754 view of [value]. */
-    val doubleValue: Double
+    public val doubleValue: Double
         get() = value
 
     @JvmSynthetic
@@ -87,7 +87,7 @@ class CborFloat private constructor(
 
     override fun hashCode(): Int = 31 * super.hashCode() + equalityBits().hashCode()
 
-    companion object {
+    internal companion object {
         @JvmSynthetic
         internal operator fun invoke(
             value: Double? = null,

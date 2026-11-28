@@ -9,8 +9,8 @@ import java.lang.foreign.MemorySegment
  * Represents a CBOR simple value. Simple values are used to represent the values true, false, null, and undefined, as
  * well as a range of unassigned values.
  */
-class CborSimpleValue private constructor(
-    val value: Byte,
+public class CborSimpleValue private constructor(
+    public val value: Byte,
     type: CborOtherType,
     tag: CborTag?,
     rawSlice: Any?,
@@ -43,15 +43,15 @@ class CborSimpleValue private constructor(
     }
 
     @get:JvmName("getUnsignedValue")
-    val unsignedValue: UByte
+    public val unsignedValue: UByte
         get() = value.toUByte()
 
     /** Unsigned simple value in the range `0..255` for Java interoperability. */
-    val intValue: Int
+    public val intValue: Int
         get() = value.toInt() and 0xff
 
     @JvmOverloads
-    constructor(
+    public constructor(
         value: Boolean,
         tag: CborTag? = null,
     ) : this(
@@ -60,7 +60,7 @@ class CborSimpleValue private constructor(
     )
 
     @JvmOverloads
-    constructor(
+    public constructor(
         value: Byte,
         tag: CborTag? = null,
     ) : this(
@@ -73,7 +73,7 @@ class CborSimpleValue private constructor(
     )
 
     @JvmOverloads
-    constructor(
+    public constructor(
         cborSimpleValueType: CborSimpleValueType,
         tag: CborTag? = null,
     ) : this(
@@ -85,10 +85,10 @@ class CborSimpleValue private constructor(
         allowReserved = cborSimpleValueType == CborSimpleValueType.RESERVED,
     )
 
-    val cborSimpleValueType: CborSimpleValueType = CborSimpleValueType.ofByte(value)
+    public val cborSimpleValueType: CborSimpleValueType = CborSimpleValueType.ofByte(value)
 
     /** Returns `true` for [CborSimpleValueType.TRUE], `false` for [CborSimpleValueType.FALSE], or `null` otherwise. */
-    val booleanValueOrNull: Boolean?
+    public val booleanValueOrNull: Boolean?
         get() =
             when (cborSimpleValueType) {
                 CborSimpleValueType.TRUE -> true
@@ -98,7 +98,7 @@ class CborSimpleValue private constructor(
 
     /** Returns the boolean value of this simple value, or throws [CborException] if not `false` (20) or `true` (21). */
     @get:Throws(CborException::class)
-    val booleanValue: Boolean
+    public val booleanValue: Boolean
         get() =
             booleanValueOrNull
                 ?: throw CborException("Expected CBOR boolean simple value (false or true), got $this")
@@ -126,9 +126,9 @@ class CborSimpleValue private constructor(
 
     override fun hashCode(): Int = 31 * super.hashCode() + unsignedValue.hashCode()
 
-    companion object {
+    public companion object {
         @JvmSynthetic
-        operator fun invoke(
+        public operator fun invoke(
             value: UByte,
             tag: CborTag? = null,
         ): CborSimpleValue = CborSimpleValue(value.toByte(), tag)
@@ -136,7 +136,7 @@ class CborSimpleValue private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun ofUnsigned(
+        public fun ofUnsigned(
             value: Int,
             tag: CborTag? = null,
         ): CborSimpleValue {
@@ -203,19 +203,19 @@ class CborSimpleValue private constructor(
             }
 
         @JvmField
-        val FALSE: CborSimpleValue = CborSimpleValue(CborSimpleValueType.FALSE)
+        public val FALSE: CborSimpleValue = CborSimpleValue(CborSimpleValueType.FALSE)
 
         @JvmField
-        val TRUE: CborSimpleValue = CborSimpleValue(CborSimpleValueType.TRUE)
+        public val TRUE: CborSimpleValue = CborSimpleValue(CborSimpleValueType.TRUE)
 
         @JvmField
-        val NULL: CborSimpleValue = CborSimpleValue(CborSimpleValueType.NULL)
+        public val NULL: CborSimpleValue = CborSimpleValue(CborSimpleValueType.NULL)
 
         @JvmField
-        val UNDEFINED: CborSimpleValue = CborSimpleValue(CborSimpleValueType.UNDEFINED)
+        public val UNDEFINED: CborSimpleValue = CborSimpleValue(CborSimpleValueType.UNDEFINED)
 
         @JvmField
-        val RESERVED: CborSimpleValue =
+        public val RESERVED: CborSimpleValue =
             CborSimpleValue(
                 value = CborSimpleValueType.RESERVED.value.toByte(),
                 type = CborOtherType.SIMPLE_VALUE_NEXT_BYTE,

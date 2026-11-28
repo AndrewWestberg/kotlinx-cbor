@@ -11,13 +11,13 @@ import kotlinx.cbor.DuplicateMapKeyPolicy
  * Two-way RFC 8949 Section 8 and RFC 8610 Appendix G Extended Diagnostic Notation (EDN)
  * formatter and parser (`cbor -> diag` and `diag -> cbor`).
  */
-object CborDiagnosticNotation {
+public object CborDiagnosticNotation {
     /**
      * Formats [item] using RFC 8949 Section 8 Diagnostic Notation.
      */
     @JvmStatic
     @JvmOverloads
-    fun format(
+    public fun format(
         item: CborDataItem,
         interpretBignums: Boolean = true,
         encodingIndicators: Boolean = false,
@@ -35,7 +35,7 @@ object CborDiagnosticNotation {
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
-    fun parse(
+    public fun parse(
         diagnostic: String,
         maxNestingDepth: Int = CborStreamConstraints.DEFAULT_MAX_NESTING_DEPTH,
         duplicateMapKeyPolicy: DuplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
@@ -56,7 +56,7 @@ object CborDiagnosticNotation {
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
-    fun parseSequence(
+    public fun parseSequence(
         diagnostic: String,
         maxNestingDepth: Int = CborStreamConstraints.DEFAULT_MAX_NESTING_DEPTH,
         duplicateMapKeyPolicy: DuplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
@@ -76,7 +76,7 @@ object CborDiagnosticNotation {
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
-    fun parseToByteArray(
+    public fun parseToByteArray(
         diagnostic: String,
         encoderConfig: CborEncoderConfig = CborEncoderConfig.DEFAULT,
         maxNestingDepth: Int = CborStreamConstraints.DEFAULT_MAX_NESTING_DEPTH,
@@ -101,7 +101,7 @@ object CborDiagnosticNotation {
 }
 
 /** Formats this [CborDataItem] in RFC 8949 section 8 Diagnostic Notation. */
-fun CborDataItem.toDiagnosticNotation(
+public fun CborDataItem.toDiagnosticNotation(
     interpretBignums: Boolean = true,
     encodingIndicators: Boolean = false,
 ): String = CborDiagnosticNotation.format(this, interpretBignums = interpretBignums, encodingIndicators = encodingIndicators)

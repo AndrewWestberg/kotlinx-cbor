@@ -19,8 +19,8 @@ import java.nio.file.StandardOpenOption
  * An [AutoCloseable] read-only memory-mapped [LongByteBuffer] backed by a file channel mapping
  * supporting payloads larger than 2 GiB without exposing `java.lang.foreign` preview types.
  */
-class MappedLongByteBuffer private constructor(
-    val buffer: LongByteBuffer,
+public class MappedLongByteBuffer private constructor(
+    public val buffer: LongByteBuffer,
     rawArena: Any,
 ) : AutoCloseable {
     private val arena: Arena = rawArena as Arena
@@ -29,7 +29,7 @@ class MappedLongByteBuffer private constructor(
         arena.close()
     }
 
-    companion object {
+    internal companion object {
         @JvmSynthetic
         internal fun create(
             buffer: LongByteBuffer,
@@ -38,87 +38,87 @@ class MappedLongByteBuffer private constructor(
     }
 }
 
-class LongByteBuffer private constructor(
-    var mark: Long,
-    var position: Long,
-    var limit: Long,
-    var capacity: Long,
+public class LongByteBuffer private constructor(
+    public var mark: Long,
+    public var position: Long,
+    public var limit: Long,
+    public var capacity: Long,
     rawSegment: Any,
 ) {
     private val memorySegment: MemorySegment = rawSegment as MemorySegment
 
-    fun flip(): LongByteBuffer {
+    public fun flip(): LongByteBuffer {
         limit = position
         position = 0
         mark = -1
         return this
     }
 
-    fun rewind(): LongByteBuffer {
+    public fun rewind(): LongByteBuffer {
         position = 0
         mark = -1
         return this
     }
 
-    fun clear(): LongByteBuffer {
+    public fun clear(): LongByteBuffer {
         position = 0
         limit = capacity
         mark = -1
         return this
     }
 
-    fun remaining(): Long = limit - position
+    public fun remaining(): Long = limit - position
 
-    fun hasRemaining(): Boolean = position < limit
+    public fun hasRemaining(): Boolean = position < limit
 
-    fun position(newPosition: Long): Long {
+    public fun position(newPosition: Long): Long {
         val oldPosition = position
         position = newPosition
         return oldPosition
     }
 
-    fun limit(newLimit: Long): Long {
+    public fun limit(newLimit: Long): Long {
         val oldLimit = limit
         limit = newLimit
         return oldLimit
     }
 
-    fun position(): Long = position
+    public fun position(): Long = position
 
-    fun limit(): Long = limit
+    public fun limit(): Long = limit
 
-    fun capacity(): Long = capacity
+    public fun capacity(): Long = capacity
 
-    fun mark(): Long {
+    public fun mark(): Long {
         mark = position
         return mark
     }
 
-    fun put(b: Byte): LongByteBuffer {
+    public fun put(b: Byte): LongByteBuffer {
         memorySegment.set(ValueLayout.JAVA_BYTE, position, b)
         position++
         return this
     }
 
-    fun putShort(s: Short): LongByteBuffer {
+    public fun putShort(s: Short): LongByteBuffer {
         memorySegment.set(SHORT_BE_UNALIGNED, position, s)
         position += 2
         return this
     }
 
-    fun putInt(i: Int): LongByteBuffer {
+    public fun putInt(i: Int): LongByteBuffer {
         memorySegment.set(INT_BE_UNALIGNED, position, i)
         position += 4
         return this
     }
 
-    fun putLong(l: Long): LongByteBuffer {
+    public fun putLong(l: Long): LongByteBuffer {
         memorySegment.set(LONG_BE_UNALIGNED, position, l)
         position += 8
         return this
     }
 
-    fun put(src: LongByteBuffer): LongByteBuffer {
+    public fun put(src: LongByteBuffer): LongByteBuffer {
         MemorySegment.copy(src.memorySegment, src.position, memorySegment, position, src.remaining())
         position += src.remaining()
         src.position = src.limit
@@ -145,25 +145,25 @@ class LongByteBuffer private constructor(
         return this
     }
 
-    fun get(): Byte {
+    public fun get(): Byte {
         val b = memorySegment.get(ValueLayout.JAVA_BYTE, position)
         position++
         return b
     }
 
-    fun getShort(): Short {
+    public fun getShort(): Short {
         val s = memorySegment.get(SHORT_BE_UNALIGNED, position)
         position += 2
         return s
     }
 
-    fun getInt(): Int {
+    public fun getInt(): Int {
         val i = memorySegment.get(INT_BE_UNALIGNED, position)
         position += 4
         return i
     }
 
-    fun getLong(): Long {
+    public fun getLong(): Long {
         val l = memorySegment.get(LONG_BE_UNALIGNED, position)
         position += 8
         return l
@@ -184,7 +184,7 @@ class LongByteBuffer private constructor(
         }
     }
 
-    fun toByteArray(): ByteArray {
+    public fun toByteArray(): ByteArray {
         require(remaining() <= Int.MAX_VALUE) { "The buffer is too large" }
         return asSlice().toArray(ValueLayout.JAVA_BYTE)
     }
@@ -206,7 +206,7 @@ class LongByteBuffer private constructor(
 
     @JvmOverloads
     @Throws(CborException::class)
-    fun asString(throwOnInvalidSequence: Boolean = true): String {
+    public fun asString(throwOnInvalidSequence: Boolean = true): String {
         val rem = remaining()
         require(rem <= Int.MAX_VALUE) { "The buffer is too large" }
         if (rem == 0L) return ""
@@ -279,7 +279,7 @@ class LongByteBuffer private constructor(
         return result
     }
 
-    companion object {
+    public companion object {
         private val SHORT_BE_UNALIGNED: ValueLayout.OfShort =
             ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(ByteOrder.BIG_ENDIAN)
         private val INT_BE_UNALIGNED: ValueLayout.OfInt =
@@ -297,7 +297,7 @@ class LongByteBuffer private constructor(
         ): LongByteBuffer = LongByteBuffer(mark, position, limit, capacity, memorySegment)
 
         @JvmStatic
-        fun allocate(capacity: Long): LongByteBuffer {
+        public fun allocate(capacity: Long): LongByteBuffer {
             require(capacity in 0..Int.MAX_VALUE.toLong()) { "Capacity must fit a JVM byte array" }
             val memorySegment = MemorySegment.ofArray(ByteArray(capacity.toInt()))
             // Arena.ofAuto().allocate(capacity)
@@ -305,14 +305,14 @@ class LongByteBuffer private constructor(
         }
 
         @JvmStatic
-        fun wrap(array: ByteArray): LongByteBuffer {
+        public fun wrap(array: ByteArray): LongByteBuffer {
             val memorySegment = MemorySegment.ofArray(array)
             return LongByteBuffer(-1, 0, array.size.toLong(), array.size.toLong(), memorySegment)
         }
 
         @JvmStatic
         @Throws(IOException::class)
-        fun mapReadOnly(path: Path): MappedLongByteBuffer {
+        public fun mapReadOnly(path: Path): MappedLongByteBuffer {
             val arena = Arena.ofShared()
             try {
                 FileChannel.open(path, StandardOpenOption.READ).use { file ->

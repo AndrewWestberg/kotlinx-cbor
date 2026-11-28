@@ -38,6 +38,8 @@ jobs:
             **/build/reports/tests/
             **/build/test-results/
           if-no-files-found: ignore
+      - name: check Kotlin ABI
+        run: ./gradlew checkKotlinAbi -PisGithubActions --build-cache
       - name: verify local publication
         run: ./gradlew publishToMavenLocal -PRELEASE_SIGNING_ENABLED=false -PisGithubActions --build-cache
 

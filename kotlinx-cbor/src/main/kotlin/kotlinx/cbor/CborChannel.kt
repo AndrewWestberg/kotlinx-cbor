@@ -24,14 +24,14 @@ import java.util.concurrent.atomic.AtomicInteger
  * storage during byte-only collection. Calling [close] delivers remaining buffered chunks and
  * completes all active item, token, and byte-stream collectors deterministically.
  */
-class CborChannel
+public class CborChannel
     @JvmOverloads
     constructor(
-        val bufferSize: Long = DEFAULT_BUFFER_SIZE,
-        val decoderConfig: CborDecoderConfig = CborDecoderConfig.DEFAULT,
-        val encoderConfig: CborEncoderConfig = CborEncoderConfig.DEFAULT,
+        public val bufferSize: Long = DEFAULT_BUFFER_SIZE,
+        public val decoderConfig: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+        public val encoderConfig: CborEncoderConfig = CborEncoderConfig.DEFAULT,
     ) {
-        val bytePipe: CborBytePipe = CborBytePipe(bufferSize)
+        public val bytePipe: CborBytePipe = CborBytePipe(bufferSize)
         private val sharedParser: CborParser = CborParser(bytePipe, decoderConfig)
         private val readerMutex = Mutex()
         private val subscriberLock = Any()
@@ -53,7 +53,7 @@ class CborChannel
         /**
          * Returns the incremental [CborParser] bound to this channel's [bytePipe].
          */
-        fun parser(): CborParser {
+        public fun parser(): CborParser {
             explicitParserAccessed.set(true)
             return sharedParser
         }
@@ -63,7 +63,7 @@ class CborChannel
          * consumers of this channel.
          */
         @JvmOverloads
-        fun generator(
+        public fun generator(
             chunkSize: Int = defaultGeneratorChunkSize(),
         ): CborGenerator =
             CborGenerator.createChannelGenerator(
@@ -76,7 +76,7 @@ class CborChannel
         /**
          * Streams sequential [CborTokenType] events decoded from this channel until [close] and EOF.
          */
-        fun asTokenFlow(): Flow<CborTokenType> =
+        public fun asTokenFlow(): Flow<CborTokenType> =
             flow {
                 activeItemReaders.incrementAndGet()
                 try {
@@ -92,7 +92,7 @@ class CborChannel
         /**
          * Streams decoded root [CborDataItem]s from this channel until [close] and EOF.
          */
-        suspend fun asCborDataItemFlow(): Flow<CborDataItem> =
+        public suspend fun asCborDataItemFlow(): Flow<CborDataItem> =
             flow {
                 activeItemReaders.incrementAndGet()
                 try {
@@ -112,7 +112,7 @@ class CborChannel
          * Streams bounded [LongByteBuffer] chunks written to this channel and completes once [close]
          * is called and all buffered chunks have been delivered.
          */
-        fun asByteBufferFlow(): Flow<LongByteBuffer> =
+        public fun asByteBufferFlow(): Flow<LongByteBuffer> =
             flow {
                 val subChannel = Channel<LongByteBuffer>(capacity = BYTE_SUBSCRIBER_QUEUE_CAPACITY)
                 val alreadyClosed =
@@ -145,7 +145,7 @@ class CborChannel
          * throwing [CborException] at EOF or malformed/truncated input.
          */
         @Throws(CborException::class)
-        suspend fun read(tag: CborTag? = null): CborDataItem {
+        public suspend fun read(tag: CborTag? = null): CborDataItem {
             activeItemReaders.incrementAndGet()
             try {
                 return readerMutex.withLock {
@@ -170,7 +170,7 @@ class CborChannel
          * or trailing bytes after the root item.
          */
         @Throws(CborException::class)
-        suspend fun readFull(tag: CborTag? = null): CborDataItem {
+        public suspend fun readFull(tag: CborTag? = null): CborDataItem {
             activeItemReaders.incrementAndGet()
             try {
                 return readerMutex.withLock {
@@ -190,7 +190,7 @@ class CborChannel
          * Skips up to [maxBytes] bytes from this channel's stream cursor under [readerMutex],
          * suspending across chunk refills until [maxBytes] bytes are skipped or EOF is reached.
          */
-        suspend fun skipBytes(maxBytes: Long): Long {
+        public suspend fun skipBytes(maxBytes: Long): Long {
             require(maxBytes >= 0L) { "maxBytes must be non-negative, got $maxBytes" }
             activeItemReaders.incrementAndGet()
             try {
@@ -206,7 +206,7 @@ class CborChannel
          * Discards all unread bytes currently buffered in this channel and clears any partial
          * parser framing state under [readerMutex] while preserving zero-copy slice guards.
          */
-        suspend fun clear() {
+        public suspend fun clear() {
             readerMutex.withLock {
                 bytePipe.clear()
                 sharedParser.clearBufferedState()
@@ -217,7 +217,7 @@ class CborChannel
          * Clears buffered bytes, resets parser framing and stream offsets to zero, and reopens
          * this channel under [readerMutex] if previously closed.
          */
-        suspend fun reset() {
+        public suspend fun reset() {
             readerMutex.withLock {
                 synchronized(subscriberLock) {
                     closed = false
@@ -244,7 +244,7 @@ class CborChannel
          * Marks end of input, delivers remaining buffered chunks, and completes all active readers and
          * [asByteBufferFlow] collectors.
          */
-        suspend fun close() {
+        public suspend fun close() {
             val subscribersToClose: List<Channel<LongByteBuffer>>
             synchronized(subscriberLock) {
                 closed = true
@@ -260,7 +260,7 @@ class CborChannel
          * Writes all remaining bytes of [cbor] into this channel in bounded chunks, advancing
          * `cbor.position()` by the exact byte count transferred and suspending while the pipe is full.
          */
-        suspend fun write(cbor: LongByteBuffer) {
+        public suspend fun write(cbor: LongByteBuffer) {
             ensureOpen()
             if (!cbor.hasRemaining()) {
                 publishEmptyChunkToByteSubscribers()
@@ -303,7 +303,7 @@ class CborChannel
          * Writes all remaining bytes of [cbor] into this channel in bounded chunks, advancing
          * `cbor.position()` by the exact byte count transferred and suspending while the pipe is full.
          */
-        suspend fun write(cbor: ByteBuffer) {
+        public suspend fun write(cbor: ByteBuffer) {
             ensureOpen()
             if (!cbor.hasRemaining()) {
                 publishEmptyChunkToByteSubscribers()
@@ -342,7 +342,7 @@ class CborChannel
          * storage during byte-only collection.
          */
         @Throws(CborException::class)
-        suspend fun write(
+        public suspend fun write(
             dataItem: CborDataItem,
             @Suppress("UNUSED_PARAMETER")
             buffer: LongByteBuffer? = null,
@@ -409,8 +409,8 @@ class CborChannel
             check(!closed) { "Channel is closed" }
         }
 
-        companion object {
-            const val DEFAULT_BUFFER_SIZE: Long = CborBytePipe.DEFAULT_CAPACITY
+        public companion object {
+            public const val DEFAULT_BUFFER_SIZE: Long = CborBytePipe.DEFAULT_CAPACITY
             private const val BYTE_SUBSCRIBER_QUEUE_CAPACITY: Int = 4
         }
     }

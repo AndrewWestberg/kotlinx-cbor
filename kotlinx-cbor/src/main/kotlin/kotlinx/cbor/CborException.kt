@@ -9,14 +9,14 @@ import java.io.IOException
  * @property offendingByte Unsigned byte value (`0..255`) at [offset] that triggered the failure, if known.
  * @property containerPath Bounded container path (such as `"$"`, `"$[0]"`, or `"$.items[2]"`) where the failure occurred, if known.
  */
-class CborException
+public class CborException
     @JvmOverloads
     constructor(
         message: String,
         cause: Throwable? = null,
-        val offset: Long? = null,
-        val offendingByte: Int? = null,
-        val containerPath: String? = null,
+        public val offset: Long? = null,
+        public val offendingByte: Int? = null,
+        public val containerPath: String? = null,
     ) : IOException(message, cause) {
         init {
             require(offendingByte == null || offendingByte in 0..255) {

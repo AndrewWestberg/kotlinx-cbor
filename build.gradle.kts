@@ -11,6 +11,8 @@ import org.gradle.jvm.toolchain.JavaLanguageVersion
 import org.gradle.plugins.signing.SigningExtension
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
+import org.jetbrains.kotlin.gradle.dsl.abi.BinariesSource
+import org.jetbrains.kotlin.gradle.dsl.abi.ExperimentalAbiValidation
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 import org.jlleitschuh.gradle.ktlint.KtlintExtension
 import org.jlleitschuh.gradle.ktlint.tasks.BaseKtLintCheckTask
@@ -186,6 +188,11 @@ subprojects {
 
     configure<KotlinJvmProjectExtension> {
         jvmToolchain(Versions.JAVA)
+        explicitApi()
+        @OptIn(ExperimentalAbiValidation::class)
+        abiValidation {
+            binariesSource.set(BinariesSource.MAVEN_PUBLICATIONS)
+        }
     }
 
     configure<SigningExtension> {

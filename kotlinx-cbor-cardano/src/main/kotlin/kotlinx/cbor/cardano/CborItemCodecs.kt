@@ -9,9 +9,9 @@ import kotlinx.cbor.model.CborDataItem
  * [CborException] directly without unchecked wrapper boilerplate.
  */
 @FunctionalInterface
-fun interface CborItemDecoder<out T> {
+public fun interface CborItemDecoder<out T> {
     @Throws(CborException::class)
-    fun decode(item: CborDataItem): T
+    public fun decode(item: CborDataItem): T
 }
 
 /**
@@ -19,7 +19,7 @@ fun interface CborItemDecoder<out T> {
  * enabling Java 21 lambdas and method references to throw [CborException] directly.
  */
 @FunctionalInterface
-fun interface CborItemEncoder<in T> {
+public fun interface CborItemEncoder<in T> {
     @Throws(CborException::class)
-    fun encode(value: T): CborDataItem
+    public fun encode(value: T): CborDataItem
 }

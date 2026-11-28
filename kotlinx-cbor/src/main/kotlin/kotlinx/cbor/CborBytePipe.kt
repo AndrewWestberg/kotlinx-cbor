@@ -18,7 +18,7 @@ import kotlin.coroutines.resume
  * unread buffered bytes reach [capacity]. Closing the pipe delivers all remaining buffered chunks
  * and completes active [asByteBufferFlow] collectors and readers deterministically.
  */
-class CborBytePipe
+public class CborBytePipe
     @JvmOverloads
     constructor(
         capacity: Long = DEFAULT_CAPACITY,
@@ -41,25 +41,25 @@ class CborBytePipe
         private var singleWaiter: CancellableContinuation<Unit>? = null
         private var extraWaiters: ArrayList<CancellableContinuation<Unit>>? = null
 
-        val capacity: Long
+        public val capacity: Long
             get() = ring.capacity
 
-        val unreadBytes: Long
+        public val unreadBytes: Long
             get() = synchronized(lock) { ring.currentSize }
 
-        val availableSpace: Long
+        public val availableSpace: Long
             get() = synchronized(lock) { ring.availableSpace }
 
-        val totalBytesWritten: Long
+        public val totalBytesWritten: Long
             get() = synchronized(lock) { bytesWrittenTotal }
 
-        val totalBytesRead: Long
+        public val totalBytesRead: Long
             get() = synchronized(lock) { bytesReadTotal }
 
-        val isClosed: Boolean
+        public val isClosed: Boolean
             get() = synchronized(lock) { closed }
 
-        val isAborted: Boolean
+        public val isAborted: Boolean
             get() = synchronized(lock) { aborted }
 
         @get:JvmSynthetic
@@ -74,7 +74,7 @@ class CborBytePipe
          * Writes all remaining bytes from [source] into the pipe in bounded chunks, advancing
          * `source.position()` on each transferred chunk and suspending whenever the pipe is full.
          */
-        suspend fun write(source: ByteBuffer) {
+        public suspend fun write(source: ByteBuffer) {
             if (!source.hasRemaining()) {
                 recordZeroLengthWrite()
                 return
@@ -91,7 +91,7 @@ class CborBytePipe
          * Writes all remaining bytes from [source] into the pipe in bounded chunks, advancing
          * `source.position()` on each transferred chunk and suspending whenever the pipe is full.
          */
-        suspend fun write(source: LongByteBuffer) {
+        public suspend fun write(source: LongByteBuffer) {
             if (!source.hasRemaining()) {
                 recordZeroLengthWrite()
                 return
@@ -109,7 +109,7 @@ class CborBytePipe
          * whenever unread bytes fill [capacity].
          */
         @JvmOverloads
-        suspend fun write(
+        public suspend fun write(
             source: ByteArray,
             offset: Int = 0,
             length: Int = source.size - offset,
@@ -136,7 +136,7 @@ class CborBytePipe
          * Transfers up to [availableSpace] bytes from [source], suspending only while the pipe is full,
          * advancing `source.position()` by the transferred byte count, and returning that count.
          */
-        suspend fun writeAvailable(source: ByteBuffer): Int {
+        public suspend fun writeAvailable(source: ByteBuffer): Int {
             if (!source.hasRemaining()) {
                 synchronized(lock) { checkOpenForWriteLocked() }
                 return 0
@@ -152,7 +152,7 @@ class CborBytePipe
          * Transfers up to [availableSpace] bytes from [source], suspending only while the pipe is full,
          * advancing `source.position()` by the transferred byte count, and returning that count.
          */
-        suspend fun writeAvailable(source: LongByteBuffer): Long {
+        public suspend fun writeAvailable(source: LongByteBuffer): Long {
             if (!source.hasRemaining()) {
                 synchronized(lock) { checkOpenForWriteLocked() }
                 return 0L
@@ -283,7 +283,7 @@ class CborBytePipe
          * while the pipe is open and empty. Returns `-1` when the pipe is closed and all bytes have been read.
          */
         @JvmOverloads
-        suspend fun readAvailable(
+        public suspend fun readAvailable(
             dst: ByteArray,
             offset: Int = 0,
             maxLength: Int = dst.size - offset,
@@ -320,7 +320,7 @@ class CborBytePipe
          * or returns `null` when the pipe is closed and all buffered chunks have been delivered.
          */
         @JvmOverloads
-        suspend fun readChunk(maxBytes: Int = DEFAULT_CHUNK_SIZE): LongByteBuffer? {
+        public suspend fun readChunk(maxBytes: Int = DEFAULT_CHUNK_SIZE): LongByteBuffer? {
             require(maxBytes > 0) { "maxBytes must be positive, got $maxBytes" }
             while (true) {
                 var emptyChunk = false
@@ -364,7 +364,7 @@ class CborBytePipe
          * and completes once [close] is called and all buffered bytes are drained.
          */
         @JvmOverloads
-        fun asByteBufferFlow(maxChunkBytes: Int = DEFAULT_CHUNK_SIZE): Flow<LongByteBuffer> =
+        public fun asByteBufferFlow(maxChunkBytes: Int = DEFAULT_CHUNK_SIZE): Flow<LongByteBuffer> =
             flow {
                 while (true) {
                     val chunk = readChunk(maxChunkBytes) ?: break
@@ -461,7 +461,7 @@ class CborBytePipe
          * Skips up to [maxBytes] unread bytes currently buffered in this pipe without copying,
          * waking any suspended writers and returning the exact number of bytes skipped.
          */
-        fun skipBytes(maxBytes: Long): Long {
+        public fun skipBytes(maxBytes: Long): Long {
             require(maxBytes >= 0L) { "maxBytes must be non-negative, got $maxBytes" }
             if (maxBytes == 0L) return 0L
             var wakeSingle: CancellableContinuation<Unit>? = null
@@ -486,7 +486,7 @@ class CborBytePipe
          * Discards all unread bytes and pending empty chunks currently buffered in this pipe while
          * preserving zero-copy slice guards for previously materialized items, and wakes any waiters.
          */
-        fun clear() {
+        public fun clear() {
             var wakeSingle: CancellableContinuation<Unit>? = null
             var wakeList: ArrayList<CancellableContinuation<Unit>>? = null
             synchronized(lock) {
@@ -506,7 +506,7 @@ class CborBytePipe
          * Discards all buffered bytes, resets read/write counters, and reopens this pipe if closed
          * while preserving zero-copy slice guards for previously materialized items.
          */
-        fun reset() {
+        public fun reset() {
             var wakeSingle: CancellableContinuation<Unit>? = null
             var wakeList: ArrayList<CancellableContinuation<Unit>>? = null
             synchronized(lock) {
@@ -526,22 +526,22 @@ class CborBytePipe
         }
 
         /** Blocking convenience wrapper around [write] for synchronous Java callers. */
-        fun writeBlocking(source: ByteBuffer) = runBlocking { write(source) }
+        public fun writeBlocking(source: ByteBuffer): Unit = runBlocking { write(source) }
 
         /** Blocking convenience wrapper around [write] for synchronous Java callers. */
-        fun writeBlocking(source: LongByteBuffer) = runBlocking { write(source) }
+        public fun writeBlocking(source: LongByteBuffer): Unit = runBlocking { write(source) }
 
         /** Blocking convenience wrapper around [write] for synchronous Java callers. */
         @JvmOverloads
-        fun writeBlocking(
+        public fun writeBlocking(
             source: ByteArray,
             offset: Int = 0,
             length: Int = source.size - offset,
-        ) = runBlocking { write(source, offset, length) }
+        ): Unit = runBlocking { write(source, offset, length) }
 
         /** Blocking convenience wrapper around [readAvailable] for synchronous Java callers. */
         @JvmOverloads
-        fun readAvailableBlocking(
+        public fun readAvailableBlocking(
             dst: ByteArray,
             offset: Int = 0,
             maxLength: Int = dst.size - offset,
@@ -549,7 +549,7 @@ class CborBytePipe
 
         /** Blocking convenience wrapper around [readChunk] for synchronous Java callers. */
         @JvmOverloads
-        fun readChunkBlocking(maxBytes: Int = DEFAULT_CHUNK_SIZE): LongByteBuffer? =
+        public fun readChunkBlocking(maxBytes: Int = DEFAULT_CHUNK_SIZE): LongByteBuffer? =
             runBlocking { readChunk(maxBytes) }
 
         /** Marks end of input and wakes all suspended readers and writers. Buffered bytes remain readable. */
@@ -572,7 +572,7 @@ class CborBytePipe
          * waking all suspended readers and writers so writers fail fast instead of deadlocking.
          */
         @JvmOverloads
-        fun abort(cause: Throwable? = null) {
+        public fun abort(cause: Throwable? = null) {
             var wakeSingle: CancellableContinuation<Unit>? = null
             var wakeList: ArrayList<CancellableContinuation<Unit>>? = null
             synchronized(lock) {
@@ -636,9 +636,9 @@ class CborBytePipe
             }
         }
 
-        companion object {
-            const val DEFAULT_CAPACITY: Long = 16_384L
-            const val DEFAULT_CHUNK_SIZE: Int = 16_384
+        public companion object {
+            public const val DEFAULT_CAPACITY: Long = 16_384L
+            public const val DEFAULT_CHUNK_SIZE: Int = 16_384
 
             private fun validateBounds(
                 size: Int,

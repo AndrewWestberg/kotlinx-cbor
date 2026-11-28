@@ -14,7 +14,7 @@ import java.lang.foreign.MemorySegment
  * To read the mathematical numeric value with range checking, use [byteValueExact],
  * [shortValueExact], [intValueExact], [longValueExact], [uintValueExact], or [ulongValueExact].
  */
-sealed class CborDiscreteNumber protected constructor(
+public sealed class CborDiscreteNumber protected constructor(
     explicitBits: Long,
     hasExplicitValue: Boolean,
     majorType: CborMajorType,
@@ -32,7 +32,7 @@ sealed class CborDiscreteNumber protected constructor(
      * Prefer [ulongValueExact] or [longValueExact] when reading mathematical integer values.
      */
     @get:JvmName("getUlongValue")
-    val ulongValue: ULong =
+    public val ulongValue: ULong =
         if (trustedSlice) {
             explicitBits.toULong()
         } else {
@@ -44,47 +44,47 @@ sealed class CborDiscreteNumber protected constructor(
      * (`n` for major type 0, or `-1 - value` for major type 1).
      */
     @get:JvmName("getRawWireArgument")
-    val rawWireArgument: ULong
+    public val rawWireArgument: ULong
         get() = ulongValue
 
     override val additionalInfo: AdditionalInfo
         get() = AdditionalInfo.ofLength(ulongValue)
 
     /** Extracts this integer as a signed [Byte], or throws [ArithmeticException] if outside `[-128, 127]`. */
-    fun byteValueExact(): Byte =
+    public fun byteValueExact(): Byte =
         byteValueOrNull()
             ?: throw ArithmeticException("CBOR integer ${toDecimalString()} out of Byte range")
 
     /** Extracts this integer as a signed [Short], or throws [ArithmeticException] if outside `[-32768, 32767]`. */
-    fun shortValueExact(): Short =
+    public fun shortValueExact(): Short =
         shortValueOrNull()
             ?: throw ArithmeticException("CBOR integer ${toDecimalString()} out of Short range")
 
     /** Extracts this integer as a signed [Int], or throws [ArithmeticException] if outside `[Int.MIN_VALUE, Int.MAX_VALUE]`. */
-    fun intValueExact(): Int =
+    public fun intValueExact(): Int =
         intValueOrNull()
             ?: throw ArithmeticException("CBOR integer ${toDecimalString()} out of Int range")
 
     /** Extracts this integer as a signed [Long], or throws [ArithmeticException] if outside `[Long.MIN_VALUE, Long.MAX_VALUE]`. */
-    fun longValueExact(): Long =
+    public fun longValueExact(): Long =
         longValueOrNull()
             ?: throw ArithmeticException("CBOR integer ${toDecimalString()} out of Long range")
 
     /** Extracts this integer as an unsigned [UByte], or throws [ArithmeticException] if negative or `> 255`. */
     @JvmName("ubyteValueExact")
-    fun ubyteValueExact(): UByte =
+    public fun ubyteValueExact(): UByte =
         ubyteValueOrNull()
             ?: throw ArithmeticException("CBOR integer ${toDecimalString()} out of UByte range")
 
     /** Extracts this integer as an unsigned [UShort], or throws [ArithmeticException] if negative or `> 65535`. */
     @JvmName("ushortValueExact")
-    fun ushortValueExact(): UShort =
+    public fun ushortValueExact(): UShort =
         ushortValueOrNull()
             ?: throw ArithmeticException("CBOR integer ${toDecimalString()} out of UShort range")
 
     /** Extracts this integer as an unsigned [UInt], or throws [ArithmeticException] if negative or `> UInt.MAX_VALUE`. */
     @JvmName("uintValueExact")
-    fun uintValueExact(): UInt =
+    public fun uintValueExact(): UInt =
         uintValueOrNull()
             ?: throw ArithmeticException("CBOR integer ${toDecimalString()} out of UInt range")
 
@@ -93,7 +93,7 @@ sealed class CborDiscreteNumber protected constructor(
      * if this integer is negative (`majorType == CborMajorType.NEGATIVE_INTEGER`).
      */
     @JvmName("ulongValueExact")
-    fun ulongValueExact(): ULong =
+    public fun ulongValueExact(): ULong =
         ulongValueOrNull()
             ?: throw ArithmeticException("Negative CBOR integer ${toDecimalString()} out of ULong range")
 

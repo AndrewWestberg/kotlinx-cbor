@@ -12,10 +12,10 @@ import java.lang.foreign.MemorySegment
  * `CborTag` stands outside [CborDataItem] so bare tags cannot be added directly to containers.
  * [tag] points outward to any enclosing tag; encoding therefore visits outermost tags first.
  */
-class CborTag private constructor(
+public class CborTag private constructor(
     explicitBits: Long,
     hasExplicitValue: Boolean,
-    val tag: CborTag?,
+    public val tag: CborTag?,
     rawSlice: Any?,
     trustedSlice: Boolean,
 ) {
@@ -23,20 +23,20 @@ class CborTag private constructor(
     internal val cbor: MemorySegment? = rawSlice as? MemorySegment
 
     @JvmOverloads
-    constructor(
+    public constructor(
         value: Long,
         tag: CborTag? = null,
     ) : this(value, true, tag, null, trustedSlice = true)
 
     @JvmOverloads
-    constructor(
+    public constructor(
         value: Int,
         tag: CborTag? = null,
     ) : this(value.toLong(), true, tag, null, trustedSlice = true)
 
     /** Unsigned 64-bit CBOR tag number (`0..2^64-1`). */
     @get:JvmName("getUlongValue")
-    val ulongValue: ULong =
+    public val ulongValue: ULong =
         if (trustedSlice) {
             explicitBits.toULong()
         } else {
@@ -44,7 +44,7 @@ class CborTag private constructor(
         }
 
     /** Signed 64-bit representation of [ulongValue] for Java interoperability (`Long.compareUnsigned` / `Long.toUnsignedString`). */
-    val tagNumber: Long
+    public val tagNumber: Long
         get() = ulongValue.toLong()
 
     @get:JvmSynthetic
@@ -78,7 +78,7 @@ class CborTag private constructor(
 
     @JvmName("encodedSize")
     @Throws(CborException::class)
-    fun encodedSize(): ULong {
+    public fun encodedSize(): ULong {
         var length = 0uL
         var current: CborTag? = this
         while (current != null) {
@@ -89,7 +89,7 @@ class CborTag private constructor(
     }
 
     @Throws(CborException::class)
-    suspend fun encodeCbor(buffer: LongByteBuffer? = null): LongByteBuffer {
+    public suspend fun encodeCbor(buffer: LongByteBuffer? = null): LongByteBuffer {
         val buf = buffer ?: LongByteBuffer.allocate(encodedSize().toLong())
         val tags = ArrayList<CborTag>()
         var current: CborTag? = this
@@ -143,7 +143,7 @@ class CborTag private constructor(
      * Formats this tag chain in RFC 8949 Section 8 diagnostic notation with an empty body (`outer(inner())`).
      */
     @JvmOverloads
-    fun toDiagnosticString(includeEncodingIndicators: Boolean = true): String =
+    public fun toDiagnosticString(includeEncodingIndicators: Boolean = true): String =
         formatCborTagDiagnostic(this, includeEncodingIndicators = includeEncodingIndicators)
 
     override fun toString(): String = toDiagnosticString(includeEncodingIndicators = true)
@@ -172,15 +172,15 @@ class CborTag private constructor(
         return 31 * headerHash + ulongValue.hashCode()
     }
 
-    companion object {
+    public companion object {
         @JvmSynthetic
-        operator fun invoke(
+        public operator fun invoke(
             value: ULong,
             tag: CborTag? = null,
         ): CborTag = CborTag(value.toLong(), tag)
 
         @JvmSynthetic
-        operator fun invoke(
+        public operator fun invoke(
             value: UInt,
             tag: CborTag? = null,
         ): CborTag = CborTag(value.toULong().toLong(), tag)
@@ -199,54 +199,54 @@ class CborTag private constructor(
             cbor: MemorySegment,
         ): CborTag = CborTag(ulongValue.toLong(), true, tag, cbor, trustedSlice = true)
 
-        const val STANDARD_DATE_TIME: Long = 0L
-        const val EPOCH_DATE_TIME: Long = 1L
-        const val UNSIGNED_BIGNUM: Long = 2L
-        const val NEGATIVE_BIGNUM: Long = 3L
-        const val DECIMAL_FRACTION: Long = 4L
-        const val BIGFLOAT: Long = 5L
-        const val ENCODED_CBOR: Long = 24L
-        const val RATIONAL: Long = 30L
-        const val URI: Long = 32L
-        const val FINITE_SET: Long = 258L
-        const val EXPLICIT_MAP: Long = 259L
-        const val SELF_DESCRIBED_CBOR: Long = 55799L
+        public const val STANDARD_DATE_TIME: Long = 0L
+        public const val EPOCH_DATE_TIME: Long = 1L
+        public const val UNSIGNED_BIGNUM: Long = 2L
+        public const val NEGATIVE_BIGNUM: Long = 3L
+        public const val DECIMAL_FRACTION: Long = 4L
+        public const val BIGFLOAT: Long = 5L
+        public const val ENCODED_CBOR: Long = 24L
+        public const val RATIONAL: Long = 30L
+        public const val URI: Long = 32L
+        public const val FINITE_SET: Long = 258L
+        public const val EXPLICIT_MAP: Long = 259L
+        public const val SELF_DESCRIBED_CBOR: Long = 55799L
 
         @JvmStatic
-        fun outermostTag(item: CborDataItem): Long? = CborTags.outermostTag(item)
+        public fun outermostTag(item: CborDataItem): Long? = CborTags.outermostTag(item)
 
         @JvmStatic
-        fun innermostTag(item: CborDataItem): Long? = CborTags.innermostTag(item)
+        public fun innermostTag(item: CborDataItem): Long? = CborTags.innermostTag(item)
 
         @JvmStatic
-        fun allTags(item: CborDataItem): List<Long> = CborTags.allTags(item)
+        public fun allTags(item: CborDataItem): List<Long> = CborTags.allTags(item)
 
         @JvmStatic
-        fun hasTag(
+        public fun hasTag(
             item: CborDataItem,
             tagValue: Long,
         ): Boolean = CborTags.hasTag(item, tagValue)
 
         @JvmStatic
-        fun hasOutermostTag(
+        public fun hasOutermostTag(
             item: CborDataItem,
             tagValue: Long,
         ): Boolean = CborTags.hasOutermostTag(item, tagValue)
 
         @JvmStatic
-        fun untag(item: CborDataItem): CborDataItem = CborTags.untag(item)
+        public fun untag(item: CborDataItem): CborDataItem = CborTags.untag(item)
 
         @JvmStatic
-        fun untag(
+        public fun untag(
             item: CborDataItem,
             tagValue: Long,
         ): CborDataItem = CborTags.untag(item, tagValue)
 
         @JvmStatic
-        fun untagAll(item: CborDataItem): CborDataItem = CborTags.untagAll(item)
+        public fun untagAll(item: CborDataItem): CborDataItem = CborTags.untagAll(item)
 
         @JvmStatic
-        fun untagAll(
+        public fun untagAll(
             item: CborDataItem,
             tagValue: Long,
         ): CborDataItem = CborTags.untagAll(item, tagValue)

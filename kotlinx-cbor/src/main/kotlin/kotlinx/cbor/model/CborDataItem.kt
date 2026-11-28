@@ -9,9 +9,9 @@ import java.lang.foreign.MemorySegment
  * Represents a CBOR data item. This class is the base class for all CBOR data items. It contains the major type and
  * tag of the data item. The [encodeCbor] method is used to encode the data item to a CBOR byte array.
  */
-sealed class CborDataItem protected constructor(
-    val majorType: CborMajorType,
-    val tag: CborTag? = null,
+public sealed class CborDataItem protected constructor(
+    public val majorType: CborMajorType,
+    public val tag: CborTag? = null,
     rawSlice: Any? = null,
 ) {
     @get:JvmSynthetic
@@ -30,7 +30,7 @@ sealed class CborDataItem protected constructor(
      * are performance benefits to providing a memory segment, so it is recommended to provide one if possible.
      */
     @Throws(CborException::class)
-    abstract suspend fun encodeCbor(buffer: LongByteBuffer? = null): LongByteBuffer
+    public abstract suspend fun encodeCbor(buffer: LongByteBuffer? = null): LongByteBuffer
 
     /**
      * Returns the additional information for the data item. This method is used to calculate the additional information
@@ -43,7 +43,7 @@ sealed class CborDataItem protected constructor(
      * encoding it to a CBOR byte array.
      */
     @JvmSynthetic
-    abstract fun encodedSize(): ULong
+    public abstract fun encodedSize(): ULong
 
     /**
      * Java-friendly bridge returning the encoded CBOR byte length as a signed 64-bit [Long],
@@ -51,7 +51,7 @@ sealed class CborDataItem protected constructor(
      */
     @JvmName("encodedSize")
     @Throws(CborException::class)
-    fun encodedSizeJvm(): Long {
+    public fun encodedSizeJvm(): Long {
         val size = encodedSize()
         if (size > Long.MAX_VALUE.toULong()) {
             throw CborException("Encoded CBOR size $size exceeds Long.MAX_VALUE")
@@ -376,7 +376,7 @@ sealed class CborDataItem protected constructor(
      * (`_0`..`_3` for non-preferred definite widths and `_1`..`_3` for IEEE 754 float widths).
      */
     @JvmOverloads
-    fun toDiagnosticString(includeEncodingIndicators: Boolean = true): String =
+    public fun toDiagnosticString(includeEncodingIndicators: Boolean = true): String =
         formatCborDiagnostic(this, includeEncodingIndicators = includeEncodingIndicators)
 
     override fun toString(): String = toDiagnosticString(includeEncodingIndicators = true)
@@ -397,7 +397,7 @@ sealed class CborDataItem protected constructor(
  * Whether this item's parsed wire slice is locked for verbatim emission across all encoder configurations
  * (including `retainParsedSlices = false` and canonical modes) until invalidated by container mutation.
  */
-val CborDataItem.isRawSliceLocked: Boolean
+public val CborDataItem.isRawSliceLocked: Boolean
     get() = checkRawSliceLocked()
 
 /**
@@ -406,7 +406,7 @@ val CborDataItem.isRawSliceLocked: Boolean
  *
  * Has no effect if this item was constructed in memory without a complete parsed wire slice.
  */
-fun <T : CborDataItem> T.lockRawSlice(): T {
+public fun <T : CborDataItem> T.lockRawSlice(): T {
     markRawSliceLocked()
     return this
 }

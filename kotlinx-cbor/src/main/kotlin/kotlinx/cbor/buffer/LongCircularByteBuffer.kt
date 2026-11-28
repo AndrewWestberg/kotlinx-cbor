@@ -6,18 +6,18 @@ import java.lang.foreign.ValueLayout
 import java.nio.ByteBuffer
 
 /** A bounded ring. Callers serialize access; published slices survive subsequent writes. */
-class LongCircularByteBuffer private constructor(
+public class LongCircularByteBuffer private constructor(
     private var _readPos: Long,
     private var _writePos: Long,
     private var _currentSize: Long,
     rawSegment: Any,
 ) {
     private var memorySegment: MemorySegment = rawSegment as MemorySegment
-    val capacity: Long = memorySegment.byteSize()
-    val readPos: Long get() = _readPos
-    val writePos: Long get() = _writePos
-    val currentSize: Long get() = _currentSize
-    val availableSpace: Long get() = capacity - _currentSize
+    public val capacity: Long = memorySegment.byteSize()
+    public val readPos: Long get() = _readPos
+    public val writePos: Long get() = _writePos
+    public val currentSize: Long get() = _currentSize
+    public val availableSpace: Long get() = capacity - _currentSize
     private var exposedStart = capacity
     private var exposedEnd = 0L
 
@@ -55,7 +55,7 @@ class LongCircularByteBuffer private constructor(
         }
     }
 
-    fun putByte(byte: Byte) {
+    public fun putByte(byte: Byte) {
         prepareWrite(1)
         memorySegment.set(ValueLayout.JAVA_BYTE, _writePos, byte)
         _writePos = advance(_writePos, 1)
@@ -74,11 +74,11 @@ class LongCircularByteBuffer private constructor(
         _currentSize += size
     }
 
-    fun putShort(short: Short) = putNumber(short.toLong(), 2)
+    public fun putShort(short: Short): Unit = putNumber(short.toLong(), 2)
 
-    fun putInt(int: Int) = putNumber(int.toLong(), 4)
+    public fun putInt(int: Int): Unit = putNumber(int.toLong(), 4)
 
-    fun putLong(long: Long) = putNumber(long, 8)
+    public fun putLong(long: Long): Unit = putNumber(long, 8)
 
     private fun putSegment(
         source: MemorySegment,
@@ -94,7 +94,7 @@ class LongCircularByteBuffer private constructor(
         _currentSize += size
     }
 
-    fun put(buffer: ByteBuffer) {
+    public fun put(buffer: ByteBuffer) {
         if (!buffer.hasRemaining()) return
         if (buffer.hasArray()) {
             val len = buffer.remaining()
@@ -107,14 +107,14 @@ class LongCircularByteBuffer private constructor(
         }
     }
 
-    fun put(buffer: LongByteBuffer) {
+    public fun put(buffer: LongByteBuffer) {
         val rem = buffer.remaining()
         if (rem == 0L) return
         putSegment(buffer.asSlice(), 0L, rem)
         buffer.position(buffer.limit())
     }
 
-    fun putAvailable(buffer: ByteBuffer): Int {
+    public fun putAvailable(buffer: ByteBuffer): Int {
         val rem = buffer.remaining()
         if (rem == 0 || _currentSize == capacity) return 0
         val count = minOf(rem.toLong(), capacity - _currentSize).toInt()
@@ -129,7 +129,7 @@ class LongCircularByteBuffer private constructor(
         return count
     }
 
-    fun putAvailable(buffer: LongByteBuffer): Long {
+    public fun putAvailable(buffer: LongByteBuffer): Long {
         val rem = buffer.remaining()
         if (rem == 0L || _currentSize == capacity) return 0L
         val count = minOf(rem, capacity - _currentSize)
@@ -139,7 +139,7 @@ class LongCircularByteBuffer private constructor(
     }
 
     @JvmOverloads
-    fun putAvailable(
+    public fun putAvailable(
         source: ByteArray,
         offset: Int = 0,
         length: Int = source.size - offset,
@@ -154,7 +154,7 @@ class LongCircularByteBuffer private constructor(
     }
 
     @JvmOverloads
-    fun readAvailable(
+    public fun readAvailable(
         dst: ByteArray,
         offset: Int = 0,
         maxLength: Int = dst.size - offset,
@@ -175,7 +175,7 @@ class LongCircularByteBuffer private constructor(
         return count.toInt()
     }
 
-    fun readAvailable(dst: ByteBuffer): Int {
+    public fun readAvailable(dst: ByteBuffer): Int {
         val rem = dst.remaining()
         if (rem == 0 || _currentSize == 0L) return 0
         val count = minOf(rem.toLong(), _currentSize)
@@ -196,7 +196,7 @@ class LongCircularByteBuffer private constructor(
         return count.toInt()
     }
 
-    fun readAvailable(dst: LongByteBuffer): Long {
+    public fun readAvailable(dst: LongByteBuffer): Long {
         val rem = dst.remaining()
         if (rem == 0L || _currentSize == 0L) return 0L
         val count = minOf(rem, _currentSize)
@@ -234,7 +234,7 @@ class LongCircularByteBuffer private constructor(
         _currentSize -= count
     }
 
-    fun getByte(): Byte {
+    public fun getByte(): Byte {
         check(_currentSize > 0) { "LongCircularByteBuffer is empty (needed 1 byte, unread=0, capacity=$capacity)" }
         val value = memorySegment.get(ValueLayout.JAVA_BYTE, _readPos)
         _readPos = advance(_readPos, 1)
@@ -255,11 +255,11 @@ class LongCircularByteBuffer private constructor(
         return value
     }
 
-    fun getShort(): Short = getNumber(2).toShort()
+    public fun getShort(): Short = getNumber(2).toShort()
 
-    fun getInt(): Int = getNumber(4).toInt()
+    public fun getInt(): Int = getNumber(4).toInt()
 
-    fun getLong(): Long = getNumber(8)
+    public fun getLong(): Long = getNumber(8)
 
     @JvmSynthetic
     internal fun asSlice(
@@ -283,7 +283,7 @@ class LongCircularByteBuffer private constructor(
         return result
     }
 
-    fun readSkip(n: Long): Long {
+    public fun readSkip(n: Long): Long {
         require(n >= 0) { "LongCircularByteBuffer negative read length: $n" }
         check(n <= _currentSize) {
             if (_currentSize == 0L) {
@@ -298,13 +298,13 @@ class LongCircularByteBuffer private constructor(
         return previous
     }
 
-    fun clear() {
+    public fun clear() {
         _readPos = 0
         _writePos = 0
         _currentSize = 0
     }
 
-    companion object {
+    public companion object {
         private fun allocateSegment(size: Long): MemorySegment =
             if (size <= Int.MAX_VALUE) MemorySegment.ofArray(ByteArray(size.toInt())) else Arena.ofAuto().allocate(size)
 
@@ -317,7 +317,7 @@ class LongCircularByteBuffer private constructor(
         ): LongCircularByteBuffer = LongCircularByteBuffer(readPos, writePos, currentSize, memorySegment)
 
         @JvmStatic
-        fun allocate(capacity: Long): LongCircularByteBuffer {
+        public fun allocate(capacity: Long): LongCircularByteBuffer {
             require(capacity > 0) { "Capacity must be positive" }
             return LongCircularByteBuffer(0, 0, 0, allocateSegment(capacity))
         }

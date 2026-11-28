@@ -2,7 +2,7 @@ package kotlinx.cbor.model
 
 import kotlinx.cbor.CborException
 
-enum class AdditionalInfo(val value: Int) {
+public enum class AdditionalInfo(public val value: Int) {
     // 0-23
     DIRECT(0),
 
@@ -46,8 +46,8 @@ enum class AdditionalInfo(val value: Int) {
             onReserved = { throw CborException(invalidMessage) },
         )
 
-    companion object {
-        fun ofByte(value: Byte): AdditionalInfo {
+    public companion object {
+        public fun ofByte(value: Byte): AdditionalInfo {
             val additionalInfo = (value.toInt() and 0x1f)
             return when (additionalInfo) {
                 24 -> ONE_BYTE

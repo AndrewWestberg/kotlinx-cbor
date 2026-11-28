@@ -6,7 +6,7 @@ import kotlinx.cbor.formatHexByte
 /**
  * Represents a CBOR other value. This includes simple values, floats, and break.
  */
-enum class CborOtherType {
+public enum class CborOtherType {
     SIMPLE_VALUE,
     SIMPLE_VALUE_NEXT_BYTE,
     IEEE_754_HALF_PRECISION_FLOAT,
@@ -14,10 +14,10 @@ enum class CborOtherType {
     IEEE_754_DOUBLE_PRECISION_FLOAT,
     BREAK;
 
-    companion object {
+    public companion object {
         @JvmStatic
         @Throws(CborException::class)
-        fun fromByte(byte: Byte): CborOtherType {
+        public fun fromByte(byte: Byte): CborOtherType {
             val unsigned = byte.toInt() and 0xff
             val info = unsigned and 0x1f
             return when (info) {

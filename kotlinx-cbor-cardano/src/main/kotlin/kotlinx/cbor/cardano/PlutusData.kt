@@ -36,13 +36,13 @@ import java.util.Arrays
  * exact container wire forms (array chunking, map indefiniteness, and Tag `102` wrapper/outer-pair forms)
  * unless re-encoded with explicit `indefiniteNonEmptyLists` or [toCanonical] / [encodeCanonicalToByteArray].
  */
-sealed class PlutusData : Comparable<PlutusData> {
+public sealed class PlutusData : Comparable<PlutusData> {
     /**
      * Converts this [PlutusData] value into a [CborDataItem] iteratively, preserving decoded container
      * wire forms (and using canonical Plutus Core `0x80` / `0x9f..0xff` array rules on newly built nodes).
      */
     @Throws(CborException::class)
-    fun toDataItem(): CborDataItem = toDataItemIterative(this, WireMode.PRESERVE_WIRE)
+    public fun toDataItem(): CborDataItem = toDataItemIterative(this, WireMode.PRESERVE_WIRE)
 
     /**
      * Converts this [PlutusData] value into a [CborDataItem] iteratively, explicitly forcing canonical
@@ -50,21 +50,21 @@ sealed class PlutusData : Comparable<PlutusData> {
      * when [indefiniteNonEmptyLists] is `false`.
      */
     @Throws(CborException::class)
-    fun toDataItem(indefiniteNonEmptyLists: Boolean): CborDataItem =
+    public fun toDataItem(indefiniteNonEmptyLists: Boolean): CborDataItem =
         toDataItemIterative(this, if (indefiniteNonEmptyLists) WireMode.CANONICAL else WireMode.DEFINITE)
 
     /**
      * Returns an equivalent [PlutusData] tree normalized to canonical Plutus Core wire container flags
      * (`0x80` empty lists/fields, `0x9f..0xff` non-empty lists/fields, definite maps, and canonical Constr tags).
      */
-    fun toCanonical(): PlutusData = plutusToCanonicalIterative(this)
+    public fun toCanonical(): PlutusData = plutusToCanonicalIterative(this)
 
     /**
      * Streams this [PlutusData] value directly as CBOR tokens into [generator], preserving decoded container
      * wire forms (and emitting canonical Plutus Core `0x80` / `0x9f..0xff` lists on newly built nodes).
      */
     @Throws(CborException::class)
-    suspend fun writeTo(generator: CborGenerator) {
+    public suspend fun writeTo(generator: CborGenerator) {
         writeToSuspendIterative(this, generator, WireMode.PRESERVE_WIRE)
     }
 
@@ -73,7 +73,7 @@ sealed class PlutusData : Comparable<PlutusData> {
      * Plutus Core container rules (`indefiniteNonEmptyLists = true`) or definite containers (`false`).
      */
     @Throws(CborException::class)
-    suspend fun writeTo(
+    public suspend fun writeTo(
         generator: CborGenerator,
         indefiniteNonEmptyLists: Boolean,
     ) {
@@ -85,7 +85,7 @@ sealed class PlutusData : Comparable<PlutusData> {
      * decoded container wire forms (and emitting canonical `0x80` / `0x9f..0xff` lists on newly built nodes).
      */
     @Throws(CborException::class)
-    fun writeToBlocking(generator: CborGenerator) {
+    public fun writeToBlocking(generator: CborGenerator) {
         writeToBlockingIterative(this, generator, WireMode.PRESERVE_WIRE)
     }
 
@@ -94,7 +94,7 @@ sealed class PlutusData : Comparable<PlutusData> {
      * forcing canonical Plutus Core container rules (`indefiniteNonEmptyLists = true`) or definite containers (`false`).
      */
     @Throws(CborException::class)
-    fun writeToBlocking(
+    public fun writeToBlocking(
         generator: CborGenerator,
         indefiniteNonEmptyLists: Boolean,
     ) {
@@ -107,7 +107,7 @@ sealed class PlutusData : Comparable<PlutusData> {
      * duplicate [Map] keys.
      */
     @Throws(CborException::class)
-    fun encodeToByteArray(): ByteArray =
+    public fun encodeToByteArray(): ByteArray =
         CborGenerator.toByteArray(config = PLUTUS_ENCODER_CONFIG) {
             writeToBlockingIterative(this@PlutusData, this, WireMode.PRESERVE_WIRE)
         }
@@ -117,7 +117,7 @@ sealed class PlutusData : Comparable<PlutusData> {
      * Plutus Core container rules (`indefiniteNonEmptyLists = true`) or definite containers (`false`).
      */
     @Throws(CborException::class)
-    fun encodeToByteArray(indefiniteNonEmptyLists: Boolean): ByteArray =
+    public fun encodeToByteArray(indefiniteNonEmptyLists: Boolean): ByteArray =
         CborGenerator.toByteArray(config = PLUTUS_ENCODER_CONFIG) {
             writeToBlocking(this, indefiniteNonEmptyLists)
         }
@@ -128,7 +128,7 @@ sealed class PlutusData : Comparable<PlutusData> {
      * any non-canonical container flags retained from decoding.
      */
     @Throws(CborException::class)
-    fun encodeCanonicalToByteArray(): ByteArray = encodeToByteArray(indefiniteNonEmptyLists = true)
+    public fun encodeCanonicalToByteArray(): ByteArray = encodeToByteArray(indefiniteNonEmptyLists = true)
 
     /**
      * Encodes this [PlutusData] into [buffer] (or allocates a new readable [LongByteBuffer] when `null`),
@@ -136,7 +136,7 @@ sealed class PlutusData : Comparable<PlutusData> {
      */
     @JvmOverloads
     @Throws(CborException::class)
-    fun encode(buffer: LongByteBuffer? = null): LongByteBuffer = encodeWithMode(buffer, WireMode.PRESERVE_WIRE)
+    public fun encode(buffer: LongByteBuffer? = null): LongByteBuffer = encodeWithMode(buffer, WireMode.PRESERVE_WIRE)
 
     /**
      * Encodes this [PlutusData] into [buffer] (or allocates a new readable [LongByteBuffer] when `null`),
@@ -144,7 +144,7 @@ sealed class PlutusData : Comparable<PlutusData> {
      * definite containers (`false`).
      */
     @Throws(CborException::class)
-    fun encode(
+    public fun encode(
         buffer: LongByteBuffer? = null,
         indefiniteNonEmptyLists: Boolean,
     ): LongByteBuffer = encodeWithMode(buffer, if (indefiniteNonEmptyLists) WireMode.CANONICAL else WireMode.DEFINITE)
@@ -171,7 +171,7 @@ sealed class PlutusData : Comparable<PlutusData> {
      * `{"map":[{"k":...,"v":...}]}`, `{"list":[...]}`, `{"int":...}`, `{"bytes":"..."}`).
      */
     @JvmOverloads
-    fun toJson(pretty: Boolean = false): String = plutusToJsonIterative(this, pretty)
+    public fun toJson(pretty: Boolean = false): String = plutusToJsonIterative(this, pretty)
 
     /**
      * Canonical Plutus Core `Ord` ordering: `Constr < Map < List < Int < Bytes`, comparing constructor
@@ -183,7 +183,7 @@ sealed class PlutusData : Comparable<PlutusData> {
     /**
      * Plutus sum-type constructor (`Constr alternative [fields]`).
      */
-    class Constr private constructor(
+    public class Constr private constructor(
         @get:JvmSynthetic
         internal val rawAlternativeBits: Long,
         fields: kotlin.collections.List<PlutusData>,
@@ -196,21 +196,21 @@ sealed class PlutusData : Comparable<PlutusData> {
         @Suppress("UNUSED_PARAMETER")
         unsignedMarker: Boolean,
     ) : PlutusData() {
-        val fields: kotlin.collections.List<PlutusData> = fields.toList()
+        public val fields: kotlin.collections.List<PlutusData> = fields.toList()
 
         /** Signed view of the unsigned 64-bit constructor alternative (`0..Long.MAX_VALUE` for standard indices). */
-        val alternative: Long
+        public val alternative: Long
             get() = rawAlternativeBits
 
         @get:JvmSynthetic
-        val ulongAlternative: ULong
+        public val ulongAlternative: ULong
             get() = rawAlternativeBits.toULong()
 
         /** Unsigned decimal representation of the 64-bit constructor alternative. */
-        fun alternativeDecimal(): String = rawAlternativeBits.toULong().toString()
+        public fun alternativeDecimal(): String = rawAlternativeBits.toULong().toString()
 
         @JvmOverloads
-        constructor(
+        public constructor(
             alternative: Long,
             fields: kotlin.collections.List<PlutusData> = emptyList(),
         ) : this(
@@ -237,7 +237,7 @@ sealed class PlutusData : Comparable<PlutusData> {
 
         override fun toString(): String = plutusToStringIterative(this)
 
-        companion object {
+        internal companion object {
             @JvmSynthetic
             internal fun fromULong(
                 alternative: ULong,
@@ -274,24 +274,24 @@ sealed class PlutusData : Comparable<PlutusData> {
     /**
      * Plutus association map (`Map [(PlutusData, PlutusData)]`).
      */
-    class Map private constructor(
+    public class Map private constructor(
         entries: kotlin.collections.List<Pair<PlutusData, PlutusData>>,
         @get:JvmSynthetic
         internal val chunked: Boolean,
         @Suppress("UNUSED_PARAMETER")
         wireMarker: Boolean,
     ) : PlutusData() {
-        val entries: kotlin.collections.List<Pair<PlutusData, PlutusData>> = entries.toList()
+        public val entries: kotlin.collections.List<Pair<PlutusData, PlutusData>> = entries.toList()
 
-        constructor(entries: kotlin.collections.List<Pair<PlutusData, PlutusData>>) : this(
+        public constructor(entries: kotlin.collections.List<Pair<PlutusData, PlutusData>>) : this(
             entries = entries,
             chunked = false,
             wireMarker = true,
         )
 
-        constructor(map: kotlin.collections.Map<PlutusData, PlutusData>) : this(map.entries.map { it.key to it.value })
+        public constructor(map: kotlin.collections.Map<PlutusData, PlutusData>) : this(map.entries.map { it.key to it.value })
 
-        fun toMap(): kotlin.collections.Map<PlutusData, PlutusData> {
+        public fun toMap(): kotlin.collections.Map<PlutusData, PlutusData> {
             val map = LinkedHashMap<PlutusData, PlutusData>(entries.size)
             for ((k, v) in entries) map[k] = v
             return map
@@ -307,7 +307,7 @@ sealed class PlutusData : Comparable<PlutusData> {
 
         override fun toString(): String = plutusToStringIterative(this)
 
-        companion object {
+        internal companion object {
             @JvmSynthetic
             internal fun fromDecoded(
                 entries: kotlin.collections.List<Pair<PlutusData, PlutusData>>,
@@ -319,16 +319,16 @@ sealed class PlutusData : Comparable<PlutusData> {
     /**
      * Plutus list (`List [PlutusData]`).
      */
-    class List private constructor(
+    public class List private constructor(
         items: kotlin.collections.List<PlutusData>,
         @get:JvmSynthetic
         internal val chunked: Boolean,
         @Suppress("UNUSED_PARAMETER")
         wireMarker: Boolean,
     ) : PlutusData() {
-        val items: kotlin.collections.List<PlutusData> = items.toList()
+        public val items: kotlin.collections.List<PlutusData> = items.toList()
 
-        constructor(items: kotlin.collections.List<PlutusData>) : this(
+        public constructor(items: kotlin.collections.List<PlutusData>) : this(
             items = items,
             chunked = items.isNotEmpty(),
             wireMarker = true,
@@ -344,7 +344,7 @@ sealed class PlutusData : Comparable<PlutusData> {
 
         override fun toString(): String = plutusToStringIterative(this)
 
-        companion object {
+        internal companion object {
             @JvmSynthetic
             internal fun fromDecoded(
                 items: kotlin.collections.List<PlutusData>,
@@ -356,10 +356,10 @@ sealed class PlutusData : Comparable<PlutusData> {
     /**
      * Plutus arbitrary-precision integer (`I Integer`) with 64-byte bignum chunking.
      */
-    class Int(
-        val value: BigInteger,
+    public class Int(
+        public val value: BigInteger,
     ) : PlutusData() {
-        constructor(value: Long) : this(BigInteger.valueOf(value))
+        public constructor(value: Long) : this(BigInteger.valueOf(value))
 
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
@@ -375,18 +375,18 @@ sealed class PlutusData : Comparable<PlutusData> {
     /**
      * Plutus byte string (`B ByteString`) with 64-byte chunking (`bounded_bytes`).
      */
-    class Bytes(
+    public class Bytes(
         bytes: ByteArray,
     ) : PlutusData() {
         @get:JvmSynthetic
         internal val rawBytes: ByteArray = bytes.copyOf()
 
-        val size: kotlin.Int
+        public val size: kotlin.Int
             get() = rawBytes.size
 
-        fun toByteArray(): ByteArray = rawBytes.copyOf()
+        public fun toByteArray(): ByteArray = rawBytes.copyOf()
 
-        fun toHex(): String = rawBytes.toHexString()
+        public fun toHex(): String = rawBytes.toHexString()
 
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
@@ -405,9 +405,9 @@ sealed class PlutusData : Comparable<PlutusData> {
         DEFINITE,
     }
 
-    companion object {
-        const val MAX_CHUNK_BYTES: kotlin.Int = 64
-        const val GENERAL_CONSTR_TAG: Long = 102L
+    public companion object {
+        public const val MAX_CHUNK_BYTES: kotlin.Int = 64
+        public const val GENERAL_CONSTR_TAG: Long = 102L
 
         private val COMPACT_CONSTR_FIRST: ULong = 121uL
         private val COMPACT_CONSTR_LAST: ULong = 127uL
@@ -427,59 +427,59 @@ sealed class PlutusData : Comparable<PlutusData> {
 
         @JvmStatic
         @JvmOverloads
-        fun constr(
+        public fun constr(
             alternative: Long,
             fields: kotlin.collections.List<PlutusData> = emptyList(),
         ): Constr = Constr(alternative, fields)
 
         @JvmStatic
-        fun constrUnsigned(
+        public fun constrUnsigned(
             alternativeDecimal: String,
             fields: kotlin.collections.List<PlutusData>,
         ): Constr = Constr.fromULong(alternativeDecimal.toULong(), fields)
 
         @JvmStatic
-        fun constrOf(
+        public fun constrOf(
             alternative: Long,
             vararg fields: PlutusData,
         ): Constr = Constr(alternative, fields.toList())
 
         @JvmStatic
-        fun map(entries: kotlin.collections.Map<PlutusData, PlutusData>): Map = Map(entries)
+        public fun map(entries: kotlin.collections.Map<PlutusData, PlutusData>): Map = Map(entries)
 
         @JvmStatic
         @SafeVarargs
-        fun mapOf(vararg entries: Pair<PlutusData, PlutusData>): Map = Map(entries.toList())
+        public fun mapOf(vararg entries: Pair<PlutusData, PlutusData>): Map = Map(entries.toList())
 
         @JvmStatic
-        fun list(items: kotlin.collections.List<PlutusData>): List = List(items)
+        public fun list(items: kotlin.collections.List<PlutusData>): List = List(items)
 
         @JvmStatic
-        fun listOf(vararg items: PlutusData): List = List(items.toList())
+        public fun listOf(vararg items: PlutusData): List = List(items.toList())
 
         @JvmStatic
-        fun intOf(value: Long): Int = Int(value)
+        public fun intOf(value: Long): Int = Int(value)
 
         @JvmStatic
-        fun intOf(value: BigInteger): Int = Int(value)
-
-        @JvmStatic
-        @Suppress("FunctionName", "ktlint:standard:function-naming")
-        fun I(value: Long): Int = Int(value)
+        public fun intOf(value: BigInteger): Int = Int(value)
 
         @JvmStatic
         @Suppress("FunctionName", "ktlint:standard:function-naming")
-        fun I(value: BigInteger): Int = Int(value)
-
-        @JvmStatic
-        fun bytesOf(bytes: ByteArray): Bytes = Bytes(bytes)
-
-        @JvmStatic
-        fun bytesFromHex(hex: String): Bytes = Bytes(if (hex.isEmpty()) ByteArray(0) else hex.hexToByteArray())
+        public fun I(value: Long): Int = Int(value)
 
         @JvmStatic
         @Suppress("FunctionName", "ktlint:standard:function-naming")
-        fun B(bytes: ByteArray): Bytes = Bytes(bytes)
+        public fun I(value: BigInteger): Int = Int(value)
+
+        @JvmStatic
+        public fun bytesOf(bytes: ByteArray): Bytes = Bytes(bytes)
+
+        @JvmStatic
+        public fun bytesFromHex(hex: String): Bytes = Bytes(if (hex.isEmpty()) ByteArray(0) else hex.hexToByteArray())
+
+        @JvmStatic
+        @Suppress("FunctionName", "ktlint:standard:function-naming")
+        public fun B(bytes: ByteArray): Bytes = Bytes(bytes)
 
         /**
          * Parses Cardano detailed-schema JSON (`{"constructor":<u64>,"fields":[...]}`,
@@ -489,7 +489,7 @@ sealed class PlutusData : Comparable<PlutusData> {
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun fromJson(
+        public fun fromJson(
             json: String,
             maxNestingDepth: kotlin.Int = kotlin.Int.MAX_VALUE,
         ): PlutusData = plutusFromJsonIterative(json, maxNestingDepth)
@@ -502,7 +502,7 @@ sealed class PlutusData : Comparable<PlutusData> {
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun decode(
+        public fun decode(
             bytes: ByteArray,
             era: CardanoEra = CardanoEra.CONWAY,
         ): PlutusData = decode(bytes, era.decoderConfig, era, era.decoderConfig.streamConstraints.maxDocumentBytes)
@@ -513,7 +513,7 @@ sealed class PlutusData : Comparable<PlutusData> {
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun decode(
+        public fun decode(
             bytes: ByteArray,
             config: CborDecoderConfig,
             era: CardanoEra = CardanoEra.CONWAY,
@@ -541,7 +541,7 @@ sealed class PlutusData : Comparable<PlutusData> {
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun decode(
+        public fun decode(
             buffer: LongByteBuffer,
             era: CardanoEra = CardanoEra.CONWAY,
         ): PlutusData = decode(buffer, era.decoderConfig, era, era.decoderConfig.streamConstraints.maxDocumentBytes)
@@ -553,7 +553,7 @@ sealed class PlutusData : Comparable<PlutusData> {
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun decode(
+        public fun decode(
             buffer: LongByteBuffer,
             config: CborDecoderConfig,
             era: CardanoEra = CardanoEra.CONWAY,
@@ -583,7 +583,7 @@ sealed class PlutusData : Comparable<PlutusData> {
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun decodeFirst(
+        public fun decodeFirst(
             bytes: ByteArray,
             era: CardanoEra = CardanoEra.CONWAY,
         ): PlutusData = decodeFirst(bytes, era.decoderConfig, era, era.decoderConfig.streamConstraints.maxDocumentBytes)
@@ -595,7 +595,7 @@ sealed class PlutusData : Comparable<PlutusData> {
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun decodeFirst(
+        public fun decodeFirst(
             bytes: ByteArray,
             config: CborDecoderConfig,
             era: CardanoEra = CardanoEra.CONWAY,
@@ -618,7 +618,7 @@ sealed class PlutusData : Comparable<PlutusData> {
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun decodeFirst(
+        public fun decodeFirst(
             buffer: LongByteBuffer,
             era: CardanoEra = CardanoEra.CONWAY,
         ): PlutusData = decodeFirst(buffer, era.decoderConfig, era, era.decoderConfig.streamConstraints.maxDocumentBytes)
@@ -630,7 +630,7 @@ sealed class PlutusData : Comparable<PlutusData> {
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun decodeFirst(
+        public fun decodeFirst(
             buffer: LongByteBuffer,
             config: CborDecoderConfig,
             era: CardanoEra = CardanoEra.CONWAY,
@@ -658,7 +658,7 @@ sealed class PlutusData : Comparable<PlutusData> {
          * intermediate [CborDataItem] or [CborMap] trees.
          */
         @Throws(CborException::class)
-        suspend fun readFrom(
+        public suspend fun readFrom(
             parser: CborParser,
             era: CardanoEra = CardanoEra.CONWAY,
         ): PlutusData = readFromSuspendIterative(parser, era)
@@ -670,7 +670,7 @@ sealed class PlutusData : Comparable<PlutusData> {
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun readFromBlocking(
+        public fun readFromBlocking(
             parser: CborParser,
             era: CardanoEra = CardanoEra.CONWAY,
         ): PlutusData = readFromBlockingIterative(parser, era)
@@ -683,7 +683,7 @@ sealed class PlutusData : Comparable<PlutusData> {
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun fromDataItem(
+        public fun fromDataItem(
             item: CborDataItem,
             @Suppress("UNUSED_PARAMETER")
             era: CardanoEra = CardanoEra.CONWAY,

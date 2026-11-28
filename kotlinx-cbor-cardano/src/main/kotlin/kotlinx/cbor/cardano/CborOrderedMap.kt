@@ -19,7 +19,7 @@ import java.util.Collections
  * in `nonempty_omap` is semantically significant and strictly preserved across both decoding,
  * encoding, and equality while still forbidding duplicate keys and canonicalizing nested regular maps.
  */
-class CborOrderedMap<K, V> private constructor(
+public class CborOrderedMap<K, V> private constructor(
     private val backing: LinkedHashMap<K, V>,
 ) : AbstractMap<K, V>() {
     override val entries: MutableSet<MutableMap.MutableEntry<K, V>>
@@ -33,10 +33,10 @@ class CborOrderedMap<K, V> private constructor(
     override fun get(key: K): V? = backing[key]
 
     /** Returns entries as an immutable list in their exact preserved wire/insertion order. */
-    fun toEntryList(): List<Pair<K, V>> = backing.entries.map { it.key to it.value }
+    public fun toEntryList(): List<Pair<K, V>> = backing.entries.map { it.key to it.value }
 
     @Throws(CborException::class)
-    fun toDataItem(
+    public fun toDataItem(
         keyEncoder: CborItemEncoder<K>,
         valueEncoder: CborItemEncoder<V>,
     ): CborMap {
@@ -57,7 +57,7 @@ class CborOrderedMap<K, V> private constructor(
      */
     @JvmOverloads
     @Throws(CborException::class)
-    fun encode(
+    public fun encode(
         buffer: LongByteBuffer? = null,
         keyEncoder: CborItemEncoder<K>,
         valueEncoder: CborItemEncoder<V>,
@@ -68,7 +68,7 @@ class CborOrderedMap<K, V> private constructor(
      * (or allocates and returns a new readable [LongByteBuffer] if [buffer] is `null`).
      */
     @Throws(CborException::class)
-    fun encode(
+    public fun encode(
         buffer: LongByteBuffer?,
         era: CardanoEra,
         keyEncoder: CborItemEncoder<K>,
@@ -87,7 +87,7 @@ class CborOrderedMap<K, V> private constructor(
      * outer entry order and canonically sorting any nested regular [CborMap] values.
      */
     @Throws(CborException::class)
-    fun encodeToByteArray(
+    public fun encodeToByteArray(
         keyEncoder: CborItemEncoder<K>,
         valueEncoder: CborItemEncoder<V>,
     ): ByteArray = encodeToByteArray(CardanoEra.DIJKSTRA, keyEncoder, valueEncoder)
@@ -97,7 +97,7 @@ class CborOrderedMap<K, V> private constructor(
      * and applying [era]'s [kotlinx.cbor.CborEncoderConfig] to child keys and values.
      */
     @Throws(CborException::class)
-    fun encodeToByteArray(
+    public fun encodeToByteArray(
         era: CardanoEra,
         keyEncoder: CborItemEncoder<K>,
         valueEncoder: CborItemEncoder<V>,
@@ -128,7 +128,7 @@ class CborOrderedMap<K, V> private constructor(
 
     override fun toString(): String = "CborOrderedMap(entries=$backing)"
 
-    companion object {
+    public companion object {
         private val STRICT_WIRE_MAP_DECODER_CONFIG =
             CborDecoderConfig(
                 duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
@@ -140,7 +140,7 @@ class CborOrderedMap<K, V> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <K, V> of(
+        public fun <K, V> of(
             entries: Iterable<Pair<K, V>>,
             nonEmpty: Boolean = false,
         ): CborOrderedMap<K, V> {
@@ -159,12 +159,12 @@ class CborOrderedMap<K, V> private constructor(
 
         @JvmStatic
         @Throws(CborException::class)
-        fun <K, V> ofNonEmpty(entries: Iterable<Pair<K, V>>): CborOrderedMap<K, V> = of(entries, nonEmpty = true)
+        public fun <K, V> ofNonEmpty(entries: Iterable<Pair<K, V>>): CborOrderedMap<K, V> = of(entries, nonEmpty = true)
 
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <K, V> ofMap(
+        public fun <K, V> ofMap(
             map: Map<K, V>,
             nonEmpty: Boolean = false,
         ): CborOrderedMap<K, V> {
@@ -177,7 +177,7 @@ class CborOrderedMap<K, V> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <K, V> decode(
+        public fun <K, V> decode(
             bytes: ByteArray,
             era: CardanoEra = CardanoEra.DIJKSTRA,
             nonEmpty: Boolean = false,
@@ -191,7 +191,7 @@ class CborOrderedMap<K, V> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <K, V> decode(
+        public fun <K, V> decode(
             buffer: LongByteBuffer,
             era: CardanoEra = CardanoEra.DIJKSTRA,
             nonEmpty: Boolean = false,
@@ -205,7 +205,7 @@ class CborOrderedMap<K, V> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <K, V> decodeNonEmpty(
+        public fun <K, V> decodeNonEmpty(
             bytes: ByteArray,
             era: CardanoEra = CardanoEra.DIJKSTRA,
             keyDecoder: CborItemDecoder<K>,
@@ -215,7 +215,7 @@ class CborOrderedMap<K, V> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <K, V> decodeNonEmpty(
+        public fun <K, V> decodeNonEmpty(
             buffer: LongByteBuffer,
             era: CardanoEra = CardanoEra.DIJKSTRA,
             keyDecoder: CborItemDecoder<K>,
@@ -225,7 +225,7 @@ class CborOrderedMap<K, V> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <K, V> decodeFirst(
+        public fun <K, V> decodeFirst(
             bytes: ByteArray,
             era: CardanoEra = CardanoEra.DIJKSTRA,
             nonEmpty: Boolean = false,
@@ -240,7 +240,7 @@ class CborOrderedMap<K, V> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <K, V> decodeFirst(
+        public fun <K, V> decodeFirst(
             buffer: LongByteBuffer,
             era: CardanoEra = CardanoEra.DIJKSTRA,
             nonEmpty: Boolean = false,
@@ -254,7 +254,7 @@ class CborOrderedMap<K, V> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <K, V> decodeFirstNonEmpty(
+        public fun <K, V> decodeFirstNonEmpty(
             bytes: ByteArray,
             era: CardanoEra = CardanoEra.DIJKSTRA,
             keyDecoder: CborItemDecoder<K>,
@@ -264,7 +264,7 @@ class CborOrderedMap<K, V> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <K, V> decodeFirstNonEmpty(
+        public fun <K, V> decodeFirstNonEmpty(
             buffer: LongByteBuffer,
             era: CardanoEra = CardanoEra.DIJKSTRA,
             keyDecoder: CborItemDecoder<K>,
@@ -274,7 +274,7 @@ class CborOrderedMap<K, V> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <K, V> fromDataItem(
+        public fun <K, V> fromDataItem(
             item: CborDataItem,
             nonEmpty: Boolean = false,
             keyDecoder: CborItemDecoder<K>,
@@ -294,7 +294,7 @@ class CborOrderedMap<K, V> private constructor(
 
         @JvmStatic
         @Throws(CborException::class)
-        fun <K, V> fromDataItemNonEmpty(
+        public fun <K, V> fromDataItemNonEmpty(
             item: CborDataItem,
             keyDecoder: CborItemDecoder<K>,
             valueDecoder: CborItemDecoder<V>,

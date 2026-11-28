@@ -12,8 +12,8 @@ import java.io.ByteArrayOutputStream
  * RFC 8949 section 3.4.5.1 (`Tag 24` encoded CBOR data item) bidirectional helpers supporting
  * both definite-length and chunked [CborByteString] payloads as well as embedded CBOR sequences.
  */
-object CborEmbedded {
-    const val TAG: Long = CborTag.ENCODED_CBOR
+public object CborEmbedded {
+    public const val TAG: Long = CborTag.ENCODED_CBOR
     private val TAG_ULONG: ULong = CborTag.ENCODED_CBOR.toULong()
 
     /**
@@ -22,7 +22,7 @@ object CborEmbedded {
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
-    fun encode(
+    public fun encode(
         item: CborDataItem,
         config: CborEncoderConfig = CborEncoderConfig.DEFAULT,
         enclosingTag: CborTag? = null,
@@ -36,7 +36,7 @@ object CborEmbedded {
      */
     @JvmStatic
     @JvmOverloads
-    fun encodeBytes(
+    public fun encodeBytes(
         rawCborBytes: ByteArray,
         enclosingTag: CborTag? = null,
     ): CborByteString =
@@ -49,7 +49,7 @@ object CborEmbedded {
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
-    fun encodeSequence(
+    public fun encodeSequence(
         items: Iterable<CborDataItem>,
         config: CborEncoderConfig = CborEncoderConfig.DEFAULT,
         enclosingTag: CborTag? = null,
@@ -63,7 +63,7 @@ object CborEmbedded {
 
     /** Returns `true` if [item] is an unenclosed `Tag 24` [CborByteString]. */
     @JvmStatic
-    fun isEmbeddedCbor(item: CborDataItem): Boolean {
+    public fun isEmbeddedCbor(item: CborDataItem): Boolean {
         val innerTag = item.tag ?: return false
         return item is CborByteString && innerTag.ulongValue == TAG_ULONG && innerTag.tag == null
     }
@@ -75,7 +75,7 @@ object CborEmbedded {
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
-    fun decode(
+    public fun decode(
         item: CborDataItem,
         config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
         requireTag: Boolean = true,
@@ -92,7 +92,7 @@ object CborEmbedded {
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
-    fun decode(
+    public fun decode(
         bytes: ByteArray,
         config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
         requireTag: Boolean = true,
@@ -106,7 +106,7 @@ object CborEmbedded {
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
-    fun decodeSequence(
+    public fun decodeSequence(
         item: CborDataItem,
         config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
         requireTag: Boolean = true,
@@ -123,7 +123,7 @@ object CborEmbedded {
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
-    fun decodeSequence(
+    public fun decodeSequence(
         bytes: ByteArray,
         config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
         requireTag: Boolean = true,
@@ -177,14 +177,14 @@ object CborEmbedded {
 
 /** Encodes this [CborDataItem] as a `Tag 24` embedded CBOR [CborByteString] according to [config]. */
 @Throws(CborException::class)
-fun CborDataItem.encodeEmbeddedCbor(
+public fun CborDataItem.encodeEmbeddedCbor(
     config: CborEncoderConfig = CborEncoderConfig.DEFAULT,
     enclosingTag: CborTag? = null,
 ): CborByteString = CborEmbedded.encode(this, config, enclosingTag)
 
 /** Decodes a single embedded CBOR item from this definite or chunked `Tag 24` [CborDataItem]. */
 @Throws(CborException::class)
-fun CborDataItem.decodeEmbeddedCbor(
+public fun CborDataItem.decodeEmbeddedCbor(
     config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
     requireTag: Boolean = true,
     ignoreOuterTags: Boolean = false,
@@ -192,7 +192,7 @@ fun CborDataItem.decodeEmbeddedCbor(
 
 /** Decodes an embedded CBOR sequence from this definite or chunked `Tag 24` [CborDataItem]. */
 @Throws(CborException::class)
-fun CborDataItem.decodeEmbeddedCborSequence(
+public fun CborDataItem.decodeEmbeddedCborSequence(
     config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
     requireTag: Boolean = true,
     ignoreOuterTags: Boolean = false,

@@ -18,13 +18,13 @@ import java.math.MathContext
  * (enforcing `denominator > 0`, `0 <= numerator <= 2^64-1`, and `numerator <= denominator` in
  * strict eras while allowing `numerator > denominator` and untagged pairs in historical eras).
  */
-class UnitInterval private constructor(
+public class UnitInterval private constructor(
     rawNumerator: BigInteger,
     rawDenominator: BigInteger,
     enforceUpperBound: Boolean,
 ) : Comparable<UnitInterval> {
-    val numerator: BigInteger
-    val denominator: BigInteger
+    public val numerator: BigInteger
+    public val denominator: BigInteger
 
     init {
         if (rawNumerator < BigInteger.ZERO || rawNumerator > CborInteger.MAX_VALUE) {
@@ -42,13 +42,13 @@ class UnitInterval private constructor(
     }
 
     @Throws(CborException::class)
-    constructor(
+    public constructor(
         numerator: BigInteger,
         denominator: BigInteger,
     ) : this(numerator, denominator, enforceUpperBound = true)
 
     @Throws(CborException::class)
-    constructor(
+    public constructor(
         numerator: Long,
         denominator: Long,
     ) : this(
@@ -64,19 +64,19 @@ class UnitInterval private constructor(
     )
 
     @Throws(CborException::class)
-    fun toRational(): CborRational = CborRational(numerator, denominator)
+    public fun toRational(): CborRational = CborRational(numerator, denominator)
 
     @JvmOverloads
-    fun toBigDecimal(mathContext: MathContext = MathContext.DECIMAL128): BigDecimal =
+    public fun toBigDecimal(mathContext: MathContext = MathContext.DECIMAL128): BigDecimal =
         rationalToBigDecimal(numerator, denominator, mathContext)
 
-    fun toDouble(): Double = rationalToDouble(numerator, denominator)
+    public fun toDouble(): Double = rationalToDouble(numerator, denominator)
 
     override fun compareTo(other: UnitInterval): Int =
         comparePositiveFractions(numerator, denominator, other.numerator, other.denominator)
 
     @Throws(CborException::class)
-    fun toDataItem(): CborArray =
+    public fun toDataItem(): CborArray =
         CborArray(
             mutableListOf(CborInteger(numerator), CborInteger(denominator)),
             tag = CborTag(CborTag.RATIONAL),
@@ -88,14 +88,14 @@ class UnitInterval private constructor(
      */
     @JvmOverloads
     @Throws(CborException::class)
-    fun encode(
+    public fun encode(
         buffer: LongByteBuffer? = null,
         era: CardanoEra = CardanoEra.CONWAY,
     ): LongByteBuffer = appendEncodedBytes(buffer, encodeToByteArray(era))
 
     @JvmOverloads
     @Throws(CborException::class)
-    fun encodeToByteArray(era: CardanoEra = CardanoEra.CONWAY): ByteArray =
+    public fun encodeToByteArray(era: CardanoEra = CardanoEra.CONWAY): ByteArray =
         Cbor.encodeToByteArray(toDataItem(), era.encoderConfig)
 
     override fun equals(other: Any?): Boolean {
@@ -108,19 +108,19 @@ class UnitInterval private constructor(
 
     override fun toString(): String = "UnitInterval($numerator / $denominator)"
 
-    companion object {
-        const val TAG: Long = CborTag.RATIONAL
+    public companion object {
+        public const val TAG: Long = CborTag.RATIONAL
 
         @JvmField
-        val ZERO = UnitInterval(0L, 1L)
+        public val ZERO: UnitInterval = UnitInterval(0L, 1L)
 
         @JvmField
-        val ONE = UnitInterval(1L, 1L)
+        public val ONE: UnitInterval = UnitInterval(1L, 1L)
 
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun of(
+        public fun of(
             numerator: BigInteger,
             denominator: BigInteger,
             era: CardanoEra = CardanoEra.CONWAY,
@@ -129,7 +129,7 @@ class UnitInterval private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun of(
+        public fun of(
             numerator: Long,
             denominator: Long,
             era: CardanoEra = CardanoEra.CONWAY,
@@ -146,7 +146,7 @@ class UnitInterval private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun decode(
+        public fun decode(
             bytes: ByteArray,
             era: CardanoEra = CardanoEra.CONWAY,
         ): UnitInterval = fromDataItem(Cbor.decodeFull(bytes, era.decoderConfig), era)
@@ -154,7 +154,7 @@ class UnitInterval private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun decode(
+        public fun decode(
             buffer: LongByteBuffer,
             era: CardanoEra = CardanoEra.CONWAY,
         ): UnitInterval = fromDataItem(Cbor.decodeFull(buffer, era.decoderConfig), era)
@@ -162,7 +162,7 @@ class UnitInterval private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun decodeFirst(
+        public fun decodeFirst(
             bytes: ByteArray,
             era: CardanoEra = CardanoEra.CONWAY,
         ): UnitInterval = fromDataItem(Cbor.decodeFirst(bytes, era.decoderConfig).item, era)
@@ -170,7 +170,7 @@ class UnitInterval private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun decodeFirst(
+        public fun decodeFirst(
             buffer: LongByteBuffer,
             era: CardanoEra = CardanoEra.CONWAY,
         ): UnitInterval = fromDataItem(Cbor.decodeFirst(buffer, era.decoderConfig), era)
@@ -178,7 +178,7 @@ class UnitInterval private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun fromDataItem(
+        public fun fromDataItem(
             item: CborDataItem,
             era: CardanoEra = CardanoEra.CONWAY,
         ): UnitInterval {
@@ -198,14 +198,14 @@ class UnitInterval private constructor(
  * Cardano CDDL `nonnegative_interval = #6.30([uint, positive_int])` representing a reduced coprime
  * non-negative rational (`0 <= numerator <= 2^64-1` and `1 <= denominator <= 2^64-1`).
  */
-class NonNegativeInterval
+public class NonNegativeInterval
     @Throws(CborException::class)
     constructor(
         numerator: BigInteger,
         denominator: BigInteger,
     ) : Comparable<NonNegativeInterval> {
-        val numerator: BigInteger
-        val denominator: BigInteger
+        public val numerator: BigInteger
+        public val denominator: BigInteger
 
         init {
             if (numerator < BigInteger.ZERO || numerator > CborInteger.MAX_VALUE) {
@@ -220,7 +220,7 @@ class NonNegativeInterval
         }
 
         @Throws(CborException::class)
-        constructor(
+        public constructor(
             numerator: Long,
             denominator: Long,
         ) : this(
@@ -235,19 +235,19 @@ class NonNegativeInterval
         )
 
         @Throws(CborException::class)
-        fun toRational(): CborRational = CborRational(numerator, denominator)
+        public fun toRational(): CborRational = CborRational(numerator, denominator)
 
         @JvmOverloads
-        fun toBigDecimal(mathContext: MathContext = MathContext.DECIMAL128): BigDecimal =
+        public fun toBigDecimal(mathContext: MathContext = MathContext.DECIMAL128): BigDecimal =
             rationalToBigDecimal(numerator, denominator, mathContext)
 
-        fun toDouble(): Double = rationalToDouble(numerator, denominator)
+        public fun toDouble(): Double = rationalToDouble(numerator, denominator)
 
         override fun compareTo(other: NonNegativeInterval): Int =
             comparePositiveFractions(numerator, denominator, other.numerator, other.denominator)
 
         @Throws(CborException::class)
-        fun toDataItem(): CborArray =
+        public fun toDataItem(): CborArray =
             CborArray(
                 mutableListOf(CborInteger(numerator), CborInteger(denominator)),
                 tag = CborTag(CborTag.RATIONAL),
@@ -259,14 +259,14 @@ class NonNegativeInterval
          */
         @JvmOverloads
         @Throws(CborException::class)
-        fun encode(
+        public fun encode(
             buffer: LongByteBuffer? = null,
             era: CardanoEra = CardanoEra.CONWAY,
         ): LongByteBuffer = appendEncodedBytes(buffer, encodeToByteArray(era))
 
         @JvmOverloads
         @Throws(CborException::class)
-        fun encodeToByteArray(era: CardanoEra = CardanoEra.CONWAY): ByteArray =
+        public fun encodeToByteArray(era: CardanoEra = CardanoEra.CONWAY): ByteArray =
             Cbor.encodeToByteArray(toDataItem(), era.encoderConfig)
 
         override fun equals(other: Any?): Boolean {
@@ -279,22 +279,22 @@ class NonNegativeInterval
 
         override fun toString(): String = "NonNegativeInterval($numerator / $denominator)"
 
-        companion object {
-            const val TAG: Long = CborTag.RATIONAL
+        public companion object {
+            public const val TAG: Long = CborTag.RATIONAL
 
             @JvmField
-            val ZERO = NonNegativeInterval(0L, 1L)
+            public val ZERO: NonNegativeInterval = NonNegativeInterval(0L, 1L)
 
             @JvmStatic
             @Throws(CborException::class)
-            fun of(
+            public fun of(
                 numerator: BigInteger,
                 denominator: BigInteger,
             ): NonNegativeInterval = NonNegativeInterval(numerator, denominator)
 
             @JvmStatic
             @Throws(CborException::class)
-            fun of(
+            public fun of(
                 numerator: Long,
                 denominator: Long,
             ): NonNegativeInterval = NonNegativeInterval(numerator, denominator)
@@ -302,7 +302,7 @@ class NonNegativeInterval
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
-            fun decode(
+            public fun decode(
                 bytes: ByteArray,
                 era: CardanoEra = CardanoEra.CONWAY,
             ): NonNegativeInterval = fromDataItem(Cbor.decodeFull(bytes, era.decoderConfig), era)
@@ -310,7 +310,7 @@ class NonNegativeInterval
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
-            fun decode(
+            public fun decode(
                 buffer: LongByteBuffer,
                 era: CardanoEra = CardanoEra.CONWAY,
             ): NonNegativeInterval = fromDataItem(Cbor.decodeFull(buffer, era.decoderConfig), era)
@@ -318,7 +318,7 @@ class NonNegativeInterval
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
-            fun decodeFirst(
+            public fun decodeFirst(
                 bytes: ByteArray,
                 era: CardanoEra = CardanoEra.CONWAY,
             ): NonNegativeInterval = fromDataItem(Cbor.decodeFirst(bytes, era.decoderConfig).item, era)
@@ -326,7 +326,7 @@ class NonNegativeInterval
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
-            fun decodeFirst(
+            public fun decodeFirst(
                 buffer: LongByteBuffer,
                 era: CardanoEra = CardanoEra.CONWAY,
             ): NonNegativeInterval = fromDataItem(Cbor.decodeFirst(buffer, era.decoderConfig), era)
@@ -334,7 +334,7 @@ class NonNegativeInterval
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
-            fun fromDataItem(
+            public fun fromDataItem(
                 item: CborDataItem,
                 era: CardanoEra = CardanoEra.CONWAY,
             ): NonNegativeInterval {
@@ -352,14 +352,14 @@ class NonNegativeInterval
  * `refScript` cost multiplier and Peras healing factor) representing a reduced coprime positive rational
  * enforcing `1 <= numerator <= 2^64-1` and `1 <= denominator <= 2^64-1`.
  */
-class PositiveInterval
+public class PositiveInterval
     @Throws(CborException::class)
     constructor(
         numerator: BigInteger,
         denominator: BigInteger,
     ) : Comparable<PositiveInterval> {
-        val numerator: BigInteger
-        val denominator: BigInteger
+        public val numerator: BigInteger
+        public val denominator: BigInteger
 
         init {
             if (numerator <= BigInteger.ZERO || numerator > CborInteger.MAX_VALUE) {
@@ -374,7 +374,7 @@ class PositiveInterval
         }
 
         @Throws(CborException::class)
-        constructor(
+        public constructor(
             numerator: Long,
             denominator: Long,
         ) : this(
@@ -389,22 +389,22 @@ class PositiveInterval
         )
 
         @Throws(CborException::class)
-        fun toRational(): CborRational = CborRational(numerator, denominator)
+        public fun toRational(): CborRational = CborRational(numerator, denominator)
 
         @Throws(CborException::class)
-        fun toNonNegativeInterval(): NonNegativeInterval = NonNegativeInterval(numerator, denominator)
+        public fun toNonNegativeInterval(): NonNegativeInterval = NonNegativeInterval(numerator, denominator)
 
         @JvmOverloads
-        fun toBigDecimal(mathContext: MathContext = MathContext.DECIMAL128): BigDecimal =
+        public fun toBigDecimal(mathContext: MathContext = MathContext.DECIMAL128): BigDecimal =
             rationalToBigDecimal(numerator, denominator, mathContext)
 
-        fun toDouble(): Double = rationalToDouble(numerator, denominator)
+        public fun toDouble(): Double = rationalToDouble(numerator, denominator)
 
         override fun compareTo(other: PositiveInterval): Int =
             comparePositiveFractions(numerator, denominator, other.numerator, other.denominator)
 
         @Throws(CborException::class)
-        fun toDataItem(): CborArray =
+        public fun toDataItem(): CborArray =
             CborArray(
                 mutableListOf(CborInteger(numerator), CborInteger(denominator)),
                 tag = CborTag(CborTag.RATIONAL),
@@ -416,14 +416,14 @@ class PositiveInterval
          */
         @JvmOverloads
         @Throws(CborException::class)
-        fun encode(
+        public fun encode(
             buffer: LongByteBuffer? = null,
             era: CardanoEra = CardanoEra.DIJKSTRA,
         ): LongByteBuffer = appendEncodedBytes(buffer, encodeToByteArray(era))
 
         @JvmOverloads
         @Throws(CborException::class)
-        fun encodeToByteArray(era: CardanoEra = CardanoEra.DIJKSTRA): ByteArray =
+        public fun encodeToByteArray(era: CardanoEra = CardanoEra.DIJKSTRA): ByteArray =
             Cbor.encodeToByteArray(toDataItem(), era.encoderConfig)
 
         override fun equals(other: Any?): Boolean {
@@ -436,22 +436,22 @@ class PositiveInterval
 
         override fun toString(): String = "PositiveInterval($numerator / $denominator)"
 
-        companion object {
-            const val TAG: Long = CborTag.RATIONAL
+        public companion object {
+            public const val TAG: Long = CborTag.RATIONAL
 
             @JvmField
-            val ONE = PositiveInterval(1L, 1L)
+            public val ONE: PositiveInterval = PositiveInterval(1L, 1L)
 
             @JvmStatic
             @Throws(CborException::class)
-            fun of(
+            public fun of(
                 numerator: BigInteger,
                 denominator: BigInteger,
             ): PositiveInterval = PositiveInterval(numerator, denominator)
 
             @JvmStatic
             @Throws(CborException::class)
-            fun of(
+            public fun of(
                 numerator: Long,
                 denominator: Long,
             ): PositiveInterval = PositiveInterval(numerator, denominator)
@@ -459,7 +459,7 @@ class PositiveInterval
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
-            fun decode(
+            public fun decode(
                 bytes: ByteArray,
                 era: CardanoEra = CardanoEra.DIJKSTRA,
             ): PositiveInterval = fromDataItem(Cbor.decodeFull(bytes, era.decoderConfig), era)
@@ -467,7 +467,7 @@ class PositiveInterval
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
-            fun decode(
+            public fun decode(
                 buffer: LongByteBuffer,
                 era: CardanoEra = CardanoEra.DIJKSTRA,
             ): PositiveInterval = fromDataItem(Cbor.decodeFull(buffer, era.decoderConfig), era)
@@ -475,7 +475,7 @@ class PositiveInterval
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
-            fun decodeFirst(
+            public fun decodeFirst(
                 bytes: ByteArray,
                 era: CardanoEra = CardanoEra.DIJKSTRA,
             ): PositiveInterval = fromDataItem(Cbor.decodeFirst(bytes, era.decoderConfig).item, era)
@@ -483,7 +483,7 @@ class PositiveInterval
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
-            fun decodeFirst(
+            public fun decodeFirst(
                 buffer: LongByteBuffer,
                 era: CardanoEra = CardanoEra.DIJKSTRA,
             ): PositiveInterval = fromDataItem(Cbor.decodeFirst(buffer, era.decoderConfig), era)
@@ -491,7 +491,7 @@ class PositiveInterval
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
-            fun fromDataItem(
+            public fun fromDataItem(
                 item: CborDataItem,
                 era: CardanoEra = CardanoEra.DIJKSTRA,
             ): PositiveInterval {
