@@ -63,16 +63,21 @@ Formatting rules are isolated in `.editorconfig` (`root = true`, `LF` defaults, 
 
 ## Testing
 
-- **Run unit and property tests and verify local Maven publication** (matches `jobs.build` in `.github/workflows/test.yml` on pushes and pull requests):
+- **Bounded daemon and Dokka worker memory**: `gradle.properties` enables `org.gradle.configuration-cache=true` and configures `-Xmx2g -XX:MaxMetaspaceSize=1g` for both `org.gradle.jvmargs` and `kotlin.daemon.jvmargs`, and `build.gradle.kts` bounds Dokka `ProcessIsolation` workers (`maxHeapSize = "2g"`, `-XX:MaxMetaspaceSize=1g`) so concurrent HTML and Javadoc generation stays within GitHub Actions runner memory limits.
+- **Run unit and property tests** (matches `jobs.build` in `.github/workflows/test.yml` on pushes and pull requests):
   ```bash
   ./gradlew test -PisGithubActions --build-cache --configuration-cache --continue
-  ./gradlew publishToMavenLocal -PRELEASE_SIGNING_ENABLED=false -PisGithubActions --build-cache --configuration-cache
+  ```
+- **Verify staged Maven publications, Javadoc JARs, `.module` metadata, and aggregated Dokka HTML** (cleans `build/staging-maven`, publishes both modules, builds `build/dokka/html` with `failOnWarning = true`, and runs `VerifyPublishedArtifactsTask` as in `jobs.build` of `.github/workflows/test.yml`):
+  ```bash
+  ./gradlew verifyPublishedArtifacts -PRELEASE_SIGNING_ENABLED=false -PisGithubActions --build-cache --configuration-cache
   ```
 - **Verify build and configuration cache serialization locally**:
   ```bash
   ./gradlew ktlintCheck :buildSrc:ktlintCheck -PisGithubActions --build-cache --configuration-cache
   ./gradlew test -PisGithubActions --build-cache --configuration-cache --continue
-  ./gradlew publishToMavenLocal -PRELEASE_SIGNING_ENABLED=false -PisGithubActions --build-cache --configuration-cache
+  ./gradlew checkKotlinAbi -PisGithubActions --build-cache --configuration-cache
+  ./gradlew verifyPublishedArtifacts -PRELEASE_SIGNING_ENABLED=false -PisGithubActions --build-cache --configuration-cache
   ./gradlew ledgerTest -PisGithubActions --build-cache --configuration-cache --dry-run
   ```
 - **Run tests with local Cardano ledger snapshots** (forwards `-Dkotlinx.cbor.ledgerDir`; missing `guild.cbor`, `preprod.cbor`, or `mainnet.cbor` files are skipped via JUnit assumptions before buffer allocation, and blank `-PledgerDir` values fall back to `src/test/resources`):

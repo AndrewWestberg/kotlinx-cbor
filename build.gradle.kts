@@ -1,7 +1,13 @@
 import com.github.benmanes.gradle.versions.updates.DependencyUpdatesTask
+import com.vanniktech.maven.publish.JavadocJar
+import com.vanniktech.maven.publish.KotlinJvm
 import com.vanniktech.maven.publish.MavenPublishBaseExtension
+import com.vanniktech.maven.publish.SourcesJar
 import org.gradle.api.plugins.JavaPluginExtension
+import org.gradle.api.publish.PublishingExtension
 import org.gradle.api.publish.maven.tasks.GenerateMavenPom
+import org.gradle.api.publish.maven.tasks.PublishToMavenRepository
+import org.gradle.api.tasks.Delete
 import org.gradle.api.tasks.bundling.AbstractArchiveTask
 import org.gradle.api.tasks.bundling.Jar
 import org.gradle.api.tasks.testing.Test
@@ -9,6 +15,8 @@ import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.gradle.api.tasks.testing.logging.TestLogEvent
 import org.gradle.jvm.toolchain.JavaLanguageVersion
 import org.gradle.plugins.signing.SigningExtension
+import org.jetbrains.dokka.gradle.DokkaExtension
+import org.jetbrains.dokka.gradle.tasks.DokkaGeneratePublicationTask
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
 import org.jetbrains.kotlin.gradle.dsl.abi.BinariesSource
@@ -22,6 +30,8 @@ plugins {
     id("base")
     id(Dependencies.VersionsPlugin.ID) version Versions.GRADLE_VERSIONS_PLUGIN
     id(Dependencies.KtlintPlugin.ID) version Versions.KTLINT_PLUGIN
+    id(Dependencies.DokkaPlugin.ID) version Versions.DOKKA_PLUGIN
+    id(Dependencies.DokkaPlugin.JAVADOC_ID) version Versions.DOKKA_PLUGIN apply false
     kotlin(Dependencies.KotlinPlugin.JVM_ID) version Versions.KOTLIN_PLUGIN apply false
     id(Dependencies.MavenPublishPlugin.ID) version Versions.MAVEN_PUBLISH_PLUGIN apply false
 }
@@ -167,12 +177,58 @@ fun isNonStable(version: String): Boolean {
     return isStable.not()
 }
 
+val stagingMavenDir = layout.buildDirectory.dir("staging-maven")
+
+val cleanStagingMaven =
+    tasks.register<Delete>("cleanStagingMaven") {
+        group = "publishing"
+        description = "Cleans build/staging-maven before staging publications."
+        delete(stagingMavenDir)
+    }
+
+dokka {
+    dokkaGeneratorIsolation.set(
+        ProcessIsolation {
+            maxHeapSize.set("2g")
+            jvmArgs.add("-XX:MaxMetaspaceSize=1g")
+        },
+    )
+    dokkaPublications.configureEach {
+        failOnWarning.set(true)
+    }
+    dokkaPublications.named("html") {
+        outputDirectory.set(layout.buildDirectory.dir("dokka/html"))
+    }
+}
+
+dependencies {
+    dokka(project(":kotlinx-cbor"))
+    dokka(project(":kotlinx-cbor-cardano"))
+}
+
 subprojects {
     apply(plugin = "java-library")
     apply(plugin = Dependencies.KtlintPlugin.ID)
     apply(plugin = "org.jetbrains.kotlin.jvm")
+    apply(plugin = Dependencies.DokkaPlugin.ID)
+    apply(plugin = Dependencies.DokkaPlugin.JAVADOC_ID)
     apply(plugin = "signing")
     apply(plugin = Dependencies.MavenPublishPlugin.ID)
+
+    configure<DokkaExtension> {
+        dokkaGeneratorIsolation.set(
+            ProcessIsolation {
+                maxHeapSize.set("2g")
+                jvmArgs.add("-XX:MaxMetaspaceSize=1g")
+            },
+        )
+        dokkaPublications.configureEach {
+            failOnWarning.set(true)
+        }
+        dokkaSourceSets.matching { it.name != "main" }.configureEach {
+            suppress.set(true)
+        }
+    }
 
     configure<KtlintExtension> {
         version.set(Versions.KTLINT)
@@ -232,9 +288,15 @@ subprojects {
     }
 
     configure<JavaPluginExtension> {
+        withJavadocJar()
         toolchain {
             languageVersion.set(JavaLanguageVersion.of(Versions.JAVA))
         }
+    }
+
+    val dokkaJavadoc = tasks.named<DokkaGeneratePublicationTask>("dokkaGeneratePublicationJavadoc")
+    tasks.named<Jar>("javadocJar") {
+        from(dokkaJavadoc.flatMap { it.outputDirectory })
     }
 
     configure<KotlinJvmProjectExtension> {
@@ -251,6 +313,12 @@ subprojects {
     }
 
     configure<MavenPublishBaseExtension> {
+        configure(
+            KotlinJvm(
+                javadocJar = JavadocJar.None(),
+                sourcesJar = SourcesJar.Sources(),
+            ),
+        )
         publishToMavenCentral()
         if (providers.gradleProperty("RELEASE_SIGNING_ENABLED").map(String::toBoolean).getOrElse(true)) {
             signAllPublications()
@@ -277,6 +345,21 @@ subprojects {
             }
         }
     }
+
+    configure<PublishingExtension> {
+        repositories {
+            maven {
+                name = "stagingMaven"
+                url = uri(stagingMavenDir)
+            }
+        }
+    }
+
+    tasks.withType<PublishToMavenRepository>().configureEach {
+        if (name.endsWith("ToStagingMavenRepository")) {
+            dependsOn(cleanStagingMaven)
+        }
+    }
 }
 
 evaluationDependsOnChildren()
@@ -298,7 +381,7 @@ project(":kotlinx-cbor").tasks.named<Test>("test") {
             )
             coreMainJar.set(coreProject.tasks.named<Jar>("jar").flatMap { it.archiveFile })
             coreSourcesJar.set(coreProject.tasks.named<AbstractArchiveTask>("sourcesJar").flatMap { it.archiveFile })
-            coreJavadocJar.set(coreProject.tasks.named<AbstractArchiveTask>("plainJavadocJar").flatMap { it.archiveFile })
+            coreJavadocJar.set(coreProject.tasks.named<AbstractArchiveTask>("javadocJar").flatMap { it.archiveFile })
             this.coreRuntimeClasspath.from(coreRuntimeClasspath)
             coreRuntimeCoordinates.set(coreRuntimeArtifacts.map(PublishingTestArgumentProvider::moduleCoordinates))
             this.coreRuntimeArtifacts.set(coreRuntimeArtifacts)
@@ -309,7 +392,7 @@ project(":kotlinx-cbor").tasks.named<Test>("test") {
             )
             cardanoMainJar.set(cardanoProject.tasks.named<Jar>("jar").flatMap { it.archiveFile })
             cardanoSourcesJar.set(cardanoProject.tasks.named<AbstractArchiveTask>("sourcesJar").flatMap { it.archiveFile })
-            cardanoJavadocJar.set(cardanoProject.tasks.named<AbstractArchiveTask>("plainJavadocJar").flatMap { it.archiveFile })
+            cardanoJavadocJar.set(cardanoProject.tasks.named<AbstractArchiveTask>("javadocJar").flatMap { it.archiveFile })
             this.cardanoRuntimeClasspath.from(cardanoRuntimeClasspath)
             cardanoRuntimeCoordinates.set(
                 cardanoRuntimeArtifacts.map(PublishingTestArgumentProvider::cardanoModuleCoordinates),
@@ -318,4 +401,22 @@ project(":kotlinx-cbor").tasks.named<Test>("test") {
             kotlinCompilerClasspath.from(coreProject.configurations.named("kotlinCompilerClasspath"))
         },
     )
+}
+
+val dokkaHtmlPublication = tasks.named<DokkaGeneratePublicationTask>("dokkaGeneratePublicationHtml")
+
+tasks.register<VerifyPublishedArtifactsTask>("verifyPublishedArtifacts") {
+    group = "verification"
+    description = "Publishes modules to build/staging-maven and verifies POMs, .module metadata, JARs, and Dokka HTML."
+    dependsOn(
+        subprojects.map { subproject ->
+            subproject.tasks.named("publishAllPublicationsToStagingMavenRepository")
+        },
+    )
+    dependsOn(dokkaHtmlPublication)
+    stagingRepoDir.set(stagingMavenDir)
+    dokkaHtmlDir.set(dokkaHtmlPublication.flatMap { it.outputDirectory })
+    groupId.set(project.group.toString())
+    projectVersion.set(project.version.toString())
+    reportFile.set(layout.buildDirectory.file("reports/verify-published-artifacts/summary.txt"))
 }

@@ -5,6 +5,7 @@ object Versions {
     const val GRADLE_VERSIONS_PLUGIN = "0.67.0"
     const val KTLINT_PLUGIN = "14.2.0"
     const val KOTLIN_PLUGIN = "2.4.21"
+    const val DOKKA_PLUGIN = "2.1.0"
     const val MAVEN_PUBLISH_PLUGIN = "0.37.0"
     const val KTLINT = "1.8.0"
     const val BOUNCY_CASTLE = "1.87"
