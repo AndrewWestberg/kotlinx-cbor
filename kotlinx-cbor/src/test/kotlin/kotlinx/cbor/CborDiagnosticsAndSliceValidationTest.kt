@@ -6,6 +6,7 @@ import kotlinx.cbor.canonical.CanonicalComparator
 import kotlinx.cbor.model.*
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import java.io.IOException
@@ -524,12 +525,29 @@ class CborDiagnosticsAndSliceValidationTest {
             assertContentEquals("656166746572".hexToByteArray(), rawSlice.toByteArray())
 
             // 4. reset() reopens a closed channel and resets streamOffset back to 0
+            val preResetBytes =
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    channel
+                        .asByteBufferFlow()
+                        .toList()
+                        .fold(byteArrayOf()) { acc, chunk -> acc + chunk.toByteArray() }
+                }
             channel.write(LongByteBuffer.wrap("1c".hexToByteArray()))
             channel.close()
             channel.reset()
 
+            val postResetBytes =
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    channel
+                        .asByteBufferFlow()
+                        .toList()
+                        .fold(byteArrayOf()) { acc, chunk -> acc + chunk.toByteArray() }
+                }
+            assertContentEquals("1c".hexToByteArray(), preResetBytes.await())
+
             channel.write(LongByteBuffer.wrap("636e65771c".hexToByteArray()))
             channel.close()
+            assertContentEquals("636e65771c".hexToByteArray(), postResetBytes.await())
             assertEquals("new", (channel.read() as CborTextString).value)
             val postResetEx = assertFailsWith<CborException> { channel.read() }
             assertEquals(4L, postResetEx.offset)
