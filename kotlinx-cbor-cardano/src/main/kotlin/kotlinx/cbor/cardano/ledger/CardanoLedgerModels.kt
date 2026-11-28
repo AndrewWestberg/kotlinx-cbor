@@ -1162,7 +1162,7 @@ public object CardanoTransactionReader {
 
     /**
      * Decodes all transactions from a Shelley..Dijkstra block or HFC-wrapped `[hfc_tag, block]` envelope,
-     * selecting the era-appropriate [CborDecoderConfig] before parsing the block.
+     * selecting the era-appropriate [kotlinx.cbor.CborDecoderConfig] before parsing the block.
      */
     @JvmStatic
     @Throws(CborException::class)
