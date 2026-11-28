@@ -484,7 +484,7 @@ public class KeepRaw<out T> private constructor(
         }
 
         /**
-         * Constructs a [KeepRaw] from an in-memory [value] by encoding it with [era]'s [CborEncoderConfig].
+         * Constructs a [KeepRaw] from an in-memory [value] by encoding it with [era]'s [kotlinx.cbor.CborEncoderConfig].
          */
         @JvmStatic
         @JvmOverloads

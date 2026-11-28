@@ -52,7 +52,7 @@ public class CborOrderedMap<K, V> private constructor(
     }
 
     /**
-     * Appends this map encoded under [era] rules into [buffer] without flipping its cursor
+     * Appends this map encoded under [CardanoEra.DIJKSTRA] rules into [buffer] without flipping its cursor
      * (or allocates and returns a new readable [LongByteBuffer] if [buffer] is `null`).
      */
     @JvmOverloads

@@ -168,8 +168,22 @@ class PublishingAndJavaApiTest {
 
         JarFile(javadocJarFile).use { jar ->
             assertTrue(jar.manifest != null, "Expected MANIFEST.MF in javadocJar")
-            val entries = jar.entries().asSequence().map { it.name }.toList()
-            assertTrue(entries.isNotEmpty(), "Expected non-empty archive structure in javadocJar")
+            val entries = jar.entries().asSequence().map { it.name }.toSet()
+            assertTrue("index.html" in entries, "Missing index.html in javadocJar: $entries")
+            assertTrue("kotlinx/cbor/Cbor.html" in entries, "Missing kotlinx/cbor/Cbor.html in javadocJar: $entries")
+            assertTrue("kotlinx/cbor/CborChannel.html" in entries, "Missing kotlinx/cbor/CborChannel.html in javadocJar: $entries")
+            assertTrue(
+                "kotlinx/cbor/CborEncoderConfig.html" in entries,
+                "Missing kotlinx/cbor/CborEncoderConfig.html in javadocJar: $entries",
+            )
+            assertTrue(
+                "kotlinx/cbor/CborDecoderConfig.html" in entries,
+                "Missing kotlinx/cbor/CborDecoderConfig.html in javadocJar: $entries",
+            )
+            assertFalse(
+                entries.any { it.contains("cardano", ignoreCase = true) },
+                "Core kotlinx-cbor javadocJar must not contain Cardano docs: $entries",
+            )
         }
     }
 
@@ -1141,6 +1155,15 @@ class PublishingAndJavaApiTest {
         }
         JarFile(cardanoJavadocJar).use { jar ->
             assertTrue(jar.manifest != null)
+            val entries = jar.entries().asSequence().map { it.name }.toSet()
+            assertTrue("index.html" in entries, "Missing index.html in cardanoJavadocJar: $entries")
+            assertTrue("kotlinx/cbor/cardano/KeepRaw.html" in entries, "Missing KeepRaw.html in cardanoJavadocJar: $entries")
+            assertTrue("kotlinx/cbor/cardano/PlutusData.html" in entries, "Missing PlutusData.html in cardanoJavadocJar: $entries")
+            assertTrue(
+                "kotlinx/cbor/cardano/ledger/CardanoTransactionReader.html" in entries,
+                "Missing CardanoTransactionReader.html in cardanoJavadocJar: $entries",
+            )
+            assertFalse(entries.any { it.startsWith("kotlinx/cbor/cardano/ouroboros/") })
         }
     }
 

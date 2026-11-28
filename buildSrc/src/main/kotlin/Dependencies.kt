@@ -16,6 +16,11 @@ object Dependencies {
         const val JVM_ID = "jvm"
     }
 
+    object DokkaPlugin {
+        const val ID = "org.jetbrains.dokka"
+        const val JAVADOC_ID = "org.jetbrains.dokka-javadoc"
+    }
+
     object MavenPublishPlugin {
         const val ID = "com.vanniktech.maven.publish"
     }
