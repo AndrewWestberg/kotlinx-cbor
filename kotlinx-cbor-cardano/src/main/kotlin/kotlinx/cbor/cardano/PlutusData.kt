@@ -578,6 +578,82 @@ sealed class PlutusData : Comparable<PlutusData> {
         }
 
         /**
+         * Decodes the first [PlutusData] item from [bytes] under [era] rules, ignoring trailing bytes.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        fun decodeFirst(
+            bytes: ByteArray,
+            era: CardanoEra = CardanoEra.CONWAY,
+        ): PlutusData = decodeFirst(bytes, era.decoderConfig, era, era.decoderConfig.streamConstraints.maxDocumentBytes)
+
+        /**
+         * Decodes the first [PlutusData] item from [bytes] under custom [config] and [maxMessageBytes],
+         * ignoring trailing bytes.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        fun decodeFirst(
+            bytes: ByteArray,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.CONWAY,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): PlutusData {
+            val effectiveConfig = plutusDecoderConfig(config, maxMessageBytes)
+            val parser = CborParser.fromBytes(bytes, config = effectiveConfig)
+            val result = readFromBlocking(parser, era)
+            val consumed = parser.streamOffset
+            if (consumed > maxMessageBytes) {
+                throw CborException("PlutusData CBOR item length ($consumed bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+            }
+            return result
+        }
+
+        /**
+         * Decodes the first [PlutusData] item from [buffer] under [era] rules, advancing `buffer.position`
+         * past the consumed item.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        fun decodeFirst(
+            buffer: LongByteBuffer,
+            era: CardanoEra = CardanoEra.CONWAY,
+        ): PlutusData = decodeFirst(buffer, era.decoderConfig, era, era.decoderConfig.streamConstraints.maxDocumentBytes)
+
+        /**
+         * Decodes the first [PlutusData] item from [buffer] under custom [config] and [maxMessageBytes],
+         * advancing `buffer.position` past the consumed item.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        fun decodeFirst(
+            buffer: LongByteBuffer,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.CONWAY,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): PlutusData {
+            val effectiveConfig = plutusDecoderConfig(config, maxMessageBytes)
+            val startPos = buffer.position()
+            try {
+                val parser = CborParser.fromBuffer(buffer, config = effectiveConfig)
+                val result = readFromBlocking(parser, era)
+                val consumed = parser.streamOffset
+                if (consumed > maxMessageBytes) {
+                    throw CborException("PlutusData CBOR item length ($consumed bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+                }
+                buffer.position(startPos + consumed)
+                return result
+            } catch (t: Throwable) {
+                buffer.position(startPos)
+                throw t
+            }
+        }
+
+        /**
          * Reads the next [PlutusData] item from [parser] as a streaming token sequence without building
          * intermediate [CborDataItem] or [CborMap] trees.
          */

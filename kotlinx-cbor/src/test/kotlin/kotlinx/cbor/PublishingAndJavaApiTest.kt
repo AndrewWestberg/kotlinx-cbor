@@ -770,6 +770,35 @@ class PublishingAndJavaApiTest {
                         }
                     }
 
+                    // Exercise AST fidelity controls (Cbor.lockRawSlice, preserveEntryOrder, preserveIndefiniteFraming, shifted CborByteString)
+                    byte[] rawOverlong = new byte[] { 0x18, 0x05 };
+                    CborDataItem lockedItem = Cbor.lockRawSlice(Cbor.decodeFull(rawOverlong));
+                    if (!Cbor.isRawSliceLocked(lockedItem) ||
+                        !Arrays.equals(rawOverlong, Cbor.LENGTH_FIRST_CANONICAL.encodeToByteArray(lockedItem))) {
+                        throw new AssertionError("Expected Cbor.lockRawSlice to preserve wire slice in Java");
+                    }
+                    LinkedHashMap<CborDataItem, CborDataItem> orderedJavaEntries = new LinkedHashMap<>();
+                    orderedJavaEntries.put(new CborTextString("zz"), new CborInteger(1L));
+                    orderedJavaEntries.put(new CborTextString("a"), new CborInteger(2L));
+                    CborMap preservedMap = new CborMap(orderedJavaEntries, null, false, null, true);
+                    if (!preservedMap.getPreserveEntryOrder() ||
+                        Cbor.LENGTH_FIRST_CANONICAL.encodeToByteArray(preservedMap)[1] != 0x62) {
+                        throw new AssertionError("Expected CborMap preserveEntryOrder to keep 'zz' first in Java");
+                    }
+                    CborArray preservedIndef = new CborArray(List.of(new CborInteger(1L)), null, true, null, true);
+                    byte[] preservedIndefBytes = Cbor.LENGTH_FIRST_CANONICAL.encodeToByteArray(preservedIndef);
+                    if (!preservedIndef.getPreserveIndefiniteFraming() ||
+                        !Arrays.equals(new byte[] { (byte) 0x9f, 0x01, (byte) 0xff }, preservedIndefBytes)) {
+                        throw new AssertionError("Expected CborArray preserveIndefiniteFraming in Java");
+                    }
+                    LongByteBuffer shiftedJavaBuf = LongByteBuffer.wrap(new byte[] { 99, 11, 22, 88 });
+                    shiftedJavaBuf.position(1L);
+                    shiftedJavaBuf.limit(3L);
+                    CborByteString shiftedJavaBytes = new CborByteString(shiftedJavaBuf);
+                    if (!Arrays.equals(new byte[] { 11, 22 }, shiftedJavaBytes.toByteArray()) || shiftedJavaBuf.position() != 1L) {
+                        throw new AssertionError("Expected shifted CborByteString to read position..limit in Java");
+                    }
+
                     // Exercise checked catch (CborException) across Cbor, CborDateTime, CborBignum, CborRational, CborEmbedded, CborUri
                     try {
                         Cbor.decodeFull(new byte[] { (byte) 0x82, 0x01, 0x1c });
@@ -1337,6 +1366,50 @@ class PublishingAndJavaApiTest {
                     if (!unsorted.equals(expectedOrder)) {
                         throw new AssertionError("Unexpected Comparable<PlutusData> order in Java 21: " + unsorted);
                     }
+
+                    // Exercise CardanoCbor LongByteBuffer decode/decodeFirst/decodeSequence/encode helpers and Comparable intervals
+                    LongByteBuffer cardanoStream = LongByteBuffer.allocate(256L);
+                    cardanoStream.put((byte) 0x77);
+                    CardanoCbor.DIJKSTRA.encodePlutusData(datum, cardanoStream);
+                    CardanoCbor.DIJKSTRA.encodeTag24(rawDatum, cardanoStream);
+                    CardanoCbor.DIJKSTRA.encodeSet(set, cardanoStream, CborInteger::new);
+                    CardanoCbor.DIJKSTRA.encodeOrderedMap(orderedMap, cardanoStream, CborInteger::new, PlutusData::toDataItem);
+                    CardanoCbor.DIJKSTRA.encodeUnitInterval(interval, cardanoStream);
+                    cardanoStream.flip();
+                    cardanoStream.position(1L);
+                    if (!datum.equals(CardanoCbor.DIJKSTRA.decodeFirstPlutusData(cardanoStream))) {
+                        throw new AssertionError("Expected decodeFirstPlutusData in Java");
+                    }
+                    KeepRaw<PlutusData> streamTag24 = KeepRaw.decodeFirstTag24(
+                        cardanoStream,
+                        CardanoEra.DIJKSTRA,
+                        item -> PlutusData.fromDataItem(item, CardanoEra.DIJKSTRA)
+                    );
+                    if (!datum.equals(streamTag24.getValue())) {
+                        throw new AssertionError("Expected KeepRaw.decodeFirstTag24 in Java");
+                    }
+                    if (!set.equals(CardanoCbor.DIJKSTRA.decodeFirstNonEmptySet(cardanoStream, item -> ((CborInteger) item).longValueExact()))) {
+                        throw new AssertionError("Expected decodeFirstNonEmptySet in Java");
+                    }
+                    if (!orderedMap.equals(CardanoCbor.DIJKSTRA.decodeFirstNonEmptyOrderedMap(
+                        cardanoStream,
+                        item -> ((CborInteger) item).longValueExact(),
+                        item -> PlutusData.fromDataItem(item, CardanoEra.DIJKSTRA)
+                    ))) {
+                        throw new AssertionError("Expected decodeFirstNonEmptyOrderedMap in Java");
+                    }
+                    if (!interval.equals(CardanoCbor.DIJKSTRA.decodeFirstUnitInterval(cardanoStream)) || cardanoStream.hasRemaining()) {
+                        throw new AssertionError("Expected decodeFirstUnitInterval and exact EOF in Java");
+                    }
+                    cardanoStream.position(1L);
+                    if (CardanoCbor.DIJKSTRA.decodeSequence(cardanoStream).size() != 5) {
+                        throw new AssertionError("Expected decodeSequence(LongByteBuffer) size 5 in Java");
+                    }
+                    BigInteger twoPow64 = BigInteger.ONE.shiftLeft(64);
+                    UnitInterval nearOne = UnitInterval.of(twoPow64.subtract(BigInteger.TWO), twoPow64.subtract(BigInteger.ONE));
+                    if (!(nearOne.toDouble() < 1.0) || interval.compareTo(nearOne) >= 0 || nearOne.toBigDecimal() == null) {
+                        throw new AssertionError("Expected UnitInterval Comparable, toBigDecimal, and < 1.0 toDouble in Java");
+                    }
                 }
             }
             """.trimIndent(),
@@ -1455,6 +1528,7 @@ class PublishingAndJavaApiTest {
         val signature: String?,
         val synthetic: Boolean,
         val exceptions: List<String>,
+        val codeLength: Int = 0,
     )
 
     private data class BytecodeClassInfo(
@@ -1512,6 +1586,7 @@ class PublishingAndJavaApiTest {
                     val attrCount = input.readUnsignedShort()
                     var isSynthetic = (mFlags and 0x1000) != 0
                     var signature: String? = null
+                    var codeLength = 0
                     val thrown = ArrayList<String>()
                     repeat(attrCount) {
                         val attrName = cpUtf8(input.readUnsignedShort())
@@ -1528,6 +1603,12 @@ class PublishingAndJavaApiTest {
                                     thrown.add(cpClassName(input.readUnsignedShort()))
                                 }
                             }
+                            "Code" -> {
+                                input.readUnsignedShort() // max_stack
+                                input.readUnsignedShort() // max_locals
+                                codeLength = input.readInt()
+                                input.skipBytes(attrLen - 8)
+                            }
                             else -> input.skipBytes(attrLen)
                         }
                     }
@@ -1541,6 +1622,7 @@ class PublishingAndJavaApiTest {
                             signature = signature,
                             synthetic = isSynthetic,
                             exceptions = thrown,
+                            codeLength = codeLength,
                         ),
                     )
                 }
@@ -1701,6 +1783,27 @@ class PublishingAndJavaApiTest {
         requireMethod("kotlinx/cbor/model/CborTag", "getTagNumber", "()J")
         requireMethod("kotlinx/cbor/model/CborSimpleValue", "getIntValue", "()I")
         requireMethod("kotlinx/cbor/model/CborSimpleValue", "getUnsignedValue", "()B")
+        requireMethod("kotlinx/cbor/Cbor", "lockRawSlice", "(Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/model/CborDataItem;")
+        requireMethod("kotlinx/cbor/Cbor", "isRawSliceLocked", "(Lkotlinx/cbor/model/CborDataItem;)Z")
+
+        // Verify preserved @JvmOverloads binary descriptors on CborMap and CborArray alongside new flags
+        requireMethod("kotlinx/cbor/model/CborMap", "<init>", "()V")
+        requireMethod("kotlinx/cbor/model/CborMap", "<init>", "(Ljava/util/Map;)V")
+        requireMethod("kotlinx/cbor/model/CborMap", "<init>", "(Ljava/util/Map;Lkotlinx/cbor/model/CborTag;Z)V")
+        requireMethod("kotlinx/cbor/model/CborMap", "<init>", "(Ljava/util/Map;Lkotlinx/cbor/model/CborTag;ZLkotlinx/coroutines/flow/Flow;Z)V")
+        requireMethod("kotlinx/cbor/model/CborArray", "<init>", "()V")
+        requireMethod("kotlinx/cbor/model/CborArray", "<init>", "(Ljava/util/List;)V")
+        requireMethod("kotlinx/cbor/model/CborArray", "<init>", "(Ljava/util/List;Lkotlinx/cbor/model/CborTag;Z)V")
+        requireMethod("kotlinx/cbor/model/CborArray", "<init>", "(Ljava/util/List;Lkotlinx/cbor/model/CborTag;ZLkotlinx/coroutines/flow/Flow;Z)V")
+
+        // Guard JVM 64 KB method bytecode limit across CborGenerator (especially writeDataItemTreeSuspend / Sync)
+        val generatorClass = requireNotNull(classesByName["kotlinx/cbor/CborGenerator"])
+        for (method in generatorClass.methods) {
+            assertTrue(
+                method.codeLength < 48_000,
+                "Method ${method.name}${method.descriptor} bytecode size (${method.codeLength} bytes) approaches 64 KB JVM limit",
+            )
+        }
 
         val simpleValueClass = requireNotNull(classesByName["kotlinx/cbor/model/CborSimpleValue"])
         for (constantName in listOf("FALSE", "TRUE", "NULL", "UNDEFINED", "RESERVED")) {

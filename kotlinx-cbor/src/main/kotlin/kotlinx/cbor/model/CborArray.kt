@@ -23,14 +23,38 @@ class CborArray
         val chunked: Boolean,
         private val chunkWriterFlow: Flow<CborDataItem>,
         trustedSlice: Boolean,
+        val preserveIndefiniteFraming: Boolean = false,
     ) : CborDataItem(CborMajorType.ARRAY, tag, rawSlice), MutableList<CborDataItem> by items {
         @JvmOverloads
         constructor(
             items: MutableList<CborDataItem> = mutableListOf(),
             tag: CborTag? = null,
             chunked: Boolean = false,
-            chunkWriterFlow: Flow<CborDataItem> = emptyFlow(),
-        ) : this(items, InvalidatingMutableList(items), tag, null, chunked, chunkWriterFlow, trustedSlice = false)
+            chunkWriterFlow: Flow<CborDataItem>? = null,
+            preserveIndefiniteFraming: Boolean = false,
+        ) : this(
+            items,
+            InvalidatingMutableList(items),
+            tag,
+            null,
+            chunked || preserveIndefiniteFraming,
+            chunkWriterFlow ?: emptyFlow(),
+            trustedSlice = false,
+            preserveIndefiniteFraming = preserveIndefiniteFraming,
+        )
+
+        constructor(
+            items: MutableList<CborDataItem>,
+            tag: CborTag?,
+            chunked: Boolean,
+            preserveIndefiniteFraming: Boolean,
+        ) : this(
+            items = items,
+            tag = tag,
+            chunked = chunked,
+            chunkWriterFlow = null,
+            preserveIndefiniteFraming = preserveIndefiniteFraming,
+        )
 
         init {
             items.owner = this
@@ -89,6 +113,7 @@ class CborArray
                 chunked = chunked,
                 chunkWriterFlow = chunkWriterFlow,
                 trustedSlice = slice != null,
+                preserveIndefiniteFraming = preserveIndefiniteFraming,
             ).also { copy ->
                 copy.flowCollected = flowCollected
                 registerSharedSlicePeer(copy)

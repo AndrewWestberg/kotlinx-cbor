@@ -472,7 +472,7 @@ object Cbor {
         item: CborDataItem,
         config: CborEncoderConfig = CborEncoderConfig.DEFAULT,
     ): ByteArray {
-        if (config == CborEncoderConfig.DEFAULT) {
+        if (config == CborEncoderConfig.DEFAULT || item.isRawSliceLocked) {
             rawBytesOrNull(item)?.let { return it }
         }
         val out = ByteArrayOutputStream(64)
@@ -629,6 +629,25 @@ object Cbor {
     @JvmStatic
     fun rawBytesOrNull(item: CborDataItem): ByteArray? = rawSliceOrNull(item)?.toByteArray()
 
+    /**
+     * Locks [item]'s retained wire slice so encoders ([Cbor] and [CborGenerator]) emit its exact parsed CBOR bytes
+     * verbatim even when `retainParsedSlices = false` or canonical mode is active, until invalidated by container mutation.
+     *
+     * Has no effect if [item] was constructed in memory without a complete parsed wire slice.
+     */
+    @JvmStatic
+    fun <T : CborDataItem> lockRawSlice(item: T): T {
+        item.markRawSliceLocked()
+        return item
+    }
+
+    /**
+     * Returns `true` if [item] holds a complete parsed wire slice that has been locked via [lockRawSlice]
+     * and has not been invalidated by container mutation.
+     */
+    @JvmStatic
+    fun isRawSliceLocked(item: CborDataItem): Boolean = item.checkRawSliceLocked()
+
     private fun validateArrayBounds(
         size: Int,
         offset: Int,
@@ -711,6 +730,7 @@ private sealed interface ConfiguredWriteTask {
         val encodedEntries: ArrayList<Pair<ByteArray, ByteArray>>,
         val sortOrder: CanonicalSortOrder,
         val parentInMapKey: Boolean,
+        val preserveEntryOrder: Boolean = false,
         var activeKeyOut: ByteArrayOutputStream? = null,
         var activeValOut: ByteArrayOutputStream? = null,
         var awaitingPair: Boolean = false,
@@ -794,10 +814,21 @@ internal fun writeConfiguredItem(
                     stack.addLast(ConfiguredWriteTask.Item(valOut, v, task.parentInMapKey))
                     stack.addLast(ConfiguredWriteTask.Item(keyOut, k, true))
                 } else {
-                    task.encodedEntries.sortWith { a, b -> compareEncodedBytes(a.first, b.first, task.sortOrder) }
-                    for (i in 1 until task.encodedEntries.size) {
-                        if (task.encodedEntries[i - 1].first.contentEquals(task.encodedEntries[i].first)) {
-                            throw CborException("Duplicate canonical map key produced during deterministic normalization")
+                    if (task.preserveEntryOrder) {
+                        if (!config.allowDuplicateMapKeys && task.encodedEntries.size > 1) {
+                            val seen = HashSet<java.nio.ByteBuffer>(task.encodedEntries.size * 2)
+                            for ((kBytes, _) in task.encodedEntries) {
+                                if (!seen.add(java.nio.ByteBuffer.wrap(kBytes))) {
+                                    throw CborException("Duplicate canonical map key produced during deterministic normalization")
+                                }
+                            }
+                        }
+                    } else {
+                        task.encodedEntries.sortWith { a, b -> compareEncodedBytes(a.first, b.first, task.sortOrder) }
+                        for (i in 1 until task.encodedEntries.size) {
+                            if (task.encodedEntries[i - 1].first.contentEquals(task.encodedEntries[i].first)) {
+                                throw CborException("Duplicate canonical map key produced during deterministic normalization")
+                            }
                         }
                     }
                     writeHeader(task.parentOut, 5, task.encodedEntries.size.toULong())
@@ -811,6 +842,13 @@ internal fun writeConfiguredItem(
                 val curOut = task.out
                 val cur = task.item
                 val curInMapKey = task.inMapKey
+                if (cur.isRawSliceLocked) {
+                    val raw = Cbor.rawBytesOrNull(cur)
+                    if (raw != null) {
+                        curOut.write(raw)
+                        continue
+                    }
+                }
                 val bypassSlicesForZero =
                     retainSlices &&
                         (config.canonicalizeNegativeZero || (curInMapKey && config.canonicalMode != CanonicalMode.NONE)) &&
@@ -904,7 +942,7 @@ internal fun writeConfiguredItem(
                     is CborArray -> {
                         cur.semanticItems()
                         val elements = cur.rawItems
-                        if (cur.chunked && !config.definiteLengthsOnly) {
+                        if (cur.chunked && (!config.definiteLengthsOnly || cur.preserveIndefiniteFraming)) {
                             curOut.write(0x9f)
                             stack.addLast(ConfiguredWriteTask.RawByte(curOut, 0xff))
                             if (elements.isNotEmpty()) {
@@ -970,6 +1008,7 @@ internal fun writeConfiguredItem(
                                     encodedEntries = ArrayList(entryPairs.size),
                                     sortOrder = sortOrder,
                                     parentInMapKey = curInMapKey,
+                                    preserveEntryOrder = cur.preserveEntryOrder,
                                 ),
                             )
                         }
@@ -1050,7 +1089,7 @@ internal fun validatePlainMapPairUniqueKeys(
     val seen = HashSet<CborDataItem>(pairs.size * 2)
     for ((k, _) in pairs) {
         val effectiveKey =
-            if (normalizeBignums && k is CborByteString &&
+            if (!k.isRawSliceLocked && normalizeBignums && k is CborByteString &&
                 k.tag != null && (k.tag.ulongValue == 2uL || k.tag.ulongValue == 3uL)
             ) {
                 normalizeBignumDataItemForPlainCheck(k)
@@ -1074,7 +1113,7 @@ internal fun validatePlainMapUniqueKeys(
     val seen = HashSet<CborDataItem>(entries.size * 2)
     for (k in entries.keys) {
         val effectiveKey =
-            if (normalizeBignums && k is CborByteString &&
+            if (!k.isRawSliceLocked && normalizeBignums && k is CborByteString &&
                 k.tag != null && (k.tag.ulongValue == 2uL || k.tag.ulongValue == 3uL)
             ) {
                 normalizeBignumDataItemForPlainCheck(k)
@@ -1117,6 +1156,7 @@ internal fun containsNegativeZeroForEncoding(
     stack.addLast(root to rootInMapKey)
     while (stack.isNotEmpty()) {
         val (cur, inKey) = stack.removeLast()
+        if (cur.isRawSliceLocked) continue
         when (cur) {
             is CborFloat -> {
                 if ((config.canonicalizeNegativeZero || (inKey && config.canonicalMode != CanonicalMode.NONE)) &&

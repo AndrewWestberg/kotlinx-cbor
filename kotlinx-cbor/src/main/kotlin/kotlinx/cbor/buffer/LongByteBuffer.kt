@@ -174,6 +174,16 @@ class LongByteBuffer private constructor(
         return memorySegment.asSlice(position, remaining())
     }
 
+    @JvmSynthetic
+    internal fun normalizedSliceOrSelf(): LongByteBuffer {
+        val rem = remaining()
+        return if (position >= 0L && rem >= 0L && position <= memorySegment.byteSize() - rem) {
+            memorySegment.asSlice(position, rem).asLongByteBuffer()
+        } else {
+            this
+        }
+    }
+
     fun toByteArray(): ByteArray {
         require(remaining() <= Int.MAX_VALUE) { "The buffer is too large" }
         return asSlice().toArray(ValueLayout.JAVA_BYTE)

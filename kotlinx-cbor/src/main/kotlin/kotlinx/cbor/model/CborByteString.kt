@@ -37,7 +37,8 @@ class CborByteString
             tag: CborTag? = null,
         ) : this(LongByteBuffer.wrap(bytes.copyOf()), tag, null, false, null, null, trustedSlice = false)
 
-        private var cachedBuffer: LongByteBuffer? = buffer
+        private var cachedBuffer: LongByteBuffer? =
+            buffer?.normalizedSliceOrSelf()
 
         @get:Throws(CborException::class)
         val longByteBuffer: LongByteBuffer

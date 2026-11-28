@@ -150,7 +150,9 @@ class CardanoDijkstraConformanceTest {
 
         // positive_interval (refScript cost multiplier, Peras healing factor) requires numerator >= 1 and denominator >= 1
         val posInterval = PositiveInterval.of(12L, 10L)
-        assertEquals("d81e820c0a", posInterval.encodeToByteArray().toHexString())
+        assertEquals(6L.toBigInteger(), posInterval.numerator)
+        assertEquals(5L.toBigInteger(), posInterval.denominator)
+        assertEquals("d81e820605", posInterval.encodeToByteArray().toHexString())
         assertEquals(posInterval, CardanoCbor.DIJKSTRA.decodePositiveInterval(posInterval.encodeToByteArray()))
         assertFailsWith<CborException> { PositiveInterval.of(0L, 10L) }
         assertFailsWith<CborException> { CardanoCbor.DIJKSTRA.decodePositiveInterval("d81e82000a".hexToByteArray()) }
