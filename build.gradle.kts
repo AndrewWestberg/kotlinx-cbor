@@ -155,6 +155,7 @@ subprojects {
 
     tasks.withType<KotlinCompile>().configureEach {
         compilerOptions {
+            allWarningsAsErrors.set(true)
             freeCompilerArgs.set(
                 listOf(
                     "-Xjsr305=strict",

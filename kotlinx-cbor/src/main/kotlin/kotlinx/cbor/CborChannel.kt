@@ -221,7 +221,6 @@ class CborChannel
             readerMutex.withLock {
                 synchronized(subscriberLock) {
                     closed = false
-                    byteSubscribers.removeIf { it.isClosedForSend }
                     bytePipe.reset()
                 }
                 sharedParser.reset()
@@ -234,6 +233,7 @@ class CborChannel
                 closed = true
                 bytePipe.abort(cause)
                 subscribersToClose = byteSubscribers.toList()
+                byteSubscribers.clear()
             }
             for (sub in subscribersToClose) {
                 sub.close(cause)
@@ -250,6 +250,7 @@ class CborChannel
                 closed = true
                 bytePipe.close()
                 subscribersToClose = byteSubscribers.toList()
+                byteSubscribers.clear()
             }
             for (sub in subscribersToClose) {
                 sub.close()

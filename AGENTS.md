@@ -65,3 +65,7 @@ Formatting rules for `*.kt` and `*.kts` files are configured in `.editorconfig` 
   ./gradlew ledgerTest -PisGithubActions -PledgerDir=/path/to/ledgers --continue
   ```
 - **Strict JUnit discovery**: All Gradle `Test` tasks (`test` and `ledgerTest`) configure `-Djunit.platform.discovery.issue.severity.critical=WARNING` in `build.gradle.kts` and fail on JUnit Platform discovery warnings or errors. `@Test` methods must return `Unit` (declare an explicit `: Unit` return type on expression-bodied tests such as `= runBlocking { ... }` when the trailing expression returns a non-`Unit` value).
+- **Strict Kotlin compiler warnings**: All `KotlinCompile` tasks across subprojects (`build.gradle.kts`) and `:buildSrc` (`buildSrc/build.gradle.kts`) configure `allWarningsAsErrors.set(true)` and fail on any Kotlin compiler warning. Because cached or `UP-TO-DATE` tasks skip compiler diagnostics, pass `--rerun-tasks` when re-verifying warnings across unchanged inputs:
+  ```bash
+  ./gradlew test -PisGithubActions --rerun-tasks --continue
+  ```
