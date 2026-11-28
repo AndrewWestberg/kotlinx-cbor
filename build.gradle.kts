@@ -71,14 +71,72 @@ allprojects {
 
 ktlint {
     version.set(Versions.KTLINT)
-    kotlinScriptAdditionalPaths {
-        include(
-            fileTree("buildSrc") {
-                include("**/*.kt", "**/*.kts")
-                exclude("build/**", ".gradle/**", ".kotlin/**")
+}
+
+val checkLineEndings =
+    tasks.register<CheckLineEndingsTask>("checkLineEndings") {
+        group = "verification"
+        description = "Checks tracked text files for LF/CRLF line endings, trailing whitespace, and final newlines."
+        rootDirectory.set(layout.projectDirectory)
+        reportFile.set(layout.buildDirectory.file("reports/line-endings/checkLineEndings.txt"))
+        sourceFiles.from(
+            layout.projectDirectory.files(
+                ".editorconfig",
+                ".gitattributes",
+                ".gitignore",
+                ".idea/gradle.xml",
+                ".idea/ktlint-plugin.xml",
+                ".idea/misc.xml",
+                ".idea/vcs.xml",
+                "buildSrc/.gitignore",
+            ),
+            fileTree(layout.projectDirectory) {
+                include(
+                    ".agent/**",
+                    ".github/**",
+                    "AGENTS.md",
+                    "LICENSE",
+                    "gradlew",
+                    "*.kts",
+                    "*.md",
+                    "*.properties",
+                    "buildSrc/*.kts",
+                    "buildSrc/*.properties",
+                    "buildSrc/src/**",
+                    "gradle/wrapper/*.properties",
+                    "kotlinx-cbor/*.kts",
+                    "kotlinx-cbor/api/**",
+                    "kotlinx-cbor/src/**",
+                    "kotlinx-cbor-cardano/*.kts",
+                    "kotlinx-cbor-cardano/api/**",
+                    "kotlinx-cbor-cardano/src/**",
+                    "scripts/**",
+                )
+                exclude(
+                    "**/build/**",
+                    "**/.gradle/**",
+                    "**/.kotlin/**",
+                    "**/*.bat",
+                    "**/*.jar",
+                    "**/*.cbor",
+                    "**/*.zst",
+                )
+            },
+        )
+        crlfFiles.from(
+            fileTree(layout.projectDirectory) {
+                include("*.bat", "scripts/**/*.bat")
+                exclude("**/build/**", "**/.gradle/**", "**/.kotlin/**")
             },
         )
     }
+
+tasks.named("ktlintCheck") {
+    dependsOn(checkLineEndings)
+}
+
+tasks.named("check") {
+    dependsOn(checkLineEndings)
 }
 
 if (!project.hasProperty("isGithubActions") && rootProject.file(".git").exists()) {
