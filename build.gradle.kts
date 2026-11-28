@@ -30,14 +30,6 @@ allprojects {
     group = "kotlinx.cbor"
     version = Versions.PROJECT
 
-    repositories {
-        mavenCentral()
-        maven {
-            name = "jitpack.io"
-            url = uri("https://jitpack.io")
-        }
-    }
-
     val internalKtlintGitFilter = providers.gradleProperty("internalKtlintGitFilter")
     tasks.withType<BaseKtLintCheckTask>().configureEach {
         inputs.property("internalKtlintGitFilter", internalKtlintGitFilter).optional(true)

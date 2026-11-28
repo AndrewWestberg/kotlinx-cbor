@@ -6,7 +6,6 @@ build/
 *.iml
 *.ipr
 *.iws
-gradle/wrapper/gradle-wrapper.jar
 *.sh
 !/scripts/fetch-fixtures.sh
 *.json
