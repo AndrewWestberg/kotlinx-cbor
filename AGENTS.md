@@ -25,19 +25,23 @@ On a fresh clone **before** running the first local build, install the `ktlintCh
 
 ## Linting & Formatting
 
-Formatting rules for `*.kt` and `*.kts` files are configured in `.editorconfig` and enforced by `org.jlleitschuh.gradle.ktlint` (`Versions.KTLINT` in `buildSrc/src/main/kotlin/Versions.kt`). `ktlintCheck` and `ktlintFormat` cover `main`, `test`, `benchmark`, root Gradle `.kts` scripts (`build.gradle.kts`, `settings.gradle.kts`), and `buildSrc` (`*.kt` and `*.kts` via `kotlinScriptAdditionalPaths`).
+Formatting rules are isolated in `.editorconfig` (`root = true`, `LF` defaults, `CRLF` for `gradlew.bat`) alongside `.gitattributes`, enforced for `*.kt` and `*.kts` files by `org.jlleitschuh.gradle.ktlint` (`Versions.KTLINT` in `buildSrc/src/main/kotlin/Versions.kt`) and across tracked text files by `checkLineEndings` (wired into `ktlintCheck` and `check`). Root/subproject `ktlintCheck` and `ktlintFormat` cover `main`, `test`, `benchmark`, and project Gradle `.kts` scripts (`build.gradle.kts`, `settings.gradle.kts`), while `:buildSrc` applies `org.jlleitschuh.gradle.ktlint` directly via `:buildSrc:ktlintCheck` and `:buildSrc:ktlintFormat`.
 
-- **Check formatting locally**:
+- **Check formatting and line endings locally**:
   ```bash
-  ./gradlew ktlintCheck
+  ./gradlew ktlintCheck :buildSrc:ktlintCheck
   ```
-- **Check formatting in CI / without pre-commit hook side effects** (matches `.github/workflows/ktlint.yml`):
+- **Check formatting and line endings in CI / without pre-commit hook side effects** (matches `.github/workflows/ktlint.yml`):
   ```bash
-  ./gradlew ktlintCheck -PisGithubActions --build-cache --configuration-cache
+  ./gradlew ktlintCheck :buildSrc:ktlintCheck -PisGithubActions --build-cache --configuration-cache
+  ```
+- **Check tracked text file line endings, trailing whitespace, and final newlines directly**:
+  ```bash
+  ./gradlew checkLineEndings -PisGithubActions
   ```
 - **Auto-format Kotlin sources, `buildSrc`, and Gradle `.kts` scripts**:
   ```bash
-  ./gradlew ktlintFormat
+  ./gradlew ktlintFormat :buildSrc:ktlintFormat
   ```
 - **Clear cached ktlint reports and intermediate outputs** (in `kotlinx-cbor-root` and subprojects):
   ```bash
@@ -66,7 +70,7 @@ Formatting rules for `*.kt` and `*.kts` files are configured in `.editorconfig` 
   ```
 - **Verify build and configuration cache serialization locally**:
   ```bash
-  ./gradlew ktlintCheck -PisGithubActions --build-cache --configuration-cache
+  ./gradlew ktlintCheck :buildSrc:ktlintCheck -PisGithubActions --build-cache --configuration-cache
   ./gradlew test -PisGithubActions --build-cache --configuration-cache --continue
   ./gradlew publishToMavenLocal -PRELEASE_SIGNING_ENABLED=false -PisGithubActions --build-cache --configuration-cache
   ./gradlew ledgerTest -PisGithubActions --build-cache --configuration-cache --dry-run
