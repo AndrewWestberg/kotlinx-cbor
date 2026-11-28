@@ -17,9 +17,9 @@ import java.io.ByteArrayOutputStream
  * Context instances are pooled per nesting depth inside [CborGenerator] so non-canonical scalar
  * and container writes perform zero per-token heap allocations.
  */
-class CborWriteContext private constructor(
-    val parent: CborWriteContext?,
-    val nestingDepth: Int,
+public class CborWriteContext private constructor(
+    public val parent: CborWriteContext?,
+    public val nestingDepth: Int,
 ) {
     @get:JvmSynthetic
     @set:JvmSynthetic
@@ -99,37 +99,37 @@ class CborWriteContext private constructor(
     @set:JvmSynthetic
     internal var bignumIndefSpool: ByteArrayOutputStream? = null
 
-    val inRoot: Boolean
+    public val inRoot: Boolean
         get() = major == ROOT_MAJOR
 
-    val inArray: Boolean
+    public val inArray: Boolean
         get() = major == 4
 
-    val inMap: Boolean
+    public val inMap: Boolean
         get() = major == 5
 
-    val inIndefiniteByteString: Boolean
+    public val inIndefiniteByteString: Boolean
         get() = major == 2
 
-    val inIndefiniteTextString: Boolean
+    public val inIndefiniteTextString: Boolean
         get() = major == 3
 
-    val isIndefinite: Boolean
+    public val isIndefinite: Boolean
         get() = indefinite
 
-    val expectedLength: Long
+    public val expectedLength: Long
         get() = if (major in 4..5 && !indefinite) declaredLength else -1L
 
-    val remainingExpectedLength: Long
+    public val remainingExpectedLength: Long
         get() = if (major in 4..5 && !indefinite) remaining else -1L
 
-    val hasExpectedLength: Boolean
+    public val hasExpectedLength: Boolean
         get() = expectedLength >= 0L
 
-    val currentIndex: Long
+    public val currentIndex: Long
         get() = completedCount
 
-    val currentName: String?
+    public val currentName: String?
         get() {
             if (major != 5 || !inValue) return null
             activeFieldName?.let { return it }
@@ -141,22 +141,22 @@ class CborWriteContext private constructor(
             return null
         }
 
-    val hasCurrentName: Boolean
+    public val hasCurrentName: Boolean
         get() = major == 5 && inValue && (activeFieldName != null || activeHasFieldId)
 
-    val hasCurrentFieldId: Boolean
+    public val hasCurrentFieldId: Boolean
         get() = major == 5 && inValue && activeHasFieldId
 
-    val currentFieldId: Long?
+    public val currentFieldId: Long?
         get() = if (hasCurrentFieldId) activeFieldId else null
 
-    val expectingFieldName: Boolean
+    public val expectingFieldName: Boolean
         get() = major == 5 && !inValue
 
-    val expectingValue: Boolean
+    public val expectingValue: Boolean
         get() = major == 5 && inValue
 
-    fun typeDesc(): String =
+    public fun typeDesc(): String =
         when (major) {
             ROOT_MAJOR -> "root"
             2 -> "indefinite byte string"
@@ -165,7 +165,7 @@ class CborWriteContext private constructor(
             else -> "map"
         }
 
-    fun pathAsString(): String {
+    public fun pathAsString(): String {
         if (nestingDepth == 0) return "$"
         val chain = ArrayList<CborWriteContext>(nestingDepth)
         var cur: CborWriteContext? = this
@@ -552,7 +552,7 @@ class CborWriteContext private constructor(
         override fun hashCode(): Int = hash
     }
 
-    companion object {
+    internal companion object {
         internal const val ROOT_MAJOR: Int = -1
         private const val MAX_RETAINED_TABLE_CAPACITY: Int = 512
 
@@ -634,10 +634,10 @@ class CborWriteContext private constructor(
  * Context instances are pooled per nesting depth inside [CborParser] so pull-parser token
  * traversal performs zero per-token heap allocations.
  */
-class CborReadContext private constructor(
+public class CborReadContext private constructor(
     private val owner: CborParser,
-    val parent: CborReadContext?,
-    val nestingDepth: Int,
+    public val parent: CborReadContext?,
+    public val nestingDepth: Int,
 ) {
     @get:JvmSynthetic
     @set:JvmSynthetic
@@ -679,38 +679,38 @@ class CborReadContext private constructor(
     @set:JvmSynthetic
     internal var fieldIdValue: Long = 0L
 
-    val inRoot: Boolean
+    public val inRoot: Boolean
         get() = major == ROOT_MAJOR
 
-    val inArray: Boolean
+    public val inArray: Boolean
         get() = major == 4
 
-    val inMap: Boolean
+    public val inMap: Boolean
         get() = major == 5
 
-    val inIndefiniteByteString: Boolean
+    public val inIndefiniteByteString: Boolean
         get() = major == 2
 
-    val inIndefiniteTextString: Boolean
+    public val inIndefiniteTextString: Boolean
         get() = major == 3
 
-    val isIndefinite: Boolean
+    public val isIndefinite: Boolean
         get() = indefinite
 
-    val expectedLength: Long
+    public val expectedLength: Long
         get() = if (major in 4..5 && !indefinite) declaredLength else -1L
 
-    val remainingExpectedLength: Long
+    public val remainingExpectedLength: Long
         get() = if (major in 4..5 && !indefinite) remaining else -1L
 
-    val hasExpectedLength: Boolean
+    public val hasExpectedLength: Boolean
         get() = expectedLength >= 0L
 
-    val currentIndex: Long
+    public val currentIndex: Long
         get() = index
 
     @get:Throws(CborException::class)
-    val currentName: String?
+    public val currentName: String?
         get() {
             if (major != 5) return null
             cachedCurrentName?.let { return it }
@@ -723,22 +723,22 @@ class CborReadContext private constructor(
         }
 
     @get:Throws(CborException::class)
-    val hasCurrentName: Boolean
+    public val hasCurrentName: Boolean
         get() = currentName != null
 
-    val hasCurrentFieldId: Boolean
+    public val hasCurrentFieldId: Boolean
         get() = major == 5 && hasFieldId
 
-    val currentFieldId: Long?
+    public val currentFieldId: Long?
         get() = if (hasCurrentFieldId) fieldIdValue else null
 
-    val expectingFieldName: Boolean
+    public val expectingFieldName: Boolean
         get() = major == 5 && !inValue
 
-    val expectingValue: Boolean
+    public val expectingValue: Boolean
         get() = major == 5 && inValue
 
-    fun typeDesc(): String =
+    public fun typeDesc(): String =
         when (major) {
             ROOT_MAJOR -> "root"
             2 -> "indefinite byte string"
@@ -747,7 +747,7 @@ class CborReadContext private constructor(
             else -> "map"
         }
 
-    fun pathAsString(): String = owner.buildContainerPathUpTo(nestingDepth)
+    public fun pathAsString(): String = owner.buildContainerPathUpTo(nestingDepth)
 
     override fun toString(): String = pathAsString()
 
@@ -777,7 +777,7 @@ class CborReadContext private constructor(
         fieldIdValue = 0L
     }
 
-    companion object {
+    internal companion object {
         internal const val ROOT_MAJOR: Int = -1
 
         @JvmSynthetic

@@ -11,7 +11,7 @@ import java.math.BigInteger
  * [byteValueExact], [shortValueExact], [intValueExact], [longValueExact], [uintValueExact], or
  * [ulongValueExact] operates directly on the 64-bit wire representation without allocating a [BigInteger].
  */
-class CborInteger : CborDiscreteNumber {
+public class CborInteger : CborDiscreteNumber {
     private var cachedValue: BigInteger?
 
     private constructor(
@@ -48,7 +48,7 @@ class CborInteger : CborDiscreteNumber {
         cachedValue = cachedBigInt
     }
 
-    val value: BigInteger
+    public val value: BigInteger
         get() =
             cachedValue ?: run {
                 val unsigned =
@@ -61,16 +61,16 @@ class CborInteger : CborDiscreteNumber {
             }
 
     @JvmOverloads
-    constructor(value: Byte, tag: CborTag? = null) : this(value.toLong(), tag)
+    public constructor(value: Byte, tag: CborTag? = null) : this(value.toLong(), tag)
 
     @JvmOverloads
-    constructor(value: Short, tag: CborTag? = null) : this(value.toLong(), tag)
+    public constructor(value: Short, tag: CborTag? = null) : this(value.toLong(), tag)
 
     @JvmOverloads
-    constructor(value: Int, tag: CborTag? = null) : this(value.toLong(), tag)
+    public constructor(value: Int, tag: CborTag? = null) : this(value.toLong(), tag)
 
     @JvmOverloads
-    constructor(value: Long, tag: CborTag? = null) : super(
+    public constructor(value: Long, tag: CborTag? = null) : super(
         if (value < 0L) value.inv() else value,
         true,
         if (value < 0L) CborMajorType.NEGATIVE_INTEGER else CborMajorType.POSITIVE_INTEGER,
@@ -82,7 +82,7 @@ class CborInteger : CborDiscreteNumber {
     }
 
     @JvmOverloads
-    constructor(value: BigInteger, tag: CborTag? = null) : super(
+    public constructor(value: BigInteger, tag: CborTag? = null) : super(
         run {
             require(value >= MIN_VALUE && value <= MAX_VALUE) {
                 "Integer outside 64-bit CBOR range [-2^64, 2^64-1]; use CborInteger.fromBigInteger or CborBignum for Tag 2/3 bignums"
@@ -99,7 +99,7 @@ class CborInteger : CborDiscreteNumber {
     }
 
     @JvmOverloads
-    constructor(value: String, tag: CborTag? = null) : this(BigInteger(value), tag)
+    public constructor(value: String, tag: CborTag? = null) : this(BigInteger(value), tag)
 
     private constructor(
         value: Long,
@@ -147,31 +147,31 @@ class CborInteger : CborDiscreteNumber {
             trustedSlice = true,
         )
 
-    companion object {
-        val MINUS_ONE: BigInteger = BigInteger.valueOf(-1)
-        val MIN_VALUE: BigInteger = BigInteger.ONE.shiftLeft(64).negate()
-        val MAX_VALUE: BigInteger = BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE)
+    public companion object {
+        public val MINUS_ONE: BigInteger = BigInteger.valueOf(-1)
+        public val MIN_VALUE: BigInteger = BigInteger.ONE.shiftLeft(64).negate()
+        public val MAX_VALUE: BigInteger = BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE)
 
         @JvmSynthetic
-        operator fun invoke(
+        public operator fun invoke(
             value: UByte,
             tag: CborTag? = null,
         ): CborInteger = CborInteger(value.toULong().toLong(), CborMajorType.POSITIVE_INTEGER, tag, null, null, trustedSlice = true)
 
         @JvmSynthetic
-        operator fun invoke(
+        public operator fun invoke(
             value: UShort,
             tag: CborTag? = null,
         ): CborInteger = CborInteger(value.toULong().toLong(), CborMajorType.POSITIVE_INTEGER, tag, null, null, trustedSlice = true)
 
         @JvmSynthetic
-        operator fun invoke(
+        public operator fun invoke(
             value: UInt,
             tag: CborTag? = null,
         ): CborInteger = CborInteger(value.toULong().toLong(), CborMajorType.POSITIVE_INTEGER, tag, null, null, trustedSlice = true)
 
         @JvmSynthetic
-        operator fun invoke(
+        public operator fun invoke(
             value: ULong,
             tag: CborTag? = null,
         ): CborInteger = CborInteger(value.toLong(), CborMajorType.POSITIVE_INTEGER, tag, null, null, trustedSlice = true)
@@ -208,7 +208,7 @@ class CborInteger : CborDiscreteNumber {
 
         @JvmStatic
         @JvmOverloads
-        fun fromBigInteger(
+        public fun fromBigInteger(
             value: BigInteger,
             tag: CborTag? = null,
         ): CborDataItem = CborBignum.encode(value, enclosingTag = tag, preferBasicInteger = true)

@@ -25,11 +25,11 @@ import java.util.Collections
  * Dijkstra `eb_references_announcement = [eb_hash : hash32, eb_size : uint .size 4]` in `header_body`,
  * plus helpers for `eb_references = nonempty_omap<hash32, uint .size 4>`.
  */
-class EbReferencesAnnouncement
+public class EbReferencesAnnouncement
     @Throws(CborException::class)
     constructor(
         ebHash: ByteArray,
-        val ebSize: Long,
+        public val ebSize: Long,
     ) {
         private val hashBytes = ebHash.copyOf()
 
@@ -40,11 +40,11 @@ class EbReferencesAnnouncement
             }
         }
 
-        fun ebHash(): ByteArray = hashBytes.copyOf()
+        public fun ebHash(): ByteArray = hashBytes.copyOf()
 
-        fun ebHashHex(): String = hashBytes.toHexString()
+        public fun ebHashHex(): String = hashBytes.toHexString()
 
-        fun toDataItem(): CborArray =
+        public fun toDataItem(): CborArray =
             CborArray(
                 mutableListOf(
                     CborByteString(LongByteBuffer.wrap(hashBytes.copyOf())),
@@ -60,10 +60,10 @@ class EbReferencesAnnouncement
 
         override fun toString(): String = "EbReferencesAnnouncement(ebHash=${ebHashHex()}, ebSize=$ebSize)"
 
-        companion object {
+        public companion object {
             @JvmStatic
             @Throws(CborException::class)
-            fun fromDataItem(item: CborDataItem): EbReferencesAnnouncement {
+            public fun fromDataItem(item: CborDataItem): EbReferencesAnnouncement {
                 val arr = requireArray(item, "EbReferencesAnnouncement", minSize = 2, maxSize = 2)
                 val hash = requireBytes(arr[0], "EbReferencesAnnouncement.ebHash", expectedSize = 32)
                 val size = requireUint32(arr[1], "EbReferencesAnnouncement.ebSize")
@@ -77,7 +77,7 @@ class EbReferencesAnnouncement
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
-            fun decodeEbReferences(
+            public fun decodeEbReferences(
                 bytes: ByteArray,
                 era: CardanoEra = CardanoEra.DIJKSTRA,
             ): CborOrderedMap<String, Long> =
@@ -94,7 +94,7 @@ class EbReferencesAnnouncement
              */
             @JvmStatic
             @Throws(CborException::class)
-            fun encodeEbReferences(references: CborOrderedMap<String, Long>): ByteArray {
+            public fun encodeEbReferences(references: CborOrderedMap<String, Long>): ByteArray {
                 if (references.isEmpty()) {
                     throw CborException("Dijkstra eb_references (nonempty_omap) must not be empty")
                 }
@@ -119,14 +119,14 @@ class EbReferencesAnnouncement
  * Cardano `credential = [0, addr_keyhash // 1, script_hash]`, used across stake credentials,
  * governance credentials, native `script_require_guard` (`(6, credential)`), and Dijkstra `guards`.
  */
-sealed class CardanoCredential {
-    abstract val tag: Int
+public sealed class CardanoCredential {
+    public abstract val tag: Int
 
-    abstract fun hash(): ByteArray
+    public abstract fun hash(): ByteArray
 
-    fun hashHex(): String = hash().toHexString()
+    public fun hashHex(): String = hash().toHexString()
 
-    fun toDataItem(): CborArray =
+    public fun toDataItem(): CborArray =
         CborArray(
             mutableListOf(
                 CborInteger(tag.toLong()),
@@ -134,7 +134,7 @@ sealed class CardanoCredential {
             ),
         )
 
-    class KeyHash
+    public class KeyHash
         @Throws(CborException::class)
         constructor(
             hash: ByteArray,
@@ -158,7 +158,7 @@ sealed class CardanoCredential {
             override fun toString(): String = "CardanoCredential.KeyHash(${hashBytes.toHexString()})"
         }
 
-    class ScriptHash
+    public class ScriptHash
         @Throws(CborException::class)
         constructor(
             hash: ByteArray,
@@ -182,10 +182,10 @@ sealed class CardanoCredential {
             override fun toString(): String = "CardanoCredential.ScriptHash(${hashBytes.toHexString()})"
         }
 
-    companion object {
+    public companion object {
         @JvmStatic
         @Throws(CborException::class)
-        fun fromDataItem(item: CborDataItem): CardanoCredential {
+        public fun fromDataItem(item: CborDataItem): CardanoCredential {
             val arr = requireArray(item, "CardanoCredential", minSize = 2, maxSize = 2)
             return when (val kind = requireUint(arr[0], "CardanoCredential.kind").toInt()) {
                 0 -> KeyHash(requireBytes(arr[1], "CardanoCredential.addrKeyHash", expectedSize = 28))
@@ -205,20 +205,20 @@ sealed class CardanoCredential {
  *
  * Rejects `[nil, nil]` per `dijkstra.cddl` and `Cardano.Ledger.Dijkstra.Scripts`.
  */
-sealed class AccountBalanceInterval {
-    abstract fun toDataItem(): CborDataItem
+public sealed class AccountBalanceInterval {
+    public abstract fun toDataItem(): CborDataItem
 
-    class Exact
+    public class Exact
         @Throws(CborException::class)
         constructor(
-            val coin: BigInteger,
+            public val coin: BigInteger,
         ) : AccountBalanceInterval() {
             init {
                 validateCoin(coin, "AccountBalanceInterval.Exact")
             }
 
             @Throws(CborException::class)
-            constructor(coin: Long) : this(nonNegativeLongToBigInt(coin, "AccountBalanceInterval.Exact"))
+            public constructor(coin: Long) : this(nonNegativeLongToBigInt(coin, "AccountBalanceInterval.Exact"))
 
             override fun toDataItem(): CborDataItem = CborInteger(coin)
 
@@ -229,17 +229,17 @@ sealed class AccountBalanceInterval {
             override fun toString(): String = "AccountBalanceInterval.Exact($coin)"
         }
 
-    class LowerBound
+    public class LowerBound
         @Throws(CborException::class)
         constructor(
-            val inclusiveLower: BigInteger,
+            public val inclusiveLower: BigInteger,
         ) : AccountBalanceInterval() {
             init {
                 validateCoin(inclusiveLower, "AccountBalanceInterval.LowerBound")
             }
 
             @Throws(CborException::class)
-            constructor(inclusiveLower: Long) : this(nonNegativeLongToBigInt(inclusiveLower, "AccountBalanceInterval.LowerBound"))
+            public constructor(inclusiveLower: Long) : this(nonNegativeLongToBigInt(inclusiveLower, "AccountBalanceInterval.LowerBound"))
 
             override fun toDataItem(): CborDataItem =
                 CborArray(mutableListOf(CborInteger(inclusiveLower), CborSimpleValue.NULL))
@@ -252,17 +252,17 @@ sealed class AccountBalanceInterval {
             override fun toString(): String = "AccountBalanceInterval.LowerBound($inclusiveLower)"
         }
 
-    class UpperBound
+    public class UpperBound
         @Throws(CborException::class)
         constructor(
-            val exclusiveUpper: BigInteger,
+            public val exclusiveUpper: BigInteger,
         ) : AccountBalanceInterval() {
             init {
                 validateCoin(exclusiveUpper, "AccountBalanceInterval.UpperBound")
             }
 
             @Throws(CborException::class)
-            constructor(exclusiveUpper: Long) : this(nonNegativeLongToBigInt(exclusiveUpper, "AccountBalanceInterval.UpperBound"))
+            public constructor(exclusiveUpper: Long) : this(nonNegativeLongToBigInt(exclusiveUpper, "AccountBalanceInterval.UpperBound"))
 
             override fun toDataItem(): CborDataItem =
                 CborArray(mutableListOf(CborSimpleValue.NULL, CborInteger(exclusiveUpper)))
@@ -275,11 +275,11 @@ sealed class AccountBalanceInterval {
             override fun toString(): String = "AccountBalanceInterval.UpperBound($exclusiveUpper)"
         }
 
-    class BothBounds
+    public class BothBounds
         @Throws(CborException::class)
         constructor(
-            val inclusiveLower: BigInteger,
-            val exclusiveUpper: BigInteger,
+            public val inclusiveLower: BigInteger,
+            public val exclusiveUpper: BigInteger,
         ) : AccountBalanceInterval() {
             init {
                 validateCoin(inclusiveLower, "AccountBalanceInterval.BothBounds.lower")
@@ -287,7 +287,7 @@ sealed class AccountBalanceInterval {
             }
 
             @Throws(CborException::class)
-            constructor(
+            public constructor(
                 inclusiveLower: Long,
                 exclusiveUpper: Long,
             ) : this(
@@ -307,10 +307,10 @@ sealed class AccountBalanceInterval {
             override fun toString(): String = "AccountBalanceInterval.BothBounds([$inclusiveLower, $exclusiveUpper))"
         }
 
-    companion object {
+    public companion object {
         @JvmStatic
         @Throws(CborException::class)
-        fun fromDataItem(item: CborDataItem): AccountBalanceInterval {
+        public fun fromDataItem(item: CborDataItem): AccountBalanceInterval {
             if (item is CborInteger && item.tag == null) {
                 return Exact(requireCoinBigInt(item, "AccountBalanceInterval.exact"))
             }
@@ -347,21 +347,21 @@ sealed class AccountBalanceInterval {
 /**
  * Cardano Plutus script language version (`language = 0 .. 3` in `dijkstra.cddl`).
  */
-enum class PlutusLanguage(
-    val languageId: Int,
-    val scriptHashPrefixByte: Byte,
-    val introducedInEra: CardanoEra,
+public enum class PlutusLanguage(
+    public val languageId: Int,
+    public val scriptHashPrefixByte: Byte,
+    public val introducedInEra: CardanoEra,
 ) {
     PLUTUS_V1(0, 0x01, CardanoEra.ALONZO),
     PLUTUS_V2(1, 0x02, CardanoEra.BABBAGE),
     PLUTUS_V3(2, 0x03, CardanoEra.CONWAY),
     PLUTUS_V4(3, 0x04, CardanoEra.DIJKSTRA), ;
 
-    companion object {
+    public companion object {
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun fromLanguageId(
+        public fun fromLanguageId(
             languageId: Int,
             era: CardanoEra = CardanoEra.DIJKSTRA,
         ): PlutusLanguage {
@@ -380,10 +380,10 @@ enum class PlutusLanguage(
  * Cardano native script AST (`native_script` in `dijkstra.cddl`), supporting Allegra..Conway
  * variants `0..5` plus Dijkstra's 7th variant `script_require_guard = (6, credential)`.
  */
-sealed class CardanoNativeScript {
-    abstract fun toDataItem(): CborArray
+public sealed class CardanoNativeScript {
+    public abstract fun toDataItem(): CborArray
 
-    class PubKey
+    public class PubKey
         @Throws(CborException::class)
         constructor(
             keyHash: ByteArray,
@@ -394,7 +394,7 @@ sealed class CardanoNativeScript {
                 checkHashSize(hashBytes, 28, "CardanoNativeScript.PubKey")
             }
 
-            fun keyHash(): ByteArray = hashBytes.copyOf()
+            public fun keyHash(): ByteArray = hashBytes.copyOf()
 
             override fun toDataItem(): CborArray =
                 CborArray(mutableListOf(CborInteger(0), CborByteString(LongByteBuffer.wrap(hashBytes.copyOf()))))
@@ -405,10 +405,10 @@ sealed class CardanoNativeScript {
             override fun hashCode(): Int = hashBytes.contentHashCode()
         }
 
-    class All(
+    public class All(
         scripts: List<CardanoNativeScript>,
     ) : CardanoNativeScript() {
-        val scripts: List<CardanoNativeScript> = scripts.toList()
+        public val scripts: List<CardanoNativeScript> = scripts.toList()
 
         override fun toDataItem(): CborArray = encodeNativeScriptIterative(this)
 
@@ -418,10 +418,10 @@ sealed class CardanoNativeScript {
         override fun hashCode(): Int = nativeScriptHashCodeIterative(this)
     }
 
-    class AnyScript(
+    public class AnyScript(
         scripts: List<CardanoNativeScript>,
     ) : CardanoNativeScript() {
-        val scripts: List<CardanoNativeScript> = scripts.toList()
+        public val scripts: List<CardanoNativeScript> = scripts.toList()
 
         override fun toDataItem(): CborArray = encodeNativeScriptIterative(this)
 
@@ -431,11 +431,11 @@ sealed class CardanoNativeScript {
         override fun hashCode(): Int = nativeScriptHashCodeIterative(this)
     }
 
-    class NOfK(
-        val requiredCount: Long,
+    public class NOfK(
+        public val requiredCount: Long,
         scripts: List<CardanoNativeScript>,
     ) : CardanoNativeScript() {
-        val scripts: List<CardanoNativeScript> = scripts.toList()
+        public val scripts: List<CardanoNativeScript> = scripts.toList()
 
         override fun toDataItem(): CborArray = encodeNativeScriptIterative(this)
 
@@ -445,12 +445,12 @@ sealed class CardanoNativeScript {
         override fun hashCode(): Int = nativeScriptHashCodeIterative(this)
     }
 
-    class InvalidBefore(
-        val slot: Long,
+    public class InvalidBefore(
+        public val slot: Long,
     ) : CardanoNativeScript() {
         /** Unsigned 64-bit view of [slot] (`0..2^64-1`). */
         @get:JvmName("getSlotU64")
-        val slotU64: ULong
+        public val slotU64: ULong
             get() = slot.toULong()
 
         override fun toDataItem(): CborArray = CborArray(mutableListOf(CborInteger(4), CborInteger(slotU64)))
@@ -459,18 +459,18 @@ sealed class CardanoNativeScript {
 
         override fun hashCode(): Int = 31 * 4 + slot.hashCode()
 
-        companion object {
+        public companion object {
             @JvmSynthetic
-            operator fun invoke(slot: ULong): InvalidBefore = InvalidBefore(slot.toLong())
+            public operator fun invoke(slot: ULong): InvalidBefore = InvalidBefore(slot.toLong())
         }
     }
 
-    class InvalidHereafter(
-        val slot: Long,
+    public class InvalidHereafter(
+        public val slot: Long,
     ) : CardanoNativeScript() {
         /** Unsigned 64-bit view of [slot] (`0..2^64-1`). */
         @get:JvmName("getSlotU64")
-        val slotU64: ULong
+        public val slotU64: ULong
             get() = slot.toULong()
 
         override fun toDataItem(): CborArray = CborArray(mutableListOf(CborInteger(5), CborInteger(slotU64)))
@@ -479,17 +479,17 @@ sealed class CardanoNativeScript {
 
         override fun hashCode(): Int = 31 * 5 + slot.hashCode()
 
-        companion object {
+        public companion object {
             @JvmSynthetic
-            operator fun invoke(slot: ULong): InvalidHereafter = InvalidHereafter(slot.toLong())
+            public operator fun invoke(slot: ULong): InvalidHereafter = InvalidHereafter(slot.toLong())
         }
     }
 
     /**
      * Dijkstra `script_require_guard = (6, credential)`.
      */
-    class RequireGuard(
-        val credential: CardanoCredential,
+    public class RequireGuard(
+        public val credential: CardanoCredential,
     ) : CardanoNativeScript() {
         override fun toDataItem(): CborArray = CborArray(mutableListOf(CborInteger(6), credential.toDataItem()))
 
@@ -498,7 +498,7 @@ sealed class CardanoNativeScript {
         override fun hashCode(): Int = 31 * 6 + credential.hashCode()
     }
 
-    companion object {
+    public companion object {
         private class DecodeFrame(
             val kind: Int,
             val requiredCount: Long,
@@ -526,7 +526,7 @@ sealed class CardanoNativeScript {
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun fromDataItem(
+        public fun fromDataItem(
             item: CborDataItem,
             era: CardanoEra = CardanoEra.DIJKSTRA,
         ): CardanoNativeScript {
@@ -799,11 +799,11 @@ sealed class CardanoNativeScript {
  * Multi-era Cardano `script` union (`script = [0, native_script // 1..4, plutus_v1..v4_script]`),
  * used inside `script_ref = #6.24(bytes .cbor script)`.
  */
-sealed class CardanoScript {
-    abstract fun toDataItem(): CborArray
+public sealed class CardanoScript {
+    public abstract fun toDataItem(): CborArray
 
-    class Native(
-        val script: CardanoNativeScript,
+    public class Native(
+        public val script: CardanoNativeScript,
     ) : CardanoScript() {
         override fun toDataItem(): CborArray = CborArray(mutableListOf(CborInteger(0), script.toDataItem()))
 
@@ -812,13 +812,13 @@ sealed class CardanoScript {
         override fun hashCode(): Int = script.hashCode()
     }
 
-    class Plutus(
-        val language: PlutusLanguage,
+    public class Plutus(
+        public val language: PlutusLanguage,
         scriptBytes: ByteArray,
     ) : CardanoScript() {
         private val rawScriptBytes = scriptBytes.copyOf()
 
-        fun scriptBytes(): ByteArray = rawScriptBytes.copyOf()
+        public fun scriptBytes(): ByteArray = rawScriptBytes.copyOf()
 
         override fun toDataItem(): CborArray =
             CborArray(
@@ -834,11 +834,11 @@ sealed class CardanoScript {
         override fun hashCode(): Int = 31 * language.hashCode() + rawScriptBytes.contentHashCode()
     }
 
-    companion object {
+    public companion object {
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun decodeScriptRefTag24(
+        public fun decodeScriptRefTag24(
             item: CborDataItem,
             era: CardanoEra = CardanoEra.DIJKSTRA,
         ): KeepRaw<CardanoScript> = KeepRaw.decodeEmbeddedTag24(item, era) { fromDataItem(it, era) }
@@ -846,7 +846,7 @@ sealed class CardanoScript {
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun fromDataItem(
+        public fun fromDataItem(
             item: CborDataItem,
             era: CardanoEra = CardanoEra.DIJKSTRA,
         ): CardanoScript {
@@ -866,8 +866,8 @@ sealed class CardanoScript {
 /**
  * Cardano `redeemer_tag` (`0..5` in Conway; `0..6` in Dijkstra adding `6 = guarding`).
  */
-enum class RedeemerTag(
-    val tagId: Int,
+public enum class RedeemerTag(
+    public val tagId: Int,
 ) {
     SPEND(0),
     MINT(1),
@@ -877,11 +877,11 @@ enum class RedeemerTag(
     PROPOSING(5),
     GUARDING(6), ;
 
-    companion object {
+    public companion object {
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun fromTagId(
+        public fun fromTagId(
             tagId: Int,
             era: CardanoEra = CardanoEra.DIJKSTRA,
         ): RedeemerTag {
@@ -902,7 +902,7 @@ enum class RedeemerTag(
 /**
  * Plutus execution units `ex_units = [mem : 0 .. max_int64, steps : 0 .. max_int64]`.
  */
-data class ExUnits(
+public data class ExUnits(
     val mem: Long,
     val steps: Long,
 ) {
@@ -911,12 +911,12 @@ data class ExUnits(
         require(steps >= 0L) { "ExUnits.steps must be >= 0, got $steps" }
     }
 
-    fun toDataItem(): CborArray = CborArray(mutableListOf(CborInteger(mem), CborInteger(steps)))
+    public fun toDataItem(): CborArray = CborArray(mutableListOf(CborInteger(mem), CborInteger(steps)))
 
-    companion object {
+    public companion object {
         @JvmStatic
         @Throws(CborException::class)
-        fun fromDataItem(item: CborDataItem): ExUnits {
+        public fun fromDataItem(item: CborDataItem): ExUnits {
             val arr = requireArray(item, "ExUnits", minSize = 2, maxSize = 2)
             val mem = requireInt64NonNegative(arr[0], "ExUnits.mem")
             val steps = requireInt64NonNegative(arr[1], "ExUnits.steps")
@@ -928,7 +928,7 @@ data class ExUnits(
 /**
  * Single Plutus redeemer entry `(tag, index) -> (data, ex_units)`.
  */
-data class CardanoRedeemer(
+public data class CardanoRedeemer(
     val tag: RedeemerTag,
     val index: Long,
     val data: PlutusData,
@@ -938,7 +938,7 @@ data class CardanoRedeemer(
         require(index in 0L..MAX_UINT32) { "CardanoRedeemer.index must fit in uint32, got $index" }
     }
 
-    companion object {
+    public companion object {
         /**
          * Decodes `redeemers` under [era] rules:
          * - `DIJKSTRA`: strictly requires non-empty map format `{ + [tag, index] => [data, ex_units] }`
@@ -949,7 +949,7 @@ data class CardanoRedeemer(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun decodeRedeemers(
+        public fun decodeRedeemers(
             item: CborDataItem,
             era: CardanoEra = CardanoEra.DIJKSTRA,
         ): List<CardanoRedeemer> =
@@ -1002,19 +1002,19 @@ data class CardanoRedeemer(
  * Dijkstra key `8 : nonempty_set<plutus_v4_script>`, map-only `redeemers` with `guarding`,
  * and `nonempty_set` enforcement in Dijkstra across keys `0, 1, 2, 3, 4, 6, 7, 8`).
  */
-class CardanoWitnessSet
+public class CardanoWitnessSet
     @JvmOverloads
     constructor(
-        val era: CardanoEra,
-        val vkeyWitnessCount: Int = 0,
-        val nativeScripts: CborSet<CardanoNativeScript>? = null,
-        val bootstrapWitnessCount: Int = 0,
-        val plutusV1Scripts: CborSet<PlutusData.Bytes>? = null,
-        val plutusData: CborSet<PlutusData>? = null,
-        val redeemers: List<CardanoRedeemer> = emptyList(),
-        val plutusV2Scripts: CborSet<PlutusData.Bytes>? = null,
-        val plutusV3Scripts: CborSet<PlutusData.Bytes>? = null,
-        val plutusV4Scripts: CborSet<PlutusData.Bytes>? = null,
+        public val era: CardanoEra,
+        public val vkeyWitnessCount: Int = 0,
+        public val nativeScripts: CborSet<CardanoNativeScript>? = null,
+        public val bootstrapWitnessCount: Int = 0,
+        public val plutusV1Scripts: CborSet<PlutusData.Bytes>? = null,
+        public val plutusData: CborSet<PlutusData>? = null,
+        public val redeemers: List<CardanoRedeemer> = emptyList(),
+        public val plutusV2Scripts: CborSet<PlutusData.Bytes>? = null,
+        public val plutusV3Scripts: CborSet<PlutusData.Bytes>? = null,
+        public val plutusV4Scripts: CborSet<PlutusData.Bytes>? = null,
     ) {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
@@ -1045,11 +1045,11 @@ class CardanoWitnessSet
             return result
         }
 
-        companion object {
+        public companion object {
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
-            fun decode(
+            public fun decode(
                 bytes: ByteArray,
                 era: CardanoEra = CardanoEra.DIJKSTRA,
             ): CardanoWitnessSet = fromDataItem(Cbor.decodeFull(bytes, era.decoderConfig), era)
@@ -1057,7 +1057,7 @@ class CardanoWitnessSet
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
-            fun fromDataItem(
+            public fun fromDataItem(
                 item: CborDataItem,
                 era: CardanoEra = CardanoEra.DIJKSTRA,
             ): CardanoWitnessSet {
@@ -1194,15 +1194,15 @@ class CardanoWitnessSet
  * Cardano `auxiliary_data` supporting Shelley raw `metadata`, Allegra `auxiliary_data_array`,
  * and Alonzo..Dijkstra `#6.259` `auxiliary_data_map` (including key `5 : [* plutus_v4_script]` in Dijkstra).
  */
-class CardanoAuxiliaryData
+public class CardanoAuxiliaryData
     @JvmOverloads
     constructor(
-        val metadata: CborMap?,
-        val nativeScripts: List<CardanoNativeScript> = emptyList(),
-        val plutusV1ScriptCount: Int = 0,
-        val plutusV2ScriptCount: Int = 0,
-        val plutusV3ScriptCount: Int = 0,
-        val plutusV4ScriptCount: Int = 0,
+        public val metadata: CborMap?,
+        public val nativeScripts: List<CardanoNativeScript> = emptyList(),
+        public val plutusV1ScriptCount: Int = 0,
+        public val plutusV2ScriptCount: Int = 0,
+        public val plutusV3ScriptCount: Int = 0,
+        public val plutusV4ScriptCount: Int = 0,
     ) {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
@@ -1225,13 +1225,13 @@ class CardanoAuxiliaryData
             return result
         }
 
-        companion object {
-            const val AUXILIARY_DATA_MAP_TAG: Long = CborTag.EXPLICIT_MAP
+        public companion object {
+            public const val AUXILIARY_DATA_MAP_TAG: Long = CborTag.EXPLICIT_MAP
 
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
-            fun fromDataItem(
+            public fun fromDataItem(
                 item: CborDataItem,
                 era: CardanoEra = CardanoEra.DIJKSTRA,
             ): CardanoAuxiliaryData {
@@ -1296,52 +1296,52 @@ class CardanoAuxiliaryData
  * (`2` fee, `13/16/17` collateral, `23` nested `sub_transactions`, `27` `starting_account_balance_intervals`)
  * are absent while supporting `guards`, `required_top_level_guards`, `direct_deposits`, and `account_balance_intervals`.
  */
-class DijkstraSubTxBody
+public class DijkstraSubTxBody
     @JvmOverloads
     constructor(
-        val inputs: CborSet<CardanoTxInput>,
-        val outputs: List<CardanoTxOutput>,
-        val ttl: Long? = null,
-        val validityIntervalStart: Long? = null,
+        public val inputs: CborSet<CardanoTxInput>,
+        public val outputs: List<CardanoTxOutput>,
+        public val ttl: Long? = null,
+        public val validityIntervalStart: Long? = null,
         scriptDataHash: ByteArray? = null,
-        val guards: CborSet<CardanoCredential>? = null,
-        val networkId: Int? = null,
-        val referenceInputs: CborSet<CardanoTxInput>? = null,
-        val currentTreasuryValue: BigInteger? = null,
-        val treasuryDonation: BigInteger? = null,
-        val governanceThreshold: UnitInterval? = null,
-        val requiredTopLevelGuards: Map<CardanoCredential, PlutusData?>? = null,
-        val directDeposits: Map<String, BigInteger>? = null,
-        val accountBalanceIntervals: Map<String, AccountBalanceInterval>? = null,
+        public val guards: CborSet<CardanoCredential>? = null,
+        public val networkId: Int? = null,
+        public val referenceInputs: CborSet<CardanoTxInput>? = null,
+        public val currentTreasuryValue: BigInteger? = null,
+        public val treasuryDonation: BigInteger? = null,
+        public val governanceThreshold: UnitInterval? = null,
+        public val requiredTopLevelGuards: Map<CardanoCredential, PlutusData?>? = null,
+        public val directDeposits: Map<String, BigInteger>? = null,
+        public val accountBalanceIntervals: Map<String, AccountBalanceInterval>? = null,
         rawFields: Map<Long, CborDataItem> = emptyMap(),
     ) {
         private val scriptDataHashBytes = scriptDataHash?.copyOf()
 
         /** Unsigned 64-bit view of [ttl] (`0..2^64-1`). */
         @get:JvmName("getTtlU64")
-        val ttlU64: ULong?
+        public val ttlU64: ULong?
             get() = ttl?.toULong()
 
         /** Unsigned 64-bit view of [validityIntervalStart] (`0..2^64-1`). */
         @get:JvmName("getValidityIntervalStartU64")
-        val validityIntervalStartU64: ULong?
+        public val validityIntervalStartU64: ULong?
             get() = validityIntervalStart?.toULong()
 
         /** Unsigned 64-bit view of [currentTreasuryValue] (`0..2^64-1`). */
         @get:JvmName("getCurrentTreasuryValueU64")
-        val currentTreasuryValueU64: ULong?
+        public val currentTreasuryValueU64: ULong?
             get() = currentTreasuryValue?.toLong()?.toULong()
 
         /** Unsigned 64-bit view of [treasuryDonation] (`1..2^64-1`). */
         @get:JvmName("getTreasuryDonationU64")
-        val treasuryDonationU64: ULong?
+        public val treasuryDonationU64: ULong?
             get() = treasuryDonation?.toLong()?.toULong()
 
         /** Unmodifiable view of all integer-keyed CBOR entries present in the `sub_transaction_body` map. */
-        val rawFields: Map<Long, CborDataItem> =
+        public val rawFields: Map<Long, CborDataItem> =
             if (rawFields.isEmpty()) emptyMap() else Collections.unmodifiableMap(LinkedHashMap(rawFields))
 
-        fun scriptDataHash(): ByteArray? = scriptDataHashBytes?.copyOf()
+        public fun scriptDataHash(): ByteArray? = scriptDataHashBytes?.copyOf()
 
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
@@ -1389,12 +1389,12 @@ class DijkstraSubTxBody
             return result
         }
 
-        companion object {
+        public companion object {
             private val FORBIDDEN_TOP_LEVEL_KEYS = setOf(2L, 13L, 16L, 17L, 23L, 27L)
 
             @JvmStatic
             @Throws(CborException::class)
-            fun fromDataItem(item: CborDataItem): DijkstraSubTxBody {
+            public fun fromDataItem(item: CborDataItem): DijkstraSubTxBody {
                 val map =
                     item as? CborMap
                         ?: throw CborException("Dijkstra sub_transaction_body must be a CBOR map, got ${item.majorType}")
@@ -1459,10 +1459,10 @@ class DijkstraSubTxBody
 /**
  * Dijkstra `sub_transaction = [sub_transaction_body, transaction_witness_set, auxiliary_data / nil]`.
  */
-class DijkstraSubTransaction(
-    val body: KeepRaw<DijkstraSubTxBody>,
-    val witnessSet: CardanoWitnessSet,
-    val auxiliaryData: KeepRaw<CardanoAuxiliaryData>?,
+public class DijkstraSubTransaction(
+    public val body: KeepRaw<DijkstraSubTxBody>,
+    public val witnessSet: CardanoWitnessSet,
+    public val auxiliaryData: KeepRaw<CardanoAuxiliaryData>?,
 ) {
     override fun equals(other: Any?): Boolean =
         this === other ||
@@ -1480,10 +1480,10 @@ class DijkstraSubTransaction(
         return result
     }
 
-    companion object {
+    public companion object {
         @JvmStatic
         @Throws(CborException::class)
-        fun fromDataItem(item: CborDataItem): DijkstraSubTransaction {
+        public fun fromDataItem(item: CborDataItem): DijkstraSubTransaction {
             val arr = requireArray(item, "DijkstraSubTransaction", minSize = 3, maxSize = 3)
             val era = CardanoEra.DIJKSTRA
             val bodyKeepRaw = KeepRaw.fromDataItem(arr[0], era) { DijkstraSubTxBody.fromDataItem(it) }
@@ -1502,7 +1502,7 @@ class DijkstraSubTransaction(
 /**
  * Dijkstra `leios_certificate = [signers : bytes .size (0 .. 8192), signature : bytes .size 48]`.
  */
-class LeiosCertificate
+public class LeiosCertificate
     @Throws(CborException::class)
     constructor(
         signersBitfield: ByteArray,
@@ -1518,11 +1518,11 @@ class LeiosCertificate
             checkHashSize(signatureBytes, SIGNATURE_BYTES, "LeiosCertificate.signature")
         }
 
-        fun signersBitfield(): ByteArray = signersBytes.copyOf()
+        public fun signersBitfield(): ByteArray = signersBytes.copyOf()
 
-        fun signature(): ByteArray = signatureBytes.copyOf()
+        public fun signature(): ByteArray = signatureBytes.copyOf()
 
-        fun toDataItem(): CborArray =
+        public fun toDataItem(): CborArray =
             CborArray(
                 mutableListOf(
                     CborByteString(LongByteBuffer.wrap(signersBytes.copyOf())),
@@ -1540,13 +1540,13 @@ class LeiosCertificate
 
         override fun hashCode(): Int = 31 * signersBytes.contentHashCode() + signatureBytes.contentHashCode()
 
-        companion object {
-            const val MAX_SIGNERS_BYTES: Int = 8192
-            const val SIGNATURE_BYTES: Int = 48
+        public companion object {
+            public const val MAX_SIGNERS_BYTES: Int = 8192
+            public const val SIGNATURE_BYTES: Int = 48
 
             @JvmStatic
             @Throws(CborException::class)
-            fun fromDataItem(item: CborDataItem): LeiosCertificate {
+            public fun fromDataItem(item: CborDataItem): LeiosCertificate {
                 val arr = requireArray(item, "LeiosCertificate", minSize = 2, maxSize = 2)
                 val signers = requireBytes(arr[0], "LeiosCertificate.signers")
                 if (signers.size > MAX_SIGNERS_BYTES) {
@@ -1566,13 +1566,13 @@ class LeiosCertificate
  *   / [transaction_body, transaction_witness_set, true, auxiliary_data / nil]`
  *   (3-element preferred encoding without `is_valid`, or legacy 4-element encoding where `is_valid` MUST be `true`).
  */
-class DijkstraTransaction(
-    val body: KeepRaw<CardanoTxBody>,
-    val witnessSet: CardanoWitnessSet,
-    val auxiliaryData: KeepRaw<CardanoAuxiliaryData>?,
-    val isValid: Boolean,
+public class DijkstraTransaction(
+    public val body: KeepRaw<CardanoTxBody>,
+    public val witnessSet: CardanoWitnessSet,
+    public val auxiliaryData: KeepRaw<CardanoAuxiliaryData>?,
+    public val isValid: Boolean,
 ) {
-    fun toCardanoTransaction(): CardanoTransaction =
+    public fun toCardanoTransaction(): CardanoTransaction =
         CardanoTransaction(
             era = CardanoEra.DIJKSTRA,
             body = body,
@@ -1599,15 +1599,15 @@ class DijkstraTransaction(
         return result
     }
 
-    companion object {
+    public companion object {
         @JvmStatic
         @Throws(CborException::class)
-        fun decodeBlockTransaction(bytes: ByteArray): KeepRaw<DijkstraTransaction> =
+        public fun decodeBlockTransaction(bytes: ByteArray): KeepRaw<DijkstraTransaction> =
             KeepRaw.decodeFull(bytes, CardanoEra.DIJKSTRA) { fromBlockDataItem(it) }
 
         @JvmStatic
         @Throws(CborException::class)
-        fun fromBlockDataItem(item: CborDataItem): DijkstraTransaction {
+        public fun fromBlockDataItem(item: CborDataItem): DijkstraTransaction {
             val era = CardanoEra.DIJKSTRA
             val arr = requireArray(item, "Dijkstra block_transaction", minSize = 4, maxSize = 4)
             val body = KeepRaw.fromDataItem(arr[0], era) { CardanoTxBody.fromDataItem(it, era) }
@@ -1624,12 +1624,12 @@ class DijkstraTransaction(
 
         @JvmStatic
         @Throws(CborException::class)
-        fun decodeMempoolTransaction(bytes: ByteArray): KeepRaw<DijkstraTransaction> =
+        public fun decodeMempoolTransaction(bytes: ByteArray): KeepRaw<DijkstraTransaction> =
             KeepRaw.decodeFull(bytes, CardanoEra.DIJKSTRA) { fromMempoolDataItem(it) }
 
         @JvmStatic
         @Throws(CborException::class)
-        fun fromMempoolDataItem(item: CborDataItem): DijkstraTransaction {
+        public fun fromMempoolDataItem(item: CborDataItem): DijkstraTransaction {
             val era = CardanoEra.DIJKSTRA
             val arr = requireArray(item, "Dijkstra mempool_transaction", minSize = 3, maxSize = 4)
             val body = KeepRaw.fromDataItem(arr[0], era) { CardanoTxBody.fromDataItem(it, era) }
@@ -1662,14 +1662,14 @@ class DijkstraTransaction(
 /**
  * Dijkstra `block_body = [transactions : [* block_transaction], leios_certificate / nil, peras_certificate / nil]`.
  */
-class DijkstraBlockBody(
-    val transactions: List<KeepRaw<DijkstraTransaction>>,
-    val leiosCertificate: LeiosCertificate?,
+public class DijkstraBlockBody(
+    public val transactions: List<KeepRaw<DijkstraTransaction>>,
+    public val leiosCertificate: LeiosCertificate?,
     perasCertificate: ByteArray?,
 ) {
     private val perasCertBytes = perasCertificate?.copyOf()
 
-    fun perasCertificate(): ByteArray? = perasCertBytes?.copyOf()
+    public fun perasCertificate(): ByteArray? = perasCertBytes?.copyOf()
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -1692,10 +1692,10 @@ class DijkstraBlockBody(
         return result
     }
 
-    companion object {
+    public companion object {
         @JvmStatic
         @Throws(CborException::class)
-        fun fromDataItem(item: CborDataItem): DijkstraBlockBody {
+        public fun fromDataItem(item: CborDataItem): DijkstraBlockBody {
             val era = CardanoEra.DIJKSTRA
             val arr = requireArray(item, "Dijkstra block_body", minSize = 3, maxSize = 3)
             val txsArr = requireArray(arr[0], "Dijkstra block_body.transactions")
@@ -1714,27 +1714,27 @@ class DijkstraBlockBody(
  * Dijkstra `block = [header, block_body]`, supporting both raw `[header, block_body]` wire payloads
  * and HardForkCombinator `[8, block]` block envelopes.
  */
-class DijkstraBlock(
-    val header: KeepRaw<ShelleyFamilyBlockHeader>,
-    val blockBody: DijkstraBlockBody,
+public class DijkstraBlock(
+    public val header: KeepRaw<ShelleyFamilyBlockHeader>,
+    public val blockBody: DijkstraBlockBody,
 ) {
     override fun equals(other: Any?): Boolean =
         this === other || (other is DijkstraBlock && header == other.header && blockBody == other.blockBody)
 
     override fun hashCode(): Int = 31 * header.hashCode() + blockBody.hashCode()
 
-    companion object {
-        const val HFC_BLOCK_TAG: Int = 8
+    public companion object {
+        public const val HFC_BLOCK_TAG: Int = 8
 
         @JvmStatic
         @Throws(CborException::class)
-        fun decode(bytes: ByteArray): KeepRaw<DijkstraBlock> =
+        public fun decode(bytes: ByteArray): KeepRaw<DijkstraBlock> =
             decode(bytes, CardanoEra.DIJKSTRA.decoderConfig)
 
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun decode(
+        public fun decode(
             bytes: ByteArray,
             config: CborDecoderConfig,
             maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
@@ -1758,7 +1758,7 @@ class DijkstraBlock(
 
         @JvmStatic
         @Throws(CborException::class)
-        fun fromDataItem(item: CborDataItem): DijkstraBlock {
+        public fun fromDataItem(item: CborDataItem): DijkstraBlock {
             val era = CardanoEra.DIJKSTRA
             val arr = requireArray(item, "DijkstraBlock", minSize = 2, maxSize = 2)
             if (arr[0] is CborInteger) {

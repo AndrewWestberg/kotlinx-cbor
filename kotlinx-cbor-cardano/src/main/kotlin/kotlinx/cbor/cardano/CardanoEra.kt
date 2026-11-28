@@ -9,17 +9,17 @@ import kotlinx.cbor.DuplicateMapKeyPolicy
  * Cardano ledger eras from Byron through Dijkstra with preconfigured CBOR decoder/encoder rules
  * matching `cardano-ledger-binary`, `pallas-codec` (`amaru`), `bloxbean`, and `gouroboros` (`dingo`).
  */
-enum class CardanoEra(
-    val eraId: Int,
-    val decoderConfig: CborDecoderConfig,
-    val encoderConfig: CborEncoderConfig,
-    val requireSetTag258: Boolean,
-    val encodeSetTag258: Boolean,
-    val rejectDuplicateSetElements: Boolean,
-    val enforceStrictUnitInterval: Boolean,
-    val supportsPlutus: Boolean,
-    val maxPlutusVersion: Int,
-    val allowSetTag258: Boolean = true,
+public enum class CardanoEra(
+    public val eraId: Int,
+    public val decoderConfig: CborDecoderConfig,
+    public val encoderConfig: CborEncoderConfig,
+    public val requireSetTag258: Boolean,
+    public val encodeSetTag258: Boolean,
+    public val rejectDuplicateSetElements: Boolean,
+    public val enforceStrictUnitInterval: Boolean,
+    public val supportsPlutus: Boolean,
+    public val maxPlutusVersion: Int,
+    public val allowSetTag258: Boolean = true,
 ) {
     BYRON(
         eraId = 0,
@@ -136,12 +136,12 @@ enum class CardanoEra(
         allowSetTag258 = true,
     ), ;
 
-    companion object {
+    public companion object {
         /**
          * Maps Ouroboros ChainSync header era IDs (`0` = Byron through `7` = Dijkstra) to [CardanoEra].
          */
         @JvmStatic
-        fun fromEraId(eraId: Int): CardanoEra =
+        public fun fromEraId(eraId: Int): CardanoEra =
             entries.firstOrNull { it.eraId == eraId }
                 ?: throw IllegalArgumentException("Unknown Cardano era ID: $eraId")
 
@@ -150,7 +150,7 @@ enum class CardanoEra(
          * `0` (Byron EBB) and `1` (Byron Main) map to [BYRON], and `2..8` map to [SHELLEY] through [DIJKSTRA].
          */
         @JvmStatic
-        fun fromHfcBlockTag(tag: Int): CardanoEra =
+        public fun fromHfcBlockTag(tag: Int): CardanoEra =
             when (tag) {
                 0, 1 -> BYRON
                 2 -> SHELLEY

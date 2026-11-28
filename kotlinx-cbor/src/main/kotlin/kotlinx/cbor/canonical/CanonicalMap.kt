@@ -38,13 +38,13 @@ import java.util.function.Function
  * shortest lossless IEEE 754 width, 64-bit `Tag 2` / `Tag 3` bignums are demoted to basic [CborInteger]s
  * (with leading zeros stripped on larger bignums), and `-0.0` inside map keys is canonicalized to `+0.0`.
  */
-class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
+public class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
     @get:JvmSynthetic
     internal val sortOrder: CanonicalSortOrder
 
-    constructor() : this(CanonicalSortOrder.CORE_DETERMINISTIC)
+    public constructor() : this(CanonicalSortOrder.CORE_DETERMINISTIC)
 
-    constructor(comparator: Comparator<in CborDataItem>) : super(comparator) {
+    public constructor(comparator: Comparator<in CborDataItem>) : super(comparator) {
         this.sortOrder =
             if (comparator === CanonicalComparator) {
                 CanonicalSortOrder.LENGTH_FIRST
@@ -53,7 +53,7 @@ class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
             }
     }
 
-    constructor(order: CanonicalSortOrder) : super(
+    public constructor(order: CanonicalSortOrder) : super(
         when (order) {
             CanonicalSortOrder.CORE_DETERMINISTIC -> CoreDeterministicComparator
             CanonicalSortOrder.LENGTH_FIRST -> CanonicalComparator
@@ -63,10 +63,10 @@ class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
     }
 
     @Throws(CborException::class)
-    constructor(m: Map<out CborDataItem, CborDataItem>) : this(m, CanonicalSortOrder.CORE_DETERMINISTIC)
+    public constructor(m: Map<out CborDataItem, CborDataItem>) : this(m, CanonicalSortOrder.CORE_DETERMINISTIC)
 
     @Throws(CborException::class)
-    constructor(
+    public constructor(
         m: Map<out CborDataItem, CborDataItem>,
         order: CanonicalSortOrder,
     ) : this(order) {
@@ -74,7 +74,7 @@ class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
     }
 
     @Throws(CborException::class)
-    constructor(m: SortedMap<CborDataItem, out CborDataItem>) : this(
+    public constructor(m: SortedMap<CborDataItem, out CborDataItem>) : this(
         if (m.comparator() === CanonicalComparator || (m as? CanonicalMap)?.sortOrder == CanonicalSortOrder.LENGTH_FIRST) {
             CanonicalSortOrder.LENGTH_FIRST
         } else {
@@ -282,14 +282,14 @@ class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
  * normalizing entries and rejecting colliding normalized keys.
  */
 @Throws(CborException::class)
-fun canonicalMapOf(vararg pairs: Pair<CborDataItem, CborDataItem>): MutableMap<CborDataItem, CborDataItem> =
+public fun canonicalMapOf(vararg pairs: Pair<CborDataItem, CborDataItem>): MutableMap<CborDataItem, CborDataItem> =
     CanonicalMap(CanonicalSortOrder.LENGTH_FIRST).apply { putNormalizedBatch(pairs.asIterable()) }
 
 /**
  * Explicit alias for [canonicalMapOf] creating a length-first canonical [MutableMap] (RFC 8949 section 4.2.3).
  */
 @Throws(CborException::class)
-fun lengthFirstMapOf(vararg pairs: Pair<CborDataItem, CborDataItem>): MutableMap<CborDataItem, CborDataItem> =
+public fun lengthFirstMapOf(vararg pairs: Pair<CborDataItem, CborDataItem>): MutableMap<CborDataItem, CborDataItem> =
     CanonicalMap(CanonicalSortOrder.LENGTH_FIRST).apply { putNormalizedBatch(pairs.asIterable()) }
 
 /**
@@ -297,13 +297,13 @@ fun lengthFirstMapOf(vararg pairs: Pair<CborDataItem, CborDataItem>): MutableMap
  * normalizing entries and rejecting colliding normalized keys.
  */
 @Throws(CborException::class)
-fun coreDeterministicMapOf(vararg pairs: Pair<CborDataItem, CborDataItem>): MutableMap<CborDataItem, CborDataItem> =
+public fun coreDeterministicMapOf(vararg pairs: Pair<CborDataItem, CborDataItem>): MutableMap<CborDataItem, CborDataItem> =
     CanonicalMap(CanonicalSortOrder.CORE_DETERMINISTIC).apply { putNormalizedBatch(pairs.asIterable()) }
 
 /**
  * Thread-safe RFC 7049 section 3.9 / RFC 8949 section 4.2.3 length-first canonical comparator.
  */
-object CanonicalComparator : Comparator<CborDataItem> {
+public object CanonicalComparator : Comparator<CborDataItem> {
     override fun compare(
         o1: CborDataItem,
         o2: CborDataItem,
@@ -325,7 +325,7 @@ object CanonicalComparator : Comparator<CborDataItem> {
 /**
  * Thread-safe RFC 8949 section 4.2.1 Core Deterministic bytewise lexicographic comparator.
  */
-object CoreDeterministicComparator : Comparator<CborDataItem> {
+public object CoreDeterministicComparator : Comparator<CborDataItem> {
     override fun compare(
         o1: CborDataItem,
         o2: CborDataItem,

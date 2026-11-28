@@ -10,9 +10,9 @@ import java.math.BigInteger
  * RFC 8949 section 3.4.3 bignum codec (`Tag 2` unsigned bignums and `Tag 3` negative bignums)
  * with seamless promotion/demotion across the 64-bit [CborInteger] range.
  */
-object CborBignum {
-    const val UNSIGNED_TAG: Long = 2L
-    const val NEGATIVE_TAG: Long = 3L
+public object CborBignum {
+    public const val UNSIGNED_TAG: Long = 2L
+    public const val NEGATIVE_TAG: Long = 3L
 
     @get:JvmSynthetic
     internal val UNSIGNED_TAG_ULONG: ULong = 2uL
@@ -29,7 +29,7 @@ object CborBignum {
      */
     @JvmStatic
     @JvmOverloads
-    fun encode(
+    public fun encode(
         value: BigInteger,
         enclosingTag: CborTag? = null,
         preferBasicInteger: Boolean = true,
@@ -49,7 +49,7 @@ object CborBignum {
      */
     @JvmStatic
     @JvmOverloads
-    fun encodeChunked(
+    public fun encodeChunked(
         value: BigInteger,
         maxChunkBytes: Int,
         enclosingTag: CborTag? = null,
@@ -77,7 +77,7 @@ object CborBignum {
 
     /** Returns `true` if [item] is a [CborByteString] whose innermost tag is `2` or `3`. */
     @JvmStatic
-    fun isBignum(item: CborDataItem): Boolean {
+    public fun isBignum(item: CborDataItem): Boolean {
         val tagValue = item.tag?.ulongValue ?: return false
         return item is CborByteString && (tagValue == UNSIGNED_TAG_ULONG || tagValue == NEGATIVE_TAG_ULONG)
     }
@@ -93,7 +93,7 @@ object CborBignum {
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
-    fun decode(
+    public fun decode(
         item: CborDataItem,
         requireMinimal: Boolean = false,
         allowBasicInteger: Boolean = true,
@@ -144,7 +144,7 @@ object CborBignum {
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
-    fun decode(
+    public fun decode(
         bytes: ByteArray,
         config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
         requireMinimal: Boolean = false,
@@ -158,7 +158,7 @@ object CborBignum {
      */
     @JvmStatic
     @JvmOverloads
-    fun decodeOrNull(
+    public fun decodeOrNull(
         item: CborDataItem,
         ignoreOuterTags: Boolean = false,
     ): BigInteger? {
@@ -199,11 +199,11 @@ object CborBignum {
 
 /** Decodes this [CborDataItem] as a [BigInteger] via [CborBignum.decode]. */
 @Throws(CborException::class)
-fun CborDataItem.toBigInteger(
+public fun CborDataItem.toBigInteger(
     requireMinimal: Boolean = false,
     ignoreOuterTags: Boolean = false,
 ): BigInteger = CborBignum.decode(this, requireMinimal = requireMinimal, ignoreOuterTags = ignoreOuterTags)
 
 /** Decodes this [CborDataItem] as a [BigInteger] or returns `null` via [CborBignum.decodeOrNull]. */
-fun CborDataItem.toBigIntegerOrNull(ignoreOuterTags: Boolean = false): BigInteger? =
+public fun CborDataItem.toBigIntegerOrNull(ignoreOuterTags: Boolean = false): BigInteger? =
     CborBignum.decodeOrNull(this, ignoreOuterTags = ignoreOuterTags)

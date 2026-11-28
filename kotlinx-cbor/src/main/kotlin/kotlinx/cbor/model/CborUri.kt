@@ -10,8 +10,8 @@ import java.net.URISyntaxException
 /**
  * RFC 8949 section 3.4.5.3 (`Tag 32` RFC 3986 URI) bidirectional codec.
  */
-object CborUri {
-    const val TAG: Long = CborTag.URI
+public object CborUri {
+    public const val TAG: Long = CborTag.URI
     private val TAG_ULONG: ULong = CborTag.URI.toULong()
 
     /**
@@ -21,7 +21,7 @@ object CborUri {
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
-    fun encode(
+    public fun encode(
         uri: URI,
         enclosingTag: CborTag? = null,
         requireScheme: Boolean = true,
@@ -37,7 +37,7 @@ object CborUri {
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
-    fun encode(
+    public fun encode(
         uri: String,
         enclosingTag: CborTag? = null,
         requireScheme: Boolean = true,
@@ -47,7 +47,7 @@ object CborUri {
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
-    fun encodeToByteArray(
+    public fun encodeToByteArray(
         uri: URI,
         config: CborEncoderConfig = CborEncoderConfig.DEFAULT,
         enclosingTag: CborTag? = null,
@@ -56,7 +56,7 @@ object CborUri {
 
     /** Returns `true` if [item] is an unenclosed `Tag 32` [CborTextString] containing a valid RFC 3986 URI. */
     @JvmStatic
-    fun isUri(item: CborDataItem): Boolean = decodeOrNull(item) != null
+    public fun isUri(item: CborDataItem): Boolean = decodeOrNull(item) != null
 
     /**
      * Decodes a `Tag 32` [CborTextString] into a [URI], throwing [CborException] on missing/wrong tags,
@@ -65,7 +65,7 @@ object CborUri {
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
-    fun decode(
+    public fun decode(
         item: CborDataItem,
         ignoreOuterTags: Boolean = false,
         requireScheme: Boolean = true,
@@ -88,7 +88,7 @@ object CborUri {
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
-    fun decode(
+    public fun decode(
         bytes: ByteArray,
         config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
         ignoreOuterTags: Boolean = false,
@@ -98,7 +98,7 @@ object CborUri {
     /** Decodes [item] as a [URI] if it is a valid `Tag 32` URI item, or returns `null`. */
     @JvmStatic
     @JvmOverloads
-    fun decodeOrNull(
+    public fun decodeOrNull(
         item: CborDataItem,
         ignoreOuterTags: Boolean = false,
         requireScheme: Boolean = true,
@@ -138,20 +138,20 @@ object CborUri {
 
 /** Encodes this [URI] as a `Tag 32` [CborTextString]. */
 @Throws(CborException::class)
-fun URI.toCborUri(
+public fun URI.toCborUri(
     enclosingTag: CborTag? = null,
     requireScheme: Boolean = true,
 ): CborTextString = CborUri.encode(this, enclosingTag, requireScheme)
 
 /** Decodes this `Tag 32` [CborDataItem] into a [URI]. */
 @Throws(CborException::class)
-fun CborDataItem.toUri(
+public fun CborDataItem.toUri(
     ignoreOuterTags: Boolean = false,
     requireScheme: Boolean = true,
 ): URI = CborUri.decode(this, ignoreOuterTags, requireScheme)
 
 /** Decodes this `Tag 32` [CborDataItem] into a [URI], or returns `null` if invalid. */
-fun CborDataItem.toUriOrNull(
+public fun CborDataItem.toUriOrNull(
     ignoreOuterTags: Boolean = false,
     requireScheme: Boolean = true,
 ): URI? = CborUri.decodeOrNull(this, ignoreOuterTags, requireScheme)

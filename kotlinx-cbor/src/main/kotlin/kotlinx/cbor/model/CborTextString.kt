@@ -12,19 +12,19 @@ import java.lang.foreign.ValueLayout
 import java.nio.charset.CharacterCodingException
 
 /** UTF-8 text; chunk boundaries and encoding widths do not participate in equality. */
-class CborTextString
+public class CborTextString
     private constructor(
         value: String?,
         tag: CborTag?,
         rawSlice: Any?,
-        val chunked: Boolean,
+        public val chunked: Boolean,
         private val chunkWriterFlow: Flow<CborTextString>,
         @get:JvmSynthetic
         internal val chunks: MutableList<CborTextString>,
         trustedSlice: Boolean,
     ) : CborDataItem(CborMajorType.TEXT_STRING, tag, rawSlice) {
         @JvmOverloads
-        constructor(
+        public constructor(
             value: String? = null,
             tag: CborTag? = null,
             chunked: Boolean = false,
@@ -55,7 +55,7 @@ class CborTextString
         internal fun previewChunks(): List<CborTextString> = semanticChunks()
 
         @get:Throws(CborException::class)
-        val longByteBuffer: LongByteBuffer
+        public val longByteBuffer: LongByteBuffer
             get() =
                 cachedBuffer ?: run {
                     require(!chunked) { "Use chunks for an indefinite-length text string" }
@@ -96,7 +96,7 @@ class CborTextString
         }
 
         @get:Throws(CborException::class)
-        val value: String
+        public val value: String
             get() =
                 if (chunked) {
                     buildString { for (chunk in semanticChunks()) append(chunk.value) }
@@ -156,7 +156,7 @@ class CborTextString
             ).also { it.flowCollected = flowCollected }
 
         @Throws(CborException::class)
-        fun unchunked(): CborTextString {
+        public fun unchunked(): CborTextString {
             require(chunked) { "The text string is already definite-length" }
             return CborTextString(value, tag)
         }
@@ -167,7 +167,7 @@ class CborTextString
 
         override fun hashCode(): Int = 31 * super.hashCode() + value.hashCode()
 
-        companion object {
+        internal companion object {
             @JvmSynthetic
             internal operator fun invoke(
                 value: String? = null,

@@ -19,34 +19,34 @@ import java.util.function.Function
  * or compute cryptographic digests (such as `Blake2b-256`) externally over [rawBytes] / [rawSlice]
  * (cryptographic hashing itself is outside the scope of `kotlinx-cbor`).
  */
-class KeepRaw<out T> private constructor(
-    val value: T,
+public class KeepRaw<out T> private constructor(
+    public val value: T,
     private val retainedBytes: ByteArray,
 ) {
     /** Exact byte length of the retained CBOR wire slice. */
-    val byteLength: Long
+    public val byteLength: Long
         get() = retainedBytes.size.toLong()
 
     /** Fresh read-only cursor over the retained CBOR wire bytes. */
-    val rawSlice: LongByteBuffer
+    public val rawSlice: LongByteBuffer
         get() = LongByteBuffer.wrap(retainedBytes.copyOf())
 
     /** Returns a defensive copy of the exact retained CBOR wire bytes. */
-    fun rawBytes(): ByteArray = retainedBytes.copyOf()
+    public fun rawBytes(): ByteArray = retainedBytes.copyOf()
 
     /** Returns the lowercase hexadecimal string of the retained CBOR wire bytes. */
-    fun rawHex(): String = retainedBytes.toHexString()
+    public fun rawHex(): String = retainedBytes.toHexString()
 
     /** Parses the retained wire bytes back into a slice-backed [CborDataItem] that re-emits [rawBytes] verbatim. */
     @JvmOverloads
     @Throws(CborException::class)
-    fun toDataItem(era: CardanoEra = CardanoEra.BYRON): CborDataItem =
+    public fun toDataItem(era: CardanoEra = CardanoEra.BYRON): CborDataItem =
         toDataItem(era.decoderConfig, era.decoderConfig.streamConstraints.maxDocumentBytes)
 
     /** Parses the retained wire bytes back into a slice-backed [CborDataItem] under [config] and [maxMessageBytes]. */
     @JvmOverloads
     @Throws(CborException::class)
-    fun toDataItem(
+    public fun toDataItem(
         config: CborDecoderConfig,
         maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
     ): CborDataItem {
@@ -61,7 +61,7 @@ class KeepRaw<out T> private constructor(
      * Wraps the exact retained CBOR bytes inside CBOR Tag 24 (`#6.24(bstr .cbor T)`), as used by
      * Byron headers/payloads and Babbage/Conway/Dijkstra inline `datum_option` and `script_ref` fields.
      */
-    fun toEmbeddedCborTag24(): CborByteString =
+    public fun toEmbeddedCborTag24(): CborByteString =
         CborByteString(LongByteBuffer.wrap(retainedBytes.copyOf()), tag = CborTag(CborTag.ENCODED_CBOR))
 
     /**
@@ -69,7 +69,7 @@ class KeepRaw<out T> private constructor(
      * (or allocates and returns a new readable [LongByteBuffer] if [buffer] is `null`).
      */
     @JvmOverloads
-    fun encode(buffer: LongByteBuffer? = null): LongByteBuffer {
+    public fun encode(buffer: LongByteBuffer? = null): LongByteBuffer {
         if (buffer == null) {
             return LongByteBuffer.wrap(retainedBytes.copyOf())
         }
@@ -78,10 +78,10 @@ class KeepRaw<out T> private constructor(
     }
 
     /** Returns the exact retained CBOR wire bytes. */
-    fun encodeToByteArray(): ByteArray = retainedBytes.copyOf()
+    public fun encodeToByteArray(): ByteArray = retainedBytes.copyOf()
 
     /** Transforms the decoded [value] while retaining the exact same underlying CBOR wire slice. */
-    fun <R> map(transform: Function<in T, out R>): KeepRaw<R> =
+    public fun <R> map(transform: Function<in T, out R>): KeepRaw<R> =
         KeepRaw(transform.apply(value), retainedBytes)
 
     override fun equals(other: Any?): Boolean {
@@ -95,14 +95,14 @@ class KeepRaw<out T> private constructor(
 
     override fun toString(): String = "KeepRaw(value=$value, byteLength=${retainedBytes.size}, rawHex=${rawHex()})"
 
-    companion object {
+    public companion object {
         /**
          * Decodes a complete CBOR payload from [bytes] under [era] rules, retaining [bytes] verbatim.
          */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> decodeFull(
+        public fun <T> decodeFull(
             bytes: ByteArray,
             era: CardanoEra = CardanoEra.CONWAY,
             decoder: CborItemDecoder<T>,
@@ -114,7 +114,7 @@ class KeepRaw<out T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> decodeFull(
+        public fun <T> decodeFull(
             bytes: ByteArray,
             config: CborDecoderConfig,
             maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
@@ -135,7 +135,7 @@ class KeepRaw<out T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> decodeFull(
+        public fun <T> decodeFull(
             buffer: LongByteBuffer,
             era: CardanoEra = CardanoEra.CONWAY,
             decoder: CborItemDecoder<T>,
@@ -148,7 +148,7 @@ class KeepRaw<out T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> decodeFull(
+        public fun <T> decodeFull(
             buffer: LongByteBuffer,
             config: CborDecoderConfig,
             maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
@@ -180,7 +180,7 @@ class KeepRaw<out T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> decodeFirst(
+        public fun <T> decodeFirst(
             bytes: ByteArray,
             era: CardanoEra = CardanoEra.CONWAY,
             decoder: CborItemDecoder<T>,
@@ -193,7 +193,7 @@ class KeepRaw<out T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> decodeFirst(
+        public fun <T> decodeFirst(
             bytes: ByteArray,
             config: CborDecoderConfig,
             maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
@@ -218,7 +218,7 @@ class KeepRaw<out T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> decodeFirst(
+        public fun <T> decodeFirst(
             buffer: LongByteBuffer,
             era: CardanoEra = CardanoEra.CONWAY,
             decoder: CborItemDecoder<T>,
@@ -231,7 +231,7 @@ class KeepRaw<out T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> decodeFirst(
+        public fun <T> decodeFirst(
             buffer: LongByteBuffer,
             config: CborDecoderConfig,
             maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
@@ -264,7 +264,7 @@ class KeepRaw<out T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> fromDataItem(
+        public fun <T> fromDataItem(
             item: CborDataItem,
             era: CardanoEra = CardanoEra.CONWAY,
             decoder: CborItemDecoder<T>,
@@ -277,7 +277,7 @@ class KeepRaw<out T> private constructor(
          * Wraps raw CBOR bytes in CBOR Tag 24 (`#6.24(bstr .cbor T)`).
          */
         @JvmStatic
-        fun encodeTag24(rawCborBytes: ByteArray): CborByteString =
+        public fun encodeTag24(rawCborBytes: ByteArray): CborByteString =
             CborByteString(LongByteBuffer.wrap(rawCborBytes.copyOf()), tag = CborTag(CborTag.ENCODED_CBOR))
 
         /**
@@ -285,7 +285,7 @@ class KeepRaw<out T> private constructor(
          * without mutating `rawCborBuffer.position`.
          */
         @JvmStatic
-        fun encodeTag24(rawCborBuffer: LongByteBuffer): CborByteString =
+        public fun encodeTag24(rawCborBuffer: LongByteBuffer): CborByteString =
             CborByteString(LongByteBuffer.wrap(rawCborBuffer.toByteArray()), tag = CborTag(CborTag.ENCODED_CBOR))
 
         /**
@@ -294,7 +294,7 @@ class KeepRaw<out T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> decodeTag24(
+        public fun <T> decodeTag24(
             bytes: ByteArray,
             era: CardanoEra = CardanoEra.CONWAY,
             decoder: CborItemDecoder<T>,
@@ -308,7 +308,7 @@ class KeepRaw<out T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> decodeTag24(
+        public fun <T> decodeTag24(
             bytes: ByteArray,
             config: CborDecoderConfig,
             era: CardanoEra = CardanoEra.CONWAY,
@@ -330,7 +330,7 @@ class KeepRaw<out T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> decodeTag24(
+        public fun <T> decodeTag24(
             buffer: LongByteBuffer,
             era: CardanoEra = CardanoEra.CONWAY,
             decoder: CborItemDecoder<T>,
@@ -344,7 +344,7 @@ class KeepRaw<out T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> decodeTag24(
+        public fun <T> decodeTag24(
             buffer: LongByteBuffer,
             config: CborDecoderConfig,
             era: CardanoEra = CardanoEra.CONWAY,
@@ -366,7 +366,7 @@ class KeepRaw<out T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> decodeFirstTag24(
+        public fun <T> decodeFirstTag24(
             bytes: ByteArray,
             era: CardanoEra = CardanoEra.CONWAY,
             decoder: CborItemDecoder<T>,
@@ -380,7 +380,7 @@ class KeepRaw<out T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> decodeFirstTag24(
+        public fun <T> decodeFirstTag24(
             bytes: ByteArray,
             config: CborDecoderConfig,
             era: CardanoEra = CardanoEra.CONWAY,
@@ -404,7 +404,7 @@ class KeepRaw<out T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> decodeFirstTag24(
+        public fun <T> decodeFirstTag24(
             buffer: LongByteBuffer,
             era: CardanoEra = CardanoEra.CONWAY,
             decoder: CborItemDecoder<T>,
@@ -418,7 +418,7 @@ class KeepRaw<out T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> decodeFirstTag24(
+        public fun <T> decodeFirstTag24(
             buffer: LongByteBuffer,
             config: CborDecoderConfig,
             era: CardanoEra = CardanoEra.CONWAY,
@@ -442,7 +442,7 @@ class KeepRaw<out T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> decodeEmbeddedTag24(
+        public fun <T> decodeEmbeddedTag24(
             item: CborDataItem,
             era: CardanoEra = CardanoEra.CONWAY,
             decoder: CborItemDecoder<T>,
@@ -456,7 +456,7 @@ class KeepRaw<out T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> decodeEmbeddedTag24(
+        public fun <T> decodeEmbeddedTag24(
             item: CborDataItem,
             config: CborDecoderConfig,
             era: CardanoEra = CardanoEra.CONWAY,
@@ -489,7 +489,7 @@ class KeepRaw<out T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> of(
+        public fun <T> of(
             value: T,
             era: CardanoEra = CardanoEra.CONWAY,
             encoder: CborItemEncoder<T>,
@@ -502,7 +502,7 @@ class KeepRaw<out T> private constructor(
          * Wraps [value] with an explicit known [rawBytes] CBOR representation.
          */
         @JvmStatic
-        fun <T> unsafeFromRawBytes(
+        public fun <T> unsafeFromRawBytes(
             value: T,
             rawBytes: ByteArray,
         ): KeepRaw<T> = KeepRaw(value, rawBytes.copyOf())

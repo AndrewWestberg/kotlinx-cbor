@@ -12,11 +12,11 @@ import java.math.MathContext
  * CBOR Tag `30` rational number (`#6.30([numerator, denominator])`), matching IANA Tag 30
  * ([CBOR Rational Numbers](https://peteroupc.github.io/CBOR/rational.html)).
  */
-class CborRational
+public class CborRational
     @Throws(CborException::class)
     constructor(
-        val numerator: BigInteger,
-        val denominator: BigInteger,
+        public val numerator: BigInteger,
+        public val denominator: BigInteger,
     ) {
         init {
             if (denominator <= BigInteger.ZERO) {
@@ -25,19 +25,19 @@ class CborRational
         }
 
         @Throws(CborException::class)
-        constructor(
+        public constructor(
             numerator: Long,
             denominator: Long,
         ) : this(BigInteger.valueOf(numerator), BigInteger.valueOf(denominator))
 
-        fun toDouble(): Double {
+        public fun toDouble(): Double {
             val num = numerator.toDouble()
             val den = denominator.toDouble()
             if (num.isFinite() && den.isFinite()) return num / den
             return BigDecimal(numerator).divide(BigDecimal(denominator), MathContext.DECIMAL128).toDouble()
         }
 
-        fun toDataItem(): CborArray =
+        public fun toDataItem(): CborArray =
             CborArray(
                 mutableListOf(
                     CborBignum.encode(numerator, preferBasicInteger = true),
@@ -48,7 +48,7 @@ class CborRational
 
         @JvmOverloads
         @Throws(CborException::class)
-        fun encodeToByteArray(config: CborEncoderConfig = CborEncoderConfig.DEFAULT): ByteArray =
+        public fun encodeToByteArray(config: CborEncoderConfig = CborEncoderConfig.DEFAULT): ByteArray =
             Cbor.encodeToByteArray(toDataItem(), config)
 
         override fun equals(other: Any?): Boolean {
@@ -61,13 +61,13 @@ class CborRational
 
         override fun toString(): String = "CborRational($numerator / $denominator)"
 
-        companion object {
-            const val TAG: Long = CborTag.RATIONAL
+        public companion object {
+            public const val TAG: Long = CborTag.RATIONAL
             private val TAG_ULONG: ULong = CborTag.RATIONAL.toULong()
 
             @JvmStatic
             @Throws(CborException::class)
-            fun of(
+            public fun of(
                 numerator: Long,
                 denominator: Long,
             ): CborRational = CborRational(numerator, denominator)
@@ -75,14 +75,14 @@ class CborRational
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
-            fun decode(
+            public fun decode(
                 bytes: ByteArray,
                 config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
             ): CborRational = fromDataItem(Cbor.decodeFull(bytes, config))
 
             @JvmStatic
             @Throws(CborException::class)
-            fun fromDataItem(item: CborDataItem): CborRational {
+            public fun fromDataItem(item: CborDataItem): CborRational {
                 val tag = item.tag
                 if (tag == null || tag.ulongValue != TAG_ULONG || tag.tag != null) {
                     throw CborException("Expected CBOR Tag 30 (#6.30) for CborRational, got tag=$tag on ${item.majorType}")

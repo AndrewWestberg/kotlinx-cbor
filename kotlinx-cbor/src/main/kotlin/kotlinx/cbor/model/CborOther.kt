@@ -7,8 +7,8 @@ import kotlinx.cbor.doubleToHalfBits
 /**
  * Sealed base class for CBOR major-type-7 data items ([CborSimpleValue] and [CborFloat]).
  */
-sealed class CborOther protected constructor(
-    val type: CborOtherType,
+public sealed class CborOther protected constructor(
+    public val type: CborOtherType,
     tag: CborTag?,
     rawSlice: Any?,
     trustedSlice: Boolean,

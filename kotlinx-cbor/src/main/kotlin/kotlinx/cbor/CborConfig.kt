@@ -3,7 +3,7 @@ package kotlinx.cbor
 /**
  * Policy governing how [Cbor] and [CborChannel] handle duplicate keys within a CBOR map (RFC 8949 section 5.6).
  */
-enum class DuplicateMapKeyPolicy {
+public enum class DuplicateMapKeyPolicy {
     /** Reject duplicate map keys by throwing [CborException] (RFC 8949 generic data model default). */
     REJECT,
 
@@ -20,15 +20,15 @@ enum class DuplicateMapKeyPolicy {
 /**
  * Resource bounds enforced during CBOR token and tree decoding (RFC 8949 section 10).
  */
-class CborStreamConstraints
+public class CborStreamConstraints
     @JvmOverloads
     constructor(
-        val maxNestingDepth: Int = DEFAULT_MAX_NESTING_DEPTH,
-        val maxPreallocationBytes: Int = DEFAULT_MAX_PREALLOCATION_BYTES,
-        val maxCollectionLength: Long = DEFAULT_MAX_COLLECTION_LENGTH,
-        val maxStringBytes: Long = DEFAULT_MAX_STRING_BYTES,
-        val maxChunks: Long = DEFAULT_MAX_CHUNKS,
-        val maxDocumentBytes: Long = DEFAULT_MAX_DOCUMENT_BYTES,
+        public val maxNestingDepth: Int = DEFAULT_MAX_NESTING_DEPTH,
+        public val maxPreallocationBytes: Int = DEFAULT_MAX_PREALLOCATION_BYTES,
+        public val maxCollectionLength: Long = DEFAULT_MAX_COLLECTION_LENGTH,
+        public val maxStringBytes: Long = DEFAULT_MAX_STRING_BYTES,
+        public val maxChunks: Long = DEFAULT_MAX_CHUNKS,
+        public val maxDocumentBytes: Long = DEFAULT_MAX_DOCUMENT_BYTES,
     ) {
         init {
             require(maxNestingDepth >= 0) { "maxNestingDepth must be non-negative, got $maxNestingDepth" }
@@ -40,7 +40,7 @@ class CborStreamConstraints
         }
 
         @JvmOverloads
-        fun copy(
+        public fun copy(
             maxNestingDepth: Int = this.maxNestingDepth,
             maxPreallocationBytes: Int = this.maxPreallocationBytes,
             maxCollectionLength: Long = this.maxCollectionLength,
@@ -83,21 +83,21 @@ class CborStreamConstraints
                 "maxCollectionLength=$maxCollectionLength, maxStringBytes=$maxStringBytes, " +
                 "maxChunks=$maxChunks, maxDocumentBytes=$maxDocumentBytes)"
 
-        companion object {
-            const val DEFAULT_MAX_NESTING_DEPTH: Int = 1_000
-            const val DEFAULT_MAX_PREALLOCATION_BYTES: Int = 65_536
-            const val DEFAULT_MAX_COLLECTION_LENGTH: Long = 33_554_432L
-            const val DEFAULT_MAX_STRING_BYTES: Long = 134_217_728L
-            const val DEFAULT_MAX_CHUNKS: Long = 1_048_576L
-            const val DEFAULT_MAX_DOCUMENT_BYTES: Long = 17_179_869_184L
+        public companion object {
+            public const val DEFAULT_MAX_NESTING_DEPTH: Int = 1_000
+            public const val DEFAULT_MAX_PREALLOCATION_BYTES: Int = 65_536
+            public const val DEFAULT_MAX_COLLECTION_LENGTH: Long = 33_554_432L
+            public const val DEFAULT_MAX_STRING_BYTES: Long = 134_217_728L
+            public const val DEFAULT_MAX_CHUNKS: Long = 1_048_576L
+            public const val DEFAULT_MAX_DOCUMENT_BYTES: Long = 17_179_869_184L
 
             /** Default RFC 8949 section 10 resource bounds for untrusted CBOR streams. */
             @JvmField
-            val DEFAULT = CborStreamConstraints()
+            public val DEFAULT: CborStreamConstraints = CborStreamConstraints()
 
             /** Unbounded nesting, collection, string, chunk, and document limits (retaining incremental 64 KiB preallocation). */
             @JvmField
-            val UNBOUNDED =
+            public val UNBOUNDED: CborStreamConstraints =
                 CborStreamConstraints(
                     maxNestingDepth = Int.MAX_VALUE,
                     maxPreallocationBytes = DEFAULT_MAX_PREALLOCATION_BYTES,
@@ -112,7 +112,7 @@ class CborStreamConstraints
 /**
  * Canonical map key ordering rules defined by RFC 8949 section 4.2.1 and section 4.2.3 (RFC 7049 section 3.9).
  */
-enum class CanonicalSortOrder {
+public enum class CanonicalSortOrder {
     /**
      * RFC 8949 section 4.2.1 Core Deterministic Encoding order:
      * unsigned bytewise lexicographic order of deterministically encoded map keys.
@@ -129,7 +129,7 @@ enum class CanonicalSortOrder {
 /**
  * Canonicalization mode applied when encoding CBOR items via [CborEncoderConfig].
  */
-enum class CanonicalMode {
+public enum class CanonicalMode {
     /** Preserve original widths, indefinite chunking, retained slices, and map iteration order. */
     NONE,
 
@@ -143,7 +143,7 @@ enum class CanonicalMode {
 /**
  * Policy governing how [CborParser] tracks map keys for duplicate detection during streaming token traversal.
  */
-enum class MapKeyTracking {
+public enum class MapKeyTracking {
     /** Track all keys within each open map to enforce full RFC 8949 semantic duplicate-key detection. */
     FULL,
 
@@ -157,22 +157,22 @@ enum class MapKeyTracking {
 /**
  * Configuration controlling CBOR decoding behavior, strictness, duplicate map key handling, and structural limits.
  */
-class CborDecoderConfig
+public class CborDecoderConfig
     @JvmOverloads
     constructor(
-        val duplicateMapKeyPolicy: DuplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
-        val allowIndefiniteLength: Boolean = true,
-        val requirePreferredSerialization: Boolean = false,
-        val mapOrderValidation: CanonicalSortOrder? = null,
-        val validateBignumTags: Boolean = false,
+        public val duplicateMapKeyPolicy: DuplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
+        public val allowIndefiniteLength: Boolean = true,
+        public val requirePreferredSerialization: Boolean = false,
+        public val mapOrderValidation: CanonicalSortOrder? = null,
+        public val validateBignumTags: Boolean = false,
         maxNestingDepth: Int = CborStreamConstraints.DEFAULT_MAX_NESTING_DEPTH,
-        val mapKeyTracking: MapKeyTracking = MapKeyTracking.FULL,
-        val maxTrackedMapKeys: Int = DEFAULT_MAX_TRACKED_MAP_KEYS,
+        public val mapKeyTracking: MapKeyTracking = MapKeyTracking.FULL,
+        public val maxTrackedMapKeys: Int = DEFAULT_MAX_TRACKED_MAP_KEYS,
         streamConstraints: CborStreamConstraints = CborStreamConstraints.DEFAULT,
-        val requireCanonicalNaN: Boolean = requirePreferredSerialization || mapOrderValidation != null,
+        public val requireCanonicalNaN: Boolean = requirePreferredSerialization || mapOrderValidation != null,
     ) {
-        val streamConstraints: CborStreamConstraints
-        val maxNestingDepth: Int
+        public val streamConstraints: CborStreamConstraints
+        public val maxNestingDepth: Int
 
         init {
             require(maxNestingDepth >= 0) { "maxNestingDepth must be non-negative, got $maxNestingDepth" }
@@ -194,7 +194,7 @@ class CborDecoderConfig
         }
 
         @JvmOverloads
-        fun copy(
+        public fun copy(
             duplicateMapKeyPolicy: DuplicateMapKeyPolicy = this.duplicateMapKeyPolicy,
             allowIndefiniteLength: Boolean = this.allowIndefiniteLength,
             requirePreferredSerialization: Boolean = this.requirePreferredSerialization,
@@ -264,16 +264,16 @@ class CborDecoderConfig
                 "mapKeyTracking=$mapKeyTracking, maxTrackedMapKeys=$maxTrackedMapKeys, " +
                 "streamConstraints=$streamConstraints, requireCanonicalNaN=$requireCanonicalNaN)"
 
-        companion object {
-            const val DEFAULT_MAX_TRACKED_MAP_KEYS: Int = 4096
+        public companion object {
+            public const val DEFAULT_MAX_TRACKED_MAP_KEYS: Int = 4096
 
             /** Default RFC 8949 generic data model decoder configuration. */
             @JvmField
-            val DEFAULT = CborDecoderConfig()
+            public val DEFAULT: CborDecoderConfig = CborDecoderConfig()
 
             /** Strict RFC 8949 decoder rejecting duplicate map keys and invalid Tag 2/3 bignum payloads. */
             @JvmField
-            val STRICT =
+            public val STRICT: CborDecoderConfig =
                 CborDecoderConfig(
                     duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
                     validateBignumTags = true,
@@ -281,7 +281,7 @@ class CborDecoderConfig
 
             /** Verifies RFC 8949 section 4.2.1 Core Deterministic Encoding on input. */
             @JvmField
-            val CORE_DETERMINISTIC =
+            public val CORE_DETERMINISTIC: CborDecoderConfig =
                 CborDecoderConfig(
                     duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
                     allowIndefiniteLength = false,
@@ -292,7 +292,7 @@ class CborDecoderConfig
 
             /** Verifies RFC 8949 section 4.2.3 / RFC 7049 length-first canonical encoding on input. */
             @JvmField
-            val LENGTH_FIRST_CANONICAL =
+            public val LENGTH_FIRST_CANONICAL: CborDecoderConfig =
                 CborDecoderConfig(
                     duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
                     allowIndefiniteLength = false,
@@ -307,21 +307,21 @@ class CborDecoderConfig
  * Configuration controlling CBOR encoding, canonical map sorting, definite-length conversion,
  * bignum normalization, and IEEE 754 shortest floating-point narrowing.
  */
-class CborEncoderConfig
+public class CborEncoderConfig
     @JvmOverloads
     constructor(
-        val canonicalMode: CanonicalMode = CanonicalMode.NONE,
-        val narrowFloats: Boolean = canonicalMode != CanonicalMode.NONE,
-        val definiteLengthsOnly: Boolean = canonicalMode != CanonicalMode.NONE,
-        val normalizeBignums: Boolean = canonicalMode != CanonicalMode.NONE,
-        val retainParsedSlices: Boolean =
+        public val canonicalMode: CanonicalMode = CanonicalMode.NONE,
+        public val narrowFloats: Boolean = canonicalMode != CanonicalMode.NONE,
+        public val definiteLengthsOnly: Boolean = canonicalMode != CanonicalMode.NONE,
+        public val normalizeBignums: Boolean = canonicalMode != CanonicalMode.NONE,
+        public val retainParsedSlices: Boolean =
             canonicalMode == CanonicalMode.NONE &&
                 !narrowFloats &&
                 !definiteLengthsOnly &&
                 !normalizeBignums,
-        val canonicalizeNaN: Boolean = false,
-        val canonicalizeNegativeZero: Boolean = false,
-        val allowDuplicateMapKeys: Boolean = false,
+        public val canonicalizeNaN: Boolean = false,
+        public val canonicalizeNegativeZero: Boolean = false,
+        public val allowDuplicateMapKeys: Boolean = false,
     ) {
         init {
             require(!allowDuplicateMapKeys || canonicalMode == CanonicalMode.NONE) {
@@ -330,7 +330,7 @@ class CborEncoderConfig
         }
 
         @JvmOverloads
-        fun copy(
+        public fun copy(
             canonicalMode: CanonicalMode = this.canonicalMode,
             narrowFloats: Boolean = this.narrowFloats,
             definiteLengthsOnly: Boolean = this.definiteLengthsOnly,
@@ -382,14 +382,14 @@ class CborEncoderConfig
                 "retainParsedSlices=$retainParsedSlices, canonicalizeNaN=$canonicalizeNaN, " +
                 "canonicalizeNegativeZero=$canonicalizeNegativeZero, allowDuplicateMapKeys=$allowDuplicateMapKeys)"
 
-        companion object {
+        public companion object {
             /** Default encoder preserving parsed wire snapshots, chunking, float widths, and map order. */
             @JvmField
-            val DEFAULT = CborEncoderConfig()
+            public val DEFAULT: CborEncoderConfig = CborEncoderConfig()
 
             /** RFC 8949 section 4.2.1 Core Deterministic Encoding preset. */
             @JvmField
-            val CORE_DETERMINISTIC =
+            public val CORE_DETERMINISTIC: CborEncoderConfig =
                 CborEncoderConfig(
                     canonicalMode = CanonicalMode.CORE_DETERMINISTIC,
                     narrowFloats = true,
@@ -400,7 +400,7 @@ class CborEncoderConfig
 
             /** RFC 8949 section 4.2.3 / RFC 7049 length-first canonical encoding preset. */
             @JvmField
-            val LENGTH_FIRST_CANONICAL =
+            public val LENGTH_FIRST_CANONICAL: CborEncoderConfig =
                 CborEncoderConfig(
                     canonicalMode = CanonicalMode.LENGTH_FIRST,
                     narrowFloats = true,

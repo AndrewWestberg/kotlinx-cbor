@@ -11,19 +11,19 @@ import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
 
 /** Byte strings compare by content, independently of chunk boundaries and buffer cursors. */
-class CborByteString
+public class CborByteString
     private constructor(
         buffer: LongByteBuffer?,
         tag: CborTag?,
         rawSlice: Any?,
-        val chunked: Boolean,
+        public val chunked: Boolean,
         private val chunkWriterFlow: Flow<CborByteString>?,
         @get:JvmSynthetic
         internal val rawChunks: MutableList<CborByteString>?,
         trustedSlice: Boolean,
     ) : CborDataItem(CborMajorType.BYTE_STRING, tag, rawSlice) {
         @JvmOverloads
-        constructor(
+        public constructor(
             buffer: LongByteBuffer? = null,
             tag: CborTag? = null,
             chunked: Boolean = false,
@@ -32,7 +32,7 @@ class CborByteString
         ) : this(buffer, tag, null, chunked, chunkWriterFlow, chunks, trustedSlice = false)
 
         @JvmOverloads
-        constructor(
+        public constructor(
             bytes: ByteArray,
             tag: CborTag? = null,
         ) : this(LongByteBuffer.wrap(bytes.copyOf()), tag, null, false, null, null, trustedSlice = false)
@@ -41,7 +41,7 @@ class CborByteString
             buffer?.normalizedSliceOrSelf()
 
         @get:Throws(CborException::class)
-        val longByteBuffer: LongByteBuffer
+        public val longByteBuffer: LongByteBuffer
             get() =
                 cachedBuffer ?: run {
                     require(!chunked) { "Use chunks for an indefinite-length byte string" }
@@ -53,7 +53,7 @@ class CborByteString
                     encoded.asSlice(offset).asLongByteBuffer().also { cachedBuffer = it }
                 }
 
-        val chunks: MutableList<CborByteString>? =
+        public val chunks: MutableList<CborByteString>? =
             rawChunks?.let { list ->
                 InvalidatingMutableList(list) {
                     if (!chunked && cachedBuffer == null && this.cbor != null) {
@@ -157,7 +157,7 @@ class CborByteString
 
         /** Total byte length of this byte string across definite or chunked segments. */
         @get:Throws(CborException::class)
-        val byteLength: Long
+        public val byteLength: Long
             get() = if (chunked) segments().sumOf { it.byteSize() } else longByteBuffer.limit
 
         /**
@@ -165,7 +165,7 @@ class CborByteString
          * (materializing any streaming `chunkWriterFlow` once), or an empty list when [chunked] is `false`.
          */
         @Throws(CborException::class)
-        fun chunkItems(): List<CborByteString> {
+        public fun chunkItems(): List<CborByteString> {
             if (!chunked) return emptyList()
             val list =
                 try {
@@ -188,7 +188,7 @@ class CborByteString
          * concatenating chunks if [chunked] is `true` without mutating buffer cursors.
          */
         @Throws(CborException::class)
-        fun toByteArray(): ByteArray {
+        public fun toByteArray(): ByteArray {
             val segs = segments()
             val totalLong = segs.sumOf { it.byteSize() }
             if (totalLong > Int.MAX_VALUE) {
@@ -211,7 +211,7 @@ class CborByteString
          * of this byte string, handling both definite-length and chunked encodings without failing.
          */
         @Throws(CborException::class)
-        fun toLongByteBuffer(): LongByteBuffer {
+        public fun toLongByteBuffer(): LongByteBuffer {
             if (!chunked) {
                 return longByteBuffer.contentSlice().asLongByteBuffer()
             }
@@ -252,7 +252,7 @@ class CborByteString
         }
 
         @Throws(CborException::class)
-        fun unchunked(): CborByteString {
+        public fun unchunked(): CborByteString {
             require(chunked) { "The byte string is already definite-length" }
             val segments = segments()
             val buffer = LongByteBuffer.allocate(segments.sumOf { it.byteSize() })
@@ -300,7 +300,7 @@ class CborByteString
             return result
         }
 
-        companion object {
+        internal companion object {
             @JvmSynthetic
             internal operator fun invoke(
                 buffer: LongByteBuffer? = null,

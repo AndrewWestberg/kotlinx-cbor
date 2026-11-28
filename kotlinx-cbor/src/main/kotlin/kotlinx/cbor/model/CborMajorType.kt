@@ -6,7 +6,7 @@ import kotlinx.cbor.formatHexByte
 /**
  * Major types are the high-order 3 bits of the initial byte of a CBOR data item.
  */
-enum class CborMajorType(val value: Int) {
+public enum class CborMajorType(public val value: Int) {
     /**
      * Major type 0 is for an unsigned integer.
      */
@@ -47,10 +47,10 @@ enum class CborMajorType(val value: Int) {
      */
     OTHER(7), ;
 
-    companion object {
+    public companion object {
         @JvmStatic
         @Throws(CborException::class)
-        fun fromByte(value: Byte): CborMajorType {
+        public fun fromByte(value: Byte): CborMajorType {
             val majorType = value.toUByte().toInt() shr 5
             return when (majorType) {
                 0 -> POSITIVE_INTEGER

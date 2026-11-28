@@ -10,27 +10,27 @@ import kotlinx.cbor.CborException
  * tag chains never overflow the JVM call stack, and preserve underlying `cbor` wire slices on
  * remaining tags and body items so [kotlinx.cbor.Cbor.rawBytesOrNull] remains zero-loss.
  */
-object CborTags {
+public object CborTags {
     /**
      * Returns the outermost tag number on [item] (interpreted as a 64-bit integer whose unsigned
      * bit pattern matches `CborTag.ulongValue`), or `null` if [item] is untagged.
      */
     @JvmStatic
-    fun outermostTag(item: CborDataItem): Long? = outermostULongTag(item)?.toLong()
+    public fun outermostTag(item: CborDataItem): Long? = outermostULongTag(item)?.toLong()
 
     /**
      * Returns the innermost tag number on [item] (interpreted as a 64-bit integer whose unsigned
      * bit pattern matches `CborTag.ulongValue`), or `null` if [item] is untagged.
      */
     @JvmStatic
-    fun innermostTag(item: CborDataItem): Long? = innermostULongTag(item)?.toLong()
+    public fun innermostTag(item: CborDataItem): Long? = innermostULongTag(item)?.toLong()
 
     /**
      * Returns all tag numbers enclosing [item] ordered from **outermost to innermost**,
      * or an empty list if [item] is untagged.
      */
     @JvmStatic
-    fun allTags(item: CborDataItem): List<Long> {
+    public fun allTags(item: CborDataItem): List<Long> {
         var current = item.tag ?: return emptyList()
         val result = ArrayList<Long>(2)
         while (true) {
@@ -43,14 +43,14 @@ object CborTags {
 
     /** Returns `true` if [item] is enclosed by [tagValue] anywhere in its tag chain. */
     @JvmStatic
-    fun hasTag(
+    public fun hasTag(
         item: CborDataItem,
         tagValue: Long,
     ): Boolean = hasTagULong(item, tagValue.toULong())
 
     /** Returns `true` if [item] is tagged and its outermost tag equals [tagValue]. */
     @JvmStatic
-    fun hasOutermostTag(
+    public fun hasOutermostTag(
         item: CborDataItem,
         tagValue: Long,
     ): Boolean = outermostULongTag(item) == tagValue.toULong()
@@ -60,7 +60,7 @@ object CborTags {
      * and all underlying `cbor` wire slices. Returns [item] unchanged if it has no tags.
      */
     @JvmStatic
-    fun untag(item: CborDataItem): CborDataItem {
+    public fun untag(item: CborDataItem): CborDataItem {
         val first = item.tag ?: return item
         if (first.tag == null) {
             return copyDataItemWithTag(item, null)
@@ -79,7 +79,7 @@ object CborTags {
      * if [item] is untagged or its outermost tag does not equal [tagValue].
      */
     @JvmStatic
-    fun untag(
+    public fun untag(
         item: CborDataItem,
         tagValue: Long,
     ): CborDataItem = untagULong(item, tagValue.toULong())
@@ -89,7 +89,7 @@ object CborTags {
      * Returns [item] unchanged if it has no tags.
      */
     @JvmStatic
-    fun untagAll(item: CborDataItem): CborDataItem {
+    public fun untagAll(item: CborDataItem): CborDataItem {
         if (item.tag == null) return item
         return copyDataItemWithTag(item, null)
     }
@@ -99,7 +99,7 @@ object CborTags {
      * tags and all underlying `cbor` wire slices. Returns [item] unchanged if [tagValue] is absent.
      */
     @JvmStatic
-    fun untagAll(
+    public fun untagAll(
         item: CborDataItem,
         tagValue: Long,
     ): CborDataItem = untagAllULong(item, tagValue.toULong())
@@ -218,56 +218,56 @@ object CborTags {
 }
 
 /** Returns the outermost tag number on this [CborDataItem], or `null` if untagged. */
-fun CborDataItem.outermostTag(): Long? = CborTags.outermostTag(this)
+public fun CborDataItem.outermostTag(): Long? = CborTags.outermostTag(this)
 
 /** Returns the innermost tag number on this [CborDataItem], or `null` if untagged. */
-fun CborDataItem.innermostTag(): Long? = CborTags.innermostTag(this)
+public fun CborDataItem.innermostTag(): Long? = CborTags.innermostTag(this)
 
 /** Returns all tag numbers enclosing this [CborDataItem] ordered from outermost to innermost. */
-fun CborDataItem.allTags(): List<Long> = CborTags.allTags(this)
+public fun CborDataItem.allTags(): List<Long> = CborTags.allTags(this)
 
 /** Returns the outermost unsigned 64-bit tag number on this [CborDataItem], or `null` if untagged. */
 @JvmSynthetic
-fun CborDataItem.outermostULongTag(): ULong? = CborTags.outermostULongTag(this)
+public fun CborDataItem.outermostULongTag(): ULong? = CborTags.outermostULongTag(this)
 
 /** Returns the innermost unsigned 64-bit tag number on this [CborDataItem], or `null` if untagged. */
 @JvmSynthetic
-fun CborDataItem.innermostULongTag(): ULong? = CborTags.innermostULongTag(this)
+public fun CborDataItem.innermostULongTag(): ULong? = CborTags.innermostULongTag(this)
 
 /** Returns all unsigned 64-bit tag numbers enclosing this [CborDataItem] ordered from outermost to innermost. */
 @JvmSynthetic
-fun CborDataItem.allULongTags(): List<ULong> = CborTags.allULongTags(this)
+public fun CborDataItem.allULongTags(): List<ULong> = CborTags.allULongTags(this)
 
 /** Returns `true` if this [CborDataItem] has [tagValue] anywhere in its tag chain. */
-fun CborDataItem.hasTag(tagValue: Long): Boolean = CborTags.hasTag(this, tagValue)
+public fun CborDataItem.hasTag(tagValue: Long): Boolean = CborTags.hasTag(this, tagValue)
 
 /** Returns `true` if this [CborDataItem] has [tagValue] anywhere in its tag chain. */
 @JvmSynthetic
-fun CborDataItem.hasTag(tagValue: ULong): Boolean = CborTags.hasTagULong(this, tagValue)
+public fun CborDataItem.hasTag(tagValue: ULong): Boolean = CborTags.hasTagULong(this, tagValue)
 
 /** Returns `true` if this [CborDataItem] is tagged and its outermost tag equals [tagValue]. */
-fun CborDataItem.hasOutermostTag(tagValue: Long): Boolean = CborTags.hasOutermostTag(this, tagValue)
+public fun CborDataItem.hasOutermostTag(tagValue: Long): Boolean = CborTags.hasOutermostTag(this, tagValue)
 
 /** Returns `true` if this [CborDataItem] is tagged and its outermost tag equals [tagValue]. */
 @JvmSynthetic
-fun CborDataItem.hasOutermostTag(tagValue: ULong): Boolean = CborTags.outermostULongTag(this) == tagValue
+public fun CborDataItem.hasOutermostTag(tagValue: ULong): Boolean = CborTags.outermostULongTag(this) == tagValue
 
 /** Removes the single outermost tag from this [CborDataItem], preserving remaining tags and wire slices. */
-fun CborDataItem.untag(): CborDataItem = CborTags.untag(this)
+public fun CborDataItem.untag(): CborDataItem = CborTags.untag(this)
 
 /** Removes the single outermost tag from this [CborDataItem] if it equals [tagValue], preserving wire slices. */
-fun CborDataItem.untag(tagValue: Long): CborDataItem = CborTags.untag(this, tagValue)
+public fun CborDataItem.untag(tagValue: Long): CborDataItem = CborTags.untag(this, tagValue)
 
 /** Removes the single outermost tag from this [CborDataItem] if it equals [tagValue], preserving wire slices. */
 @JvmSynthetic
-fun CborDataItem.untag(tagValue: ULong): CborDataItem = CborTags.untagULong(this, tagValue)
+public fun CborDataItem.untag(tagValue: ULong): CborDataItem = CborTags.untagULong(this, tagValue)
 
 /** Removes all tags from this [CborDataItem], preserving the body item's wire slice. */
-fun CborDataItem.untagAll(): CborDataItem = CborTags.untagAll(this)
+public fun CborDataItem.untagAll(): CborDataItem = CborTags.untagAll(this)
 
 /** Removes all occurrences of [tagValue] from this [CborDataItem]'s tag chain, preserving remaining tags and wire slices. */
-fun CborDataItem.untagAll(tagValue: Long): CborDataItem = CborTags.untagAll(this, tagValue)
+public fun CborDataItem.untagAll(tagValue: Long): CborDataItem = CborTags.untagAll(this, tagValue)
 
 /** Removes all occurrences of [tagValue] from this [CborDataItem]'s tag chain, preserving remaining tags and wire slices. */
 @JvmSynthetic
-fun CborDataItem.untagAll(tagValue: ULong): CborDataItem = CborTags.untagAllULong(this, tagValue)
+public fun CborDataItem.untagAll(tagValue: ULong): CborDataItem = CborTags.untagAllULong(this, tagValue)

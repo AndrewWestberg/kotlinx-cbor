@@ -44,6 +44,19 @@ Formatting rules for `*.kt` and `*.kts` files are configured in `.editorconfig` 
   ./gradlew clean
   ```
 
+## Explicit API & ABI Validation
+
+- **Strict explicit API mode**: `KotlinJvmProjectExtension.explicitApi()` in `build.gradle.kts` enables `ExplicitApiMode.Strict` on main compilations (`:kotlinx-cbor:compileKotlin` and `:kotlinx-cbor-cardano:compileKotlin`) while keeping `compileTestKotlin` and `compileBenchmarkKotlin` at `ExplicitApiMode.Disabled`. Every declaration in `src/main/kotlin` must declare an explicit visibility modifier (`public`, `internal`, `protected`, or `private`) and every `public` function or property must declare an explicit return type. Mark non-API helpers `internal` or `private` so accidental public symbols fail compilation immediately.
+- **Reference ABI baselines**: Kotlin ABI validation (`BinariesSource.MAVEN_PUBLICATIONS`) tracks JVM binary descriptors for both published artifacts in `kotlinx-cbor/api/kotlinx-cbor.api` and `kotlinx-cbor-cardano/api/kotlinx-cbor-cardano.api`.
+- **Verify ABI compatibility locally** (matches `jobs.build` in `.github/workflows/test.yml` and checks configuration-cache compatibility):
+  ```bash
+  ./gradlew checkKotlinAbi -PisGithubActions --build-cache --configuration-cache
+  ```
+- **Update reference `.api` dumps after intentional public API changes**:
+  ```bash
+  ./gradlew updateKotlinAbi -PisGithubActions
+  ```
+
 ## Testing
 
 - **Run unit and property tests and verify local Maven publication** (matches `jobs.build` in `.github/workflows/test.yml` on pushes and pull requests):

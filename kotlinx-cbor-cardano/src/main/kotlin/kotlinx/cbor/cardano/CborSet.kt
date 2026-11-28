@@ -24,9 +24,9 @@ import java.util.Arrays
  * - Under [CardanoEra.BYRON]: requires CBOR Tag `258` (`#6.258`), enforces strictly ascending duplicate-free
  *   canonical CBOR element order per `cardano-ledger-binary` (`decodeSetSkel`), and emits Tag `258` on encode.
  */
-class CborSet<T> private constructor(
+public class CborSet<T> private constructor(
     private val backing: LinkedHashSet<T>,
-    val hasTag258: Boolean,
+    public val hasTag258: Boolean,
 ) : AbstractSet<T>() {
     override val size: Int
         get() = backing.size
@@ -44,18 +44,18 @@ class CborSet<T> private constructor(
 
     override fun contains(element: T): Boolean = backing.contains(element)
 
-    fun toList(): List<T> = ArrayList(backing)
+    public fun toList(): List<T> = ArrayList(backing)
 
     @JvmOverloads
     @Throws(CborException::class)
-    fun toDataItem(
+    public fun toDataItem(
         includeTag258: Boolean = true,
         elementEncoder: CborItemEncoder<T>,
     ): CborArray = toDataItem(CardanoEra.CONWAY, includeTag258, elementEncoder)
 
     @JvmOverloads
     @Throws(CborException::class)
-    fun toDataItem(
+    public fun toDataItem(
         era: CardanoEra,
         includeTag258: Boolean = era.encodeSetTag258,
         elementEncoder: CborItemEncoder<T>,
@@ -76,7 +76,7 @@ class CborSet<T> private constructor(
      */
     @JvmOverloads
     @Throws(CborException::class)
-    fun encode(
+    public fun encode(
         buffer: LongByteBuffer? = null,
         era: CardanoEra = CardanoEra.CONWAY,
         includeTag258: Boolean = era.encodeSetTag258,
@@ -92,7 +92,7 @@ class CborSet<T> private constructor(
 
     @JvmOverloads
     @Throws(CborException::class)
-    fun encodeToByteArray(
+    public fun encodeToByteArray(
         era: CardanoEra = CardanoEra.CONWAY,
         includeTag258: Boolean = era.encodeSetTag258,
         elementEncoder: CborItemEncoder<T>,
@@ -121,8 +121,8 @@ class CborSet<T> private constructor(
 
     override fun toString(): String = "CborSet(elements=$backing, hasTag258=$hasTag258)"
 
-    companion object {
-        const val SET_TAG: Long = 258L
+    public companion object {
+        public const val SET_TAG: Long = 258L
         private val SET_TAG_ULONG: ULong = 258uL
 
         @JvmSynthetic
@@ -134,7 +134,7 @@ class CborSet<T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> of(
+        public fun <T> of(
             elements: Iterable<T>,
             nonEmpty: Boolean = false,
             rejectDuplicates: Boolean = true,
@@ -155,12 +155,12 @@ class CborSet<T> private constructor(
         @JvmStatic
         @SafeVarargs
         @Throws(CborException::class)
-        fun <T> ofElements(vararg elements: T): CborSet<T> = of(elements.asList(), nonEmpty = false, rejectDuplicates = true)
+        public fun <T> ofElements(vararg elements: T): CborSet<T> = of(elements.asList(), nonEmpty = false, rejectDuplicates = true)
 
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> decode(
+        public fun <T> decode(
             bytes: ByteArray,
             era: CardanoEra = CardanoEra.CONWAY,
             nonEmpty: Boolean = false,
@@ -170,7 +170,7 @@ class CborSet<T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> decode(
+        public fun <T> decode(
             buffer: LongByteBuffer,
             era: CardanoEra = CardanoEra.CONWAY,
             nonEmpty: Boolean = false,
@@ -180,7 +180,7 @@ class CborSet<T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> decodeNonEmpty(
+        public fun <T> decodeNonEmpty(
             bytes: ByteArray,
             era: CardanoEra = CardanoEra.CONWAY,
             elementDecoder: CborItemDecoder<T>,
@@ -189,7 +189,7 @@ class CborSet<T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> decodeNonEmpty(
+        public fun <T> decodeNonEmpty(
             buffer: LongByteBuffer,
             era: CardanoEra = CardanoEra.CONWAY,
             elementDecoder: CborItemDecoder<T>,
@@ -198,7 +198,7 @@ class CborSet<T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> decodeFirst(
+        public fun <T> decodeFirst(
             bytes: ByteArray,
             era: CardanoEra = CardanoEra.CONWAY,
             nonEmpty: Boolean = false,
@@ -208,7 +208,7 @@ class CborSet<T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> decodeFirst(
+        public fun <T> decodeFirst(
             buffer: LongByteBuffer,
             era: CardanoEra = CardanoEra.CONWAY,
             nonEmpty: Boolean = false,
@@ -218,7 +218,7 @@ class CborSet<T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> decodeFirstNonEmpty(
+        public fun <T> decodeFirstNonEmpty(
             bytes: ByteArray,
             era: CardanoEra = CardanoEra.CONWAY,
             elementDecoder: CborItemDecoder<T>,
@@ -227,7 +227,7 @@ class CborSet<T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> decodeFirstNonEmpty(
+        public fun <T> decodeFirstNonEmpty(
             buffer: LongByteBuffer,
             era: CardanoEra = CardanoEra.CONWAY,
             elementDecoder: CborItemDecoder<T>,
@@ -236,7 +236,7 @@ class CborSet<T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> fromDataItem(
+        public fun <T> fromDataItem(
             item: CborDataItem,
             era: CardanoEra = CardanoEra.CONWAY,
             nonEmpty: Boolean = false,
@@ -293,7 +293,7 @@ class CborSet<T> private constructor(
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
-        fun <T> fromDataItemNonEmpty(
+        public fun <T> fromDataItemNonEmpty(
             item: CborDataItem,
             era: CardanoEra = CardanoEra.CONWAY,
             elementDecoder: CborItemDecoder<T>,
