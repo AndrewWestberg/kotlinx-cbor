@@ -26,9 +26,9 @@ dependencies {
 }
 
 tasks.named("compileBenchmarkKotlin") {
+    val cbortreeJar = providers.gradleProperty("cbortreeJar").orNull?.let(rootProject::file)
     doFirst {
-        val jar = providers.gradleProperty("cbortreeJar").orNull
-        require(jar != null && rootProject.file(jar).isFile) {
+        require(cbortreeJar != null && cbortreeJar.isFile) {
             "Benchmark requires -PcbortreeJar=/path/to/cbortree.jar (comparison-only dependency)"
         }
     }
@@ -43,8 +43,11 @@ val benchmarkArgs =
 val benchmarkMode = benchmarkArgs.lastOrNull { it.startsWith("--mode=") }?.substringAfter('=')
 val fetchBenchmarkFixture =
     tasks.register<Exec>("fetchBenchmarkFixture") {
+        val downloadFixture =
+            benchmarkMode in listOf("guild", "preprod", "mainnet") &&
+                benchmarkArgs.none { it.startsWith("--file=") }
         workingDir = rootProject.projectDir
-        onlyIf { benchmarkMode in listOf("guild", "preprod", "mainnet") && benchmarkArgs.none { it.startsWith("--file=") } }
+        onlyIf { downloadFixture }
         commandLine("bash", "scripts/fetch-fixtures.sh", benchmarkMode.orEmpty())
     }
 

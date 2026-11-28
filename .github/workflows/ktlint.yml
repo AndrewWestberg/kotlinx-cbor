@@ -28,4 +28,4 @@ jobs:
           cache-read-only: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/main' }}
           cache-cleanup: on-success
       - name: run ktlint
-        run: ./gradlew ktlintCheck -PisGithubActions --build-cache
+        run: ./gradlew ktlintCheck -PisGithubActions --build-cache --configuration-cache
