@@ -24,6 +24,7 @@ class CborMap
         private val chunkWriterFlow: Flow<Pair<CborDataItem, CborDataItem>>,
         trustedSlice: Boolean,
         private var rawEntryPairs: MutableList<Pair<CborDataItem, CborDataItem>>? = null,
+        val preserveEntryOrder: Boolean = false,
     ) : CborDataItem(CborMajorType.MAP, tag, rawSlice), MutableMap<CborDataItem, CborDataItem> by items {
         private var updatingRawPairs: Boolean = false
 
@@ -32,8 +33,32 @@ class CborMap
             items: MutableMap<CborDataItem, CborDataItem> = mutableMapOf(),
             tag: CborTag? = null,
             chunked: Boolean = false,
-            chunkWriterFlow: Flow<Pair<CborDataItem, CborDataItem>> = emptyFlow(),
-        ) : this(items, InvalidatingMutableMap(items), tag, null, chunked, chunkWriterFlow, trustedSlice = false, rawEntryPairs = null)
+            chunkWriterFlow: Flow<Pair<CborDataItem, CborDataItem>>? = null,
+            preserveEntryOrder: Boolean = false,
+        ) : this(
+            items,
+            InvalidatingMutableMap(items),
+            tag,
+            null,
+            chunked,
+            chunkWriterFlow ?: emptyFlow(),
+            trustedSlice = false,
+            rawEntryPairs = null,
+            preserveEntryOrder = preserveEntryOrder,
+        )
+
+        constructor(
+            items: MutableMap<CborDataItem, CborDataItem>,
+            tag: CborTag?,
+            chunked: Boolean,
+            preserveEntryOrder: Boolean,
+        ) : this(
+            items = items,
+            tag = tag,
+            chunked = chunked,
+            chunkWriterFlow = null,
+            preserveEntryOrder = preserveEntryOrder,
+        )
 
         init {
             items.owner = this
@@ -146,6 +171,7 @@ class CborMap
                 chunkWriterFlow = chunkWriterFlow,
                 trustedSlice = slice != null,
                 rawEntryPairs = rawEntryPairs?.toMutableList(),
+                preserveEntryOrder = preserveEntryOrder,
             ).also { copy ->
                 copy.flowCollected = flowCollected
                 registerSharedSlicePeer(copy)
@@ -821,6 +847,7 @@ class CborMap
                 entries: List<Pair<CborDataItem, CborDataItem>>,
                 tag: CborTag? = null,
                 chunked: Boolean = false,
+                preserveEntryOrder: Boolean = false,
             ): CborMap {
                 val linked = LinkedHashMap<CborDataItem, CborDataItem>(entries.size)
                 for ((k, v) in entries) {
@@ -836,6 +863,7 @@ class CborMap
                     chunkWriterFlow = emptyFlow(),
                     trustedSlice = false,
                     rawEntryPairs = preserved,
+                    preserveEntryOrder = preserveEntryOrder,
                 )
             }
 

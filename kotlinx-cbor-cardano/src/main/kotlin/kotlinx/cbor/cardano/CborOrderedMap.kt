@@ -1,11 +1,11 @@
 package kotlinx.cbor.cardano
 
-import kotlinx.cbor.CanonicalMode
 import kotlinx.cbor.Cbor
 import kotlinx.cbor.CborDecoderConfig
-import kotlinx.cbor.CborEncoderConfig
 import kotlinx.cbor.CborException
+import kotlinx.cbor.CborStreamConstraints
 import kotlinx.cbor.DuplicateMapKeyPolicy
+import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.model.CborDataItem
 import kotlinx.cbor.model.CborMap
 import java.util.AbstractMap
@@ -15,9 +15,9 @@ import java.util.Collections
  * Order-preserving Cardano CDDL map matching `nonempty_omap<K, V> = {+ K => V}` introduced in
  * `dijkstra.cddl` (e.g., `eb_references = nonempty_omap<hash32, uint .size 4>`).
  *
- * Unlike standard canonical ledger maps ([CborEncoderConfig.LENGTH_FIRST_CANONICAL]), entry order
- * in `nonempty_omap` is semantically significant and strictly preserved across both decoding and
- * encoding while still forbidding duplicate keys.
+ * Unlike standard canonical ledger maps (`CborEncoderConfig.LENGTH_FIRST_CANONICAL`), entry order
+ * in `nonempty_omap` is semantically significant and strictly preserved across both decoding,
+ * encoding, and equality while still forbidding duplicate keys and canonicalizing nested regular maps.
  */
 class CborOrderedMap<K, V> private constructor(
     private val backing: LinkedHashMap<K, V>,
@@ -48,28 +48,93 @@ class CborOrderedMap<K, V> private constructor(
                 throw CborException("Duplicate encoded CBOR key in CborOrderedMap: $encodedKey")
             }
         }
-        return CborMap(raw)
+        return CborMap(raw, preserveEntryOrder = true)
     }
 
     /**
-     * Encodes this map to CBOR bytes using definite-length headers while strictly preserving
-     * entry order (never sorting keys).
+     * Appends this map encoded under [era] rules into [buffer] without flipping its cursor
+     * (or allocates and returns a new readable [LongByteBuffer] if [buffer] is `null`).
+     */
+    @JvmOverloads
+    @Throws(CborException::class)
+    fun encode(
+        buffer: LongByteBuffer? = null,
+        keyEncoder: CborItemEncoder<K>,
+        valueEncoder: CborItemEncoder<V>,
+    ): LongByteBuffer = encode(buffer, CardanoEra.DIJKSTRA, keyEncoder, valueEncoder)
+
+    /**
+     * Appends this map encoded under [era] rules into [buffer] without flipping its cursor
+     * (or allocates and returns a new readable [LongByteBuffer] if [buffer] is `null`).
+     */
+    @Throws(CborException::class)
+    fun encode(
+        buffer: LongByteBuffer?,
+        era: CardanoEra,
+        keyEncoder: CborItemEncoder<K>,
+        valueEncoder: CborItemEncoder<V>,
+    ): LongByteBuffer {
+        val encoded = encodeToByteArray(era, keyEncoder, valueEncoder)
+        if (buffer == null) {
+            return LongByteBuffer.wrap(encoded)
+        }
+        buffer.put(LongByteBuffer.wrap(encoded))
+        return buffer
+    }
+
+    /**
+     * Encodes this map to CBOR bytes under [CardanoEra.DIJKSTRA] rules while strictly preserving
+     * outer entry order and canonically sorting any nested regular [CborMap] values.
      */
     @Throws(CborException::class)
     fun encodeToByteArray(
         keyEncoder: CborItemEncoder<K>,
         valueEncoder: CborItemEncoder<V>,
-    ): ByteArray = Cbor.encodeToByteArray(toDataItem(keyEncoder, valueEncoder), ORDER_PRESERVING_ENCODER_CONFIG)
+    ): ByteArray = encodeToByteArray(CardanoEra.DIJKSTRA, keyEncoder, valueEncoder)
+
+    /**
+     * Encodes this map to CBOR bytes under [era] rules while strictly preserving outer entry order
+     * and applying [era]'s [kotlinx.cbor.CborEncoderConfig] to child keys and values.
+     */
+    @Throws(CborException::class)
+    fun encodeToByteArray(
+        era: CardanoEra,
+        keyEncoder: CborItemEncoder<K>,
+        valueEncoder: CborItemEncoder<V>,
+    ): ByteArray = Cbor.encodeToByteArray(toDataItem(keyEncoder, valueEncoder), era.encoderConfig)
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is CborOrderedMap<*, *>) return false
+        if (backing.size != other.backing.size) return false
+        val leftIter = backing.entries.iterator()
+        val rightIter = other.backing.entries.iterator()
+        while (leftIter.hasNext() && rightIter.hasNext()) {
+            val left = leftIter.next()
+            val right = rightIter.next()
+            if (left.key != right.key || left.value != right.value) return false
+        }
+        return !leftIter.hasNext() && !rightIter.hasNext()
+    }
+
+    override fun hashCode(): Int {
+        var result = 1
+        for ((k, v) in backing) {
+            val entryHash = 31 * (k?.hashCode() ?: 0) + (v?.hashCode() ?: 0)
+            result = 31 * result + entryHash
+        }
+        return result
+    }
 
     override fun toString(): String = "CborOrderedMap(entries=$backing)"
 
     companion object {
-        private val ORDER_PRESERVING_ENCODER_CONFIG =
-            CborEncoderConfig(
-                canonicalMode = CanonicalMode.NONE,
-                narrowFloats = false,
-                definiteLengthsOnly = true,
-                normalizeBignums = true,
+        private val STRICT_WIRE_MAP_DECODER_CONFIG =
+            CborDecoderConfig(
+                duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
+                allowIndefiniteLength = true,
+                validateBignumTags = false,
+                streamConstraints = CborStreamConstraints.UNBOUNDED,
             )
 
         @JvmStatic
@@ -119,9 +184,22 @@ class CborOrderedMap<K, V> private constructor(
             keyDecoder: CborItemDecoder<K>,
             valueDecoder: CborItemDecoder<V>,
         ): CborOrderedMap<K, V> {
-            val strictNoDupConfig: CborDecoderConfig =
-                era.decoderConfig.copy(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT)
-            return fromDataItem(Cbor.decodeFull(bytes, strictNoDupConfig), nonEmpty, keyDecoder, valueDecoder)
+            val strictNoDupConfig = era.decoderConfig.copy(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT)
+            return fromVerifiedDataItem(Cbor.decodeFull(bytes, strictNoDupConfig), nonEmpty, keyDecoder, valueDecoder)
+        }
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        fun <K, V> decode(
+            buffer: LongByteBuffer,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+            nonEmpty: Boolean = false,
+            keyDecoder: CborItemDecoder<K>,
+            valueDecoder: CborItemDecoder<V>,
+        ): CborOrderedMap<K, V> {
+            val strictNoDupConfig = era.decoderConfig.copy(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT)
+            return fromVerifiedDataItem(Cbor.decodeFull(buffer, strictNoDupConfig), nonEmpty, keyDecoder, valueDecoder)
         }
 
         @JvmStatic
@@ -133,6 +211,65 @@ class CborOrderedMap<K, V> private constructor(
             keyDecoder: CborItemDecoder<K>,
             valueDecoder: CborItemDecoder<V>,
         ): CborOrderedMap<K, V> = decode(bytes, era, nonEmpty = true, keyDecoder = keyDecoder, valueDecoder = valueDecoder)
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        fun <K, V> decodeNonEmpty(
+            buffer: LongByteBuffer,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+            keyDecoder: CborItemDecoder<K>,
+            valueDecoder: CborItemDecoder<V>,
+        ): CborOrderedMap<K, V> = decode(buffer, era, nonEmpty = true, keyDecoder = keyDecoder, valueDecoder = valueDecoder)
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        fun <K, V> decodeFirst(
+            bytes: ByteArray,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+            nonEmpty: Boolean = false,
+            keyDecoder: CborItemDecoder<K>,
+            valueDecoder: CborItemDecoder<V>,
+        ): CborOrderedMap<K, V> {
+            val strictNoDupConfig = era.decoderConfig.copy(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT)
+            val result = Cbor.decodeFirst(bytes, strictNoDupConfig)
+            return fromVerifiedDataItem(result.item, nonEmpty, keyDecoder, valueDecoder)
+        }
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        fun <K, V> decodeFirst(
+            buffer: LongByteBuffer,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+            nonEmpty: Boolean = false,
+            keyDecoder: CborItemDecoder<K>,
+            valueDecoder: CborItemDecoder<V>,
+        ): CborOrderedMap<K, V> {
+            val strictNoDupConfig = era.decoderConfig.copy(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT)
+            return fromVerifiedDataItem(Cbor.decodeFirst(buffer, strictNoDupConfig), nonEmpty, keyDecoder, valueDecoder)
+        }
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        fun <K, V> decodeFirstNonEmpty(
+            bytes: ByteArray,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+            keyDecoder: CborItemDecoder<K>,
+            valueDecoder: CborItemDecoder<V>,
+        ): CborOrderedMap<K, V> = decodeFirst(bytes, era, nonEmpty = true, keyDecoder = keyDecoder, valueDecoder = valueDecoder)
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        fun <K, V> decodeFirstNonEmpty(
+            buffer: LongByteBuffer,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+            keyDecoder: CborItemDecoder<K>,
+            valueDecoder: CborItemDecoder<V>,
+        ): CborOrderedMap<K, V> = decodeFirst(buffer, era, nonEmpty = true, keyDecoder = keyDecoder, valueDecoder = valueDecoder)
 
         @JvmStatic
         @JvmOverloads
@@ -149,18 +286,10 @@ class CborOrderedMap<K, V> private constructor(
             val rawMap =
                 item as? CborMap
                     ?: throw CborException("CborOrderedMap requires a CBOR map payload, got ${item.majorType}")
-            if (nonEmpty && rawMap.isEmpty()) {
-                throw CborException("Cardano nonempty_omap ({+ K => V}) must not be empty")
+            Cbor.rawSliceOrNull(rawMap)?.let { rawSlice ->
+                Cbor.decodeFull(rawSlice, STRICT_WIRE_MAP_DECODER_CONFIG)
             }
-            val result = LinkedHashMap<K, V>(rawMap.size)
-            for ((rawKey, rawValue) in rawMap) {
-                val decodedKey = keyDecoder.decode(rawKey)
-                if (result.containsKey(decodedKey)) {
-                    throw CborException("Duplicate decoded key in CborOrderedMap: $decodedKey")
-                }
-                result[decodedKey] = valueDecoder.decode(rawValue)
-            }
-            return CborOrderedMap(result)
+            return fromVerifiedDataItem(rawMap, nonEmpty, keyDecoder, valueDecoder)
         }
 
         @JvmStatic
@@ -170,5 +299,37 @@ class CborOrderedMap<K, V> private constructor(
             keyDecoder: CborItemDecoder<K>,
             valueDecoder: CborItemDecoder<V>,
         ): CborOrderedMap<K, V> = fromDataItem(item, nonEmpty = true, keyDecoder = keyDecoder, valueDecoder = valueDecoder)
+
+        @JvmSynthetic
+        internal fun <K, V> fromVerifiedDataItem(
+            item: CborDataItem,
+            nonEmpty: Boolean,
+            keyDecoder: CborItemDecoder<K>,
+            valueDecoder: CborItemDecoder<V>,
+        ): CborOrderedMap<K, V> {
+            if (item.tag != null) {
+                throw CborException("Expected untagged CBOR map for CborOrderedMap, got tag=${item.tag}")
+            }
+            val rawMap =
+                item as? CborMap
+                    ?: throw CborException("CborOrderedMap requires a CBOR map payload, got ${item.majorType}")
+            val pairs = rawMap.entryPairs
+            if (nonEmpty && pairs.isEmpty()) {
+                throw CborException("Cardano nonempty_omap ({+ K => V}) must not be empty")
+            }
+            val seenRawKeys = HashSet<CborDataItem>(pairs.size * 2)
+            val result = LinkedHashMap<K, V>(pairs.size)
+            for ((rawKey, rawValue) in pairs) {
+                if (!seenRawKeys.add(rawKey)) {
+                    throw CborException("Duplicate CBOR map key in CborOrderedMap: $rawKey")
+                }
+                val decodedKey = keyDecoder.decode(rawKey)
+                if (result.containsKey(decodedKey)) {
+                    throw CborException("Duplicate decoded key in CborOrderedMap: $decodedKey")
+                }
+                result[decodedKey] = valueDecoder.decode(rawValue)
+            }
+            return CborOrderedMap(result)
+        }
     }
 }

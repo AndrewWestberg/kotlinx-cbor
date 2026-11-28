@@ -18,6 +18,10 @@ sealed class CborDataItem protected constructor(
     @set:JvmSynthetic
     internal var cbor: MemorySegment? = rawSlice as? MemorySegment
 
+    @get:JvmSynthetic
+    @set:JvmSynthetic
+    internal var rawSliceLocked: Boolean = false
+
     private var cachedParents: Any? = null
 
     /**
@@ -53,6 +57,27 @@ sealed class CborDataItem protected constructor(
             throw CborException("Encoded CBOR size $size exceeds Long.MAX_VALUE")
         }
         return size.toLong()
+    }
+
+    @JvmSynthetic
+    internal fun checkRawSliceLocked(): Boolean = rawSliceLocked && hasCompleteRawSlice()
+
+    @JvmSynthetic
+    internal fun markRawSliceLocked() {
+        if (hasCompleteRawSlice()) {
+            rawSliceLocked = true
+        }
+    }
+
+    @JvmSynthetic
+    internal fun hasCompleteRawSlice(): Boolean {
+        if (cbor == null) return false
+        var current = tag
+        while (current != null) {
+            if (current.cbor == null) return false
+            current = current.tag
+        }
+        return true
     }
 
     @JvmSynthetic
@@ -167,12 +192,13 @@ sealed class CborDataItem protected constructor(
 
     @JvmSynthetic
     internal fun invalidateCbor() {
+        rawSliceLocked = false
         if (cbor == null && cachedParents == null) return
         cbor = null
         val firstParents = cachedParents ?: return
         cachedParents = null
         if (firstParents is CborDataItem) {
-            if (firstParents.cbor == null && firstParents.cachedParents == null) return
+            if (firstParents.cbor == null && firstParents.cachedParents == null && !firstParents.rawSliceLocked) return
             val queue = ArrayDeque<CborDataItem>()
             queue.addLast(firstParents)
             drainInvalidationQueue(queue)
@@ -183,7 +209,7 @@ sealed class CborDataItem protected constructor(
         val queue = ArrayDeque<CborDataItem>(initialList.size)
         for (i in 0 until initialList.size) {
             val parent = initialList[i]
-            if (parent.cbor != null || parent.cachedParents != null) {
+            if (parent.cbor != null || parent.cachedParents != null || parent.rawSliceLocked) {
                 queue.addLast(parent)
             }
         }
@@ -196,12 +222,13 @@ sealed class CborDataItem protected constructor(
         while (queue.isNotEmpty()) {
             val current = queue.removeFirst()
             val parents = current.cachedParents
+            current.rawSliceLocked = false
             current.cbor = null
             current.cachedParents = null
             when (parents) {
                 null -> {}
                 is CborDataItem -> {
-                    if (parents.cbor != null || parents.cachedParents != null) {
+                    if (parents.cbor != null || parents.cachedParents != null || parents.rawSliceLocked) {
                         queue.addLast(parents)
                     }
                 }
@@ -210,7 +237,7 @@ sealed class CborDataItem protected constructor(
                     val list = parents as ArrayList<CborDataItem>
                     for (i in 0 until list.size) {
                         val parent = list[i]
-                        if (parent.cbor != null || parent.cachedParents != null) {
+                        if (parent.cbor != null || parent.cachedParents != null || parent.rawSliceLocked) {
                             queue.addLast(parent)
                         }
                     }
@@ -364,4 +391,22 @@ sealed class CborDataItem protected constructor(
         }
         return result
     }
+}
+
+/**
+ * Whether this item's parsed wire slice is locked for verbatim emission across all encoder configurations
+ * (including `retainParsedSlices = false` and canonical modes) until invalidated by container mutation.
+ */
+val CborDataItem.isRawSliceLocked: Boolean
+    get() = checkRawSliceLocked()
+
+/**
+ * Locks this item's retained wire slice so encoders emit its exact parsed CBOR bytes verbatim
+ * until this item or one of its mutable descendants is modified, and returns this item.
+ *
+ * Has no effect if this item was constructed in memory without a complete parsed wire slice.
+ */
+fun <T : CborDataItem> T.lockRawSlice(): T {
+    markRawSliceLocked()
+    return this
 }

@@ -54,7 +54,7 @@ class KeepRaw<out T> private constructor(
         if (retainedBytes.size.toLong() > maxMessageBytes) {
             throw CborException("CBOR payload length (${retainedBytes.size} bytes) exceeds maxMessageBytes ($maxMessageBytes)")
         }
-        return Cbor.decodeFull(retainedBytes, effectiveConfig)
+        return Cbor.lockRawSlice(Cbor.decodeFull(retainedBytes, effectiveConfig))
     }
 
     /**
@@ -129,6 +129,89 @@ class KeepRaw<out T> private constructor(
         }
 
         /**
+         * Decodes a complete CBOR payload from [buffer] under [era] rules, advancing `buffer.position` to `buffer.limit`
+         * and retaining the exact consumed byte slice.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        fun <T> decodeFull(
+            buffer: LongByteBuffer,
+            era: CardanoEra = CardanoEra.CONWAY,
+            decoder: CborItemDecoder<T>,
+        ): KeepRaw<T> = decodeFull(buffer, era.decoderConfig, era.decoderConfig.streamConstraints.maxDocumentBytes, decoder)
+
+        /**
+         * Decodes a complete CBOR payload from [buffer] under custom [config] and [maxMessageBytes], advancing
+         * `buffer.position` to `buffer.limit` and retaining the exact consumed byte slice.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        fun <T> decodeFull(
+            buffer: LongByteBuffer,
+            config: CborDecoderConfig,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+            decoder: CborItemDecoder<T>,
+        ): KeepRaw<T> {
+            val effectiveConfig = constrainMaxMessageBytes(config, maxMessageBytes)
+            val startPos = buffer.position()
+            val remaining = buffer.remaining()
+            if (remaining > maxMessageBytes) {
+                throw CborException("CBOR payload length ($remaining bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+            }
+            if (remaining > Int.MAX_VALUE.toLong()) {
+                throw CborException("KeepRaw retained slice length ($remaining bytes) exceeds ByteArray capacity (${Int.MAX_VALUE})")
+            }
+            val item = Cbor.decodeFull(buffer, effectiveConfig)
+            val endPos = buffer.position()
+            val oldLimit = buffer.limit()
+            buffer.position(startPos)
+            buffer.limit(endPos)
+            val raw = buffer.toByteArray()
+            buffer.limit(oldLimit)
+            buffer.position(endPos)
+            return KeepRaw(decoder.decode(item), raw)
+        }
+
+        /**
+         * Decodes the first CBOR item from [bytes] under [era] rules, retaining the exact consumed byte prefix.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        fun <T> decodeFirst(
+            bytes: ByteArray,
+            era: CardanoEra = CardanoEra.CONWAY,
+            decoder: CborItemDecoder<T>,
+        ): KeepRaw<T> = decodeFirst(bytes, era.decoderConfig, era.decoderConfig.streamConstraints.maxDocumentBytes, decoder)
+
+        /**
+         * Decodes the first CBOR item from [bytes] under custom [config] and [maxMessageBytes],
+         * retaining the exact consumed byte prefix.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        fun <T> decodeFirst(
+            bytes: ByteArray,
+            config: CborDecoderConfig,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+            decoder: CborItemDecoder<T>,
+        ): KeepRaw<T> {
+            val effectiveConfig = constrainMaxMessageBytes(config, maxMessageBytes)
+            val result = Cbor.decodeFirst(bytes, effectiveConfig)
+            val consumedLong = result.bytesConsumed
+            if (consumedLong > maxMessageBytes) {
+                throw CborException("CBOR payload length ($consumedLong bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+            }
+            if (consumedLong > Int.MAX_VALUE.toLong()) {
+                throw CborException("KeepRaw retained slice length ($consumedLong bytes) exceeds ByteArray capacity (${Int.MAX_VALUE})")
+            }
+            return KeepRaw(decoder.decode(result.item), bytes.copyOfRange(0, consumedLong.toInt()))
+        }
+
+        /**
          * Decodes the first CBOR item from [buffer] under [era] rules, advancing `buffer.position`
          * and retaining the exact consumed byte slice.
          */
@@ -198,6 +281,14 @@ class KeepRaw<out T> private constructor(
             CborByteString(LongByteBuffer.wrap(rawCborBytes.copyOf()), tag = CborTag(CborTag.ENCODED_CBOR))
 
         /**
+         * Wraps the remaining bytes (`position..limit`) of [rawCborBuffer] in CBOR Tag 24 (`#6.24(bstr .cbor T)`)
+         * without mutating `rawCborBuffer.position`.
+         */
+        @JvmStatic
+        fun encodeTag24(rawCborBuffer: LongByteBuffer): CborByteString =
+            CborByteString(LongByteBuffer.wrap(rawCborBuffer.toByteArray()), tag = CborTag(CborTag.ENCODED_CBOR))
+
+        /**
          * Decodes wire bytes containing a CBOR Tag 24 (`#6.24(bstr .cbor T)`) embedded CBOR item.
          */
         @JvmStatic
@@ -229,6 +320,118 @@ class KeepRaw<out T> private constructor(
                 throw CborException("CBOR Tag 24 outer payload length (${bytes.size} bytes) exceeds maxMessageBytes ($maxMessageBytes)")
             }
             val outerItem = Cbor.decodeFull(bytes, effectiveConfig)
+            return decodeEmbeddedTag24(outerItem, effectiveConfig, era, maxMessageBytes, decoder)
+        }
+
+        /**
+         * Decodes a complete CBOR Tag 24 (`#6.24(bstr .cbor T)`) item from [buffer], advancing `buffer.position`
+         * to `buffer.limit`.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        fun <T> decodeTag24(
+            buffer: LongByteBuffer,
+            era: CardanoEra = CardanoEra.CONWAY,
+            decoder: CborItemDecoder<T>,
+        ): KeepRaw<T> =
+            decodeTag24(buffer, era.decoderConfig, era, era.decoderConfig.streamConstraints.maxDocumentBytes, decoder)
+
+        /**
+         * Decodes a complete CBOR Tag 24 (`#6.24(bstr .cbor T)`) item from [buffer] under custom [config]
+         * and [maxMessageBytes], advancing `buffer.position` to `buffer.limit`.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        fun <T> decodeTag24(
+            buffer: LongByteBuffer,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.CONWAY,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+            decoder: CborItemDecoder<T>,
+        ): KeepRaw<T> {
+            val effectiveConfig = constrainMaxMessageBytes(config, maxMessageBytes)
+            val remaining = buffer.remaining()
+            if (remaining > maxMessageBytes) {
+                throw CborException("CBOR Tag 24 outer payload length ($remaining bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+            }
+            val outerItem = Cbor.decodeFull(buffer, effectiveConfig)
+            return decodeEmbeddedTag24(outerItem, effectiveConfig, era, maxMessageBytes, decoder)
+        }
+
+        /**
+         * Decodes the first CBOR Tag 24 (`#6.24(bstr .cbor T)`) item from [bytes], ignoring trailing bytes.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        fun <T> decodeFirstTag24(
+            bytes: ByteArray,
+            era: CardanoEra = CardanoEra.CONWAY,
+            decoder: CborItemDecoder<T>,
+        ): KeepRaw<T> =
+            decodeFirstTag24(bytes, era.decoderConfig, era, era.decoderConfig.streamConstraints.maxDocumentBytes, decoder)
+
+        /**
+         * Decodes the first CBOR Tag 24 (`#6.24(bstr .cbor T)`) item from [bytes] under custom [config]
+         * and [maxMessageBytes], ignoring trailing bytes.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        fun <T> decodeFirstTag24(
+            bytes: ByteArray,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.CONWAY,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+            decoder: CborItemDecoder<T>,
+        ): KeepRaw<T> {
+            val effectiveConfig = constrainMaxMessageBytes(config, maxMessageBytes)
+            val outerResult = Cbor.decodeFirst(bytes, effectiveConfig)
+            if (outerResult.bytesConsumed > maxMessageBytes) {
+                throw CborException(
+                    "CBOR Tag 24 outer payload length (${outerResult.bytesConsumed} bytes) exceeds maxMessageBytes ($maxMessageBytes)",
+                )
+            }
+            return decodeEmbeddedTag24(outerResult.item, effectiveConfig, era, maxMessageBytes, decoder)
+        }
+
+        /**
+         * Decodes the first CBOR Tag 24 (`#6.24(bstr .cbor T)`) item from [buffer], advancing `buffer.position`
+         * past the consumed Tag 24 item.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        fun <T> decodeFirstTag24(
+            buffer: LongByteBuffer,
+            era: CardanoEra = CardanoEra.CONWAY,
+            decoder: CborItemDecoder<T>,
+        ): KeepRaw<T> =
+            decodeFirstTag24(buffer, era.decoderConfig, era, era.decoderConfig.streamConstraints.maxDocumentBytes, decoder)
+
+        /**
+         * Decodes the first CBOR Tag 24 (`#6.24(bstr .cbor T)`) item from [buffer] under custom [config]
+         * and [maxMessageBytes], advancing `buffer.position` past the consumed Tag 24 item.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        fun <T> decodeFirstTag24(
+            buffer: LongByteBuffer,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.CONWAY,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+            decoder: CborItemDecoder<T>,
+        ): KeepRaw<T> {
+            val effectiveConfig = constrainMaxMessageBytes(config, maxMessageBytes)
+            val startPos = buffer.position()
+            val outerItem = Cbor.decodeFirst(buffer, effectiveConfig)
+            val consumed = buffer.position() - startPos
+            if (consumed > maxMessageBytes) {
+                throw CborException("CBOR Tag 24 outer payload length ($consumed bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+            }
             return decodeEmbeddedTag24(outerItem, effectiveConfig, era, maxMessageBytes, decoder)
         }
 
