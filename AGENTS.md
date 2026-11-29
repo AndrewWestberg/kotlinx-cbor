@@ -54,7 +54,7 @@ Formatting rules are isolated in `.editorconfig` (`root = true`, `LF` defaults, 
 
 - **Strict explicit API mode**: `KotlinJvmProjectExtension.explicitApi()` in `build.gradle.kts` enables `ExplicitApiMode.Strict` on main compilations (`:kotlinx-cbor:compileKotlin` and `:kotlinx-cbor-cardano:compileKotlin`) while keeping `compileTestKotlin`, `compilePublishingTestKotlin`, and `compileBenchmarkKotlin` at `ExplicitApiMode.Disabled`. Every declaration in `src/main/kotlin` must declare an explicit visibility modifier (`public`, `internal`, `protected`, or `private`) and every `public` function or property must declare an explicit return type. Mark non-API helpers `internal` or `private` so accidental public symbols fail compilation immediately.
 - **Reference ABI baselines**: Kotlin ABI validation (`BinariesSource.MAVEN_PUBLICATIONS`) tracks JVM binary descriptors for both published artifacts in `kotlinx-cbor/api/kotlinx-cbor.api` and `kotlinx-cbor-cardano/api/kotlinx-cbor-cardano.api`.
-- **Verify ABI compatibility locally** (matches `jobs.build` (`name: build`) in `.github/workflows/test.yml` on `master` pushes, pull requests, and `workflow_dispatch`, and checks configuration-cache compatibility):
+- **Verify ABI compatibility locally** (standalone check included in `check` and `jobs.build` of `.github/workflows/test.yml`):
   ```bash
   ./gradlew checkKotlinAbi -PisGithubActions --build-cache --configuration-cache
   ```
@@ -72,29 +72,38 @@ Formatting rules are isolated in `.editorconfig` (`root = true`, `LF` defaults, 
   - **JUnit 6.1.3 & Kotest 6.2.7**: `build.gradle.kts` and `buildSrc/build.gradle.kts` configure `junit.jupiter.execution.timeout.default=1m` and `junit.jupiter.execution.timeout.lifecycle.method.default=1m` on JUnit's default `SAME_THREAD` mode (preserving thread-confined `Arena.ofConfined()` tests) plus `kotest.framework.timeout=60000` (`60s` in ms). Long-running suites declare `@Timeout` overrides (`5m` on `PublishingAndJavaApiTest`, `CardanoPublishingAndJavaApiTest`, and `KotlinXCborParseLedgerTest` `guild`/`preprod`, `20m` on `KotlinXCborParseLedgerTest` `mainnet`). Override or disable locally on forked `Test` JVMs via `-Djunit.jupiter.execution.timeout.default=<duration>`, `-Djunit.jupiter.execution.timeout.lifecycle.method.default=<duration>`, `-Djunit.jupiter.execution.timeout.mode=disabled`, or `-Dkotest.framework.timeout=<millis>`.
   - **Child JVM processes**: `PublishingAndJavaApiTest.runProcess` and `CardanoPublishingAndJavaApiTest.runProcess` redirect combined stdout/stderr to a temporary file before waiting, enforce a `60s` per-process timeout across `javac`, `java`, and `K2JVMCompiler` invocations, and forcibly destroy timed-out child process trees (`Process.descendants()`). Override locally via `-Dkotlinx.cbor.subprocessTimeoutSeconds=<seconds>`.
   - **Fixture archive downloads**: `scripts/fetch-fixtures.sh` bounds each `gh release download` invocation to `300` seconds by default via `FIXTURE_DOWNLOAD_TIMEOUT` and cleans up temporary `build/fixtures/.download.*` directories on timeout, error, or signal termination. Override locally via `FIXTURE_DOWNLOAD_TIMEOUT=<seconds>` (forwarded automatically by `fetchLedgerFixtures`).
+- **GPG signing rules**: `build.gradle.kts` configures GPG CLI signing (`useGpgCmd()` unless `-PsigningInMemoryKey` is provided) and skips `signAllPublications()` during local, staging, and `check` runs unless Maven Central publication tasks (`publishToMavenCentral`, `publishAndReleaseToMavenCentral`, `publishAllPublicationsToMavenCentralRepository`, `publishMavenPublicationToMavenCentralRepository`, `prepareMavenCentralPublishing`, or `publish`) are requested or `-PRELEASE_SIGNING_ENABLED=true` (or `-PsignAllPublications=true`) is passed explicitly. Passing `-PRELEASE_SIGNING_ENABLED=false` disables signing explicitly across all tasks, and explicit `RELEASE_SIGNING_ENABLED` overrides defer to `com.vanniktech.maven.publish` without duplicate property configuration errors.
 - **Validate `buildSrc` plugins/tasks and run `buildSrc` unit tests** (enforces stricter `ValidatePlugins` checks with `failOnWarning = true` and runs `:buildSrc:test` on JUnit Platform; Gradle does not wire `:buildSrc:check` into root `check`):
   ```bash
   ./gradlew :buildSrc:check -PisGithubActions --build-cache --configuration-cache
   ```
-- **Run `buildSrc` checks, unit, property, and publishing tests** (matches `jobs.build` (`name: build`) in `.github/workflows/test.yml` on `master` pushes, pull requests, and `workflow_dispatch`):
+- **Run unified CI verification** (matches `jobs.build` (`name: build`) in `.github/workflows/test.yml` on `master` pushes, pull requests, and `workflow_dispatch`, surfacing all `buildSrc`, test, ABI, KDoc/Dokka, and staged Maven defects in one `--continue` pass with one configuration-cache entry):
+  ```bash
+  ./gradlew :buildSrc:check test publishingTest checkKotlinAbi verifyPublishedArtifacts -PRELEASE_SIGNING_ENABLED=false -PisGithubActions --build-cache --configuration-cache --continue
+  ```
+- **Run full lifecycle `check` locally** (runs `ktlintCheck` across project Kotlin sources and `.kts` scripts, `checkLineEndings`, `test`, `publishingTest`, `checkKotlinAbi`, and `verifyPublishedArtifacts` without requiring GPG keys; add `:buildSrc:check` to also lint, validate, and test `:buildSrc`):
+  ```bash
+  ./gradlew check -PisGithubActions --build-cache --configuration-cache --continue
+  ```
+- **Run `buildSrc` checks, unit, property, and publishing tests standalone**:
   ```bash
   ./gradlew :buildSrc:check test publishingTest -PisGithubActions --build-cache --configuration-cache --continue
   ```
-- **Verify staged Maven publications, Javadoc JARs, `.module` metadata, and aggregated Dokka HTML** (cleans `build/staging-maven`, publishes both modules, builds `build/dokka/html` with `failOnWarning = true`, and runs `VerifyPublishedArtifactsTask` as in `jobs.build` (`name: build`) of `.github/workflows/test.yml` on `master` pushes, pull requests, and `workflow_dispatch`):
+- **Verify staged Maven publications, Javadoc JARs, `.module` metadata, and aggregated Dokka HTML standalone** (cleans `build/staging-maven`, publishes both modules unsigned by default, builds `build/dokka/html` with `failOnWarning = true`, and runs `VerifyPublishedArtifactsTask`):
   ```bash
-  ./gradlew verifyPublishedArtifacts -PRELEASE_SIGNING_ENABLED=false -PisGithubActions --build-cache --configuration-cache
+  ./gradlew verifyPublishedArtifacts -PisGithubActions --build-cache --configuration-cache
   ```
-- **Publish unsigned artifacts to local Maven (`~/.m2/repository`)** (skips GPG signing when local keys are absent):
+- **Publish unsigned artifacts to local Maven (`~/.m2/repository`)** (skips GPG signing automatically unless `-PRELEASE_SIGNING_ENABLED=true` is passed):
   ```bash
-  ./gradlew publishToMavenLocal -PRELEASE_SIGNING_ENABLED=false -PisGithubActions --build-cache --configuration-cache
+  ./gradlew publishToMavenLocal -PisGithubActions --build-cache --configuration-cache
   ```
 - **Verify build and configuration cache serialization locally**:
   ```bash
   ./gradlew ktlintCheck :buildSrc:ktlintCheck -PisGithubActions --build-cache --configuration-cache
-  ./gradlew :buildSrc:check test publishingTest -PisGithubActions --build-cache --configuration-cache --continue
-  ./gradlew checkKotlinAbi -PisGithubActions --build-cache --configuration-cache
-  ./gradlew verifyPublishedArtifacts -PRELEASE_SIGNING_ENABLED=false -PisGithubActions --build-cache --configuration-cache
-  ./gradlew publishToMavenLocal -PRELEASE_SIGNING_ENABLED=false -PisGithubActions --build-cache --configuration-cache
+  ./gradlew :buildSrc:check test publishingTest checkKotlinAbi verifyPublishedArtifacts -PRELEASE_SIGNING_ENABLED=false -PisGithubActions --build-cache --configuration-cache --continue
+  ./gradlew check -PisGithubActions --build-cache --configuration-cache --continue
+  ./gradlew publishToMavenLocal -PisGithubActions --build-cache --configuration-cache
+  ./gradlew publishToMavenCentral -PmavenCentralUsername=dryRun -PmavenCentralPassword=dryRun -PisGithubActions --configuration-cache --dry-run
   ./gradlew ledgerTest -PisGithubActions --build-cache --configuration-cache --dry-run
   ```
 - **Run tests with local Cardano ledger snapshots** (forwards `-Dkotlinx.cbor.ledgerDir`; missing `guild.cbor`, `preprod.cbor`, or `mainnet.cbor` files are skipped via JUnit assumptions before buffer allocation, and blank `-PledgerDir` values fall back to `src/test/resources`):
