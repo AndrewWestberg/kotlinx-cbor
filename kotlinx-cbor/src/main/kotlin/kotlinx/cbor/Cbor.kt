@@ -220,7 +220,7 @@ public class CborCodec
         public fun createParser(buffer: LongByteBuffer): CborParser = CborParser.fromBuffer(buffer, decoderConfig)
 
         /**
-         * Creates a [CborParser] configured with [decoderConfig] over [buffer]'s remaining bytes.
+         * Creates a zero-copy [CborParser] configured with [decoderConfig] over [buffer]'s remaining bytes.
          */
         public fun createParser(buffer: ByteBuffer): CborParser = CborParser.fromBuffer(buffer, decoderConfig)
 
@@ -344,7 +344,7 @@ public object Cbor {
         buffer: LongByteBuffer,
         config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
     ): CborDataItem {
-        val slice = copyIndependentSegment(buffer.asSlice())
+        val slice = buffer.asSlice()
         val (item, consumed) = decodeSegmentFirst(slice, baseOffset = 0L, config = config)
         if (consumed != slice.byteSize()) {
             val trailing = slice.get(ValueLayout.JAVA_BYTE, consumed).toInt() and 0xff
@@ -366,10 +366,17 @@ public object Cbor {
         buffer: ByteBuffer,
         config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
     ): CborDataItem {
-        val remaining = buffer.remaining()
-        val copy = ByteArray(remaining)
-        buffer.duplicate().get(copy)
-        val item = decodeFull(copy, 0, copy.size, config)
+        val slice = MemorySegment.ofBuffer(buffer)
+        val (item, consumed) = decodeSegmentFirst(slice, baseOffset = 0L, config = config)
+        if (consumed != slice.byteSize()) {
+            val trailing = slice.get(ValueLayout.JAVA_BYTE, consumed).toInt() and 0xff
+            throw CborException(
+                message = "Trailing bytes after CBOR data item at offset $consumed (${formatHexByte(trailing)}) in $",
+                offset = consumed,
+                offendingByte = trailing,
+                containerPath = "$",
+            )
+        }
         buffer.position(buffer.limit())
         return item
     }
@@ -403,7 +410,7 @@ public object Cbor {
         buffer: LongByteBuffer,
         config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
     ): CborDataItem {
-        val slice = copyIndependentSegment(buffer.asSlice())
+        val slice = buffer.asSlice()
         val (item, consumed) = decodeSegmentFirst(slice, baseOffset = 0L, config = config)
         buffer.position(buffer.position() + consumed)
         return item
@@ -416,12 +423,10 @@ public object Cbor {
         buffer: ByteBuffer,
         config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
     ): CborDataItem {
-        val remaining = buffer.remaining()
-        val copy = ByteArray(remaining)
-        buffer.duplicate().get(copy)
-        val result = decodeFirst(copy, 0, copy.size, config)
-        buffer.position(buffer.position() + result.bytesConsumed.toInt())
-        return result.item
+        val slice = MemorySegment.ofBuffer(buffer)
+        val (item, consumed) = decodeSegmentFirst(slice, baseOffset = 0L, config = config)
+        buffer.position(buffer.position() + consumed.toInt())
+        return item
     }
 
     @JvmStatic
@@ -443,9 +448,9 @@ public object Cbor {
         config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
     ): List<CborDataItem> {
         if (!buffer.hasRemaining()) return emptyList()
-        val baseSegment = copyIndependentSegment(buffer.asSlice())
-        val items = CborSliceParsers.decodeSequenceSegment(baseSegment, config, initialDepth = 0)
-        buffer.position(buffer.position() + baseSegment.byteSize())
+        val slice = buffer.asSlice()
+        val items = CborSliceParsers.decodeSequenceSegment(slice, config, initialDepth = 0)
+        buffer.position(buffer.position() + slice.byteSize())
         return items
     }
 
@@ -656,17 +661,6 @@ public object Cbor {
         require(offset >= 0 && length >= 0 && offset <= size - length) {
             "Slice (offset=$offset, length=$length) out of bounds for array of size $size"
         }
-    }
-
-    private fun copyIndependentSegment(slice: MemorySegment): MemorySegment {
-        val size = slice.byteSize()
-        if (size == 0L) return MemorySegment.ofArray(ByteArray(0))
-        if (size <= Int.MAX_VALUE) {
-            return MemorySegment.ofArray(slice.toArray(ValueLayout.JAVA_BYTE))
-        }
-        val copy = java.lang.foreign.Arena.ofAuto().allocate(size)
-        MemorySegment.copy(slice, 0L, copy, 0L, size)
-        return copy
     }
 
     private fun decodeSegmentFirst(

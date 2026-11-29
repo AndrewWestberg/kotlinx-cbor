@@ -86,6 +86,7 @@ public class CardanoCbor
             val item = cbor.decodeFirst(buffer)
             val consumed = buffer.position() - startPos
             if (consumed > maxMessageBytes) {
+                buffer.position(startPos)
                 throw CborException("CBOR item length ($consumed bytes) exceeds maxMessageBytes ($maxMessageBytes)")
             }
             return item
@@ -381,12 +382,17 @@ public class CardanoCbor
             valueDecoder: CborItemDecoder<V>,
         ): CborOrderedMap<K, V> {
             val startPos = buffer.position()
-            val item = Cbor.decodeFirst(buffer, strictNoDupDecoderConfig)
-            val consumed = buffer.position() - startPos
-            if (consumed > maxMessageBytes) {
-                throw CborException("CBOR item length ($consumed bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+            try {
+                val item = Cbor.decodeFirst(buffer, strictNoDupDecoderConfig)
+                val consumed = buffer.position() - startPos
+                if (consumed > maxMessageBytes) {
+                    throw CborException("CBOR item length ($consumed bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+                }
+                return CborOrderedMap.fromVerifiedDataItem(item, nonEmpty, keyDecoder, valueDecoder)
+            } catch (t: Throwable) {
+                buffer.position(startPos)
+                throw t
             }
-            return CborOrderedMap.fromVerifiedDataItem(item, nonEmpty, keyDecoder, valueDecoder)
         }
 
         @Throws(CborException::class)
