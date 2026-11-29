@@ -26,6 +26,13 @@ public object CborDateTime {
     private val EPOCH_TAG_ULONG: ULong = CborTag.EPOCH_DATE_TIME.toULong()
     private val MIN_INSTANT_EPOCH_SECOND: BigInteger = BigInteger.valueOf(Instant.MIN.epochSecond)
     private val MAX_INSTANT_EPOCH_SECOND: BigInteger = BigInteger.valueOf(Instant.MAX.epochSecond)
+    private val MIN_INSTANT_DECIMAL: BigDecimal = BigDecimal.valueOf(Instant.MIN.epochSecond)
+    private val MAX_INSTANT_DECIMAL: BigDecimal =
+        BigDecimal.valueOf(Instant.MAX.epochSecond).add(BigDecimal.valueOf(Instant.MAX.nano.toLong(), 9))
+    private val MIN_EPOCH_DOUBLE: Double =
+        Instant.MIN.epochSecond.toDouble().let { d -> if (BigDecimal(d) < MIN_INSTANT_DECIMAL) Math.nextUp(d) else d }
+    private val MAX_EPOCH_DOUBLE: Double =
+        MAX_INSTANT_DECIMAL.toDouble().let { d -> if (BigDecimal(d) > MAX_INSTANT_DECIMAL) Math.nextDown(d) else d }
 
     /**
      * Encodes [instant] as a `Tag 0` RFC 3339 UTC date/time [CborTextString] (`YYYY-MM-DDTHH:MM:SS[.frac]Z`).
@@ -94,7 +101,8 @@ public object CborDateTime {
         if (!secondsDouble.isFinite()) {
             throw CborException("Epoch timestamp $instant cannot be represented as a finite IEEE 754 float")
         }
-        return CborFloat(secondsDouble, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT, tag = epochTag)
+        val clampedSeconds = secondsDouble.coerceIn(MIN_EPOCH_DOUBLE, MAX_EPOCH_DOUBLE)
+        return CborFloat(clampedSeconds, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT, tag = epochTag)
     }
 
     /** Encodes [dateTime] as a `Tag 1` epoch date/time item via [OffsetDateTime.toInstant]. */
@@ -155,17 +163,9 @@ public object CborDateTime {
         enclosingTag: CborTag? = null,
     ): ByteArray = Cbor.encodeToByteArray(encodeEpochDateTime(dateTime, enclosingTag), config)
 
-    /** Returns `true` if [item] is a `Tag 0` text string or a `Tag 1` integer/finite float (without outer tags). */
+    /** Returns `true` if [item] is an unenclosed `Tag 0` or `Tag 1` item representing a valid decodable [Instant]. */
     @JvmStatic
-    public fun isDateTime(item: CborDataItem): Boolean {
-        val innerTag = item.tag ?: return false
-        if (innerTag.tag != null) return false
-        return when (innerTag.ulongValue) {
-            STANDARD_TAG_ULONG -> item is CborTextString
-            EPOCH_TAG_ULONG -> item is CborInteger || (item is CborFloat && item.value.isFinite())
-            else -> false
-        }
-    }
+    public fun isDateTime(item: CborDataItem): Boolean = decodeInstantOrNull(item) != null
 
     /** Decodes a `Tag 0` RFC 3339 CBOR item into an [OffsetDateTime]. */
     @JvmStatic
@@ -179,7 +179,16 @@ public object CborDateTime {
         val textItem =
             item as? CborTextString
                 ?: throw CborException("Tag 0 standard date-time requires a text string payload, got ${item.majorType}")
-        return parseRfc3339OffsetDateTime(textItem.value)
+        val text = textItem.value
+        return parseRfc3339(text) { localDate, hour, minute, clampedSecond, nano, offsetSeconds ->
+            val offset =
+                try {
+                    ZoneOffset.ofTotalSeconds(offsetSeconds)
+                } catch (e: DateTimeException) {
+                    throw CborException("RFC 3339 Tag 0 numeric offset exceeds supported ZoneOffset range in '$text'", e)
+                }
+            OffsetDateTime.of(localDate, LocalTime.of(hour, minute, clampedSecond, nano), offset)
+        }
     }
 
     /** Decodes `Tag 0` CBOR wire [bytes] into an [OffsetDateTime]. */
@@ -199,7 +208,21 @@ public object CborDateTime {
     public fun decodeStandardInstant(
         item: CborDataItem,
         ignoreOuterTags: Boolean = false,
-    ): Instant = decodeStandardOffsetDateTime(item, ignoreOuterTags).toInstant()
+    ): Instant {
+        requireExpectedTag(item, STANDARD_TAG_ULONG, "Tag 0 standard date-time", ignoreOuterTags)
+        val textItem =
+            item as? CborTextString
+                ?: throw CborException("Tag 0 standard date-time requires a text string payload, got ${item.majorType}")
+        return parseRfc3339(textItem.value) { localDate, hour, minute, clampedSecond, nano, offsetSeconds ->
+            val utcEpochSecond =
+                localDate.toEpochDay() * 86_400L +
+                    hour * 3_600L +
+                    minute * 60L +
+                    clampedSecond -
+                    offsetSeconds
+            Instant.ofEpochSecond(utcEpochSecond, nano.toLong())
+        }
+    }
 
     /** Decodes `Tag 0` CBOR wire [bytes] into an [Instant]. */
     @JvmStatic
@@ -351,15 +374,18 @@ public object CborDateTime {
         if (!value.isFinite()) {
             throw CborException("Tag 1 epoch date-time float must be finite, got $value")
         }
+        if (value < MIN_EPOCH_DOUBLE || value > MAX_EPOCH_DOUBLE) {
+            throw CborException("Tag 1 epoch float $value is outside supported Instant range")
+        }
         if (value == 0.0) return Instant.EPOCH
         try {
-            val bd = BigDecimal.valueOf(value)
+            val bd = BigDecimal(value)
             val floorSecondsBig = bd.setScale(0, RoundingMode.FLOOR)
             var seconds = floorSecondsBig.longValueExact()
             var nanos =
                 bd.subtract(floorSecondsBig)
                     .movePointRight(9)
-                    .setScale(0, RoundingMode.HALF_UP)
+                    .setScale(0, RoundingMode.HALF_EVEN)
                     .longValueExact()
             if (nanos >= 1_000_000_000L) {
                 seconds = Math.addExact(seconds, 1L)
@@ -427,7 +453,17 @@ public object CborDateTime {
         sb.append(str)
     }
 
-    private fun parseRfc3339OffsetDateTime(text: String): OffsetDateTime {
+    private inline fun <T> parseRfc3339(
+        text: String,
+        onParsed: (
+            localDate: LocalDate,
+            hour: Int,
+            minute: Int,
+            clampedSecond: Int,
+            nano: Int,
+            offsetSeconds: Int,
+        ) -> T,
+    ): T {
         if (text.length < 20) {
             throw CborException("Invalid RFC 3339 Tag 0 date-time string: '$text'")
         }
@@ -436,8 +472,7 @@ public object CborDateTime {
         val month = parseAsciiDigits(text, 5, 2)
         if (text[7] != '-') throw CborException("Invalid RFC 3339 Tag 0 date-time separator at index 7 in '$text'")
         val day = parseAsciiDigits(text, 8, 2)
-        val sep = text[10]
-        if (sep != 'T' && sep != 't') {
+        if (text[10] != 'T') {
             throw CborException("Invalid RFC 3339 Tag 0 date-time 'T' separator at index 10 in '$text'")
         }
         val hour = parseAsciiDigits(text, 11, 2)
@@ -473,13 +508,13 @@ public object CborDateTime {
             throw CborException("Missing RFC 3339 Tag 0 UTC offset in '$text'")
         }
 
-        val offset: ZoneOffset =
+        val offsetSeconds: Int =
             when (val tzChar = text[idx]) {
-                'Z', 'z' -> {
+                'Z' -> {
                     if (idx + 1 != text.length) {
                         throw CborException("Trailing characters after 'Z' in RFC 3339 Tag 0 date-time '$text'")
                     }
-                    ZoneOffset.UTC
+                    0
                 }
                 '+', '-' -> {
                     if (text.length - idx != 6 || text[idx + 3] != ':') {
@@ -491,11 +526,7 @@ public object CborDateTime {
                         throw CborException("RFC 3339 Tag 0 numeric offset out of range in '$text'")
                     }
                     val sign = if (tzChar == '-') -1 else 1
-                    try {
-                        ZoneOffset.ofHoursMinutes(sign * offHour, sign * offMin)
-                    } catch (e: DateTimeException) {
-                        throw CborException("RFC 3339 Tag 0 numeric offset exceeds supported ZoneOffset range in '$text'", e)
-                    }
+                    sign * (offHour * 3_600 + offMin * 60)
                 }
                 else -> throw CborException("Invalid RFC 3339 Tag 0 UTC offset in '$text'")
             }
@@ -507,15 +538,19 @@ public object CborDateTime {
                 throw CborException("Invalid RFC 3339 Tag 0 calendar date in '$text'", e)
             }
 
+        val clampedSecond = if (second == 60) 59 else second
         if (second == 60) {
-            val clamped = OffsetDateTime.of(localDate, LocalTime.of(hour, minute, 59, nano), offset)
-            val utc = clamped.withOffsetSameInstant(ZoneOffset.UTC)
-            if (utc.hour != 23 || utc.minute != 59) {
+            val utcEpochSecond =
+                localDate.toEpochDay() * 86_400L +
+                    hour * 3_600L +
+                    minute * 60L +
+                    59L -
+                    offsetSeconds
+            if (Math.floorMod(utcEpochSecond, 86_400L) != 86_399L) {
                 throw CborException("Invalid RFC 3339 Tag 0 leap second outside 23:59 UTC in '$text'")
             }
-            return clamped
         }
-        return OffsetDateTime.of(localDate, LocalTime.of(hour, minute, second, nano), offset)
+        return onParsed(localDate, hour, minute, clampedSecond, nano, offsetSeconds)
     }
 
     private fun parseAsciiDigits(
