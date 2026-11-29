@@ -4,6 +4,7 @@ import com.vanniktech.maven.publish.KotlinJvm
 import com.vanniktech.maven.publish.MavenPublishBaseExtension
 import com.vanniktech.maven.publish.SourcesJar
 import org.gradle.api.plugins.JavaPluginExtension
+import org.gradle.api.plugins.jvm.JvmTestSuite
 import org.gradle.api.publish.PublishingExtension
 import org.gradle.api.publish.maven.tasks.GenerateMavenPom
 import org.gradle.api.publish.maven.tasks.PublishToMavenRepository
@@ -15,6 +16,7 @@ import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.gradle.api.tasks.testing.logging.TestLogEvent
 import org.gradle.jvm.toolchain.JavaLanguageVersion
 import org.gradle.plugins.signing.SigningExtension
+import org.gradle.testing.base.TestingExtension
 import org.jetbrains.dokka.gradle.DokkaExtension
 import org.jetbrains.dokka.gradle.tasks.DokkaGeneratePublicationTask
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
@@ -330,6 +332,7 @@ dependencies {
 
 subprojects {
     apply(plugin = "java-library")
+    apply(plugin = "jvm-test-suite")
     apply(plugin = Dependencies.KtlintPlugin.ID)
     apply(plugin = "org.jetbrains.kotlin.jvm")
     apply(plugin = Dependencies.DokkaPlugin.ID)
@@ -525,47 +528,70 @@ subprojects {
             dependsOn(cleanStagingMaven)
         }
     }
-}
 
-evaluationDependsOnChildren()
+    @Suppress("UnstableApiUsage")
+    configure<TestingExtension> {
+        suites {
+            val publishingTest =
+                register<JvmTestSuite>("publishingTest") {
+                    useJUnitJupiter(Versions.JUNIT)
+                    dependencies {
+                        implementation(project())
+                        implementation(TestDependencies.Kotlintest.CORE)
+                        runtimeOnly(TestDependencies.Junit.LAUNCHER)
+                    }
+                    targets.all {
+                        testTask.configure {
+                            val moduleGroup = project.group.toString()
+                            val moduleVersion = project.version.toString()
+                            val runtimeClasspathConfig = project.configurations.named("runtimeClasspath")
+                            val runtimeArtifactsProvider =
+                                runtimeClasspathConfig.flatMap { it.incoming.artifacts.resolvedArtifacts }
 
-project(":kotlinx-cbor").tasks.named<Test>("test") {
-    val coreProject = project
-    val cardanoProject = rootProject.project(":kotlinx-cbor-cardano")
-    val coreRuntimeClasspath = coreProject.configurations.named("runtimeClasspath")
-    val cardanoRuntimeClasspath = cardanoProject.configurations.named("runtimeClasspath")
-    val coreRuntimeArtifacts = coreRuntimeClasspath.flatMap { it.incoming.artifacts.resolvedArtifacts }
-    val cardanoRuntimeArtifacts = cardanoRuntimeClasspath.flatMap { it.incoming.artifacts.resolvedArtifacts }
+                            jvmArgumentProviders.add(
+                                project.objects.newInstance<PublishingTestArgumentProvider>().apply {
+                                    pomFile.set(
+                                        project.tasks
+                                            .named<GenerateMavenPom>("generatePomFileForMavenPublication")
+                                            .flatMap { it.destinationFile },
+                                    )
+                                    mainJar.set(project.tasks.named<Jar>("jar").flatMap { it.archiveFile })
+                                    sourcesJar.set(
+                                        project.tasks
+                                            .named<AbstractArchiveTask>("sourcesJar")
+                                            .flatMap { it.archiveFile },
+                                    )
+                                    javadocJar.set(
+                                        project.tasks
+                                            .named<AbstractArchiveTask>("javadocJar")
+                                            .flatMap { it.archiveFile },
+                                    )
+                                    runtimeClasspath.from(runtimeClasspathConfig)
+                                    projectGroup.set(moduleGroup)
+                                    projectVersion.set(moduleVersion)
+                                    runtimeCoordinates.set(
+                                        runtimeArtifactsProvider.map(
+                                            PublishingTestArgumentProvider.moduleCoordinatesTransformer(
+                                                projectGroup = moduleGroup,
+                                                projectVersion = moduleVersion,
+                                            ),
+                                        ),
+                                    )
+                                    runtimeArtifacts.set(runtimeArtifactsProvider)
+                                    kotlinCompilerClasspath.from(
+                                        project.configurations.named("kotlinCompilerClasspath"),
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
 
-    jvmArgumentProviders.add(
-        coreProject.objects.newInstance<PublishingTestArgumentProvider>().apply {
-            corePomFile.set(
-                coreProject.tasks
-                    .named<GenerateMavenPom>("generatePomFileForMavenPublication")
-                    .flatMap { it.destinationFile },
-            )
-            coreMainJar.set(coreProject.tasks.named<Jar>("jar").flatMap { it.archiveFile })
-            coreSourcesJar.set(coreProject.tasks.named<AbstractArchiveTask>("sourcesJar").flatMap { it.archiveFile })
-            coreJavadocJar.set(coreProject.tasks.named<AbstractArchiveTask>("javadocJar").flatMap { it.archiveFile })
-            this.coreRuntimeClasspath.from(coreRuntimeClasspath)
-            coreRuntimeCoordinates.set(coreRuntimeArtifacts.map(PublishingTestArgumentProvider::moduleCoordinates))
-            this.coreRuntimeArtifacts.set(coreRuntimeArtifacts)
-            cardanoPomFile.set(
-                cardanoProject.tasks
-                    .named<GenerateMavenPom>("generatePomFileForMavenPublication")
-                    .flatMap { it.destinationFile },
-            )
-            cardanoMainJar.set(cardanoProject.tasks.named<Jar>("jar").flatMap { it.archiveFile })
-            cardanoSourcesJar.set(cardanoProject.tasks.named<AbstractArchiveTask>("sourcesJar").flatMap { it.archiveFile })
-            cardanoJavadocJar.set(cardanoProject.tasks.named<AbstractArchiveTask>("javadocJar").flatMap { it.archiveFile })
-            this.cardanoRuntimeClasspath.from(cardanoRuntimeClasspath)
-            cardanoRuntimeCoordinates.set(
-                cardanoRuntimeArtifacts.map(PublishingTestArgumentProvider::cardanoModuleCoordinates),
-            )
-            this.cardanoRuntimeArtifacts.set(cardanoRuntimeArtifacts)
-            kotlinCompilerClasspath.from(coreProject.configurations.named("kotlinCompilerClasspath"))
-        },
-    )
+            tasks.named("check") {
+                dependsOn(publishingTest)
+            }
+        }
+    }
 }
 
 val dokkaHtmlPublication = tasks.named<DokkaGeneratePublicationTask>("dokkaGeneratePublicationHtml")
@@ -575,7 +601,7 @@ tasks.register<VerifyPublishedArtifactsTask>("verifyPublishedArtifacts") {
     description = "Publishes modules to build/staging-maven and verifies POMs, .module metadata, JARs, and Dokka HTML."
     dependsOn(
         subprojects.map { subproject ->
-            subproject.tasks.named("publishAllPublicationsToStagingMavenRepository")
+            "${subproject.path}:publishAllPublicationsToStagingMavenRepository"
         },
     )
     dependsOn(dokkaHtmlPublication)

@@ -1,9 +1,5 @@
 package kotlinx.cbor
 
-import kotlinx.cbor.buffer.LongByteBuffer
-import kotlinx.cbor.model.CborInteger
-import kotlinx.cbor.model.CborTag
-import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.api.io.TempDir
@@ -16,7 +12,6 @@ import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import java.util.jar.JarFile
 import javax.xml.parsers.DocumentBuilderFactory
-import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -36,10 +31,11 @@ class PublishingAndJavaApiTest {
         val coordinates: String get() = "$groupId:$artifactId:$version"
     }
 
-    private fun requiredProperty(name: String): String = requireNotNull(System.getProperty(name)) { "Missing system property: $name" }
+    private fun requiredProperty(name: String): String =
+        requireNotNull(System.getProperty(name)) { "Missing system property: $name" }
 
-    private fun parsePom(propertyName: String = "kotlinx.cbor.pomFile"): Pair<Element, List<PomDependency>> {
-        val pomFile = File(requiredProperty(propertyName))
+    private fun parsePom(): Pair<Element, List<PomDependency>> {
+        val pomFile = File(requiredProperty("kotlinx.cbor.pomFile"))
         assertTrue(pomFile.isFile, "Expected generated POM at ${pomFile.absolutePath}")
         val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(pomFile)
         val root = doc.documentElement
@@ -81,8 +77,8 @@ class PublishingAndJavaApiTest {
             ?.textContent
             ?.trim()
 
-    private fun resolvedArtifactMap(propertyName: String = "kotlinx.cbor.resolvedArtifacts"): Map<String, String> =
-        requiredProperty(propertyName)
+    private fun resolvedArtifactMap(): Map<String, String> =
+        requiredProperty("kotlinx.cbor.resolvedArtifacts")
             .split('|')
             .filter(String::isNotBlank)
             .associate { entry ->
@@ -90,14 +86,10 @@ class PublishingAndJavaApiTest {
                 entry.substring(0, idx) to entry.substring(idx + 1)
             }
 
-    private fun compileConsumerClasspath(
-        pomProp: String = "kotlinx.cbor.pomFile",
-        resolvedProp: String = "kotlinx.cbor.resolvedArtifacts",
-        mainJarProp: String = "kotlinx.cbor.mainJar",
-    ): Pair<String, String> {
-        val (_, dependencies) = parsePom(pomProp)
-        val artifactMap = resolvedArtifactMap(resolvedProp)
-        val mainJar = requiredProperty(mainJarProp)
+    private fun compileConsumerClasspath(): Pair<String, String> {
+        val (_, dependencies) = parsePom()
+        val artifactMap = resolvedArtifactMap()
+        val mainJar = requiredProperty("kotlinx.cbor.mainJar")
         assertTrue(File(mainJar).isFile, "Expected main JAR at $mainJar")
         val compileJars =
             dependencies
@@ -107,8 +99,13 @@ class PublishingAndJavaApiTest {
                         "Compile dependency ${dep.coordinates} from POM was not resolved in $artifactMap"
                     }
                 }
+        val runtimeFiles =
+            artifactMap.values
+                .flatMap { it.split(File.pathSeparator) }
+                .filter(String::isNotBlank)
+                .distinct()
         val compileClasspath = (listOf(mainJar) + compileJars).joinToString(File.pathSeparator)
-        val runtimeClasspath = (listOf(mainJar) + artifactMap.values.distinct()).joinToString(File.pathSeparator)
+        val runtimeClasspath = (listOf(mainJar) + runtimeFiles).joinToString(File.pathSeparator)
         return compileClasspath to runtimeClasspath
     }
 
@@ -204,70 +201,87 @@ class PublishingAndJavaApiTest {
     }
 
     @Test
-    fun `sources and javadoc jars are valid archives`() {
+    fun `main, sources, and javadoc jars are valid archives with zero domain-extension entries`() {
+        val mainJarFile = File(requiredProperty("kotlinx.cbor.mainJar"))
         val sourcesJarFile = File(requiredProperty("kotlinx.cbor.sourcesJar"))
         val javadocJarFile = File(requiredProperty("kotlinx.cbor.javadocJar"))
+        assertTrue(mainJarFile.isFile, "Expected mainJar at ${mainJarFile.absolutePath}")
         assertTrue(sourcesJarFile.isFile, "Expected sourcesJar at ${sourcesJarFile.absolutePath}")
         assertTrue(javadocJarFile.isFile, "Expected javadocJar at ${javadocJarFile.absolutePath}")
 
+        val allowedCorePackageDirs =
+            setOf(
+                "kotlinx/cbor",
+                "kotlinx/cbor/buffer",
+                "kotlinx/cbor/canonical",
+                "kotlinx/cbor/ktx",
+                "kotlinx/cbor/model",
+            )
+        JarFile(mainJarFile).use { jar ->
+            val fileEntries =
+                jar
+                    .entries()
+                    .asSequence()
+                    .filterNot { it.isDirectory }
+                    .map { it.name }
+                    .toSet()
+            assertTrue("kotlinx/cbor/Cbor.class" in fileEntries, "Missing Cbor.class in mainJar: $fileEntries")
+            val unexpected =
+                fileEntries.filterNot {
+                    it.startsWith("META-INF/") || it.substringBeforeLast('/', "") in allowedCorePackageDirs
+                }
+            assertTrue(unexpected.isEmpty(), "Unexpected non-core entries in mainJar: $unexpected")
+            assertFalse(
+                fileEntries.any { it.startsWith("kotlinx/cbor/model/TrustedSlice") },
+                "TrustedSlice must not appear in mainJar: $fileEntries",
+            )
+        }
+
         JarFile(sourcesJarFile).use { jar ->
-            val entries = jar.entries().asSequence().map { it.name }.toSet()
-            assertTrue("kotlinx/cbor/CborChannel.kt" in entries, "Missing CborChannel.kt in sourcesJar: $entries")
-            assertTrue("kotlinx/cbor/buffer/LongByteBuffer.kt" in entries, "Missing LongByteBuffer.kt in sourcesJar")
-            assertTrue("kotlinx/cbor/model/CborDataItem.kt" in entries, "Missing CborDataItem.kt in sourcesJar")
+            val fileEntries =
+                jar
+                    .entries()
+                    .asSequence()
+                    .filterNot { it.isDirectory }
+                    .map { it.name }
+                    .toSet()
+            assertTrue("kotlinx/cbor/CborChannel.kt" in fileEntries, "Missing CborChannel.kt in sourcesJar: $fileEntries")
+            assertTrue("kotlinx/cbor/buffer/LongByteBuffer.kt" in fileEntries, "Missing LongByteBuffer.kt in sourcesJar")
+            assertTrue("kotlinx/cbor/model/CborDataItem.kt" in fileEntries, "Missing CborDataItem.kt in sourcesJar")
+            val unexpectedSources =
+                fileEntries.filterNot {
+                    it.startsWith("META-INF/") || it.substringBeforeLast('/', "") in allowedCorePackageDirs
+                }
+            assertTrue(unexpectedSources.isEmpty(), "Unexpected non-core entries in sourcesJar: $unexpectedSources")
         }
 
         JarFile(javadocJarFile).use { jar ->
             assertTrue(jar.manifest != null, "Expected MANIFEST.MF in javadocJar")
-            val entries = jar.entries().asSequence().map { it.name }.toSet()
-            assertTrue("index.html" in entries, "Missing index.html in javadocJar: $entries")
-            assertTrue("kotlinx/cbor/Cbor.html" in entries, "Missing kotlinx/cbor/Cbor.html in javadocJar: $entries")
-            assertTrue("kotlinx/cbor/CborChannel.html" in entries, "Missing kotlinx/cbor/CborChannel.html in javadocJar: $entries")
+            val fileEntries =
+                jar
+                    .entries()
+                    .asSequence()
+                    .filterNot { it.isDirectory }
+                    .map { it.name }
+                    .toSet()
+            assertTrue("index.html" in fileEntries, "Missing index.html in javadocJar: $fileEntries")
+            assertTrue("kotlinx/cbor/Cbor.html" in fileEntries, "Missing kotlinx/cbor/Cbor.html in javadocJar: $fileEntries")
+            assertTrue("kotlinx/cbor/CborChannel.html" in fileEntries, "Missing kotlinx/cbor/CborChannel.html in javadocJar: $fileEntries")
             assertTrue(
-                "kotlinx/cbor/CborEncoderConfig.html" in entries,
-                "Missing kotlinx/cbor/CborEncoderConfig.html in javadocJar: $entries",
+                "kotlinx/cbor/CborEncoderConfig.html" in fileEntries,
+                "Missing kotlinx/cbor/CborEncoderConfig.html in javadocJar: $fileEntries",
             )
             assertTrue(
-                "kotlinx/cbor/CborDecoderConfig.html" in entries,
-                "Missing kotlinx/cbor/CborDecoderConfig.html in javadocJar: $entries",
+                "kotlinx/cbor/CborDecoderConfig.html" in fileEntries,
+                "Missing kotlinx/cbor/CborDecoderConfig.html in javadocJar: $fileEntries",
             )
-            assertFalse(
-                entries.any { it.contains("cardano", ignoreCase = true) },
-                "Core kotlinx-cbor javadocJar must not contain Cardano docs: $entries",
-            )
+            val unexpectedDocs =
+                fileEntries.filter {
+                    it.startsWith("kotlinx/") && it.substringBeforeLast('/', "") !in allowedCorePackageDirs
+                }
+            assertTrue(unexpectedDocs.isEmpty(), "Unexpected non-core package docs in javadocJar: $unexpectedDocs")
         }
     }
-
-    @Test
-    fun `toByteArray and CborTag Long constructors preserve positions and unsigned 64-bit tags`() =
-        runBlocking {
-            val empty = LongByteBuffer.allocate(0)
-            assertContentEquals(byteArrayOf(), empty.toByteArray())
-
-            val buffer = LongByteBuffer.allocate(5)
-            buffer.put(10).put(20).put(30).put(40).flip()
-            assertEquals(10.toByte(), buffer.get())
-            assertEquals(1L, buffer.position)
-            val sliceBytes = buffer.toByteArray()
-            assertContentEquals(byteArrayOf(20, 30, 40), sliceBytes)
-            assertEquals(1L, buffer.position)
-            assertEquals(4L, buffer.limit)
-            sliceBytes[0] = 99
-            assertEquals(20.toByte(), buffer.get())
-
-            val simpleTag = CborTag(42L)
-            assertEquals(CborTag(42uL), simpleTag)
-            val nestedTag = CborTag(43L, simpleTag)
-            assertEquals(CborTag(43uL, CborTag(42uL)), nestedTag)
-            val maxUnsignedTag = CborTag(-1L)
-            assertEquals(ULong.MAX_VALUE, maxUnsignedTag.ulongValue)
-            assertEquals(CborTag(ULong.MAX_VALUE), maxUnsignedTag)
-            assertContentEquals(
-                "dbffffffffffffffff00".hexToByteArray(),
-                CborInteger(0L, maxUnsignedTag).encodeCbor().toByteArray()
-            )
-            assertNotEquals(CborTag(1L), CborTag(2L))
-        }
 
     @Test
     fun `javac release 21 compiles and executes consumer against POM compile dependencies without preview`(
@@ -1146,453 +1160,6 @@ class PublishingAndJavaApiTest {
         }
     }
 
-    @Test
-    fun `core kotlinx-cbor jars contain zero cardano domain types and cardano POM exports core in compile scope`() {
-        val coreMainJar = File(requiredProperty("kotlinx.cbor.mainJar"))
-        val coreSourcesJar = File(requiredProperty("kotlinx.cbor.sourcesJar"))
-        JarFile(coreMainJar).use { jar ->
-            val cardanoEntries = jar.entries().asSequence().map { it.name }.filter { it.contains("cardano", ignoreCase = true) }.toList()
-            assertTrue(cardanoEntries.isEmpty(), "Core kotlinx-cbor JAR must not contain Cardano classes: $cardanoEntries")
-        }
-        JarFile(coreSourcesJar).use { jar ->
-            val cardanoSources = jar.entries().asSequence().map { it.name }.filter { it.contains("cardano", ignoreCase = true) }.toList()
-            assertTrue(cardanoSources.isEmpty(), "Core kotlinx-cbor sourcesJar must not contain Cardano sources: $cardanoSources")
-        }
-
-        val (cardanoRoot, cardanoDeps) = parsePom("kotlinx.cbor.cardano.pomFile")
-        assertEquals("kotlinx.cbor", cardanoRoot.childText("groupId"))
-        assertEquals("kotlinx-cbor-cardano", cardanoRoot.childText("artifactId"))
-        assertEquals("KotlinX Cbor Cardano", cardanoRoot.childText("name"))
-        assertEquals(
-            "Cardano CDDL, ledger, and Plutus Data CBOR extensions for KotlinX Cbor",
-            cardanoRoot.childText("description"),
-        )
-        assertEquals("https://github.com/AndrewWestberg/kotlinx-cbor", cardanoRoot.childText("url"))
-
-        val coreDep = cardanoDeps.firstOrNull { it.groupId == "kotlinx.cbor" && it.artifactId == "kotlinx-cbor" }
-        assertTrue(coreDep != null, "Expected kotlinx.cbor:kotlinx-cbor dependency in kotlinx-cbor-cardano POM: $cardanoDeps")
-        assertEquals("compile", coreDep.scope)
-
-        val cardanoMainJar = File(requiredProperty("kotlinx.cbor.cardano.mainJar"))
-        val cardanoSourcesJar = File(requiredProperty("kotlinx.cbor.cardano.sourcesJar"))
-        val cardanoJavadocJar = File(requiredProperty("kotlinx.cbor.cardano.javadocJar"))
-        assertTrue(cardanoMainJar.isFile)
-        assertTrue(cardanoSourcesJar.isFile)
-        assertTrue(cardanoJavadocJar.isFile)
-
-        JarFile(cardanoMainJar).use { jar ->
-            val ouroborosEntries =
-                jar
-                    .entries()
-                    .asSequence()
-                    .map { it.name }
-                    .filter { it.startsWith("kotlinx/cbor/cardano/ouroboros/") }
-                    .toList()
-            assertTrue(ouroborosEntries.isEmpty(), "Cardano main JAR must not contain ouroboros mux classes: $ouroborosEntries")
-        }
-
-        JarFile(cardanoSourcesJar).use { jar ->
-            val entries = jar.entries().asSequence().map { it.name }.toSet()
-            assertTrue("kotlinx/cbor/cardano/PlutusData.kt" in entries)
-            assertTrue("kotlinx/cbor/cardano/KeepRaw.kt" in entries)
-            assertTrue("kotlinx/cbor/cardano/CborSet.kt" in entries)
-            assertTrue("kotlinx/cbor/cardano/CborOrderedMap.kt" in entries)
-            assertTrue("kotlinx/cbor/cardano/CardanoIntervals.kt" in entries)
-            assertTrue("kotlinx/cbor/cardano/CardanoEra.kt" in entries)
-            assertTrue("kotlinx/cbor/cardano/CborItemCodecs.kt" in entries)
-            assertTrue("kotlinx/cbor/cardano/ledger/CardanoLedgerModels.kt" in entries)
-            assertTrue("kotlinx/cbor/cardano/ledger/CardanoDijkstraModels.kt" in entries)
-            assertFalse(entries.any { it.startsWith("kotlinx/cbor/cardano/ouroboros/") })
-        }
-        JarFile(cardanoJavadocJar).use { jar ->
-            assertTrue(jar.manifest != null)
-            val entries = jar.entries().asSequence().map { it.name }.toSet()
-            assertTrue("index.html" in entries, "Missing index.html in cardanoJavadocJar: $entries")
-            assertTrue("kotlinx/cbor/cardano/KeepRaw.html" in entries, "Missing KeepRaw.html in cardanoJavadocJar: $entries")
-            assertTrue("kotlinx/cbor/cardano/PlutusData.html" in entries, "Missing PlutusData.html in cardanoJavadocJar: $entries")
-            assertTrue(
-                "kotlinx/cbor/cardano/ledger/CardanoTransactionReader.html" in entries,
-                "Missing CardanoTransactionReader.html in cardanoJavadocJar: $entries",
-            )
-            assertFalse(entries.any { it.startsWith("kotlinx/cbor/cardano/ouroboros/") })
-        }
-    }
-
-    @Test
-    fun `javac release 21 and kotlinc compile and execute consumers against kotlinx-cbor-cardano POM`(
-        @TempDir tempDir: Path,
-    ) {
-        val (compileClasspath, runtimeClasspath) =
-            compileConsumerClasspath(
-                pomProp = "kotlinx.cbor.cardano.pomFile",
-                resolvedProp = "kotlinx.cbor.cardano.resolvedArtifacts",
-                mainJarProp = "kotlinx.cbor.cardano.mainJar",
-            )
-
-        val javaSource = tempDir.resolve("CardanoJavaConsumer.java")
-        Files.writeString(
-            javaSource,
-            """
-            import java.math.BigInteger;
-            import java.util.Arrays;
-            import java.util.LinkedHashMap;
-            import java.util.List;
-            import java.util.Map;
-            import kotlinx.cbor.Cbor;
-            import kotlinx.cbor.CborException;
-            import kotlinx.cbor.buffer.LongByteBuffer;
-            import kotlinx.cbor.cardano.*;
-            import kotlinx.cbor.cardano.ledger.*;
-            import kotlinx.cbor.model.*;
-
-            public class CardanoJavaConsumer {
-                public static void main(String[] args) throws CborException {
-                    PlutusData datum = PlutusData.constrOf(
-                        0L,
-                        PlutusData.I(BigInteger.ONE.shiftLeft(70)),
-                        PlutusData.bytesOf(new byte[] {1, 2, 3})
-                    );
-                    byte[] encodedDatum = datum.encodeToByteArray();
-                    PlutusData decodedDatum = CardanoCbor.CONWAY.decodePlutusData(encodedDatum);
-                    if (!datum.equals(decodedDatum)) {
-                        throw new AssertionError("PlutusData round-trip failed");
-                    }
-
-                    KeepRaw<PlutusData> rawDatum = KeepRaw.decodeTag24(
-                        Cbor.DEFAULT.encodeToByteArray(KeepRaw.encodeTag24(encodedDatum)),
-                        CardanoEra.CONWAY,
-                        item -> PlutusData.fromDataItem(item, CardanoEra.CONWAY)
-                    );
-                    if (!Arrays.equals(encodedDatum, rawDatum.rawBytes())) {
-                        throw new AssertionError("KeepRaw slice mismatch");
-                    }
-
-                    KeepRaw<String> slice1 = KeepRaw.unsafeFromRawBytes("a", new byte[] {1, 2});
-                    KeepRaw<String> slice2 = KeepRaw.unsafeFromRawBytes("b", new byte[] {5, 6, 7});
-                    LongByteBuffer concatBuf = LongByteBuffer.allocate(5L);
-                    slice1.encode(concatBuf);
-                    slice2.encode(concatBuf);
-                    concatBuf.flip();
-                    if (!Arrays.equals(new byte[] {1, 2, 5, 6, 7}, concatBuf.toByteArray())) {
-                        throw new AssertionError("KeepRaw.encode sequential write failed");
-                    }
-
-                    CborSet<Long> set = CborSet.of(List.of(10L, 20L));
-                    byte[] setBytes = Cbor.DEFAULT.encodeToByteArray(set.toDataItem(CborInteger::new));
-                    CborSet<Long> decodedSet = CardanoCbor.CONWAY.decodeNonEmptySet(
-                        setBytes,
-                        item -> ((CborInteger) item).getValue().longValueExact()
-                    );
-                    if (!decodedSet.toList().equals(List.of(10L, 20L))) {
-                        throw new AssertionError("CborSet round-trip failed");
-                    }
-
-                    UnitInterval interval = UnitInterval.of(1L, 2L);
-                    byte[] intervalBytes = interval.encodeToByteArray();
-                    UnitInterval decodedInterval = CardanoCbor.CONWAY.decodeUnitInterval(intervalBytes);
-                    if (!interval.equals(decodedInterval)) {
-                        throw new AssertionError("UnitInterval round-trip failed");
-                    }
-                    CborRational fromInterval = interval.toRational();
-                    if (!fromInterval.equals(CardanoCbor.CONWAY.decodeRational(intervalBytes))) {
-                        throw new AssertionError("CardanoCbor.decodeRational mismatch");
-                    }
-
-                    PositiveInterval posInterval = PositiveInterval.of(3L, 2L);
-                    if (!posInterval.equals(CardanoCbor.DIJKSTRA.decodePositiveInterval(posInterval.encodeToByteArray()))) {
-                        throw new AssertionError("PositiveInterval round-trip failed");
-                    }
-                    if (CardanoEra.fromEraId(7) != CardanoEra.DIJKSTRA) {
-                        throw new AssertionError("Expected DIJKSTRA era ID 7");
-                    }
-                    if (CardanoEra.fromHfcBlockTag(0) != CardanoEra.BYRON
-                            || CardanoEra.fromHfcBlockTag(7) != CardanoEra.CONWAY
-                            || CardanoEra.fromHfcBlockTag(8) != CardanoEra.DIJKSTRA) {
-                        throw new AssertionError("CardanoEra.fromHfcBlockTag mapping mismatch");
-                    }
-
-                    BigInteger maxU64 = new BigInteger("18446744073709551615");
-                    CborMap multiAsset = new CborMap(new LinkedHashMap<>(Map.of(
-                        new CborByteString(LongByteBuffer.wrap(new byte[28])),
-                        new CborMap(new LinkedHashMap<>(Map.of(
-                            new CborByteString(LongByteBuffer.wrap(new byte[] {0x41})),
-                            new CborInteger(1L)
-                        )))
-                    )));
-                    Map<CborDataItem, CborDataItem> txBodyEntries = new LinkedHashMap<>();
-                    txBodyEntries.put(
-                        new CborInteger(0L),
-                        new CborArray(List.of(new CardanoTxInput(new byte[32], 0L).toDataItem()), null, false)
-                    );
-                    txBodyEntries.put(
-                        new CborInteger(1L),
-                        new CborArray(List.of(
-                            new CborArray(List.of(
-                                new CborByteString(LongByteBuffer.wrap(new byte[29])),
-                                new CborArray(List.of(new CborInteger(maxU64), multiAsset), null, false)
-                            ), null, false)
-                        ), null, false)
-                    );
-                    txBodyEntries.put(new CborInteger(2L), new CborInteger(maxU64));
-                    txBodyEntries.put(new CborInteger(9L), multiAsset);
-                    CborArray conwayTxTuple = new CborArray(List.of(
-                        new CborMap(txBodyEntries),
-                        new CborMap(),
-                        new CborSimpleValue(true),
-                        new CborSimpleValue(CborSimpleValueType.NULL)
-                    ), null, false);
-                    KeepRaw<CardanoTransaction> decodedTx = CardanoTransactionReader.decode(
-                        Cbor.DEFAULT.encodeToByteArray(conwayTxTuple),
-                        CardanoEra.CONWAY
-                    );
-                    CardanoTxBody body = decodedTx.getValue().getBody().getValue();
-                    if (!"18446744073709551615".equals(Long.toUnsignedString(body.getFeeU64()))) {
-                        throw new AssertionError("Expected unsigned max uint64 fee");
-                    }
-                    if (!multiAsset.equals(body.getOutputs().get(0).getMultiAsset())) {
-                        throw new AssertionError("Expected multiAsset map to be retained");
-                    }
-                    if (!multiAsset.equals(body.getRawFields().get(9L))) {
-                        throw new AssertionError("Expected rawFields key 9 to be retained");
-                    }
-
-                    // Exercise checked-exception method references and lambdas with CborItemDecoder / CborItemEncoder
-                    CborItemDecoder<CardanoTxInput> txInDecoder = CardanoTxInput::fromDataItem;
-                    CborItemEncoder<CardanoTxInput> txInEncoder = CardanoTxInput::toDataItem;
-                    CardanoTxInput sampleInput = new CardanoTxInput(new byte[32], 7L);
-                    CborSet<CardanoTxInput> inputSet = CborSet.of(List.of(sampleInput));
-                    CborSet<CardanoTxInput> decodedInputs = CardanoCbor.CONWAY.decodeSet(
-                        inputSet.encodeToByteArray(txInEncoder),
-                        txInDecoder
-                    );
-                    if (!decodedInputs.toList().equals(List.of(sampleInput))) {
-                        throw new AssertionError("CborSet checked method-reference round-trip failed");
-                    }
-
-                    CborOrderedMap<Long, PlutusData> orderedMap = CborOrderedMap.ofMap(Map.of(1L, datum), true);
-                    byte[] orderedBytes = orderedMap.encodeToByteArray(CborInteger::new, PlutusData::toDataItem);
-                    CborOrderedMap<Long, PlutusData> decodedOrdered = CardanoCbor.DIJKSTRA.decodeNonEmptyOrderedMap(
-                        orderedBytes,
-                        item -> ((CborInteger) item).longValueExact(),
-                        item -> PlutusData.fromDataItem(item, CardanoEra.DIJKSTRA)
-                    );
-                    if (!datum.equals(decodedOrdered.get(1L))) {
-                        throw new AssertionError("CborOrderedMap checked lambda round-trip failed");
-                    }
-
-                    try {
-                        CardanoCbor.CONWAY.decodePlutusData(new byte[] { (byte) 0xf6 });
-                        throw new AssertionError("Expected CborException from CardanoCbor.CONWAY.decodePlutusData");
-                    } catch (CborException expected) {
-                        if (expected.getMessage() == null) {
-                            throw new AssertionError("Expected diagnostic message on CborException");
-                        }
-                    }
-
-                    PlutusData dupMap = new PlutusData.Map(List.of(
-                        new kotlin.Pair<>(PlutusData.I(1L), PlutusData.I(10L)),
-                        new kotlin.Pair<>(PlutusData.I(1L), PlutusData.I(20L))
-                    ));
-                    PlutusData decodedDupMap = PlutusData.decode(
-                        dupMap.encodeToByteArray(),
-                        CardanoEra.CONWAY.getDecoderConfig(),
-                        CardanoEra.CONWAY,
-                        1024L
-                    );
-                    if (!dupMap.equals(decodedDupMap)) {
-                        throw new AssertionError("Expected duplicate PlutusData.Map round-trip in Java");
-                    }
-                    CardanoCbor customCardano = new CardanoCbor(CardanoEra.CONWAY, CardanoEra.CONWAY.getDecoderConfig(), CardanoEra.CONWAY.getEncoderConfig(), 4096L);
-                    if (!dupMap.equals(customCardano.decodePlutusData(dupMap.encodeToByteArray()))) {
-                        throw new AssertionError("Expected custom CardanoCbor PlutusData round-trip in Java");
-                    }
-
-                    // Exercise Comparable<PlutusData> (Constr < Map < List < Int < Bytes) and detailed JSON codecs in Java 21
-                    PlutusData maxAltConstr = PlutusData.constrUnsigned(
-                        "18446744073709551615",
-                        List.of(
-                            PlutusData.mapOf(new kotlin.Pair<>(PlutusData.I(1L), PlutusData.bytesOf(new byte[] {(byte) 0xab, (byte) 0xcd}))),
-                            PlutusData.listOf(PlutusData.I(BigInteger.ONE.shiftLeft(80).negate()))
-                        )
-                    );
-                    String detailedJson = maxAltConstr.toJson();
-                    String prettyJson = maxAltConstr.toJson(true);
-                    if (!maxAltConstr.equals(PlutusData.fromJson(detailedJson)) || !maxAltConstr.equals(PlutusData.fromJson(prettyJson, 64))) {
-                        throw new AssertionError("Expected detailed JSON round-trip in Java 21");
-                    }
-                    java.util.ArrayList<PlutusData> unsorted = new java.util.ArrayList<>(List.of(
-                        PlutusData.bytesOf(new byte[] {(byte) 0x80}),
-                        PlutusData.I(42L),
-                        PlutusData.listOf(PlutusData.I(1L)),
-                        PlutusData.mapOf(new kotlin.Pair<>(PlutusData.I(0L), PlutusData.I(1L))),
-                        PlutusData.constrOf(0L),
-                        maxAltConstr
-                    ));
-                    java.util.Collections.sort(unsorted);
-                    List<PlutusData> expectedOrder = List.of(
-                        PlutusData.constrOf(0L),
-                        maxAltConstr,
-                        PlutusData.mapOf(new kotlin.Pair<>(PlutusData.I(0L), PlutusData.I(1L))),
-                        PlutusData.listOf(PlutusData.I(1L)),
-                        PlutusData.I(42L),
-                        PlutusData.bytesOf(new byte[] {(byte) 0x80})
-                    );
-                    if (!unsorted.equals(expectedOrder)) {
-                        throw new AssertionError("Unexpected Comparable<PlutusData> order in Java 21: " + unsorted);
-                    }
-
-                    // Exercise CardanoCbor LongByteBuffer decode/decodeFirst/decodeSequence/encode helpers and Comparable intervals
-                    LongByteBuffer cardanoStream = LongByteBuffer.allocate(256L);
-                    cardanoStream.put((byte) 0x77);
-                    CardanoCbor.DIJKSTRA.encodePlutusData(datum, cardanoStream);
-                    CardanoCbor.DIJKSTRA.encodeTag24(rawDatum, cardanoStream);
-                    CardanoCbor.DIJKSTRA.encodeSet(set, cardanoStream, CborInteger::new);
-                    CardanoCbor.DIJKSTRA.encodeOrderedMap(orderedMap, cardanoStream, CborInteger::new, PlutusData::toDataItem);
-                    CardanoCbor.DIJKSTRA.encodeUnitInterval(interval, cardanoStream);
-                    cardanoStream.flip();
-                    cardanoStream.position(1L);
-                    if (!datum.equals(CardanoCbor.DIJKSTRA.decodeFirstPlutusData(cardanoStream))) {
-                        throw new AssertionError("Expected decodeFirstPlutusData in Java");
-                    }
-                    KeepRaw<PlutusData> streamTag24 = KeepRaw.decodeFirstTag24(
-                        cardanoStream,
-                        CardanoEra.DIJKSTRA,
-                        item -> PlutusData.fromDataItem(item, CardanoEra.DIJKSTRA)
-                    );
-                    if (!datum.equals(streamTag24.getValue())) {
-                        throw new AssertionError("Expected KeepRaw.decodeFirstTag24 in Java");
-                    }
-                    if (!set.equals(CardanoCbor.DIJKSTRA.decodeFirstNonEmptySet(cardanoStream, item -> ((CborInteger) item).longValueExact()))) {
-                        throw new AssertionError("Expected decodeFirstNonEmptySet in Java");
-                    }
-                    if (!orderedMap.equals(CardanoCbor.DIJKSTRA.decodeFirstNonEmptyOrderedMap(
-                        cardanoStream,
-                        item -> ((CborInteger) item).longValueExact(),
-                        item -> PlutusData.fromDataItem(item, CardanoEra.DIJKSTRA)
-                    ))) {
-                        throw new AssertionError("Expected decodeFirstNonEmptyOrderedMap in Java");
-                    }
-                    if (!interval.equals(CardanoCbor.DIJKSTRA.decodeFirstUnitInterval(cardanoStream)) || cardanoStream.hasRemaining()) {
-                        throw new AssertionError("Expected decodeFirstUnitInterval and exact EOF in Java");
-                    }
-                    cardanoStream.position(1L);
-                    if (CardanoCbor.DIJKSTRA.decodeSequence(cardanoStream).size() != 5) {
-                        throw new AssertionError("Expected decodeSequence(LongByteBuffer) size 5 in Java");
-                    }
-                    BigInteger twoPow64 = BigInteger.ONE.shiftLeft(64);
-                    UnitInterval nearOne = UnitInterval.of(twoPow64.subtract(BigInteger.TWO), twoPow64.subtract(BigInteger.ONE));
-                    if (!(nearOne.toDouble() < 1.0) || interval.compareTo(nearOne) >= 0 || nearOne.toBigDecimal() == null) {
-                        throw new AssertionError("Expected UnitInterval Comparable, toBigDecimal, and < 1.0 toDouble in Java");
-                    }
-                }
-            }
-            """.trimIndent(),
-        )
-
-        val javaClasses = tempDir.resolve("cardano-java-classes").also { Files.createDirectories(it) }
-        val (javacExit, javacOutput) =
-            runProcess(
-                listOf(
-                    javaExecutable("javac"),
-                    "--release",
-                    "21",
-                    "-Xlint:all",
-                    "-Werror",
-                    "-cp",
-                    compileClasspath,
-                    "-d",
-                    javaClasses.toString(),
-                    javaSource.toString(),
-                ),
-            )
-        assertEquals(0, javacExit, "Cardano javac --release 21 failed:\n$javacOutput")
-
-        val (javaExit, javaOutput) =
-            runProcess(
-                listOf(
-                    javaExecutable("java"),
-                    "-cp",
-                    "$javaClasses${File.pathSeparator}$runtimeClasspath",
-                    "CardanoJavaConsumer",
-                ),
-            )
-        assertEquals(0, javaExit, "CardanoJavaConsumer execution failed:\n$javaOutput")
-
-        val kotlinCompilerClasspath = requiredProperty("kotlinx.cbor.kotlinCompilerClasspath")
-        val ktSource = tempDir.resolve("CardanoKotlinConsumer.kt")
-        Files.writeString(
-            ktSource,
-            """
-            import kotlinx.cbor.cardano.*
-            import kotlinx.cbor.cardano.ledger.*
-
-            fun main() {
-                val p = PlutusData.constrOf(8L, PlutusData.I(99L))
-                val roundTrip = PlutusData.decode(p.encodeToByteArray(), CardanoEra.DIJKSTRA)
-                check(p == roundTrip)
-                val omap = CborOrderedMap.ofNonEmpty(listOf("b" to 1L, "a" to 2L))
-                val omapBytes = omap.encodeToByteArray({ kotlinx.cbor.model.CborTextString(it) }, { kotlinx.cbor.model.CborInteger(it) })
-                val decodedOmap = CardanoCbor.DIJKSTRA.decodeNonEmptyOrderedMap(
-                    omapBytes,
-                    { (it as kotlinx.cbor.model.CborTextString).value },
-                    { (it as kotlinx.cbor.model.CborInteger).value.longValueExact() },
-                )
-                check(decodedOmap.toEntryList() == listOf("b" to 1L, "a" to 2L))
-                check(CardanoEra.fromHfcBlockTag(8) == CardanoEra.DIJKSTRA)
-                val maxInput = CardanoTxInput(ByteArray(32), ULong.MAX_VALUE)
-                check(CardanoTxInput.fromDataItem(maxInput.toDataItem()).indexU64 == ULong.MAX_VALUE)
-                val rich = PlutusData.constrUnsigned(
-                    "18446744073709551615",
-                    listOf(
-                        PlutusData.mapOf(PlutusData.I(1L) to PlutusData.bytesFromHex("deadbeef")),
-                        PlutusData.listOf(PlutusData.I(java.math.BigInteger.ONE.shiftLeft(80))),
-                    ),
-                )
-                check(PlutusData.fromJson(rich.toJson()) == rich)
-                check(PlutusData.fromJson(rich.toJson(pretty = true)) == rich)
-                val variants = listOf(
-                    PlutusData.bytesFromHex("01"),
-                    PlutusData.I(1L),
-                    PlutusData.listOf(),
-                    PlutusData.mapOf(),
-                    PlutusData.constrOf(0L),
-                )
-                check(variants.sorted() == variants.reversed())
-            }
-            """.trimIndent(),
-        )
-        val ktClasses = tempDir.resolve("cardano-kt-classes").also { Files.createDirectories(it) }
-        val (kotlincExit, kotlincOut) =
-            runProcess(
-                listOf(
-                    javaExecutable("java"),
-                    "-cp",
-                    kotlinCompilerClasspath,
-                    "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
-                    "-jvm-target",
-                    "21",
-                    "-no-stdlib",
-                    "-cp",
-                    compileClasspath,
-                    "-d",
-                    ktClasses.toString(),
-                    ktSource.toString(),
-                ),
-            )
-        assertEquals(0, kotlincExit, "Cardano kotlinc failed:\n$kotlincOut")
-
-        val (ktRunExit, ktRunOut) =
-            runProcess(
-                listOf(
-                    javaExecutable("java"),
-                    "-cp",
-                    "$ktClasses${File.pathSeparator}$runtimeClasspath",
-                    "CardanoKotlinConsumerKt",
-                ),
-            )
-        assertEquals(0, ktRunExit, "CardanoKotlinConsumerKt failed:\n$ktRunOut")
-    }
-
     private data class BytecodeMemberInfo(
         val owner: String,
         val kind: String,
@@ -1732,7 +1299,7 @@ class PublishingAndJavaApiTest {
     }
 
     @Test
-    fun `published core and cardano jars expose zero non-synthetic internal slice or hyphenated signatures and declare checked CborException`() {
+    fun `published core jar exposes zero non-synthetic internal slice or hyphenated signatures and declares checked CborException`() {
         val forbiddenTokens =
             listOf(
                 "java/lang/foreign/MemorySegment",
@@ -1743,57 +1310,55 @@ class PublishingAndJavaApiTest {
                 "\$kotlinx_cbor",
             )
         val classesByName = LinkedHashMap<String, BytecodeClassInfo>()
+        val jarFile = File(requiredProperty("kotlinx.cbor.mainJar"))
+        assertTrue(jarFile.isFile, "Missing JAR for kotlinx.cbor.mainJar: $jarFile")
+        val violations = ArrayList<String>()
 
-        for (jarProp in listOf("kotlinx.cbor.mainJar", "kotlinx.cbor.cardano.mainJar")) {
-            val jarFile = File(requiredProperty(jarProp))
-            assertTrue(jarFile.isFile, "Missing JAR for $jarProp: $jarFile")
-            val violations = ArrayList<String>()
-            JarFile(jarFile).use { jar ->
-                for (entry in jar.entries()) {
-                    assertFalse(
-                        entry.name.contains("TrustedSlice"),
-                        "TrustedSlice must not exist in published JAR ${jarFile.name}: ${entry.name}",
-                    )
-                    if (!entry.name.endsWith(".class") || entry.name == "module-info.class") continue
-                    val cls = jar.getInputStream(entry).use { parseClassBytes(it.readBytes()) }
-                    classesByName[cls.name] = cls
-                    val isPublicClass = (cls.accessFlags and 0x0001) != 0 && !cls.synthetic
-                    if (!isPublicClass) continue
+        JarFile(jarFile).use { jar ->
+            for (entry in jar.entries()) {
+                assertFalse(
+                    entry.name.contains("TrustedSlice"),
+                    "TrustedSlice must not exist in published JAR ${jarFile.name}: ${entry.name}",
+                )
+                if (!entry.name.endsWith(".class") || entry.name == "module-info.class") continue
+                val cls = jar.getInputStream(entry).use { parseClassBytes(it.readBytes()) }
+                classesByName[cls.name] = cls
+                val isPublicClass = (cls.accessFlags and 0x0001) != 0 && !cls.synthetic
+                if (!isPublicClass) continue
 
-                    val classSig = cls.signature.orEmpty()
+                val classSig = cls.signature.orEmpty()
+                for (token in forbiddenTokens) {
+                    if (cls.name.contains(token) || classSig.contains(token)) {
+                        violations.add("${cls.name} (class signature): contains $token in '$classSig'")
+                    }
+                }
+
+                for (member in cls.fields + cls.methods) {
+                    val isPublicOrProtected = (member.accessFlags and (0x0001 or 0x0004)) != 0
+                    if (!isPublicOrProtected || member.synthetic) continue
+                    val combined = "${member.name} ${member.descriptor} ${member.signature.orEmpty()}"
                     for (token in forbiddenTokens) {
-                        if (cls.name.contains(token) || classSig.contains(token)) {
-                            violations.add("${cls.name} (class signature): contains $token in '$classSig'")
+                        if (combined.contains(token)) {
+                            violations.add("${cls.name}.${member.name} (${member.kind}): contains '$token' in '$combined'")
                         }
                     }
-
-                    for (member in cls.fields + cls.methods) {
-                        val isPublicOrProtected = (member.accessFlags and (0x0001 or 0x0004)) != 0
-                        if (!isPublicOrProtected || member.synthetic) continue
-                        val combined = "${member.name} ${member.descriptor} ${member.signature.orEmpty()}"
-                        for (token in forbiddenTokens) {
-                            if (combined.contains(token)) {
-                                violations.add("${cls.name}.${member.name} (${member.kind}): contains '$token' in '$combined'")
-                            }
-                        }
-                        if ('-' in member.name) {
-                            violations.add("${cls.name}.${member.name}${member.descriptor} (${member.kind}): hyphen-mangled name")
-                        }
+                    if ('-' in member.name) {
+                        violations.add("${cls.name}.${member.name}${member.descriptor} (${member.kind}): hyphen-mangled name")
                     }
                 }
             }
-            assertTrue(
-                violations.isEmpty(),
-                "ABI bytecode violations in ${jarFile.name}:\n${violations.joinToString("\n")}",
-            )
         }
+        assertTrue(
+            violations.isEmpty(),
+            "ABI bytecode violations in ${jarFile.name}:\n${violations.joinToString("\n")}",
+        )
 
         fun requireMethod(
             owner: String,
             name: String,
             descriptor: String,
         ): BytecodeMemberInfo {
-            val cls = requireNotNull(classesByName[owner]) { "Missing class $owner in published JARs" }
+            val cls = requireNotNull(classesByName[owner]) { "Missing class $owner in published JAR" }
             return requireNotNull(
                 cls.methods.firstOrNull { !it.synthetic && it.name == name && it.descriptor == descriptor },
             ) {
@@ -1842,9 +1407,6 @@ class PublishingAndJavaApiTest {
                 requireMethod("kotlinx/cbor/model/CborEmbedded", "decode", "([B)Lkotlinx/cbor/model/CborDataItem;"),
                 requireMethod("kotlinx/cbor/model/CborUri", "decode", "([B)Ljava/net/URI;"),
                 requireMethod("kotlinx/cbor/model/CborSimpleValue", "ofUnsigned", "(I)Lkotlinx/cbor/model/CborSimpleValue;"),
-                requireMethod("kotlinx/cbor/cardano/CardanoCbor", "decodePlutusData", "([B)Lkotlinx/cbor/cardano/PlutusData;"),
-                requireMethod("kotlinx/cbor/cardano/CborItemDecoder", "decode", "(Lkotlinx/cbor/model/CborDataItem;)Ljava/lang/Object;"),
-                requireMethod("kotlinx/cbor/cardano/CborItemEncoder", "encode", "(Ljava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;"),
             )
         for (method in checkedMethods) {
             assertTrue(
