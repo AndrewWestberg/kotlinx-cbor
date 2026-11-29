@@ -1405,7 +1405,7 @@ private class CborDiagnosticParser(
                 if (frame.totalBytes > maxStringBytes) {
                     fail("Indefinite byte string total length exceeds maxStringBytes ($maxStringBytes)", frame.lastChunkOffset)
                 }
-                if (item.cbor != null) frame.hasChunkSlice = true
+                if (item.hasRawWire) frame.hasChunkSlice = true
                 chunks.add(item)
             }
             is CborTextString -> {
@@ -1420,7 +1420,7 @@ private class CborDiagnosticParser(
                 if (frame.totalBytes > maxStringBytes) {
                     fail("Indefinite text string total length exceeds maxStringBytes ($maxStringBytes)", frame.lastChunkOffset)
                 }
-                if (item.cbor != null) frame.hasChunkSlice = true
+                if (item.hasRawWire) frame.hasChunkSlice = true
                 chunks.add(item)
             }
             else ->

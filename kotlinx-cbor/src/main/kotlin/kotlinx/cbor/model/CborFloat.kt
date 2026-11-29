@@ -64,7 +64,7 @@ public class CborFloat private constructor(
 
     @JvmSynthetic
     internal fun copyWithTag(newTag: CborTag?): CborFloat {
-        val slice = cbor
+        val slice = rawWireOrNull()
         return if (slice != null) {
             trusted(value, type, newTag, slice)
         } else {
@@ -101,7 +101,7 @@ public class CborFloat private constructor(
             value: Double?,
             type: CborOtherType,
             tag: CborTag?,
-            cbor: MemorySegment?,
+            cbor: Any?,
         ): CborFloat = CborFloat(value, type, tag, cbor, trustedSlice = true)
     }
 }

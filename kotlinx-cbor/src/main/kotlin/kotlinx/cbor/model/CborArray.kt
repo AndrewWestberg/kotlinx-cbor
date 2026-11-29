@@ -58,11 +58,13 @@ public class CborArray
 
         init {
             items.owner = this
-            val initialSlice = cbor
-            if (!trustedSlice && initialSlice != null) {
-                validateContainerSlice(initialSlice, CborMajorType.ARRAY, chunked, "CborArray")
+            if (!trustedSlice) {
+                val initialSlice = cbor
+                if (initialSlice != null) {
+                    validateContainerSlice(initialSlice, CborMajorType.ARRAY, chunked, "CborArray")
+                }
             }
-            if (initialSlice != null) {
+            if (hasRawWire) {
                 registerCachedSubtree()
             }
         }
@@ -100,11 +102,11 @@ public class CborArray
 
         @JvmSynthetic
         internal fun streamingFlowOrNull(): Flow<CborDataItem>? =
-            if (chunked && cbor == null && rawItems.isEmpty() && !flowCollected) chunkWriterFlow else null
+            if (chunked && !hasRawWire && rawItems.isEmpty() && !flowCollected) chunkWriterFlow else null
 
         @JvmSynthetic
         internal fun copyWithTag(newTag: CborTag?): CborArray {
-            val slice = cbor
+            val slice = rawWireOrNull()
             return CborArray(
                 rawItems = rawItems,
                 items = InvalidatingMutableList(rawItems),
@@ -124,7 +126,7 @@ public class CborArray
         internal fun semanticItems(): List<CborDataItem> = materializedItems()
 
         private fun materializedItems(): MutableList<CborDataItem> {
-            if (chunked && cbor == null && rawItems.isEmpty() && !flowCollected) {
+            if (chunked && !hasRawWire && rawItems.isEmpty() && !flowCollected) {
                 runBlocking { chunkWriterFlow.collect { rawItems.add(it) } }
                 flowCollected = true
             }
@@ -391,7 +393,7 @@ public class CborArray
             internal fun trusted(
                 items: MutableList<CborDataItem>,
                 tag: CborTag?,
-                cbor: MemorySegment,
+                cbor: Any,
                 chunked: Boolean,
             ): CborArray = CborArray(items, InvalidatingMutableList(items), tag, cbor, chunked, emptyFlow(), trustedSlice = true)
         }

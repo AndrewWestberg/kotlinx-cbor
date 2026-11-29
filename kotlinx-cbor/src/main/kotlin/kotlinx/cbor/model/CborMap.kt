@@ -67,11 +67,13 @@ public class CborMap
                     rawEntryPairs = null
                 }
             }
-            val initialSlice = cbor
-            if (!trustedSlice && initialSlice != null) {
-                validateContainerSlice(initialSlice, CborMajorType.MAP, chunked, "CborMap")
+            if (!trustedSlice) {
+                val initialSlice = cbor
+                if (initialSlice != null) {
+                    validateContainerSlice(initialSlice, CborMajorType.MAP, chunked, "CborMap")
+                }
             }
-            if (initialSlice != null) {
+            if (hasRawWire) {
                 registerCachedSubtree()
             }
         }
@@ -157,11 +159,11 @@ public class CborMap
 
         @JvmSynthetic
         internal fun streamingFlowOrNull(): Flow<Pair<CborDataItem, CborDataItem>>? =
-            if (chunked && cbor == null && rawEntryPairs == null && rawItems.isEmpty() && !flowCollected) chunkWriterFlow else null
+            if (chunked && !hasRawWire && rawEntryPairs == null && rawItems.isEmpty() && !flowCollected) chunkWriterFlow else null
 
         @JvmSynthetic
         internal fun copyWithTag(newTag: CborTag?): CborMap {
-            val slice = cbor
+            val slice = rawWireOrNull()
             return CborMap(
                 rawItems = rawItems,
                 items = InvalidatingMutableMap(rawItems),
@@ -232,7 +234,7 @@ public class CborMap
         internal fun semanticItems(): Map<CborDataItem, CborDataItem> = materializedItems()
 
         private fun materializedItems(): MutableMap<CborDataItem, CborDataItem> {
-            if (chunked && cbor == null && rawItems.isEmpty() && !flowCollected) {
+            if (chunked && !hasRawWire && rawItems.isEmpty() && !flowCollected) {
                 runBlocking { chunkWriterFlow.collect { (key, value) -> rawItems[key] = value } }
                 flowCollected = true
             }
@@ -880,7 +882,7 @@ public class CborMap
             internal fun trusted(
                 items: MutableMap<CborDataItem, CborDataItem>,
                 tag: CborTag?,
-                cbor: MemorySegment,
+                cbor: Any,
                 chunked: Boolean,
                 rawEntryPairs: MutableList<Pair<CborDataItem, CborDataItem>>? = null,
             ): CborMap =

@@ -136,10 +136,11 @@ public class CborParser private constructor(
     private var cachedPreviewConfig: CborDecoderConfig? = null
     private var cachedPreviewParser: CborParser? = null
 
-    // Active iterative tree materialization state (for pipe window retention & suppression of redundant key tracking)
+    // Active iterative tree materialization state (for paged wire slabs & suppression of redundant key tracking)
+    private val pipeSlabPager: WireSlabPager? = if (pipeOrNull != null) WireSlabPager() else null
     private var activeTreeBuildBaseDepth: Int = -1
     private var activeTreeStartStreamOffset: Long = -1L
-    private var activeTreeSpool: ActiveTreeSpool? = null
+    private var activeTreePager: WireSlabPager? = null
 
     public val isClosed: Boolean
         get() = closed
@@ -1890,32 +1891,6 @@ public class CborParser private constructor(
         return cur
     }
 
-    private fun attachOuterPendingTag(
-        outerTag: CborTag?,
-        innerTag: CborTag?,
-    ): CborTag? {
-        if (outerTag == null) return innerTag
-        if (innerTag == null) return outerTag
-        val chain = ArrayList<CborTag>(4)
-        var cur: CborTag? = innerTag
-        while (cur != null) {
-            chain.add(cur)
-            cur = cur.tag
-        }
-        var acc: CborTag = outerTag
-        for (i in chain.lastIndex downTo 0) {
-            val t = chain[i]
-            val tSlice = t.cbor
-            acc =
-                if (tSlice != null) {
-                    CborTag.trusted(t.ulongValue, acc, tSlice)
-                } else {
-                    CborTag(t.ulongValue, acc)
-                }
-        }
-        return acc
-    }
-
     private fun countOuterPendingTags(tag: CborTag?): Int {
         var c = 0
         var cur = tag
@@ -2069,15 +2044,16 @@ public class CborParser private constructor(
             val bodyStart = windowPos - currentHeaderLen
             val tagChain = parseSliceTagHeaders(itemWinStart, bodyStart, outerTag = null)
             val rootFrame =
-                SliceTreeFrame(
+                TreeFrame(
                     major = openParserFrame.major,
                     indefinite = openParserFrame.indefinite,
                     declaredRemaining = openParserFrame.remaining,
-                    bodyWinStart = bodyStart,
+                    bodyStart = bodyStart,
                     tag = tagChain,
                     containerParsedDepth = initialDepth + depth - 1,
                     parserFrameDepth = depth - 1,
                     maxPreallocBytes = config.streamConstraints.maxPreallocationBytes,
+                    keepAllDuplicates = config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.KEEP_ALL,
                 )
             return materializeSliceLoop(initialOuterTag = null, initialOpenFrame = rootFrame)
         } catch (e: CborException) {
@@ -2125,7 +2101,7 @@ public class CborParser private constructor(
     private fun buildScalarItemFromCurrent(
         tok: CborTokenType,
         tagChain: CborTag?,
-        bodySlice: MemorySegment,
+        bodySlice: Any,
         parsedDepth: Int,
     ): CborDataItem {
         val item: CborDataItem =
@@ -2155,19 +2131,25 @@ public class CborParser private constructor(
 
     private fun materializeSliceLoop(
         initialOuterTag: CborTag?,
-        initialOpenFrame: SliceTreeFrame?,
+        initialOpenFrame: TreeFrame?,
     ): CborDataItem {
-        val stack = ArrayList<SliceTreeFrame>(4)
+        val stack = ArrayList<TreeFrame>(4)
+        val keepAllDuplicates = config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.KEEP_ALL
         var pendingTag: CborTag? = initialOuterTag
         if (initialOpenFrame != null) {
             stack.add(initialOpenFrame)
         }
 
+        cachedText = null
+        cachedBytes = null
         while (true) {
             val topBefore = stack.lastOrNull()
             val atMapKeyStart =
                 topBefore != null && topBefore.major == 5 && !topBefore.hasPendingKey && pendingTag == null
-            prepareNextTokenTransition()
+            if (pendingTagDepth == 0) {
+                activeTagCount = 0
+                activeInnermostTag = 0uL
+            }
             val tok = tryNextTokenFast() ?: nextTokenSlowSlice() ?: failIncompleteOrTruncated(streamOffset, 0L)
 
             if (atMapKeyStart && tok != CborTokenType.END_MAP) {
@@ -2188,10 +2170,10 @@ public class CborParser private constructor(
 
             if (tok.isStructureEnd) {
                 val finished = stack.removeAt(stack.lastIndex)
-                val slice = window.asSlice(finished.bodyWinStart, windowPos - finished.bodyWinStart)
+                val slice = window.asSlice(finished.bodyStart, windowPos - finished.bodyStart)
                 val completed = finished.finish(slice, config.duplicateMapKeyPolicy)
                 if (stack.isEmpty()) return completed
-                attachChildToSliceFrame(stack[stack.lastIndex], completed)
+                attachChildToTreeFrame(stack[stack.lastIndex], completed)
                 continue
             }
 
@@ -2203,15 +2185,16 @@ public class CborParser private constructor(
             if (tok.isStructureStart) {
                 val openedParserFrame = framePool[depth - 1]
                 stack.add(
-                    SliceTreeFrame(
+                    TreeFrame(
                         major = openedParserFrame.major,
                         indefinite = openedParserFrame.indefinite,
                         declaredRemaining = openedParserFrame.remaining,
-                        bodyWinStart = bodyStart,
+                        bodyStart = bodyStart,
                         tag = itemTag,
                         containerParsedDepth = itemParsedDepth,
                         parserFrameDepth = depth - 1,
                         maxPreallocBytes = config.streamConstraints.maxPreallocationBytes,
+                        keepAllDuplicates = keepAllDuplicates,
                     ),
                 )
                 continue
@@ -2234,12 +2217,12 @@ public class CborParser private constructor(
                 }
 
             if (stack.isEmpty()) return completed
-            attachChildToSliceFrame(stack[stack.lastIndex], completed)
+            attachChildToTreeFrame(stack[stack.lastIndex], completed)
         }
     }
 
-    private fun attachChildToSliceFrame(
-        frame: SliceTreeFrame,
+    private fun attachChildToTreeFrame(
+        frame: TreeFrame,
         child: CborDataItem,
     ) {
         when (frame.major) {
@@ -2284,15 +2267,16 @@ public class CborParser private constructor(
         }
     }
 
-    private class SliceTreeFrame(
+    private class TreeFrame(
         val major: Int,
         val indefinite: Boolean,
         declaredRemaining: Long,
-        val bodyWinStart: Long,
+        val bodyStart: Long,
         val tag: CborTag?,
         val containerParsedDepth: Int,
         val parserFrameDepth: Int,
         maxPreallocBytes: Int,
+        keepAllDuplicates: Boolean,
     ) {
         private val cappedInitCap: Int =
             if (!indefinite && declaredRemaining > 0L) {
@@ -2306,7 +2290,8 @@ public class CborParser private constructor(
         val arrayItems: ArrayList<CborDataItem>? = if (major == 4) ArrayList(cappedInitCap) else null
         val mapEntries: LinkedHashMap<CborDataItem, CborDataItem>? =
             if (major == 5) LinkedHashMap(maxOf(4, cappedInitCap)) else null
-        var rawPairs: ArrayList<Pair<CborDataItem, CborDataItem>>? = if (major == 5) ArrayList(cappedInitCap) else null
+        val rawPairs: ArrayList<Pair<CborDataItem, CborDataItem>>? =
+            if (major == 5 && keepAllDuplicates) ArrayList(cappedInitCap) else null
         var sawDuplicateKeys: Boolean = false
         var pendingKey: CborDataItem? = null
         var hasPendingKey: Boolean = false
@@ -2314,7 +2299,7 @@ public class CborParser private constructor(
         var keyFirstByte: Int = 0
 
         fun finish(
-            slice: MemorySegment,
+            slice: Any,
             policy: DuplicateMapKeyPolicy,
         ): CborDataItem {
             val out: CborDataItem =
@@ -2344,7 +2329,7 @@ public class CborParser private constructor(
     }
 
     // =========================================================================
-    // Streaming Bounded-Pipe Iterative Tree Materializer
+    // Streaming Bounded-Pipe Single-Pass Paged-Slab Tree Materializer
     // =========================================================================
 
     private suspend fun readNextItemPipe(
@@ -2384,35 +2369,46 @@ public class CborParser private constructor(
             fail("CBOR tag nesting depth exceeds maxNestingDepth ($effectiveMaxDepth)", streamOffset, firstByte)
         }
 
+        val pager = pipeSlabPager!!
         val treeStartStream = streamOffset
-        val spoolTracker = ActiveTreeSpool(baseStreamOffset = treeStartStream, initialWindowAnchor = windowPos)
+        pager.beginTree(
+            baseStreamOffset = treeStartStream,
+            currentWindow = window,
+            currentEpoch = windowReadEpoch,
+            initialWindowPos = windowPos,
+        )
         val baseDepth = depth
         val savedBaseDepth = activeTreeBuildBaseDepth
         val savedTreeStart = activeTreeStartStreamOffset
-        val savedSpool = activeTreeSpool
+        val savedPager = activeTreePager
         activeTreeBuildBaseDepth = baseDepth
         activeTreeStartStreamOffset = treeStartStream
-        activeTreeSpool = spoolTracker
+        activeTreePager = pager
         try {
-            val rootNode =
+            val item =
                 materializePipeLoop(
-                    spoolTracker = spoolTracker,
-                    initialDeferredTags = null,
+                    pager = pager,
                     initialOuterTag = initialTag,
                     initialOpenFrame = null,
                 )
-            val baseSeg = spoolTracker.finishSegment(window, windowPos, this)
-            val item = materializeDeferredRoot(rootNode, baseSeg)
+            pager.ensureCopied(window, windowPos, windowLen, allowPrefetch = true)
+            consumeWindowUpTo(windowPos)
+            pager.finishTreeAfterConsume(window, windowPos, windowLen, windowReadEpoch)
             currentToken = null
             currentItemWindowStart = -1L
             return item
         } catch (e: CborException) {
+            pager.abortTree()
+            activeTreePager = savedPager
             recoverFromTreeBuildFailureSuspend(baseDepth)
             throw e
+        } catch (t: Throwable) {
+            pager.abortTree()
+            throw t
         } finally {
             activeTreeBuildBaseDepth = savedBaseDepth
             activeTreeStartStreamOffset = savedTreeStart
-            activeTreeSpool = savedSpool
+            activeTreePager = savedPager
         }
     }
 
@@ -2450,155 +2446,149 @@ public class CborParser private constructor(
             }
         }
 
+        val pager = pipeSlabPager!!
+
         // Case 1: Scalar already finished during nextToken()
         if (tok == CborTokenType.UNSIGNED_INTEGER ||
             tok == CborTokenType.NEGATIVE_INTEGER ||
             tok == CborTokenType.SIMPLE_VALUE ||
             tok == CborTokenType.FLOAT
         ) {
-            if (currentItemWindowStart >= 0L) {
-                val startInWin = currentItemWindowStart
-                val endInWin = windowPos
-                val bodyStart = endInWin - currentHeaderLen
-                val tagChain = parseSliceTagHeaders(startInWin, bodyStart, outerTag = null)
-                val bodySlice = window.asSlice(bodyStart, currentHeaderLen.toLong())
-                retainWindowRange(startInWin, endInWin)
-                currentItemWindowStart = -1L
-                return buildScalarItemFromCurrent(tok, tagChain, bodySlice, parsedDepth = initialDepth + depth)
-            }
-            val tagSeg = MemorySegment.ofArray(pendingTagRawSpool.toByteArray())
-            val tagChain = parseSegmentTagHeaders(tagSeg, 0L, tagSeg.byteSize(), outerTag = null)
-            val bodyBytes = currentHeaderBytes.copyOf(currentHeaderLen)
-            return buildScalarItemFromCurrent(
-                tok,
-                tagChain,
-                MemorySegment.ofArray(bodyBytes),
-                parsedDepth = initialDepth + depth,
-            )
+            beginPagerForCurrentPrefix(pager, includeCurrentHeader = true)
+            pager.ensureCopied(window, windowPos, windowLen, allowPrefetch = true)
+            val tagEndRel = pendingTagRawSpool.size.toLong()
+            val bodyEndRel = pager.currentRelOffset(windowPos)
+            val tagChain = buildTagsFromPagerPrefix(pager)
+            val bodySlice = pager.sliceAlreadyCopied(tagEndRel, bodyEndRel)
+            consumeWindowUpTo(windowPos)
+            pager.finishTreeAfterConsume(window, windowPos, windowLen, windowReadEpoch)
+            currentItemWindowStart = -1L
+            return buildScalarItemFromCurrent(tok, tagChain, bodySlice, parsedDepth = initialDepth + depth)
         }
 
         // Case 2: Definite string before payload bytes read
         if (tok == CborTokenType.BYTE_STRING || tok == CborTokenType.TEXT_STRING) {
-            val payloadLen = remainingPayloadBytes
-            if (currentItemWindowStart >= 0L && windowLen - windowPos >= payloadLen) {
-                val startInWin = currentItemWindowStart
-                val bodyStart = windowPos - currentHeaderLen
-                val tagChain = parseSliceTagHeaders(startInWin, bodyStart, outerTag = null)
-                check(trySkipDefiniteStringInWindow())
-                val endInWin = windowPos
-                val bodySlice = window.asSlice(bodyStart, endInWin - bodyStart)
-                retainWindowRange(startInWin, endInWin)
-                return if (tok == CborTokenType.BYTE_STRING) {
-                    CborByteString.trusted(tagChain, bodySlice).also { it.parsedDepth = initialDepth + depth }
-                } else {
-                    CborTextString.trusted(tagChain, bodySlice).also { it.parsedDepth = initialDepth + depth }
-                }
-            }
-            val spoolTracker =
-                createSpoolForCurrentPrefix(
-                    includeCurrentHeader = true,
-                    initialCapHint = pendingTagRawSpool.size + currentHeaderLen + minOf(payloadLen, 65_536L),
-                )
+            beginPagerForCurrentPrefix(pager, includeCurrentHeader = true)
+            pager.ensureCopied(window, windowPos, windowLen, allowPrefetch = true)
             val tagEndRel = pendingTagRawSpool.size.toLong()
+            val tagChain = buildTagsFromPagerPrefix(pager)
             val savedTreeStart = activeTreeStartStreamOffset
-            val savedSpool = activeTreeSpool
+            val savedPager = activeTreePager
             activeTreeStartStreamOffset = currentItemStartOffset
-            activeTreeSpool = spoolTracker
+            activeTreePager = pager
             try {
-                finishPendingStringPayload()
-                val baseSeg = spoolTracker.finishSegment(window, windowPos, this)
-                val tagChain = parseSegmentTagHeaders(baseSeg, 0L, tagEndRel, outerTag = null)
-                val bodySlice = baseSeg.asSlice(tagEndRel, baseSeg.byteSize() - tagEndRel)
+                if (!trySkipDefiniteStringInWindow()) {
+                    finishPendingStringPayload()
+                }
+                val bodyEndRel = pager.currentRelOffset(windowPos)
+                val bodySlice = pager.slice(window, windowPos, windowLen, tagEndRel, bodyEndRel)
+                consumeWindowUpTo(windowPos)
+                pager.finishTreeAfterConsume(window, windowPos, windowLen, windowReadEpoch)
+                currentItemWindowStart = -1L
                 return if (tok == CborTokenType.BYTE_STRING) {
                     CborByteString.trusted(tagChain, bodySlice).also { it.parsedDepth = initialDepth + depth }
                 } else {
                     CborTextString.trusted(tagChain, bodySlice).also { it.parsedDepth = initialDepth + depth }
                 }
+            } catch (t: Throwable) {
+                pager.abortTree()
+                throw t
             } finally {
                 activeTreeStartStreamOffset = savedTreeStart
-                activeTreeSpool = savedSpool
+                activeTreePager = savedPager
             }
         }
 
         // Case 3 & 4: TAG or Structure start
         val includeHeader = tok.isStructureStart
-        val spoolTracker = createSpoolForCurrentPrefix(includeCurrentHeader = includeHeader, initialCapHint = 128L)
-        val preTags = buildDeferredTagsFromPendingSpool()
+        beginPagerForCurrentPrefix(pager, includeCurrentHeader = includeHeader)
+        pager.ensureCopied(window, windowPos, windowLen, allowPrefetch = true)
+        val preTags = buildTagsFromPagerPrefix(pager)
         val baseDepth = if (tok.isStructureStart) depth - 1 else depth
         val savedBaseDepth = activeTreeBuildBaseDepth
         val savedTreeStart = activeTreeStartStreamOffset
-        val savedSpool = activeTreeSpool
+        val savedPager = activeTreePager
         activeTreeBuildBaseDepth = baseDepth
         activeTreeStartStreamOffset = currentItemStartOffset
-        activeTreeSpool = spoolTracker
+        activeTreePager = pager
         try {
-            val rootNode =
+            val item =
                 if (tok == CborTokenType.TAG) {
                     materializePipeLoop(
-                        spoolTracker = spoolTracker,
-                        initialDeferredTags = preTags,
-                        initialOuterTag = null,
+                        pager = pager,
+                        initialOuterTag = preTags,
                         initialOpenFrame = null,
                     )
                 } else {
                     val openParserFrame = framePool[depth - 1]
                     openParserFrame.disableDuplicateKeyTrackingForTreeBuild()
                     val bodyRelStart = pendingTagRawSpool.size.toLong()
-                    val openPipeFrame =
-                        PipeTreeFrame(
+                    val openFrame =
+                        TreeFrame(
                             major = openParserFrame.major,
                             indefinite = openParserFrame.indefinite,
                             declaredRemaining = openParserFrame.remaining,
-                            bodyRelStart = bodyRelStart,
-                            outerTag = null,
-                            deferredTags = preTags,
+                            bodyStart = bodyRelStart,
+                            tag = preTags,
                             containerParsedDepth = initialDepth + depth - 1,
                             parserFrameDepth = depth - 1,
                             maxPreallocBytes = config.streamConstraints.maxPreallocationBytes,
+                            keepAllDuplicates = config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.KEEP_ALL,
                         )
                     materializePipeLoop(
-                        spoolTracker = spoolTracker,
-                        initialDeferredTags = null,
+                        pager = pager,
                         initialOuterTag = null,
-                        initialOpenFrame = openPipeFrame,
+                        initialOpenFrame = openFrame,
                     )
                 }
-            val baseSeg = spoolTracker.finishSegment(window, windowPos, this)
-            return materializeDeferredRoot(rootNode, baseSeg)
+            pager.ensureCopied(window, windowPos, windowLen, allowPrefetch = true)
+            consumeWindowUpTo(windowPos)
+            pager.finishTreeAfterConsume(window, windowPos, windowLen, windowReadEpoch)
+            currentItemWindowStart = -1L
+            return item
         } catch (e: CborException) {
+            pager.abortTree()
+            activeTreePager = savedPager
             recoverFromTreeBuildFailureSuspend(baseDepth)
             throw e
+        } catch (t: Throwable) {
+            pager.abortTree()
+            throw t
         } finally {
             activeTreeBuildBaseDepth = savedBaseDepth
             activeTreeStartStreamOffset = savedTreeStart
-            activeTreeSpool = savedSpool
+            activeTreePager = savedPager
         }
     }
 
-    private fun createSpoolForCurrentPrefix(
+    private fun beginPagerForCurrentPrefix(
+        pager: WireSlabPager,
         includeCurrentHeader: Boolean,
-        initialCapHint: Long,
-    ): ActiveTreeSpool {
+    ) {
         if (currentItemWindowStart >= 0L) {
-            return ActiveTreeSpool(baseStreamOffset = currentItemStartOffset, initialWindowAnchor = currentItemWindowStart)
+            pager.beginTree(
+                baseStreamOffset = currentItemStartOffset,
+                currentWindow = window,
+                currentEpoch = windowReadEpoch,
+                initialWindowPos = currentItemWindowStart,
+            )
+        } else {
+            pager.beginTreePreseeded(
+                baseStreamOffset = currentItemStartOffset,
+                initialWindowPos = windowPos,
+                prefix1 = pendingTagRawSpool.buffer,
+                prefix1Len = pendingTagRawSpool.size,
+                prefix2 = if (includeCurrentHeader) currentHeaderBytes else null,
+                prefix2Len = if (includeCurrentHeader) currentHeaderLen else 0,
+            )
         }
-        val spool = WireSpool(initialCapHint)
-        spool.append(pendingTagRawSpool.buffer, 0, pendingTagRawSpool.size)
-        if (includeCurrentHeader) {
-            spool.append(currentHeaderBytes, 0, currentHeaderLen)
-        }
-        return ActiveTreeSpool(
-            baseStreamOffset = currentItemStartOffset,
-            initialWindowAnchor = windowPos,
-            preseededSpool = spool,
-        )
     }
 
-    private fun buildDeferredTagsFromPendingSpool(): ArrayList<DeferredTag>? {
+    private fun buildTagsFromPagerPrefix(pager: WireSlabPager): CborTag? {
         if (activeTagCount == 0) return null
-        val out = ArrayList<DeferredTag>(activeTagCount)
         val buf = pendingTagRawSpool.buffer
         val limit = pendingTagRawSpool.size
+        var curTag: CborTag? = null
         var p = 0
         var idx = 0
         while (p < limit && idx < activeTagCount) {
@@ -2612,75 +2602,36 @@ public class CborParser private constructor(
                     else -> 8
                 }
             val nextP = p + 1 + argLen
-            out.add(
-                DeferredTag(
-                    ulongValue = pendingTagValues[idx].toULong(),
-                    relStart = p.toLong(),
-                    relEnd = nextP.toLong(),
-                ),
-            )
+            val tagSlice = pager.sliceAlreadyCopied(p.toLong(), nextP.toLong())
+            curTag = CborTag.trusted(pendingTagValues[idx].toULong(), curTag, tagSlice)
             p = nextP
             idx++
-        }
-        return out
-    }
-
-    private fun parseSegmentTagHeaders(
-        seg: MemorySegment,
-        fromPos: Long,
-        toPos: Long,
-        outerTag: CborTag?,
-    ): CborTag? {
-        var curTag = outerTag
-        var p = fromPos
-        while (p < toPos) {
-            val b = seg.get(ValueLayout.JAVA_BYTE, p).toInt() and 0xff
-            val info = b and 31
-            val argLen =
-                when (info) {
-                    in 0..23 -> 0L
-                    24 -> 1L
-                    25 -> 2L
-                    26 -> 4L
-                    else -> 8L
-                }
-            val uVal: ULong =
-                when (argLen) {
-                    0L -> info.toULong()
-                    1L -> (seg.get(ValueLayout.JAVA_BYTE, p + 1L).toInt() and 0xff).toULong()
-                    2L -> (java.lang.Short.reverseBytes(seg.get(ValueLayout.JAVA_SHORT_UNALIGNED, p + 1L)).toInt() and 0xffff).toULong()
-                    4L -> Integer.reverseBytes(seg.get(ValueLayout.JAVA_INT_UNALIGNED, p + 1L)).toUInt().toULong()
-                    else -> java.lang.Long.reverseBytes(seg.get(ValueLayout.JAVA_LONG_UNALIGNED, p + 1L)).toULong()
-                }
-            val headerLen = 1L + argLen
-            curTag = CborTag.trusted(uVal, curTag, seg.asSlice(p, headerLen))
-            p += headerLen
         }
         return curTag
     }
 
     private suspend fun materializePipeLoop(
-        spoolTracker: ActiveTreeSpool,
-        initialDeferredTags: ArrayList<DeferredTag>?,
+        pager: WireSlabPager,
         initialOuterTag: CborTag?,
-        initialOpenFrame: PipeTreeFrame?,
-    ): DeferredNode {
-        val stack = ArrayList<PipeTreeFrame>(4)
-        var pendingOuterTag: CborTag? = initialOuterTag
-        var pendingTags: ArrayList<DeferredTag>? = initialDeferredTags
+        initialOpenFrame: TreeFrame?,
+    ): CborDataItem {
+        val stack = ArrayList<TreeFrame>(4)
+        val keepAllDuplicates = config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.KEEP_ALL
+        var pendingTag: CborTag? = initialOuterTag
         if (initialOpenFrame != null) {
             stack.add(initialOpenFrame)
         }
 
+        cachedText = null
+        cachedBytes = null
         while (true) {
             val topBefore = stack.lastOrNull()
             val atMapKeyStart =
-                topBefore != null &&
-                    topBefore.major == 5 &&
-                    topBefore.pendingKeyNode == null &&
-                    pendingTags == null &&
-                    pendingOuterTag == null
-            prepareNextTokenTransition()
+                topBefore != null && topBefore.major == 5 && !topBefore.hasPendingKey && pendingTag == null
+            if (pendingTagDepth == 0) {
+                activeTagCount = 0
+                activeInnermostTag = 0uL
+            }
             val tok = tryNextTokenFast() ?: nextTokenSlow() ?: failTruncated(streamOffset, 0L)
 
             if (atMapKeyStart && tok != CborTokenType.END_MAP) {
@@ -2689,486 +2640,66 @@ public class CborParser private constructor(
             }
 
             if (tok == CborTokenType.TAG) {
-                val list = pendingTags ?: ArrayList<DeferredTag>(2).also { pendingTags = it }
-                val relStart = currentOffset - spoolTracker.baseStreamOffset
-                val relEnd = streamOffset - spoolTracker.baseStreamOffset
-                list.add(DeferredTag(ulongValue = rawArgument, relStart = relStart, relEnd = relEnd))
+                val relStart = currentOffset - pager.baseStreamOffset
+                val relEnd = streamOffset - pager.baseStreamOffset
+                val tagSlice = pager.slice(window, windowPos, windowLen, relStart, relEnd)
+                pendingTag = CborTag.trusted(rawArgument, pendingTag, tagSlice)
                 continue
             }
 
             if (tok.isStructureEnd) {
                 val finished = stack.removeAt(stack.lastIndex)
-                val relEnd = streamOffset - spoolTracker.baseStreamOffset
-                val completedNode = finished.finishNode(relEnd)
-                if (stack.isEmpty()) return completedNode
-                attachChildToPipeFrame(stack[stack.lastIndex], completedNode, spoolTracker)
+                val relEnd = streamOffset - pager.baseStreamOffset
+                val slice = pager.slice(window, windowPos, windowLen, finished.bodyStart, relEnd)
+                val completed = finished.finish(slice, config.duplicateMapKeyPolicy)
+                if (stack.isEmpty()) return completed
+                attachChildToTreeFrame(stack[stack.lastIndex], completed)
                 continue
             }
 
-            val curOuterTag = pendingOuterTag
-            val curTags = pendingTags
-            pendingOuterTag = null
-            pendingTags = null
+            val itemTag = pendingTag
+            pendingTag = null
             val itemParsedDepth = initialDepth + stack.size
-            val bodyRelStart = currentOffset - spoolTracker.baseStreamOffset
+            val bodyRelStart = currentOffset - pager.baseStreamOffset
 
             if (tok.isStructureStart) {
                 val openedParserFrame = framePool[depth - 1]
                 stack.add(
-                    PipeTreeFrame(
+                    TreeFrame(
                         major = openedParserFrame.major,
                         indefinite = openedParserFrame.indefinite,
                         declaredRemaining = openedParserFrame.remaining,
-                        bodyRelStart = bodyRelStart,
-                        outerTag = curOuterTag,
-                        deferredTags = curTags,
+                        bodyStart = bodyRelStart,
+                        tag = itemTag,
                         containerParsedDepth = itemParsedDepth,
                         parserFrameDepth = depth - 1,
                         maxPreallocBytes = config.streamConstraints.maxPreallocationBytes,
+                        keepAllDuplicates = keepAllDuplicates,
                     ),
                 )
                 continue
             }
 
-            val completedNode: DeferredNode =
+            val completed: CborDataItem =
                 if (tok == CborTokenType.BYTE_STRING || tok == CborTokenType.TEXT_STRING) {
                     if (!trySkipDefiniteStringInWindow()) {
                         finishPendingStringPayload()
                     }
-                    val bodyRelEnd = streamOffset - spoolTracker.baseStreamOffset
-                    DeferredNode.DefiniteString(
-                        isText = tok == CborTokenType.TEXT_STRING,
-                        outerTag = curOuterTag,
-                        tags = curTags,
-                        bodyRelStart = bodyRelStart,
-                        bodyRelEnd = bodyRelEnd,
-                        parsedDepth = itemParsedDepth,
-                    )
+                    val bodyRelEnd = streamOffset - pager.baseStreamOffset
+                    val bodySlice = pager.slice(window, windowPos, windowLen, bodyRelStart, bodyRelEnd)
+                    if (tok == CborTokenType.BYTE_STRING) {
+                        CborByteString.trusted(itemTag, bodySlice).also { it.parsedDepth = itemParsedDepth }
+                    } else {
+                        CborTextString.trusted(itemTag, bodySlice).also { it.parsedDepth = itemParsedDepth }
+                    }
                 } else {
-                    val bodyRelEnd = streamOffset - spoolTracker.baseStreamOffset
-                    DeferredNode.Scalar(
-                        token = tok,
-                        rawUArg = rawArgument.toLong(),
-                        headerLen = currentHeaderLen,
-                        fltVal = floatValue,
-                        fltWidth = floatWidthBytes,
-                        outerTag = curOuterTag,
-                        tags = curTags,
-                        bodyRelStart = bodyRelStart,
-                        bodyRelEnd = bodyRelEnd,
-                        parsedDepth = itemParsedDepth,
-                    )
+                    val bodyRelEnd = streamOffset - pager.baseStreamOffset
+                    val bodySlice = pager.slice(window, windowPos, windowLen, bodyRelStart, bodyRelEnd)
+                    buildScalarItemFromCurrent(tok, itemTag, bodySlice, itemParsedDepth)
                 }
 
-            if (stack.isEmpty()) return completedNode
-            attachChildToPipeFrame(stack[stack.lastIndex], completedNode, spoolTracker)
-        }
-    }
-
-    private fun materializePipeKeyNode(
-        keyNode: DeferredNode,
-        spoolTracker: ActiveTreeSpool,
-    ): CborDataItem {
-        val keyStartRel = keyNode.firstRelStart()
-        val keyEndRel = keyNode.bodyRelEnd
-        val tempKeySeg = spoolTracker.extractAvailableRange(window, keyStartRel, keyEndRel)
-        return materializeDeferredWithOffset(keyNode, tempKeySeg, -keyStartRel)
-    }
-
-    private fun attachChildToPipeFrame(
-        frame: PipeTreeFrame,
-        child: DeferredNode,
-        spoolTracker: ActiveTreeSpool,
-    ) {
-        when (frame.major) {
-            2, 3, 4 -> frame.children!!.add(child)
-            else -> {
-                val keyNode = frame.pendingKeyNode
-                if (keyNode == null) {
-                    frame.pendingKeyNode = child
-                } else {
-                    frame.pendingKeyNode = null
-                    val pairs = frame.entryPairs!!
-                    if (pairs.isEmpty()) {
-                        pairs.add(keyNode to child)
-                        return
-                    }
-                    val seen =
-                        frame.seenKeyIndices ?: HashMap<CborDataItem, Int>(maxOf(4, frame.cappedInitCap)).also { map ->
-                            map[materializePipeKeyNode(pairs[0].first, spoolTracker)] = 0
-                            frame.seenKeyIndices = map
-                        }
-                    val keyItem = materializePipeKeyNode(keyNode, spoolTracker)
-                    when (config.duplicateMapKeyPolicy) {
-                        DuplicateMapKeyPolicy.REJECT -> {
-                            if (seen.put(keyItem, pairs.size) != null) {
-                                fail(
-                                    reason = "Duplicate map key ${previewCborItem(keyItem)}",
-                                    streamFailOffset = frame.keyStartStreamOffset,
-                                    offendingByte = frame.keyFirstByte,
-                                    frameCount = frame.parserFrameDepth,
-                                )
-                            }
-                            pairs.add(keyNode to child)
-                        }
-                        DuplicateMapKeyPolicy.KEEP_FIRST -> {
-                            if (seen.putIfAbsent(keyItem, pairs.size) == null) {
-                                pairs.add(keyNode to child)
-                            }
-                        }
-                        DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST -> {
-                            val existingIdx = seen.putIfAbsent(keyItem, pairs.size)
-                            if (existingIdx == null) {
-                                pairs.add(keyNode to child)
-                            } else {
-                                val firstKeyNode = pairs[existingIdx].first
-                                pairs[existingIdx] = firstKeyNode to child
-                            }
-                        }
-                        DuplicateMapKeyPolicy.KEEP_ALL -> {
-                            if (seen.put(keyItem, pairs.size) != null) {
-                                frame.sawDuplicateKeys = true
-                            }
-                            pairs.add(keyNode to child)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private class ActiveTreeSpool(
-        val baseStreamOffset: Long,
-        initialWindowAnchor: Long,
-        preseededSpool: WireSpool? = null,
-    ) {
-        private var spool: WireSpool? = preseededSpool
-        private var windowAnchor: Long = initialWindowAnchor
-
-        fun flushBeforeWindowRelease(
-            seg: MemorySegment,
-            currentWinPos: Long,
-        ) {
-            val len = currentWinPos - windowAnchor
-            val target = spool ?: WireSpool(maxOf(128L, len * 2L)).also { spool = it }
-            if (len > 0L) {
-                target.appendSegment(seg, windowAnchor, len)
-            }
-            windowAnchor = 0L
-        }
-
-        fun extractAvailableRange(
-            currentWindow: MemorySegment,
-            relStart: Long,
-            relEnd: Long,
-        ): MemorySegment {
-            val len = relEnd - relStart
-            val sp = spool
-            if (sp == null) {
-                return currentWindow.asSlice(windowAnchor + relStart, len)
-            }
-            val spSize = sp.size
-            if (relEnd <= spSize) {
-                return sp.slicePrefix(relStart, len)
-            }
-            if (relStart >= spSize) {
-                val winStart = windowAnchor + (relStart - spSize)
-                return currentWindow.asSlice(winStart, len)
-            }
-            // Straddles spool and current window: copy just this key's range
-            val out = WireSpool(len)
-            val fromSpool = spSize - relStart
-            out.appendSegment(sp.slicePrefix(relStart, fromSpool), 0L, fromSpool)
-            val fromWin = len - fromSpool
-            out.appendSegment(currentWindow, windowAnchor, fromWin)
-            return out.toSegment()
-        }
-
-        fun finishSegment(
-            currentWindow: MemorySegment,
-            currentWinPos: Long,
-            parser: CborParser,
-        ): MemorySegment {
-            val sp = spool
-            if (sp == null) {
-                val startInWin = windowAnchor
-                val endInWin = currentWinPos
-                val slice = currentWindow.asSlice(startInWin, endInWin - startInWin)
-                parser.retainWindowRange(startInWin, endInWin)
-                return slice
-            }
-            val tailLen = currentWinPos - windowAnchor
-            if (tailLen > 0L) {
-                sp.appendSegment(currentWindow, windowAnchor, tailLen)
-            }
-            parser.consumeWindowUpTo(currentWinPos)
-            return sp.toSegment()
-        }
-    }
-
-    private class DeferredTag(
-        val ulongValue: ULong,
-        val relStart: Long,
-        val relEnd: Long,
-    )
-
-    private sealed class DeferredNode(
-        val outerTag: CborTag?,
-        val tags: ArrayList<DeferredTag>?,
-        val bodyRelStart: Long,
-        val bodyRelEnd: Long,
-        val parsedDepth: Int,
-    ) {
-        fun firstRelStart(): Long =
-            if (!tags.isNullOrEmpty()) tags[0].relStart else bodyRelStart
-
-        class Scalar(
-            val token: CborTokenType,
-            val rawUArg: Long,
-            val headerLen: Int,
-            val fltVal: Double,
-            val fltWidth: Int,
-            outerTag: CborTag?,
-            tags: ArrayList<DeferredTag>?,
-            bodyRelStart: Long,
-            bodyRelEnd: Long,
-            parsedDepth: Int,
-        ) : DeferredNode(outerTag, tags, bodyRelStart, bodyRelEnd, parsedDepth)
-
-        class DefiniteString(
-            val isText: Boolean,
-            outerTag: CborTag?,
-            tags: ArrayList<DeferredTag>?,
-            bodyRelStart: Long,
-            bodyRelEnd: Long,
-            parsedDepth: Int,
-        ) : DeferredNode(outerTag, tags, bodyRelStart, bodyRelEnd, parsedDepth)
-
-        class Container(
-            val major: Int,
-            val indefinite: Boolean,
-            val children: ArrayList<DeferredNode>?,
-            val entryPairs: ArrayList<Pair<DeferredNode, DeferredNode>>?,
-            val retainAllDuplicatePairs: Boolean,
-            outerTag: CborTag?,
-            tags: ArrayList<DeferredTag>?,
-            bodyRelStart: Long,
-            bodyRelEnd: Long,
-            parsedDepth: Int,
-        ) : DeferredNode(outerTag, tags, bodyRelStart, bodyRelEnd, parsedDepth)
-    }
-
-    private class PipeTreeFrame(
-        val major: Int,
-        val indefinite: Boolean,
-        declaredRemaining: Long,
-        val bodyRelStart: Long,
-        val outerTag: CborTag?,
-        val deferredTags: ArrayList<DeferredTag>?,
-        val containerParsedDepth: Int,
-        val parserFrameDepth: Int,
-        maxPreallocBytes: Int,
-    ) {
-        val cappedInitCap: Int =
-            if (!indefinite && declaredRemaining > 0L) {
-                minOf(declaredRemaining, maxOf(16, maxPreallocBytes / 32).toLong(), 64L).toInt()
-            } else {
-                0
-            }
-
-        val children: ArrayList<DeferredNode>? = if (major in 2..4) ArrayList(cappedInitCap) else null
-        val entryPairs: ArrayList<Pair<DeferredNode, DeferredNode>>? = if (major == 5) ArrayList(cappedInitCap) else null
-        var seenKeyIndices: HashMap<CborDataItem, Int>? = null
-        var sawDuplicateKeys: Boolean = false
-        var pendingKeyNode: DeferredNode? = null
-        var keyStartStreamOffset: Long = 0L
-        var keyFirstByte: Int = 0
-
-        fun finishNode(bodyRelEnd: Long): DeferredNode.Container =
-            DeferredNode.Container(
-                major = major,
-                indefinite = indefinite,
-                children = children,
-                entryPairs = entryPairs,
-                retainAllDuplicatePairs = sawDuplicateKeys,
-                outerTag = outerTag,
-                tags = deferredTags,
-                bodyRelStart = bodyRelStart,
-                bodyRelEnd = bodyRelEnd,
-                parsedDepth = containerParsedDepth,
-            )
-    }
-
-    private fun materializeDeferredRoot(
-        root: DeferredNode,
-        baseSeg: MemorySegment,
-    ): CborDataItem = materializeDeferredWithOffset(root, baseSeg, 0L)
-
-    private fun materializeDeferredWithOffset(
-        root: DeferredNode,
-        seg: MemorySegment,
-        relDelta: Long,
-    ): CborDataItem {
-        fun buildTags(node: DeferredNode): CborTag? {
-            var cur = node.outerTag
-            val list = node.tags
-            if (list != null) {
-                for (i in 0 until list.size) {
-                    val t = list[i]
-                    val s = seg.asSlice(t.relStart + relDelta, t.relEnd - t.relStart)
-                    cur = CborTag.trusted(t.ulongValue, cur, s)
-                }
-            }
-            return cur
-        }
-
-        fun buildLeaf(node: DeferredNode): CborDataItem {
-            val tagChain = buildTags(node)
-            val bodySlice = seg.asSlice(node.bodyRelStart + relDelta, node.bodyRelEnd - node.bodyRelStart)
-            val out: CborDataItem =
-                when (node) {
-                    is DeferredNode.Scalar ->
-                        when (node.token) {
-                            CborTokenType.UNSIGNED_INTEGER ->
-                                CborInteger.trusted(node.rawUArg.toULong(), CborMajorType.POSITIVE_INTEGER, tagChain, bodySlice)
-                            CborTokenType.NEGATIVE_INTEGER ->
-                                CborInteger.trusted(node.rawUArg.toULong(), CborMajorType.NEGATIVE_INTEGER, tagChain, bodySlice)
-                            CborTokenType.SIMPLE_VALUE -> {
-                                val otherType =
-                                    if (node.headerLen == 1) CborOtherType.SIMPLE_VALUE else CborOtherType.SIMPLE_VALUE_NEXT_BYTE
-                                CborSimpleValue.trusted(node.rawUArg.toByte(), otherType, tagChain, bodySlice)
-                            }
-                            CborTokenType.FLOAT -> {
-                                val otherType =
-                                    when (node.fltWidth) {
-                                        2 -> CborOtherType.IEEE_754_HALF_PRECISION_FLOAT
-                                        4 -> CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT
-                                        else -> CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT
-                                    }
-                                CborFloat.trusted(node.fltVal, otherType, tagChain, bodySlice)
-                            }
-                            else -> error("Unexpected scalar token ${node.token}")
-                        }
-                    is DeferredNode.DefiniteString ->
-                        if (node.isText) {
-                            CborTextString.trusted(tagChain, bodySlice)
-                        } else {
-                            CborByteString.trusted(tagChain, bodySlice)
-                        }
-                    is DeferredNode.Container -> error("Expected leaf node")
-                }
-            out.parsedDepth = node.parsedDepth
-            return out
-        }
-
-        if (root !is DeferredNode.Container) {
-            return buildLeaf(root)
-        }
-
-        class BuildStep(
-            val node: DeferredNode.Container,
-            var index: Int = 0,
-            var inMapValue: Boolean = false,
-            var builtKey: CborDataItem? = null,
-            val byteChunks: ArrayList<CborByteString>? = if (node.major == 2) ArrayList(node.children!!.size) else null,
-            val textChunks: ArrayList<CborTextString>? = if (node.major == 3) ArrayList(node.children!!.size) else null,
-            val arrayItems: ArrayList<CborDataItem>? = if (node.major == 4) ArrayList(node.children!!.size) else null,
-            val mapItems: LinkedHashMap<CborDataItem, CborDataItem>? =
-                if (node.major == 5) LinkedHashMap(maxOf(4, node.entryPairs!!.size)) else null,
-            val rawPairs: ArrayList<Pair<CborDataItem, CborDataItem>>? =
-                if (node.major == 5 && node.retainAllDuplicatePairs) ArrayList(node.entryPairs!!.size) else null,
-        )
-
-        val work = ArrayList<BuildStep>(8)
-        work.add(BuildStep(root))
-
-        while (true) {
-            val top = work[work.lastIndex]
-            val container = top.node
-            if (container.major in 2..4) {
-                val kids = container.children!!
-                if (top.index < kids.size) {
-                    val childNode = kids[top.index++]
-                    if (childNode is DeferredNode.Container) {
-                        work.add(BuildStep(childNode))
-                    } else {
-                        val built = buildLeaf(childNode)
-                        when (container.major) {
-                            2 -> top.byteChunks!!.add(built as CborByteString)
-                            3 -> top.textChunks!!.add(built as CborTextString)
-                            else -> top.arrayItems!!.add(built)
-                        }
-                    }
-                    continue
-                }
-            } else {
-                val pairs = container.entryPairs!!
-                if (top.index < pairs.size) {
-                    val pair = pairs[top.index]
-                    if (!top.inMapValue) {
-                        top.inMapValue = true
-                        val kNode = pair.first
-                        if (kNode is DeferredNode.Container) {
-                            work.add(BuildStep(kNode))
-                        } else {
-                            top.builtKey = buildLeaf(kNode)
-                        }
-                        continue
-                    } else {
-                        top.inMapValue = false
-                        top.index++
-                        val vNode = pair.second
-                        if (vNode is DeferredNode.Container) {
-                            work.add(BuildStep(vNode))
-                        } else {
-                            val kBuilt = top.builtKey!!
-                            top.builtKey = null
-                            val vBuilt = buildLeaf(vNode)
-                            top.mapItems!![kBuilt] = vBuilt
-                            top.rawPairs?.add(kBuilt to vBuilt)
-                        }
-                        continue
-                    }
-                }
-            }
-
-            // Finish `top`
-            work.removeAt(work.lastIndex)
-            val tagChain = buildTags(container)
-            val bodySlice = seg.asSlice(container.bodyRelStart + relDelta, container.bodyRelEnd - container.bodyRelStart)
-            val finishedItem: CborDataItem =
-                when (container.major) {
-                    2 -> CborByteString.trusted(tagChain, bodySlice, chunked = true, chunks = top.byteChunks!!)
-                    3 -> CborTextString.trusted(tagChain, bodySlice, chunked = true, chunks = top.textChunks!!)
-                    4 -> CborArray.trusted(top.arrayItems!!, tagChain, bodySlice, chunked = container.indefinite)
-                    else ->
-                        CborMap.trusted(
-                            items = top.mapItems!!,
-                            tag = tagChain,
-                            cbor = bodySlice,
-                            chunked = container.indefinite,
-                            rawEntryPairs = top.rawPairs,
-                        )
-                }
-            finishedItem.parsedDepth = container.parsedDepth
-            if (work.isEmpty()) return finishedItem
-
-            val parent = work[work.lastIndex]
-            when (parent.node.major) {
-                2 -> parent.byteChunks!!.add(finishedItem as CborByteString)
-                3 -> parent.textChunks!!.add(finishedItem as CborTextString)
-                4 -> parent.arrayItems!!.add(finishedItem)
-                else -> {
-                    if (parent.inMapValue) {
-                        parent.builtKey = finishedItem
-                    } else {
-                        val kBuilt = parent.builtKey!!
-                        parent.builtKey = null
-                        parent.mapItems!![kBuilt] = finishedItem
-                        parent.rawPairs?.add(kBuilt to finishedItem)
-                    }
-                }
-            }
+            if (stack.isEmpty()) return completed
+            attachChildToTreeFrame(stack[stack.lastIndex], completed)
         }
     }
 
@@ -3797,29 +3328,6 @@ public class CborParser private constructor(
         windowCommittedPos = target
     }
 
-    private fun retainWindowRange(
-        startInWin: Long,
-        endInWin: Long,
-    ) {
-        val pipe = pipeOrNull
-        if (pipe != null) {
-            if (windowReadEpoch != pipe.readEpoch) {
-                syncWindowWithPipe()
-                return
-            }
-            val skipBefore = startInWin - windowCommittedPos
-            if (skipBefore > 0L) {
-                windowReadEpoch = pipe.consumeUnread(skipBefore)
-            }
-            val retainLen = endInWin - startInWin
-            if (retainLen > 0L) {
-                windowReadEpoch = pipe.retainAndConsumeUnread(retainLen)
-            }
-        }
-        windowPos = endInWin
-        windowCommittedPos = endInWin
-    }
-
     private fun syncWindowWithPipe() {
         val pipe = pipeOrNull ?: return
         val pipeEpoch = pipe.readEpoch
@@ -3849,7 +3357,7 @@ public class CborParser private constructor(
                 syncWindowWithPipe()
                 return
             }
-            activeTreeSpool?.flushBeforeWindowRelease(window, windowPos)
+            activeTreePager?.flushBeforeWindowRelease(window, windowPos)
             val unconsumed = windowPos - windowCommittedPos
             if (unconsumed > 0L) {
                 windowReadEpoch = pipe.consumeUnread(unconsumed)
@@ -4218,7 +3726,8 @@ public class CborParser private constructor(
         activeKeyCaptures = 0
         activeSemanticHashers = 0
         activeStringKeyFrame = null
-        activeTreeSpool = null
+        activeTreePager = null
+        pipeSlabPager?.reset()
         activeTreeBuildBaseDepth = -1
         activeTreeStartStreamOffset = -1L
         currentTokenCompletedItem = false
@@ -4246,7 +3755,8 @@ public class CborParser private constructor(
             activeKeyCaptures = 0
             activeSemanticHashers = 0
             activeStringKeyFrame = null
-            activeTreeSpool = null
+            activeTreePager = null
+            pipeSlabPager?.reset()
             activeTreeBuildBaseDepth = -1
             activeTreeStartStreamOffset = -1L
             depth = 0
@@ -6247,85 +5757,306 @@ public class CborParser private constructor(
         }
     }
 
-    private class WireSpool(initialCapacity: Long) {
-        private var heapBuf: ByteArray? = ByteArray(minOf(maxOf(32L, initialCapacity), 65_536L).toInt())
-        private var nativeSeg: MemorySegment? = null
-        var size: Long = 0L
+    private class WireSlabPager {
+        var baseStreamOffset: Long = 0L
             private set
 
-        fun append(
+        private var slabs: Array<MemorySegment?> = arrayOfNulls(8)
+        private var slabRelStarts: LongArray = LongArray(8)
+        private var slabCount: Int = 0
+
+        private var windowAnchorPos: Long = 0L
+        private var windowAnchorRelOffset: Long = 0L
+        private var copiedRelBytes: Long = 0L
+
+        private var carrySlab: MemorySegment? = null
+        private var carryPrefetchWindow: MemorySegment? = null
+        private var carryPrefetchEpoch: Long = -1L
+        private var carryPrefetchWindowStart: Long = -1L
+        private var carryPrefetchBytes: Long = 0L
+
+        fun currentRelOffset(windowPos: Long): Long = windowAnchorRelOffset + (windowPos - windowAnchorPos)
+
+        fun beginTree(
+            baseStreamOffset: Long,
+            currentWindow: MemorySegment,
+            currentEpoch: Long,
+            initialWindowPos: Long,
+        ) {
+            this.baseStreamOffset = baseStreamOffset
+            this.windowAnchorPos = initialWindowPos
+            this.windowAnchorRelOffset = 0L
+            val carried = carrySlab
+            if (carried != null) {
+                slabs[0] = carried
+                slabRelStarts[0] = 0L
+                slabCount = 1
+                copiedRelBytes =
+                    if (
+                        currentWindow === carryPrefetchWindow &&
+                        currentEpoch == carryPrefetchEpoch &&
+                        initialWindowPos == carryPrefetchWindowStart
+                    ) {
+                        carryPrefetchBytes
+                    } else {
+                        0L
+                    }
+            } else {
+                slabCount = 0
+                copiedRelBytes = 0L
+            }
+            clearCarry()
+        }
+
+        fun beginTreePreseeded(
+            baseStreamOffset: Long,
+            initialWindowPos: Long,
+            prefix1: ByteArray,
+            prefix1Len: Int,
+            prefix2: ByteArray?,
+            prefix2Len: Int,
+        ) {
+            this.baseStreamOffset = baseStreamOffset
+            val carried = carrySlab
+            if (carried != null) {
+                slabs[0] = carried
+                slabRelStarts[0] = 0L
+                slabCount = 1
+            } else {
+                slabCount = 0
+            }
+            clearCarry()
+            this.copiedRelBytes = 0L
+            appendByteArray(prefix1, 0, prefix1Len)
+            if (prefix2 != null && prefix2Len > 0) {
+                appendByteArray(prefix2, 0, prefix2Len)
+            }
+            this.windowAnchorPos = initialWindowPos
+            this.windowAnchorRelOffset = copiedRelBytes
+        }
+
+        fun ensureCopied(
+            window: MemorySegment,
+            windowPos: Long,
+            windowLen: Long,
+            allowPrefetch: Boolean,
+        ) {
+            val targetRel = windowAnchorRelOffset + (windowPos - windowAnchorPos)
+            if (targetRel <= copiedRelBytes) return
+            var srcOff = windowAnchorPos + (copiedRelBytes - windowAnchorRelOffset)
+            var reqRem = targetRel - copiedRelBytes
+            while (reqRem > 0L) {
+                val tailIdx = ensureTailSlabWithSpace()
+                val tailSeg = slabs[tailIdx]!!
+                val tailRelStart = slabRelStarts[tailIdx]
+                val offsetInTail = copiedRelBytes - tailRelStart
+                val tailAvail = tailSeg.byteSize() - offsetInTail
+                val toCopy =
+                    if (allowPrefetch && reqRem <= tailAvail) {
+                        val maxFromWin = windowLen - srcOff
+                        val desired = minOf(maxFromWin, reqRem + PREFETCH_BYTES)
+                        minOf(tailAvail, maxOf(reqRem, desired))
+                    } else {
+                        minOf(reqRem, tailAvail)
+                    }
+                MemorySegment.copy(window, srcOff, tailSeg, offsetInTail, toCopy)
+                srcOff += toCopy
+                copiedRelBytes += toCopy
+                reqRem = (targetRel - copiedRelBytes).coerceAtLeast(0L)
+            }
+        }
+
+        fun flushBeforeWindowRelease(
+            window: MemorySegment,
+            windowPos: Long,
+        ) {
+            val targetRel = windowAnchorRelOffset + (windowPos - windowAnchorPos)
+            if (targetRel > copiedRelBytes) {
+                ensureCopied(window, windowPos, windowPos, allowPrefetch = false)
+            } else if (copiedRelBytes > targetRel) {
+                copiedRelBytes = targetRel
+            }
+            windowAnchorRelOffset = targetRel
+            windowAnchorPos = 0L
+        }
+
+        fun slice(
+            window: MemorySegment,
+            windowPos: Long,
+            windowLen: Long,
+            relStart: Long,
+            relEnd: Long,
+        ): Any {
+            if (relEnd <= relStart) return PAGER_EMPTY_SEGMENT
+            ensureCopied(window, windowPos, windowLen, allowPrefetch = true)
+            return sliceAlreadyCopied(relStart, relEnd)
+        }
+
+        fun sliceAlreadyCopied(
+            relStart: Long,
+            relEnd: Long,
+        ): Any {
+            val byteLen = relEnd - relStart
+            if (byteLen <= 0L) return PAGER_EMPTY_SEGMENT
+            val lastIdx = slabCount - 1
+            val lastStart = slabRelStarts[lastIdx]
+            if (relStart >= lastStart) {
+                return slabs[lastIdx]!!.asSlice(relStart - lastStart, byteLen)
+            }
+            val startIdx = findSlabIndex(relStart)
+            val firstSlab = slabs[startIdx]!!
+            val firstSlabStart = slabRelStarts[startIdx]
+            val offsetInFirst = relStart - firstSlabStart
+            val firstPartLen = firstSlab.byteSize() - offsetInFirst
+            if (byteLen <= firstPartLen) {
+                return firstSlab.asSlice(offsetInFirst, byteLen)
+            }
+            val endIdx = findSlabIndex(relEnd - 1L)
+            val count = endIdx - startIdx + 1
+            val segs =
+                Array<MemorySegment>(count) { i ->
+                    val slabIdx = startIdx + i
+                    val seg = slabs[slabIdx]!!
+                    when (i) {
+                        0 -> seg.asSlice(offsetInFirst, firstPartLen)
+                        count - 1 -> seg.asSlice(0L, relEnd - slabRelStarts[slabIdx])
+                        else -> seg
+                    }
+                }
+            val firstByte = firstSlab.get(ValueLayout.JAVA_BYTE, offsetInFirst)
+            return MultiSlabSlice(
+                segments = segs,
+                byteLength = byteLen,
+                firstByte = firstByte,
+            )
+        }
+
+        fun finishTreeAfterConsume(
+            window: MemorySegment,
+            windowPos: Long,
+            windowLen: Long,
+            postConsumeEpoch: Long,
+        ) {
+            val finalTreeRelLen = windowAnchorRelOffset + (windowPos - windowAnchorPos)
+            if (slabCount > 0) {
+                val lastIdx = slabCount - 1
+                val lastSeg = slabs[lastIdx]!!
+                val lastStart = slabRelStarts[lastIdx]
+                val usedInLast = finalTreeRelLen - lastStart
+                val remainingInLast = lastSeg.byteSize() - usedInLast
+                if (remainingInLast > 0L && !lastSeg.isNative) {
+                    carrySlab = lastSeg.asSlice(usedInLast, remainingInLast)
+                    val extraPrefetched = copiedRelBytes - finalTreeRelLen
+                    if (extraPrefetched > 0L && windowLen > windowPos) {
+                        carryPrefetchWindow = window
+                        carryPrefetchEpoch = postConsumeEpoch
+                        carryPrefetchWindowStart = windowPos
+                        carryPrefetchBytes = extraPrefetched
+                    }
+                }
+                clearActiveSlabs()
+            }
+        }
+
+        fun abortTree() {
+            clearActiveSlabs()
+            clearCarry()
+            copiedRelBytes = 0L
+            windowAnchorPos = 0L
+            windowAnchorRelOffset = 0L
+        }
+
+        fun reset() {
+            abortTree()
+        }
+
+        private fun appendByteArray(
             src: ByteArray,
             offset: Int,
             length: Int,
         ) {
-            if (length == 0) return
-            ensureCapacity(size + length.toLong())
-            val hb = heapBuf
-            if (hb != null) {
-                src.copyInto(hb, size.toInt(), offset, offset + length)
-            } else {
-                MemorySegment.copy(src, offset, nativeSeg!!, ValueLayout.JAVA_BYTE, size, length)
-            }
-            size += length
-        }
-
-        fun appendSegment(
-            seg: MemorySegment,
-            offset: Long,
-            length: Long,
-        ) {
-            if (length == 0L) return
-            ensureCapacity(size + length)
-            val hb = heapBuf
-            if (hb != null) {
-                MemorySegment.copy(seg, ValueLayout.JAVA_BYTE, offset, hb, size.toInt(), length.toInt())
-            } else {
-                MemorySegment.copy(seg, offset, nativeSeg!!, size, length)
-            }
-            size += length
-        }
-
-        fun slicePrefix(
-            offset: Long,
-            length: Long,
-        ): MemorySegment {
-            val hb = heapBuf
-            return if (hb != null) {
-                MemorySegment.ofArray(hb).asSlice(offset, length)
-            } else {
-                nativeSeg!!.asSlice(offset, length)
+            var srcPos = offset
+            var rem = length
+            while (rem > 0) {
+                val tailIdx = ensureTailSlabWithSpace()
+                val tailSeg = slabs[tailIdx]!!
+                val tailRelStart = slabRelStarts[tailIdx]
+                val offsetInTail = copiedRelBytes - tailRelStart
+                val avail = minOf(rem.toLong(), tailSeg.byteSize() - offsetInTail).toInt()
+                MemorySegment.copy(src, srcPos, tailSeg, ValueLayout.JAVA_BYTE, offsetInTail, avail)
+                srcPos += avail
+                rem -= avail
+                copiedRelBytes += avail.toLong()
             }
         }
 
-        fun toSegment(): MemorySegment = slicePrefix(0L, size)
-
-        private fun ensureCapacity(required: Long) {
-            val hb = heapBuf
-            if (hb != null) {
-                if (required <= hb.size.toLong()) return
-                if (required <= MAX_ARRAY_SIZE.toLong()) {
-                    var next = hb.size.toLong()
-                    while (next < required) {
-                        next = minOf(MAX_ARRAY_SIZE.toLong(), next * 2L)
-                    }
-                    heapBuf = hb.copyOf(next.toInt())
-                    return
+        private fun ensureTailSlabWithSpace(): Int {
+            if (slabCount > 0) {
+                val lastIdx = slabCount - 1
+                val lastSeg = slabs[lastIdx]!!
+                val lastStart = slabRelStarts[lastIdx]
+                if (copiedRelBytes < lastStart + lastSeg.byteSize()) {
+                    return lastIdx
                 }
-                // Promote >2 GiB item wire snapshot to auto-managed off-heap Arena segment
-                var nextCap = maxOf(hb.size.toLong() * 2L, required)
-                if (nextCap < required) nextCap = required
-                val promoted = Arena.ofAuto().allocate(nextCap)
-                MemorySegment.copy(hb, 0, promoted, ValueLayout.JAVA_BYTE, 0L, size.toInt())
-                heapBuf = null
-                nativeSeg = promoted
-                return
             }
-            val ns = nativeSeg!!
-            if (required <= ns.byteSize()) return
-            val nextCap = maxOf(ns.byteSize() * 2L, required)
-            val grown = Arena.ofAuto().allocate(nextCap)
-            MemorySegment.copy(ns, 0L, grown, 0L, size)
-            nativeSeg = grown
+            if (slabCount == slabs.size) {
+                val nextLen = slabs.size * 2
+                slabs = slabs.copyOf(nextLen)
+                slabRelStarts = slabRelStarts.copyOf(nextLen)
+            }
+            val newSeg: MemorySegment =
+                if (copiedRelBytes < HEAP_SLAB_LIMIT) {
+                    MemorySegment.ofArray(ByteArray(HEAP_SLAB_BYTES))
+                } else {
+                    Arena.ofAuto().allocate(OFF_HEAP_SLAB_BYTES)
+                }
+            val idx = slabCount++
+            slabs[idx] = newSeg
+            slabRelStarts[idx] = copiedRelBytes
+            return idx
+        }
+
+        private fun findSlabIndex(relOffset: Long): Int {
+            var lo = 0
+            var hi = slabCount - 1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                val midStart = slabRelStarts[mid]
+                if (relOffset < midStart) {
+                    hi = mid - 1
+                } else {
+                    val midEnd = midStart + slabs[mid]!!.byteSize()
+                    if (relOffset >= midEnd) {
+                        lo = mid + 1
+                    } else {
+                        return mid
+                    }
+                }
+            }
+            error("Slab offset $relOffset out of range (copiedRelBytes=$copiedRelBytes, slabCount=$slabCount)")
+        }
+
+        private fun clearActiveSlabs() {
+            for (i in 0 until slabCount) {
+                slabs[i] = null
+            }
+            slabCount = 0
+        }
+
+        private fun clearCarry() {
+            carrySlab = null
+            carryPrefetchWindow = null
+            carryPrefetchEpoch = -1L
+            carryPrefetchWindowStart = -1L
+            carryPrefetchBytes = 0L
+        }
+
+        companion object {
+            private val PAGER_EMPTY_SEGMENT: MemorySegment = MemorySegment.ofArray(ByteArray(0))
+            private const val HEAP_SLAB_BYTES: Int = 65_536
+            private const val PREFETCH_BYTES: Long = 65_536L
+            private const val HEAP_SLAB_LIMIT: Long = 1L shl 31
+            private const val OFF_HEAP_SLAB_BYTES: Long = 16L * 1024L * 1024L
         }
     }
 

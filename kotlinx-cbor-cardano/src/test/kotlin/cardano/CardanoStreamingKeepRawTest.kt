@@ -165,4 +165,66 @@ class CardanoStreamingKeepRawTest {
                 assertContentEquals(expectedInlineDatumByBlock.getValue(blockIdx), datumKeepRaw.rawBytes())
             }
         }
+
+    @Test
+    fun `KeepRaw fromDataItem preserves multi-slab tagged wire bytes from 16 KiB pipe and rejects mutated multi-slab subtrees`(): Unit =
+        runBlocking {
+            // >160 KiB non-canonical tagged map spanning 3 x 64 KiB slabs:
+            // #6.258_2( {_ 18 00: <85 KiB Plutus script>, 18 01: <80 KiB datum>, 18 02: [1, 2] } )
+            val scriptBytes = ByteArray(85_000) { ((it * 37 + 5) and 0xff).toByte() }
+            val datumBytes = ByteArray(80_000) { ((it * 53 + 9) and 0xff).toByte() }
+            val multiSlabWire =
+                ByteArrayOutputStream().apply {
+                    write(byteArrayOf(0xd9.toByte(), 0x01, 0x02, 0xbf.toByte()))
+                    write(byteArrayOf(0x18, 0x00, 0x5a, 0x00, 0x01, 0x4c, 0x08))
+                    write(scriptBytes)
+                    write(byteArrayOf(0x18, 0x01, 0x5a, 0x00, 0x01, 0x38, 0x80.toByte()))
+                    write(datumBytes)
+                    write(byteArrayOf(0x18, 0x02, 0x82.toByte(), 0x01, 0x02, 0xff.toByte()))
+                }.toByteArray()
+
+            suspend fun streamDecode(): CborMap {
+                val pipe = CborBytePipe(capacity = CborBytePipe.DEFAULT_CAPACITY)
+                val producer =
+                    launch(Dispatchers.Default) {
+                        var pos = 0
+                        while (pos < multiSlabWire.size) {
+                            val step = minOf(3_331, multiSlabWire.size - pos)
+                            pipe.write(multiSlabWire, pos, step)
+                            pos += step
+                        }
+                        pipe.close()
+                    }
+                val item = CborParser(pipe, CardanoEra.BABBAGE.decoderConfig).readDataItem() as CborMap
+                producer.join()
+                return item
+            }
+
+            // 1. Unmutated multi-slab item coalesces lazily and preserves exact wire bytes
+            val decoded = streamDecode()
+            assertEquals(multiSlabWire.size.toULong(), decoded.encodedSize())
+            val keepRaw =
+                KeepRaw.fromDataItem(decoded, CardanoEra.BABBAGE) { item ->
+                    (item as CborMap).size
+                }
+            assertEquals(3, keepRaw.value)
+            assertContentEquals(multiSlabWire, keepRaw.rawBytes())
+
+            // 2. Mutating a child inside an uncoalesced multi-slab item invalidates its raw wire slice
+            // and KeepRaw.fromDataItem re-emits updated wire bytes while streaming untouched multi-slab siblings verbatim
+            val mutated = streamDecode()
+            val nestedArr = mutated[CborInteger(2L)] as CborArray
+            nestedArr.add(CborInteger(3L))
+            assertNull(Cbor.rawSliceOrNull(mutated))
+            assertNull(Cbor.rawBytesOrNull(mutated))
+            val mutatedKeepRaw =
+                KeepRaw.fromDataItem(mutated, CardanoEra.BABBAGE) { item ->
+                    ((item as CborMap)[CborInteger(2L)] as CborArray).size
+                }
+            assertEquals(3, mutatedKeepRaw.value)
+            assertContentEquals(
+                Cbor.encodeToByteArray(mutated, CardanoEra.BABBAGE.encoderConfig),
+                mutatedKeepRaw.rawBytes(),
+            )
+        }
 }

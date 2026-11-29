@@ -56,24 +56,26 @@ public class CborByteString
         public val chunks: MutableList<CborByteString>? =
             rawChunks?.let { list ->
                 InvalidatingMutableList(list) {
-                    if (!chunked && cachedBuffer == null && this.cbor != null) {
+                    if (!chunked && cachedBuffer == null && hasRawWire) {
                         longByteBuffer
                     }
                 }.also { it.owner = this }
             }
 
         init {
-            val initialSlice = cbor
-            if (!trustedSlice && initialSlice != null) {
-                validateStringSlice(
-                    cbor = initialSlice,
-                    expectedMajorType = CborMajorType.BYTE_STRING,
-                    chunked = chunked,
-                    typeName = "CborByteString",
-                    validateUtf8 = false,
-                )
+            if (!trustedSlice) {
+                val initialSlice = cbor
+                if (initialSlice != null) {
+                    validateStringSlice(
+                        cbor = initialSlice,
+                        expectedMajorType = CborMajorType.BYTE_STRING,
+                        chunked = chunked,
+                        typeName = "CborByteString",
+                        validateUtf8 = false,
+                    )
+                }
             }
-            if (initialSlice != null && rawChunks != null) {
+            if (hasRawWire && rawChunks != null) {
                 registerCachedSubtree()
             }
         }
@@ -82,7 +84,7 @@ public class CborByteString
 
         @JvmSynthetic
         internal fun streamingFlowOrNull(): Flow<CborByteString>? =
-            if (chunked && cbor == null && (rawChunks == null || rawChunks.isEmpty()) && collectedChunks == null) {
+            if (chunked && !hasRawWire && (rawChunks == null || rawChunks.isEmpty()) && collectedChunks == null) {
                 chunkWriterFlow
             } else {
                 null
@@ -234,7 +236,7 @@ public class CborByteString
 
         @JvmSynthetic
         internal fun copyWithTag(newTag: CborTag?): CborByteString {
-            val slice = cbor
+            val slice = rawWireOrNull()
             return CborByteString(
                 buffer = cachedBuffer,
                 tag = newTag,
@@ -314,7 +316,7 @@ public class CborByteString
             @JvmSynthetic
             internal fun trusted(
                 tag: CborTag?,
-                cbor: MemorySegment,
+                cbor: Any,
                 chunked: Boolean = false,
                 chunks: MutableList<CborByteString>? = null,
             ): CborByteString = CborByteString(null, tag, cbor, chunked, null, chunks, trustedSlice = true)
