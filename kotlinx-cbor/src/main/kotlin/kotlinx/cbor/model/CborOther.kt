@@ -14,9 +14,11 @@ public sealed class CborOther protected constructor(
     trustedSlice: Boolean,
 ) : CborDataItem(CborMajorType.OTHER, tag, rawSlice) {
     init {
-        val slice = cbor
-        if (!trustedSlice && slice != null) {
-            validateOtherSlice(slice, type, cborTypeName("CborOther"))
+        if (!trustedSlice) {
+            val slice = cbor
+            if (slice != null) {
+                validateOtherSlice(slice, type, cborTypeName("CborOther"))
+            }
         }
     }
 

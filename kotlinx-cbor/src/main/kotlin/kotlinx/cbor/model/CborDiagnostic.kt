@@ -365,11 +365,12 @@ private fun appendDefiniteTextString(
 ) {
     appendEscapedString(sb, item.value)
     if (includeEncodingIndicators) {
-        val encoded = item.cbor
-        if (encoded != null && encoded.byteSize() > 0L) {
-            val actualInfo = AdditionalInfo.ofByte(encoded.readByte(0L))
+        val encodedLen = item.rawByteSizeOrNull()
+        val firstByte = item.rawFirstByteOrNull()
+        if (encodedLen != null && encodedLen > 0L && firstByte != null) {
+            val actualInfo = AdditionalInfo.ofByte(firstByte)
             val headerLen = actualInfo.definiteHeaderSize("Invalid text string header").toLong()
-            val utf8Length = (encoded.byteSize() - headerLen).toULong()
+            val utf8Length = (encodedLen - headerLen).toULong()
             widthIndicatorFor(actualInfo, AdditionalInfo.ofLength(utf8Length))?.let(sb::append)
         }
     }
@@ -380,10 +381,10 @@ private fun nonPreferredWidthSuffix(
     argument: ULong,
 ): String? {
     val preferred = AdditionalInfo.ofLength(argument)
-    val encoded = item.cbor
+    val firstByte = item.rawFirstByteOrNull()
     val actual =
-        if (encoded != null && encoded.byteSize() > 0L) {
-            AdditionalInfo.ofByte(encoded.readByte(0L))
+        if (firstByte != null) {
+            AdditionalInfo.ofByte(firstByte)
         } else {
             item.headerAdditionalInfo()
         }
@@ -395,10 +396,10 @@ private fun nonPreferredWidthSuffix(
     argument: ULong,
 ): String? {
     val preferred = AdditionalInfo.ofLength(argument)
-    val encoded = tag.cbor
+    val firstByte = tag.rawFirstByteOrNull()
     val actual =
-        if (encoded != null && encoded.byteSize() > 0L) {
-            AdditionalInfo.ofByte(encoded.readByte(0L))
+        if (firstByte != null) {
+            AdditionalInfo.ofByte(firstByte)
         } else {
             tag.additionalInfo
         }

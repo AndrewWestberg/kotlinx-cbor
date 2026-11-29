@@ -19,8 +19,48 @@ public class CborTag private constructor(
     rawSlice: Any?,
     trustedSlice: Boolean,
 ) {
+    private var rawWire: Any? = sanitizeRawWire(rawSlice)
+
     @get:JvmSynthetic
-    internal val cbor: MemorySegment? = rawSlice as? MemorySegment
+    internal val hasRawWire: Boolean
+        get() = rawWire != null
+
+    @JvmSynthetic
+    internal fun isMultiSlabRawWire(): Boolean = rawWire is MultiSlabSlice
+
+    @JvmSynthetic
+    internal fun rawWireOrNull(): Any? = rawWire
+
+    @JvmSynthetic
+    internal fun rawByteSizeOrNull(): Long? =
+        when (val w = rawWire) {
+            is MemorySegment -> w.byteSize()
+            is MultiSlabSlice -> w.byteLength
+            else -> null
+        }
+
+    @JvmSynthetic
+    internal fun rawFirstByteOrNull(): Byte? =
+        when (val w = rawWire) {
+            is MemorySegment -> if (w.byteSize() > 0L) w.readByte(0L) else null
+            is MultiSlabSlice -> if (w.byteLength > 0L) w.firstByte else null
+            else -> null
+        }
+
+    @get:JvmSynthetic
+    internal val cbor: MemorySegment?
+        get() =
+            when (val w = rawWire) {
+                null -> null
+                is MemorySegment -> w
+                is MultiSlabSlice ->
+                    w.coalesce().also { coalesced ->
+                        if (rawWire === w) {
+                            rawWire = coalesced
+                        }
+                    }
+                else -> null
+            }
 
     @JvmOverloads
     public constructor(
@@ -71,7 +111,7 @@ public class CborTag private constructor(
     }
 
     private fun ownEncodedSize(): ULong =
-        cbor?.byteSize()?.toULong()
+        rawByteSizeOrNull()?.toULong()
             ?: additionalInfo.headerSize(
                 onIndefinite = { throw CborException("Indefinite length not supported for CborTag") },
             )
@@ -196,7 +236,7 @@ public class CborTag private constructor(
         internal fun trusted(
             ulongValue: ULong,
             tag: CborTag?,
-            cbor: MemorySegment,
+            cbor: Any,
         ): CborTag = CborTag(ulongValue.toLong(), true, tag, cbor, trustedSlice = true)
 
         public const val STANDARD_DATE_TIME: Long = 0L

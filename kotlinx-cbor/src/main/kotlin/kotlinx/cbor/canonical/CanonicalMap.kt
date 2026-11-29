@@ -348,7 +348,7 @@ public object CoreDeterministicComparator : Comparator<CborDataItem> {
 internal fun isTagChainNormalized(tag: CborTag?): Boolean {
     var cur = tag
     while (cur != null) {
-        if (cur.cbor != null) return false
+        if (cur.hasRawWire) return false
         cur = cur.tag
     }
     return true
@@ -412,7 +412,7 @@ internal fun normalizeCanonicalItem(
                 val normTag = normalizeTagChain(item.tag)
                 if (elems.isEmpty()) {
                     completed =
-                        if (!item.chunked && item.cbor == null && normTag === item.tag) {
+                        if (!item.chunked && !item.hasRawWire && normTag === item.tag) {
                             item
                         } else {
                             CborArray(items = ArrayList(0), tag = normTag, chunked = false)
@@ -440,7 +440,7 @@ internal fun normalizeCanonicalItem(
                     backing is CanonicalMap &&
                     backing.sortOrder == sortOrder &&
                     !item.chunked &&
-                    item.cbor == null &&
+                    !item.hasRawWire &&
                     normTag === item.tag &&
                     !currentInMapKey
                 ) {
@@ -537,7 +537,7 @@ private fun normalizeScalarItem(
     when (item) {
         is CborInteger -> {
             val normTag = normalizeTagChain(item.tag)
-            if (item.cbor == null && normTag === item.tag) {
+            if (!item.hasRawWire && normTag === item.tag) {
                 item
             } else {
                 CborInteger.trusted(
@@ -575,7 +575,7 @@ private fun normalizeScalarItem(
                         tag = normOuterTag,
                         cbor = null,
                     )
-                } else if (!item.chunked && item.cbor == null && firstNonZero == 0 && innerTag.cbor == null && normOuterTag === innerTag.tag) {
+                } else if (!item.chunked && !item.hasRawWire && firstNonZero == 0 && !innerTag.hasRawWire && normOuterTag === innerTag.tag) {
                     item
                 } else {
                     val stripped = if (firstNonZero == 0) rawMag else rawMag.copyOfRange(firstNonZero, rawMag.size)
@@ -587,7 +587,7 @@ private fun normalizeScalarItem(
                 }
             } else {
                 val normTag = normalizeTagChain(item.tag)
-                if (!item.chunked && item.cbor == null && normTag === item.tag) {
+                if (!item.chunked && !item.hasRawWire && normTag === item.tag) {
                     item
                 } else {
                     CborByteString(
@@ -600,7 +600,7 @@ private fun normalizeScalarItem(
         }
         is CborTextString -> {
             val normTag = normalizeTagChain(item.tag)
-            if (!item.chunked && item.cbor == null && normTag === item.tag) {
+            if (!item.chunked && !item.hasRawWire && normTag === item.tag) {
                 item
             } else {
                 CborTextString(
@@ -612,7 +612,7 @@ private fun normalizeScalarItem(
         }
         is CborSimpleValue -> {
             val normTag = normalizeTagChain(item.tag)
-            if (item.cbor == null && normTag === item.tag) {
+            if (!item.hasRawWire && normTag === item.tag) {
                 item
             } else {
                 CborSimpleValue.trusted(
@@ -638,7 +638,7 @@ private fun normalizeScalarItem(
                     else -> CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT
                 }
             val normTag = normalizeTagChain(item.tag)
-            if (item.cbor == null &&
+            if (!item.hasRawWire &&
                 item.type == targetType &&
                 rawBits == effectiveValue.toRawBits() &&
                 normTag === item.tag

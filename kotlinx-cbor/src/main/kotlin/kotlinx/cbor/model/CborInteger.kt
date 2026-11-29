@@ -142,7 +142,7 @@ public class CborInteger : CborDiscreteNumber {
             rawBits = ulongValue.toLong(),
             majorType = majorType,
             tag = newTag,
-            rawSlice = cbor,
+            rawSlice = rawWireOrNull(),
             cachedBigInt = cachedValue,
             trustedSlice = true,
         )
@@ -202,7 +202,7 @@ public class CborInteger : CborDiscreteNumber {
             ulongValue: ULong,
             majorType: CborMajorType,
             tag: CborTag?,
-            cbor: MemorySegment?,
+            cbor: Any?,
             cachedBigInt: BigInteger? = null,
         ): CborInteger = CborInteger(ulongValue.toLong(), majorType, tag, cbor, cachedBigInt, trustedSlice = true)
 

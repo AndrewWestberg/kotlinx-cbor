@@ -21,6 +21,10 @@ public class LongCircularByteBuffer private constructor(
     private var exposedStart = capacity
     private var exposedEnd = 0L
 
+    @get:JvmSynthetic
+    internal var arrayReplacementCount: Int = 0
+        private set
+
     init {
         require(capacity > 0) { "Capacity must be positive" }
     }
@@ -41,6 +45,7 @@ public class LongCircularByteBuffer private constructor(
                 (n > first && n - first > exposedStart && exposedEnd > 0)
         if (overlaps) {
             // ponytail: allocates capacity on slice reuse; segmented storage if frequent wraps dominate.
+            arrayReplacementCount++
             val replacement = allocateSegment(capacity)
             if (_currentSize > 0) {
                 val unreadFirst = minOf(_currentSize, capacity - _readPos)

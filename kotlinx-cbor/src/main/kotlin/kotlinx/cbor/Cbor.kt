@@ -884,8 +884,8 @@ internal fun writeConfiguredItem(
 
                 writeTagChain(curOut, cur.tag, retainSlices = retainSlices)
 
-                val bodySlice = cur.cbor
-                if (retainSlices && !bypassSlicesForZero && bodySlice != null) {
+                if (retainSlices && !bypassSlicesForZero && cur.hasRawWire) {
+                    val bodySlice = cur.cbor!!
                     val bodyBytes = bodySlice.toArray(ValueLayout.JAVA_BYTE)
                     curOut.write(bodyBytes)
                     continue
@@ -1199,8 +1199,8 @@ private fun writeTagChain(
     }
     for (i in chain.lastIndex downTo 0) {
         val t = chain[i]
-        if (retainSlices && t.cbor != null) {
-            out.write(t.cbor.toArray(ValueLayout.JAVA_BYTE))
+        if (retainSlices && t.hasRawWire) {
+            out.write(t.cbor!!.toArray(ValueLayout.JAVA_BYTE))
         } else {
             writeHeader(out, 6, t.ulongValue)
         }

@@ -104,15 +104,17 @@ public class CborSimpleValue private constructor(
                 ?: throw CborException("Expected CBOR boolean simple value (false or true), got $this")
 
     @JvmSynthetic
-    internal fun copyWithTag(newTag: CborTag?): CborSimpleValue =
-        CborSimpleValue(
+    internal fun copyWithTag(newTag: CborTag?): CborSimpleValue {
+        val wire = rawWireOrNull()
+        return CborSimpleValue(
             value = value,
             type = type,
             tag = newTag,
-            rawSlice = cbor,
-            trustedSlice = cbor != null,
-            allowReserved = cborSimpleValueType == CborSimpleValueType.RESERVED && cbor == null,
+            rawSlice = wire,
+            trustedSlice = wire != null,
+            allowReserved = cborSimpleValueType == CborSimpleValueType.RESERVED && wire == null,
         )
+    }
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -184,7 +186,7 @@ public class CborSimpleValue private constructor(
             value: Byte,
             type: CborOtherType,
             tag: CborTag?,
-            cbor: MemorySegment?,
+            cbor: Any?,
         ): CborSimpleValue =
             CborSimpleValue(
                 value = value,

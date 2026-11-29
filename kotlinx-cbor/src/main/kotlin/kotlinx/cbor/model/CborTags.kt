@@ -181,7 +181,7 @@ public object CborTags {
         orig: CborTag,
         enclosing: CborTag?,
     ): CborTag {
-        val slice = orig.cbor
+        val slice = orig.rawWireOrNull()
         return if (slice != null) {
             CborTag.trusted(orig.ulongValue, enclosing, slice)
         } else {
