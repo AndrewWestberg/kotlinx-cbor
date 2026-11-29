@@ -25,6 +25,7 @@ import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 import org.jlleitschuh.gradle.ktlint.KtlintExtension
 import org.jlleitschuh.gradle.ktlint.tasks.BaseKtLintCheckTask
 import org.jlleitschuh.gradle.ktlint.tasks.GenerateReportsTask
+import org.jlleitschuh.gradle.ktlint.tasks.KtLintCheckTask
 
 plugins {
     id("base")
@@ -36,21 +37,104 @@ plugins {
     id(Dependencies.MavenPublishPlugin.ID) version Versions.MAVEN_PUBLISH_PLUGIN apply false
 }
 
+val repoRootDir =
+    layout.projectDirectory.asFile.absoluteFile
+        .normalize()
+val ktlintStagedDirProvider = providers.gradleProperty("ktlintStagedDir")
+val ktlintStagedTargetsFileProvider = providers.gradleProperty("ktlintStagedTargetsFile")
+val stagedRootDir =
+    ktlintStagedDirProvider
+        .orNull
+        ?.trim()
+        ?.takeIf(String::isNotEmpty)
+        ?.let { rawPath ->
+            val candidate = File(rawPath)
+            val baseFile = if (candidate.isAbsolute) candidate else repoRootDir.resolve(rawPath)
+            val resolved = baseFile.absoluteFile.normalize()
+            require(resolved.isDirectory) {
+                "Missing ktlintStagedDir directory: ${resolved.absolutePath}"
+            }
+            resolved
+        }
+val stagedTargets: Set<String>? =
+    ktlintStagedTargetsFileProvider
+        .orNull
+        ?.trim()
+        ?.takeIf(String::isNotEmpty)
+        ?.let { rawPath ->
+            val candidate = File(rawPath)
+            val baseFile = if (candidate.isAbsolute) candidate else repoRootDir.resolve(rawPath)
+            val resolved = baseFile.absoluteFile.normalize()
+            require(resolved.isFile) {
+                "Missing ktlintStagedTargetsFile: ${resolved.absolutePath}"
+            }
+            providers
+                .fileContents(layout.file(providers.provider { resolved }))
+                .asBytes
+                .get()
+                .toString(Charsets.UTF_8)
+                .split('\u0000')
+                .map { it.replace('\\', '/').removePrefix("./").trimStart('/') }
+                .filter(String::isNotEmpty)
+                .toHashSet()
+        }
+
 allprojects {
     group = "kotlinx.cbor"
     version = Versions.PROJECT
 
     val internalKtlintGitFilter = providers.gradleProperty("internalKtlintGitFilter")
+    val stagedDirProp = ktlintStagedDirProvider
+    val stagedTargetsProp = ktlintStagedTargetsFileProvider
+    val stagedDir = stagedRootDir
+    val rootDirFile = repoRootDir
+    val targetSet = stagedTargets
+    val isFilteredKtlintRun =
+        internalKtlintGitFilter.isPresent ||
+            stagedDirProp.isPresent ||
+            stagedTargetsProp.isPresent
     tasks.withType<BaseKtLintCheckTask>().configureEach {
         inputs.property("internalKtlintGitFilter", internalKtlintGitFilter).optional(true)
-        outputs.upToDateWhen { !internalKtlintGitFilter.isPresent }
-        doFirst {
-            if (internalKtlintGitFilter.isPresent) {
+        inputs.property("ktlintStagedDir", stagedDirProp).optional(true)
+        inputs.property("ktlintStagedTargetsFile", stagedTargetsProp).optional(true)
+        if (stagedDir != null) {
+            inputs.files(
+                fileTree(stagedDir) {
+                    include(".editorconfig", "**/.editorconfig")
+                },
+            )
+        }
+        outputs.upToDateWhen { !isFilteredKtlintRun }
+        if (isFilteredKtlintRun) {
+            doFirst {
                 outputs.files.files
                     .filter { it.name.endsWith("_errors.bin") }
                     .forEach(File::delete)
             }
         }
+    }
+
+    tasks.withType<KtLintCheckTask>().configureEach {
+        if (targetSet != null) {
+            val matchRoot = stagedDir ?: rootDirFile
+            val targetPaths = targetSet
+            setIncludes(mutableListOf())
+            include { element ->
+                if (element.isDirectory) {
+                    true
+                } else {
+                    val relPath =
+                        element.file.absoluteFile
+                            .normalize()
+                            .relativeToOrNull(matchRoot)
+                            ?.invariantSeparatorsPath
+                    relPath != null &&
+                        (relPath.endsWith(".kt") || relPath.endsWith(".kts")) &&
+                        relPath in targetPaths
+                }
+            }
+        }
+        onlyIf { task -> !(task as BaseKtLintCheckTask).source.isEmpty }
     }
 
     val sourceSetReportTaskPattern = Regex("^ktlint(.+SourceSet)(Check|Format)$")
@@ -83,14 +167,35 @@ ktlint {
     version.set(Versions.KTLINT)
 }
 
+if (stagedRootDir != null) {
+    val stagedDir = stagedRootDir
+    tasks.named<KtLintCheckTask>("runKtlintCheckOverKotlinScripts") {
+        setSource(
+            fileTree(stagedDir) {
+                include("*.kts")
+            },
+        )
+    }
+}
+
 val checkLineEndings =
     tasks.register<CheckLineEndingsTask>("checkLineEndings") {
+        val stagedDir = stagedRootDir
+        val isStagedLineEndingsCheck = stagedDir != null
+        val baseDirectory =
+            if (stagedDir != null) {
+                objects.directoryProperty().fileValue(stagedDir).get()
+            } else {
+                layout.projectDirectory
+            }
         group = "verification"
         description = "Checks tracked text files for LF/CRLF line endings, trailing whitespace, and final newlines."
-        rootDirectory.set(layout.projectDirectory)
+        rootDirectory.set(baseDirectory)
         reportFile.set(layout.buildDirectory.file("reports/line-endings/checkLineEndings.txt"))
+        outputs.cacheIf { !isStagedLineEndingsCheck }
+        outputs.upToDateWhen { !isStagedLineEndingsCheck }
         sourceFiles.from(
-            layout.projectDirectory.files(
+            baseDirectory.files(
                 ".editorconfig",
                 ".gitattributes",
                 ".gitignore",
@@ -100,7 +205,7 @@ val checkLineEndings =
                 ".idea/vcs.xml",
                 "buildSrc/.gitignore",
             ),
-            fileTree(layout.projectDirectory) {
+            fileTree(baseDirectory) {
                 include(
                     ".agent/**",
                     ".github/**",
@@ -134,7 +239,7 @@ val checkLineEndings =
             },
         )
         crlfFiles.from(
-            fileTree(layout.projectDirectory) {
+            fileTree(baseDirectory) {
                 include("*.bat", "scripts/**/*.bat")
                 exclude("**/build/**", "**/.gradle/**", "**/.kotlin/**")
             },
@@ -149,13 +254,29 @@ tasks.named("check") {
     dependsOn(checkLineEndings)
 }
 
-if (!project.hasProperty("isGithubActions") && rootProject.file(".git").exists()) {
-    val addKtlintPreCommitHook = tasks.named("addKtlintCheckGitPreCommitHook")
+tasks.named("addKtlintCheckGitPreCommitHook") {
+    enabled = false
+}
+
+val targetGitPreCommitHook = InstallGitHookTask.resolveTargetHook(repoRootDir)
+val installKtlintGitPreCommitHook =
+    if (targetGitPreCommitHook != null) {
+        tasks.register<InstallGitHookTask>("installKtlintGitPreCommitHook") {
+            group = "verification"
+            description = "Installs the tracked ktlint Git pre-commit hook."
+            hookScript.set(layout.projectDirectory.file("scripts/git-pre-commit.sh"))
+            targetHook.set(targetGitPreCommitHook)
+        }
+    } else {
+        null
+    }
+
+if (!providers.gradleProperty("isGithubActions").isPresent && installKtlintGitPreCommitHook != null) {
     tasks.named("check") {
-        dependsOn(addKtlintPreCommitHook)
+        dependsOn(installKtlintGitPreCommitHook)
     }
     tasks.matching { it.name == "prepareKotlinBuildScriptModel" }.configureEach {
-        dependsOn(addKtlintPreCommitHook)
+        dependsOn(installKtlintGitPreCommitHook)
     }
 }
 
@@ -234,16 +355,42 @@ subprojects {
         version.set(Versions.KTLINT)
     }
 
-    if (!project.hasProperty("isGithubActions") && rootProject.file(".git").exists()) {
-        val addKtlintPreCommitHook = rootProject.tasks.named("addKtlintCheckGitPreCommitHook")
+    if (stagedRootDir != null) {
+        val currentProjectDir = projectDir.absoluteFile.normalize()
+        val stagedSubprojectDir = stagedRootDir.resolve(currentProjectDir.relativeTo(repoRootDir).invariantSeparatorsPath)
+        tasks.named<KtLintCheckTask>("runKtlintCheckOverKotlinScripts") {
+            setSource(
+                fileTree(stagedSubprojectDir) {
+                    include("*.kts")
+                },
+            )
+        }
+        configure<KotlinJvmProjectExtension> {
+            sourceSets.all {
+                val kotlinSourceSet = this
+                val checkTaskName = "runKtlintCheckOver${kotlinSourceSet.name.replaceFirstChar(Char::uppercaseChar)}SourceSet"
+                tasks.named<KtLintCheckTask>(checkTaskName) {
+                    val rebasedDirs =
+                        kotlinSourceSet.kotlin.srcDirs.map { srcDir ->
+                            val normalizedSrcDir = srcDir.absoluteFile.normalize()
+                            val rel = normalizedSrcDir.relativeToOrNull(currentProjectDir)?.invariantSeparatorsPath
+                            if (rel != null) stagedSubprojectDir.resolve(rel) else normalizedSrcDir
+                        }
+                    setSource(rebasedDirs)
+                }
+            }
+        }
+    }
+
+    if (!providers.gradleProperty("isGithubActions").isPresent && installKtlintGitPreCommitHook != null) {
         tasks.named("compileKotlin") {
-            dependsOn(addKtlintPreCommitHook)
+            dependsOn(installKtlintGitPreCommitHook)
         }
         tasks.named("check") {
-            dependsOn(addKtlintPreCommitHook)
+            dependsOn(installKtlintGitPreCommitHook)
         }
         tasks.matching { it.name == "prepareKotlinBuildScriptModel" }.configureEach {
-            dependsOn(addKtlintPreCommitHook)
+            dependsOn(installKtlintGitPreCommitHook)
         }
     }
 

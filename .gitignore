@@ -8,6 +8,7 @@ build/
 *.iws
 *.sh
 !/scripts/fetch-fixtures.sh
+!/scripts/git-pre-commit.sh
 *.json
 *.log
 /src/test/resources/guild.cbor
