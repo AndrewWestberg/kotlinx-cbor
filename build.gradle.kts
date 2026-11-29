@@ -59,7 +59,7 @@ val stagedRootDir =
             }
             resolved
         }
-val stagedTargets: Set<String>? =
+val stagedTargetsFile: File? =
     ktlintStagedTargetsFileProvider
         .orNull
         ?.trim()
@@ -67,19 +67,7 @@ val stagedTargets: Set<String>? =
         ?.let { rawPath ->
             val candidate = File(rawPath)
             val baseFile = if (candidate.isAbsolute) candidate else repoRootDir.resolve(rawPath)
-            val resolved = baseFile.absoluteFile.normalize()
-            require(resolved.isFile) {
-                "Missing ktlintStagedTargetsFile: ${resolved.absolutePath}"
-            }
-            providers
-                .fileContents(layout.file(providers.provider { resolved }))
-                .asBytes
-                .get()
-                .toString(Charsets.UTF_8)
-                .split('\u0000')
-                .map { it.replace('\\', '/').removePrefix("./").trimStart('/') }
-                .filter(String::isNotEmpty)
-                .toHashSet()
+            baseFile.absoluteFile.normalize()
         }
 
 allprojects {
@@ -91,7 +79,7 @@ allprojects {
     val stagedTargetsProp = ktlintStagedTargetsFileProvider
     val stagedDir = stagedRootDir
     val rootDirFile = repoRootDir
-    val targetSet = stagedTargets
+    val targetsFile = stagedTargetsFile
     val isFilteredKtlintRun =
         internalKtlintGitFilter.isPresent ||
             stagedDirProp.isPresent ||
@@ -118,9 +106,9 @@ allprojects {
     }
 
     tasks.withType<KtLintCheckTask>().configureEach {
-        if (targetSet != null) {
+        if (targetsFile != null) {
             val matchRoot = stagedDir ?: rootDirFile
-            val targetPaths = targetSet
+            val stagedTargetsPath = targetsFile
             setIncludes(mutableListOf())
             include { element ->
                 if (element.isDirectory) {
@@ -131,9 +119,22 @@ allprojects {
                             .normalize()
                             .relativeToOrNull(matchRoot)
                             ?.invariantSeparatorsPath
-                    relPath != null &&
-                        (relPath.endsWith(".kt") || relPath.endsWith(".kts")) &&
-                        relPath in targetPaths
+                    if (relPath == null || (!relPath.endsWith(".kt") && !relPath.endsWith(".kts"))) {
+                        false
+                    } else {
+                        require(stagedTargetsPath.isFile) {
+                            "Missing ktlintStagedTargetsFile: ${stagedTargetsPath.absolutePath}"
+                        }
+                        val targetPaths =
+                            stagedTargetsPath
+                                .readBytes()
+                                .toString(Charsets.UTF_8)
+                                .split('\u0000')
+                                .map { it.replace('\\', '/').removePrefix("./").trimStart('/') }
+                                .filter(String::isNotEmpty)
+                                .toHashSet()
+                        "*" in targetPaths || relPath in targetPaths
+                    }
                 }
             }
         }
@@ -223,20 +224,22 @@ tasks.named("addKtlintCheckGitPreCommitHook") {
     enabled = false
 }
 
-val targetGitPreCommitHook = InstallGitHookTask.resolveTargetHook(repoRootDir)
 val installKtlintGitPreCommitHook =
-    if (targetGitPreCommitHook != null) {
-        tasks.register<InstallGitHookTask>("installKtlintGitPreCommitHook") {
-            group = "verification"
-            description = "Installs the tracked ktlint Git pre-commit hook."
-            hookScript.set(layout.projectDirectory.file("scripts/git-pre-commit.sh"))
+    tasks.register<InstallGitHookTask>("installKtlintGitPreCommitHook") {
+        val targetGitPreCommitHook = InstallGitHookTask.resolveTargetHook(repoRootDir, providers)
+        group = "verification"
+        description = "Installs the tracked ktlint Git pre-commit hook."
+        hookScript.set(layout.projectDirectory.file("scripts/git-pre-commit.sh"))
+        if (targetGitPreCommitHook != null) {
             targetHook.set(targetGitPreCommitHook)
         }
-    } else {
-        null
+        onlyIf { task ->
+            val hookFile = (task as InstallGitHookTask).targetHook.orNull?.asFile
+            hookFile != null && InstallGitHookTask.canInstallTo(hookFile)
+        }
     }
 
-if (!providers.gradleProperty("isGithubActions").isPresent && installKtlintGitPreCommitHook != null) {
+if (!providers.gradleProperty("isGithubActions").isPresent) {
     tasks.named("check") {
         dependsOn(installKtlintGitPreCommitHook)
     }
@@ -354,7 +357,7 @@ subprojects {
         }
     }
 
-    if (!providers.gradleProperty("isGithubActions").isPresent && installKtlintGitPreCommitHook != null) {
+    if (!providers.gradleProperty("isGithubActions").isPresent) {
         tasks.named("compileKotlin") {
             dependsOn(installKtlintGitPreCommitHook)
         }
