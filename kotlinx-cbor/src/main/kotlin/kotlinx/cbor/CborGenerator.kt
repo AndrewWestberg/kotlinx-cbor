@@ -642,8 +642,8 @@ public class CborGenerator private constructor(
         if (avail <= 0) return false
 
         val dstSeg = rawBufferSegment as MemorySegment
-        val rawBody = item.cbor
-        if (rawBody != null) {
+        val rawWire = item.rawWireOrNull()
+        if (rawWire != null) {
             val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
             val canUseRaw =
                 if (item.isRawSliceLocked) {
@@ -654,26 +654,23 @@ public class CborGenerator private constructor(
             if (canUseRaw) {
                 val outerTag = item.tag
                 if (outerTag == null) {
-                    val bodyLen = rawBody.byteSize()
+                    val bodyLen = item.rawByteSizeOrNull()!!
                     if (bodyLen > avail.toLong()) return false
                     if (bodyLen > 0L) {
-                        MemorySegment.copy(rawBody, 0L, dstSeg, pos.toLong(), bodyLen)
-                        pos += bodyLen.toInt()
+                        copyRawWireNoFlush(rawWire, dstSeg)
                         bytesWritten += bodyLen
                     }
                     return true
                 } else if (outerTag.tag == null) {
-                    val tagSeg = outerTag.cbor ?: return false
-                    val tagLen = tagSeg.byteSize()
-                    val bodyLen = rawBody.byteSize()
+                    val tagWire = outerTag.rawWireOrNull() ?: return false
+                    val tagLen = outerTag.rawByteSizeOrNull()!!
+                    val bodyLen = item.rawByteSizeOrNull()!!
                     if (tagLen > avail.toLong() || bodyLen > avail.toLong() - tagLen) return false
                     if (tagLen > 0L) {
-                        MemorySegment.copy(tagSeg, 0L, dstSeg, pos.toLong(), tagLen)
-                        pos += tagLen.toInt()
+                        copyRawWireNoFlush(tagWire, dstSeg)
                     }
                     if (bodyLen > 0L) {
-                        MemorySegment.copy(rawBody, 0L, dstSeg, pos.toLong(), bodyLen)
-                        pos += bodyLen.toInt()
+                        copyRawWireNoFlush(rawWire, dstSeg)
                     }
                     bytesWritten += tagLen + bodyLen
                     return true
@@ -747,16 +744,39 @@ public class CborGenerator private constructor(
         }
     }
 
+    private fun copyRawWireNoFlush(
+        rawWire: Any,
+        dstSeg: MemorySegment,
+    ) {
+        when (rawWire) {
+            is MemorySegment -> {
+                val len = rawWire.byteSize()
+                if (len > 0L) {
+                    MemorySegment.copy(rawWire, 0L, dstSeg, pos.toLong(), len)
+                    pos += len.toInt()
+                }
+            }
+            is MultiSlabSlice -> {
+                for (seg in rawWire.segments) {
+                    val len = seg.byteSize()
+                    if (len > 0L) {
+                        MemorySegment.copy(seg, 0L, dstSeg, pos.toLong(), len)
+                        pos += len.toInt()
+                    }
+                }
+            }
+        }
+    }
+
     private fun writeSingleTagNoFlush(
         tag: CborTag,
         retainSlices: Boolean,
     ) {
-        val tagSeg = tag.cbor
-        if (retainSlices && tagSeg != null && tagSeg.byteSize() <= 9L) {
-            val tn = tagSeg.byteSize().toInt()
-            MemorySegment.copy(tagSeg, ValueLayout.JAVA_BYTE, 0L, buffer, pos, tn)
-            pos += tn
-            bytesWritten += tn
+        val tagWire = tag.rawWireOrNull()
+        val tagLen = tag.rawByteSizeOrNull()
+        if (retainSlices && tagWire != null && tagLen != null && tagLen <= 9L) {
+            copyRawWireNoFlush(tagWire, rawBufferSegment as MemorySegment)
+            bytesWritten += tagLen
         } else {
             writeHeaderNoFlush(6, tag.ulongValue)
         }
@@ -2063,9 +2083,9 @@ public class CborGenerator private constructor(
         }
         val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
         writeTagChainSuspend(item.tag, retainSlices = retainSlices)
-        val rawBody = item.cbor
+        val rawBody = item.rawWireOrNull()
         if (retainSlices && rawBody != null && !shouldBypassRetainedSliceForZero(item, curInMapKey)) {
-            writeSegmentChunkedSuspend(rawBody)
+            writeRawWireInline(rawBody) { flushBufferSuspend() }
             return true
         }
         when (item) {
@@ -2154,9 +2174,8 @@ public class CborGenerator private constructor(
                     val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
                     writeTagChainInline(item.tag, retainSlices = retainSlices) { flushBufferSuspend() }
 
-                    val rawBody = item.cbor
-                    if (retainSlices && rawBody != null && !shouldBypassRetainedSliceForZero(item, curInMapKey)) {
-                        writeSegmentChunkedInline(rawBody) { flushBufferSuspend() }
+                    if (retainSlices && item.hasRawWire && !shouldBypassRetainedSliceForZero(item, curInMapKey)) {
+                        writeRawWireInline(item.rawWireOrNull()!!) { flushBufferSuspend() }
                         continue
                     }
 
@@ -2183,9 +2202,8 @@ public class CborGenerator private constructor(
                     if (chunk.chunked || chunk.tag != null) {
                         throw CborException("Byte string chunks must be untagged and definite")
                     }
-                    val chunkSlice = chunk.cbor
-                    if (config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE && chunkSlice != null) {
-                        writeSegmentChunkedInline(chunkSlice) { flushBufferSuspend() }
+                    if (config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE && chunk.hasRawWire) {
+                        writeRawWireInline(chunk.rawWireOrNull()!!) { flushBufferSuspend() }
                     } else {
                         val seg = chunk.longByteBuffer.contentSlice()
                         writeHeaderInline(2, seg.byteSize().toULong()) { flushBufferSuspend() }
@@ -2197,9 +2215,8 @@ public class CborGenerator private constructor(
                     if (chunk.chunked || chunk.tag != null) {
                         throw CborException("Byte string chunks must be untagged and definite")
                     }
-                    val chunkSlice = chunk.cbor
-                    if (config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE && chunkSlice != null) {
-                        writeSegmentChunkedInline(chunkSlice) { flushBufferSuspend() }
+                    if (config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE && chunk.hasRawWire) {
+                        writeRawWireInline(chunk.rawWireOrNull()!!) { flushBufferSuspend() }
                     } else {
                         val seg = chunk.longByteBuffer.contentSlice()
                         writeHeaderInline(2, seg.byteSize().toULong()) { flushBufferSuspend() }
@@ -2267,16 +2284,16 @@ public class CborGenerator private constructor(
         item: CborDataItem,
         curInMapKey: Boolean,
     ): Boolean {
-        val rawBody = item.cbor ?: return false
+        if (!item.hasRawWire) return false
         if (item.isRawSliceLocked && hasCompleteRawChain(item)) {
             writeTagChainInline(item.tag, retainSlices = true) { flushBufferSuspend() }
-            writeSegmentChunkedInline(rawBody) { flushBufferSuspend() }
+            writeRawWireInline(item.rawWireOrNull()!!) { flushBufferSuspend() }
             return true
         }
         val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
         if (retainSlices && hasCompleteRawChain(item) && !shouldBypassRetainedSliceForZero(item, curInMapKey)) {
             writeTagChainInline(item.tag, retainSlices = true) { flushBufferSuspend() }
-            writeSegmentChunkedInline(rawBody) { flushBufferSuspend() }
+            writeRawWireInline(item.rawWireOrNull()!!) { flushBufferSuspend() }
             return true
         }
         return false
@@ -2286,16 +2303,16 @@ public class CborGenerator private constructor(
         item: CborDataItem,
         curInMapKey: Boolean,
     ): Boolean {
-        val rawBody = item.cbor ?: return false
+        if (!item.hasRawWire) return false
         if (item.isRawSliceLocked && hasCompleteRawChain(item)) {
             writeTagChainInline(item.tag, retainSlices = true) { flushBufferSync() }
-            writeSegmentChunkedInline(rawBody) { flushBufferSync() }
+            writeRawWireInline(item.rawWireOrNull()!!) { flushBufferSync() }
             return true
         }
         val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
         if (retainSlices && hasCompleteRawChain(item) && !shouldBypassRetainedSliceForZero(item, curInMapKey)) {
             writeTagChainInline(item.tag, retainSlices = true) { flushBufferSync() }
-            writeSegmentChunkedInline(rawBody) { flushBufferSync() }
+            writeRawWireInline(item.rawWireOrNull()!!) { flushBufferSync() }
             return true
         }
         return false
@@ -2432,9 +2449,8 @@ public class CborGenerator private constructor(
                     val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
                     writeTagChainInline(item.tag, retainSlices = retainSlices) { flushBufferSync() }
 
-                    val rawBody = item.cbor
-                    if (retainSlices && rawBody != null && !shouldBypassRetainedSliceForZero(item, curInMapKey)) {
-                        writeSegmentChunkedInline(rawBody) { flushBufferSync() }
+                    if (retainSlices && item.hasRawWire && !shouldBypassRetainedSliceForZero(item, curInMapKey)) {
+                        writeRawWireInline(item.rawWireOrNull()!!) { flushBufferSync() }
                         continue
                     }
 
@@ -2447,9 +2463,8 @@ public class CborGenerator private constructor(
                                     if (chunk.chunked || chunk.tag != null) {
                                         throw CborException("Byte string chunks must be untagged and definite")
                                     }
-                                    val chunkSlice = chunk.cbor
-                                    if (config.retainParsedSlices && chunkSlice != null) {
-                                        writeSegmentChunkedInline(chunkSlice) { flushBufferSync() }
+                                    if (config.retainParsedSlices && chunk.hasRawWire) {
+                                        writeRawWireInline(chunk.rawWireOrNull()!!) { flushBufferSync() }
                                     } else {
                                         val seg = chunk.longByteBuffer.contentSlice()
                                         writeHeaderInline(2, seg.byteSize().toULong()) { flushBufferSync() }
@@ -2724,13 +2739,27 @@ public class CborGenerator private constructor(
     }
 
     private fun hasCompleteRawChain(item: CborDataItem): Boolean {
-        if (item.cbor == null) return false
+        if (!item.hasRawWire) return false
         var cur = item.tag
         while (cur != null) {
-            if (cur.cbor == null) return false
+            if (!cur.hasRawWire) return false
             cur = cur.tag
         }
         return true
+    }
+
+    private inline fun writeRawWireInline(
+        rawWire: Any,
+        flush: () -> Unit,
+    ) {
+        when (rawWire) {
+            is MemorySegment -> writeSegmentChunkedInline(rawWire, flush)
+            is MultiSlabSlice -> {
+                for (seg in rawWire.segments) {
+                    writeSegmentChunkedInline(seg, flush)
+                }
+            }
+        }
     }
 
     private inline fun writeTagChainInline(
@@ -2740,8 +2769,8 @@ public class CborGenerator private constructor(
     ) {
         if (tag == null) return
         if (tag.tag == null) {
-            if (retainSlices && tag.cbor != null) {
-                writeSegmentChunkedInline(tag.cbor, flush)
+            if (retainSlices && tag.hasRawWire) {
+                writeRawWireInline(tag.rawWireOrNull()!!, flush)
             } else {
                 writeHeaderInline(6, tag.ulongValue, flush)
             }
@@ -2755,8 +2784,8 @@ public class CborGenerator private constructor(
         }
         for (i in chain.lastIndex downTo 0) {
             val t = chain[i]
-            if (retainSlices && t.cbor != null) {
-                writeSegmentChunkedInline(t.cbor, flush)
+            if (retainSlices && t.hasRawWire) {
+                writeRawWireInline(t.rawWireOrNull()!!, flush)
             } else {
                 writeHeaderInline(6, t.ulongValue, flush)
             }
@@ -2793,7 +2822,7 @@ public class CborGenerator private constructor(
         }
         val itemIndef =
             item is CborByteString && item.chunked &&
-                (!config.definiteLengthsOnly || ((config.retainParsedSlices || item.isRawSliceLocked) && item.cbor != null))
+                (!config.definiteLengthsOnly || ((config.retainParsedSlices || item.isRawSliceLocked) && item.hasRawWire))
         if (item !is CborByteString || itemIndef || item.tag != null || pendingTagCount > 0) {
             throw CborException("Indefinite byte string chunks must be untagged definite strings of the same type")
         }
@@ -2941,7 +2970,7 @@ public class CborGenerator private constructor(
 
     private fun prepareValueWriteForItem(item: CborDataItem) {
         val major = item.majorType.value
-        val retainsRaw = (config.retainParsedSlices || item.isRawSliceLocked) && item.cbor != null
+        val retainsRaw = (config.retainParsedSlices || item.isRawSliceLocked) && item.hasRawWire
         val indef =
             when (item) {
                 is CborByteString -> item.chunked && (retainsRaw || !config.definiteLengthsOnly)

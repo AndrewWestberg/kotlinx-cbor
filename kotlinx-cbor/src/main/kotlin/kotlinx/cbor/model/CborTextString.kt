@@ -33,15 +33,17 @@ public class CborTextString
         ) : this(value, tag, null, chunked, chunkWriterFlow, chunks, trustedSlice = false)
 
         init {
-            val slice = cbor
-            if (!trustedSlice && slice != null) {
-                validateStringSlice(
-                    cbor = slice,
-                    expectedMajorType = CborMajorType.TEXT_STRING,
-                    chunked = chunked,
-                    typeName = "CborTextString",
-                    validateUtf8 = true,
-                )
+            if (!trustedSlice) {
+                val slice = cbor
+                if (slice != null) {
+                    validateStringSlice(
+                        cbor = slice,
+                        expectedMajorType = CborMajorType.TEXT_STRING,
+                        chunked = chunked,
+                        typeName = "CborTextString",
+                        validateUtf8 = true,
+                    )
+                }
             }
         }
 
@@ -84,10 +86,10 @@ public class CborTextString
 
         @JvmSynthetic
         internal fun streamingFlowOrNull(): Flow<CborTextString>? =
-            if (chunked && cbor == null && chunks.isEmpty() && !flowCollected) chunkWriterFlow else null
+            if (chunked && !hasRawWire && chunks.isEmpty() && !flowCollected) chunkWriterFlow else null
 
         private fun semanticChunks(): List<CborTextString> {
-            if (chunks.isEmpty() && cbor == null && !flowCollected) {
+            if (chunks.isEmpty() && !hasRawWire && !flowCollected) {
                 runBlocking { chunkWriterFlow.collect { chunks.add(it) } }
                 flowCollected = true
             }
@@ -144,16 +146,21 @@ public class CborTextString
             }
 
         @JvmSynthetic
-        internal fun copyWithTag(newTag: CborTag?): CborTextString =
-            CborTextString(
+        internal fun copyWithTag(newTag: CborTag?): CborTextString {
+            val slice = rawWireOrNull()
+            return CborTextString(
                 value = cachedValue,
                 tag = newTag,
-                rawSlice = cbor,
+                rawSlice = slice,
                 chunked = chunked,
                 chunkWriterFlow = chunkWriterFlow,
                 chunks = chunks,
-                trustedSlice = cbor != null,
-            ).also { it.flowCollected = flowCollected }
+                trustedSlice = slice != null,
+            ).also {
+                it.cachedBuffer = cachedBuffer
+                it.flowCollected = flowCollected
+            }
+        }
 
         @Throws(CborException::class)
         public fun unchunked(): CborTextString {
@@ -181,7 +188,7 @@ public class CborTextString
             @JvmSynthetic
             internal fun trusted(
                 tag: CborTag?,
-                cbor: MemorySegment,
+                cbor: Any,
                 chunked: Boolean = false,
                 chunks: MutableList<CborTextString> = mutableListOf(),
             ): CborTextString = CborTextString(null, tag, cbor, chunked, emptyFlow(), chunks, trustedSlice = true)

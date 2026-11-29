@@ -3,6 +3,7 @@ package kotlinx.cbor.model
 import kotlinx.cbor.CborException
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
+import kotlinx.cbor.ktx.readByte
 import java.lang.foreign.MemorySegment
 
 /**
@@ -14,9 +15,52 @@ public sealed class CborDataItem protected constructor(
     public val tag: CborTag? = null,
     rawSlice: Any? = null,
 ) {
+    private var rawWire: Any? = sanitizeRawWire(rawSlice)
+
+    @get:JvmSynthetic
+    internal val hasRawWire: Boolean
+        get() = rawWire != null
+
+    @JvmSynthetic
+    internal fun isMultiSlabRawWire(): Boolean = rawWire is MultiSlabSlice
+
+    @JvmSynthetic
+    internal fun rawWireOrNull(): Any? = rawWire
+
+    @JvmSynthetic
+    internal fun rawByteSizeOrNull(): Long? =
+        when (val w = rawWire) {
+            is MemorySegment -> w.byteSize()
+            is MultiSlabSlice -> w.byteLength
+            else -> null
+        }
+
+    @JvmSynthetic
+    internal fun rawFirstByteOrNull(): Byte? =
+        when (val w = rawWire) {
+            is MemorySegment -> if (w.byteSize() > 0L) w.readByte(0L) else null
+            is MultiSlabSlice -> if (w.byteLength > 0L) w.firstByte else null
+            else -> null
+        }
+
     @get:JvmSynthetic
     @set:JvmSynthetic
-    internal var cbor: MemorySegment? = rawSlice as? MemorySegment
+    internal var cbor: MemorySegment?
+        get() =
+            when (val w = rawWire) {
+                null -> null
+                is MemorySegment -> w
+                is MultiSlabSlice ->
+                    w.coalesce().also { coalesced ->
+                        if (rawWire === w) {
+                            rawWire = coalesced
+                        }
+                    }
+                else -> null
+            }
+        set(value) {
+            rawWire = value
+        }
 
     @get:JvmSynthetic
     @set:JvmSynthetic
@@ -71,10 +115,10 @@ public sealed class CborDataItem protected constructor(
 
     @JvmSynthetic
     internal fun hasCompleteRawSlice(): Boolean {
-        if (cbor == null) return false
+        if (!hasRawWire) return false
         var current = tag
         while (current != null) {
-            if (current.cbor == null) return false
+            if (!current.hasRawWire) return false
             current = current.tag
         }
         return true
@@ -128,10 +172,10 @@ public sealed class CborDataItem protected constructor(
     @JvmSynthetic
     internal fun registerSharedSlicePeer(peer: CborDataItem) {
         if (this === peer) return
-        if (cbor != null || cachedParents != null) {
+        if (hasRawWire || cachedParents != null) {
             peer.addCachedParent(this)
         }
-        if (peer.cbor != null || peer.cachedParents != null) {
+        if (peer.hasRawWire || peer.cachedParents != null) {
             addCachedParent(peer)
         }
     }
@@ -142,7 +186,7 @@ public sealed class CborDataItem protected constructor(
         var pending: ArrayDeque<CborDataItem>? = null
 
         fun inspectChild(child: CborDataItem) {
-            if (child.isMutableContainer() && child.addCachedParent(root) && child.cbor == null) {
+            if (child.isMutableContainer() && child.addCachedParent(root) && !child.hasRawWire) {
                 val queue = pending ?: ArrayDeque<CborDataItem>().also { pending = it }
                 queue.addLast(child)
             }
@@ -193,12 +237,12 @@ public sealed class CborDataItem protected constructor(
     @JvmSynthetic
     internal fun invalidateCbor() {
         rawSliceLocked = false
-        if (cbor == null && cachedParents == null) return
-        cbor = null
+        if (!hasRawWire && cachedParents == null) return
+        rawWire = null
         val firstParents = cachedParents ?: return
         cachedParents = null
         if (firstParents is CborDataItem) {
-            if (firstParents.cbor == null && firstParents.cachedParents == null && !firstParents.rawSliceLocked) return
+            if (!firstParents.hasRawWire && firstParents.cachedParents == null && !firstParents.rawSliceLocked) return
             val queue = ArrayDeque<CborDataItem>()
             queue.addLast(firstParents)
             drainInvalidationQueue(queue)
@@ -209,7 +253,7 @@ public sealed class CborDataItem protected constructor(
         val queue = ArrayDeque<CborDataItem>(initialList.size)
         for (i in 0 until initialList.size) {
             val parent = initialList[i]
-            if (parent.cbor != null || parent.cachedParents != null || parent.rawSliceLocked) {
+            if (parent.hasRawWire || parent.cachedParents != null || parent.rawSliceLocked) {
                 queue.addLast(parent)
             }
         }
@@ -223,12 +267,12 @@ public sealed class CborDataItem protected constructor(
             val current = queue.removeFirst()
             val parents = current.cachedParents
             current.rawSliceLocked = false
-            current.cbor = null
+            current.rawWire = null
             current.cachedParents = null
             when (parents) {
                 null -> {}
                 is CborDataItem -> {
-                    if (parents.cbor != null || parents.cachedParents != null || parents.rawSliceLocked) {
+                    if (parents.hasRawWire || parents.cachedParents != null || parents.rawSliceLocked) {
                         queue.addLast(parents)
                     }
                 }
@@ -237,7 +281,7 @@ public sealed class CborDataItem protected constructor(
                     val list = parents as ArrayList<CborDataItem>
                     for (i in 0 until list.size) {
                         val parent = list[i]
-                        if (parent.cbor != null || parent.cachedParents != null || parent.rawSliceLocked) {
+                        if (parent.hasRawWire || parent.cachedParents != null || parent.rawSliceLocked) {
                             queue.addLast(parent)
                         }
                     }
@@ -256,7 +300,7 @@ public sealed class CborDataItem protected constructor(
     @JvmSynthetic
     internal inline fun encodedItemSize(bodySize: () -> ULong): ULong {
         val tagLength = tag?.encodedSize() ?: 0uL
-        return (cborSnapshot()?.byteSize()?.toULong() ?: bodySize()) + tagLength
+        return (rawByteSizeOrNull()?.toULong() ?: bodySize()) + tagLength
     }
 
     @JvmSynthetic

@@ -71,6 +71,10 @@ public class CborBytePipe
         internal val writePos: Long
             get() = synchronized(lock) { ring.writePos }
 
+        @get:JvmSynthetic
+        internal val ringReplacementCount: Int
+            get() = synchronized(lock) { ring.arrayReplacementCount }
+
         /**
          * Writes all remaining bytes from [source] into the pipe in bounded chunks, advancing
          * `source.position()` on each transferred chunk and suspending whenever the pipe is full.
@@ -461,24 +465,6 @@ public class CborBytePipe
             val epoch: Long
             synchronized(lock) {
                 ring.readSkip(count)
-                bytesReadTotal += count
-                epoch = ++readEpoch
-                wakeSingle = singleWaiter
-                singleWaiter = null
-                wakeList = takeExtraWaitersLocked()
-            }
-            resumeWaiters(wakeSingle, wakeList)
-            return epoch
-        }
-
-        @JvmSynthetic
-        internal fun retainAndConsumeUnread(count: Long): Long {
-            if (count == 0L) return readEpoch
-            var wakeSingle: CancellableContinuation<Unit>? = null
-            var wakeList: ArrayList<CancellableContinuation<Unit>>? = null
-            val epoch: Long
-            synchronized(lock) {
-                ring.retainAndReadSkip(count)
                 bytesReadTotal += count
                 epoch = ++readEpoch
                 wakeSingle = singleWaiter
