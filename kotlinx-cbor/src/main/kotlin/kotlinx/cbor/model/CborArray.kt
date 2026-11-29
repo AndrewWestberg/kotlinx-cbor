@@ -102,7 +102,11 @@ public class CborArray
 
         @JvmSynthetic
         internal fun streamingFlowOrNull(): Flow<CborDataItem>? =
-            if (chunked && !hasRawWire && rawItems.isEmpty() && !flowCollected) chunkWriterFlow else null
+            if (chunked && !hasRawWire && rawItems.isEmpty() && !flowCollected && chunkWriterFlow !== emptyFlow<CborDataItem>()) {
+                chunkWriterFlow
+            } else {
+                null
+            }
 
         @JvmSynthetic
         internal fun copyWithTag(newTag: CborTag?): CborArray {
@@ -125,9 +129,22 @@ public class CborArray
         @JvmSynthetic
         internal fun semanticItems(): List<CborDataItem> = materializedItems()
 
+        @JvmSynthetic
+        internal fun readOnlyItems(): List<CborDataItem> {
+            if (chunked && cbor == null && rawItems.isEmpty() && !flowCollected) {
+                if (chunkWriterFlow !== emptyFlow<CborDataItem>()) {
+                    runBlocking { chunkWriterFlow.collect { rawItems.add(it) } }
+                }
+                flowCollected = true
+            }
+            return rawItems
+        }
+
         private fun materializedItems(): MutableList<CborDataItem> {
             if (chunked && !hasRawWire && rawItems.isEmpty() && !flowCollected) {
-                runBlocking { chunkWriterFlow.collect { rawItems.add(it) } }
+                if (chunkWriterFlow !== emptyFlow<CborDataItem>()) {
+                    runBlocking { chunkWriterFlow.collect { rawItems.add(it) } }
+                }
                 flowCollected = true
             }
             return items

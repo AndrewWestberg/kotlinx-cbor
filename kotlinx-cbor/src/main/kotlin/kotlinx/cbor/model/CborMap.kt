@@ -25,8 +25,14 @@ public class CborMap
         trustedSlice: Boolean,
         private var rawEntryPairs: MutableList<Pair<CborDataItem, CborDataItem>>? = null,
         public val preserveEntryOrder: Boolean = false,
+        @get:JvmSynthetic
+        internal val exclusiveRawItems: Boolean = false,
     ) : CborDataItem(CborMajorType.MAP, tag, rawSlice), MutableMap<CborDataItem, CborDataItem> by items {
         private var updatingRawPairs: Boolean = false
+
+        @get:JvmSynthetic
+        @set:JvmSynthetic
+        internal var verifiedImmutablePlainKeys: Boolean = false
 
         @JvmOverloads
         public constructor(
@@ -63,6 +69,7 @@ public class CborMap
         init {
             items.owner = this
             items.beforeInvalidate = {
+                verifiedImmutablePlainKeys = false
                 if (!updatingRawPairs) {
                     rawEntryPairs = null
                 }
@@ -159,7 +166,18 @@ public class CborMap
 
         @JvmSynthetic
         internal fun streamingFlowOrNull(): Flow<Pair<CborDataItem, CborDataItem>>? =
-            if (chunked && !hasRawWire && rawEntryPairs == null && rawItems.isEmpty() && !flowCollected) chunkWriterFlow else null
+            if (
+                chunked &&
+                !hasRawWire &&
+                rawEntryPairs == null &&
+                rawItems.isEmpty() &&
+                !flowCollected &&
+                chunkWriterFlow !== emptyFlow<Pair<CborDataItem, CborDataItem>>()
+            ) {
+                chunkWriterFlow
+            } else {
+                null
+            }
 
         @JvmSynthetic
         internal fun copyWithTag(newTag: CborTag?): CborMap {
@@ -233,9 +251,40 @@ public class CborMap
         @JvmSynthetic
         internal fun semanticItems(): Map<CborDataItem, CborDataItem> = materializedItems()
 
+        @JvmSynthetic
+        internal fun readOnlyItems(): Map<CborDataItem, CborDataItem> {
+            if (chunked && !hasRawWire && rawItems.isEmpty() && !flowCollected) {
+                if (chunkWriterFlow !== emptyFlow<Pair<CborDataItem, CborDataItem>>()) {
+                    runBlocking { chunkWriterFlow.collect { (key, value) -> rawItems[key] = value } }
+                }
+                flowCollected = true
+            }
+            return rawItems
+        }
+
+        @JvmSynthetic
+        internal fun materializeStreamingPairsForEncoding(): List<Pair<CborDataItem, CborDataItem>>? {
+            val flow = streamingFlowOrNull() ?: return internalEntryPairs()
+            val pairs = ArrayList<Pair<CborDataItem, CborDataItem>>()
+            runBlocking {
+                flow.collect { pair ->
+                    pairs.add(pair)
+                    rawItems[pair.first] = pair.second
+                }
+            }
+            flowCollected = true
+            if (pairs.size != rawItems.size) {
+                rawEntryPairs = pairs
+                return pairs
+            }
+            return null
+        }
+
         private fun materializedItems(): MutableMap<CborDataItem, CborDataItem> {
             if (chunked && !hasRawWire && rawItems.isEmpty() && !flowCollected) {
-                runBlocking { chunkWriterFlow.collect { (key, value) -> rawItems[key] = value } }
+                if (chunkWriterFlow !== emptyFlow<Pair<CborDataItem, CborDataItem>>()) {
+                    runBlocking { chunkWriterFlow.collect { (key, value) -> rawItems[key] = value } }
+                }
                 flowCollected = true
             }
             return items
@@ -866,6 +915,7 @@ public class CborMap
                     trustedSlice = false,
                     rawEntryPairs = preserved,
                     preserveEntryOrder = preserveEntryOrder,
+                    exclusiveRawItems = true,
                 )
             }
 
@@ -876,7 +926,17 @@ public class CborMap
                 cbor: MemorySegment?,
                 chunked: Boolean = false,
                 chunkWriterFlow: Flow<Pair<CborDataItem, CborDataItem>> = emptyFlow(),
-            ): CborMap = CborMap(items, InvalidatingMutableMap(items), tag, cbor, chunked, chunkWriterFlow, trustedSlice = false)
+            ): CborMap =
+                CborMap(
+                    items,
+                    InvalidatingMutableMap(items),
+                    tag,
+                    cbor,
+                    chunked,
+                    chunkWriterFlow,
+                    trustedSlice = false,
+                    exclusiveRawItems = true,
+                )
 
             @JvmSynthetic
             internal fun trusted(
@@ -895,6 +955,7 @@ public class CborMap
                     chunkWriterFlow = emptyFlow(),
                     trustedSlice = true,
                     rawEntryPairs = rawEntryPairs,
+                    exclusiveRawItems = true,
                 )
         }
     }

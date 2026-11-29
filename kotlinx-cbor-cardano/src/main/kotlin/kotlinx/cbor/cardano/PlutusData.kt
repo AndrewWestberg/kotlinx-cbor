@@ -1,6 +1,7 @@
 package kotlinx.cbor.cardano
 
 import kotlinx.cbor.CanonicalMode
+import kotlinx.cbor.Cbor
 import kotlinx.cbor.CborDecoderConfig
 import kotlinx.cbor.CborEncoderConfig
 import kotlinx.cbor.CborException
@@ -355,21 +356,140 @@ public sealed class PlutusData : Comparable<PlutusData> {
 
     /**
      * Plutus arbitrary-precision integer (`I Integer`) with 64-byte bignum chunking.
+     *
+     * Values in the basic CBOR 64-bit range (`-2^64 .. 2^64 - 1`) are stored as unboxed 64-bit primitives
+     * and materialize [value] lazily only if accessed.
      */
-    public class Int(
-        public val value: BigInteger,
+    public class Int private constructor(
+        @get:JvmSynthetic
+        internal val rawKind: Byte,
+        @get:JvmSynthetic
+        internal val rawUnsignedBits: Long,
+        initialBigInt: BigInteger?,
     ) : PlutusData() {
-        public constructor(value: Long) : this(BigInteger.valueOf(value))
+        private var cachedValue: BigInteger? = initialBigInt
+
+        public val value: BigInteger
+            get() = cachedValue ?: materializeBigInteger().also { cachedValue = it }
+
+        public constructor(value: Long) : this(
+            rawKind = if (value >= 0L) KIND_UNSIGNED else KIND_NEGATIVE,
+            rawUnsignedBits = if (value >= 0L) value else value.inv(),
+            initialBigInt = null,
+        )
+
+        public constructor(value: BigInteger) : this(
+            rawKind =
+                when {
+                    value.bitLength() > 64 -> KIND_BIGNUM
+                    value.signum() >= 0 -> KIND_UNSIGNED
+                    else -> KIND_NEGATIVE
+                },
+            rawUnsignedBits =
+                when {
+                    value.bitLength() > 64 -> 0L
+                    value.signum() >= 0 -> value.toLong()
+                    else -> value.toLong().inv()
+                },
+            initialBigInt = value,
+        )
+
+        private fun materializeBigInteger(): BigInteger =
+            when (rawKind) {
+                KIND_UNSIGNED -> {
+                    if (rawUnsignedBits >= 0L) {
+                        BigInteger.valueOf(rawUnsignedBits)
+                    } else {
+                        BigInteger.valueOf(rawUnsignedBits and Long.MAX_VALUE).setBit(63)
+                    }
+                }
+                else -> {
+                    if (rawUnsignedBits >= 0L) {
+                        BigInteger.valueOf(rawUnsignedBits.inv())
+                    } else {
+                        BigInteger.valueOf(rawUnsignedBits and Long.MAX_VALUE).setBit(63).not()
+                    }
+                }
+            }
+
+        @JvmSynthetic
+        internal fun appendDecimalTo(sb: StringBuilder) {
+            when (rawKind) {
+                KIND_UNSIGNED -> {
+                    if (rawUnsignedBits >= 0L) {
+                        sb.append(rawUnsignedBits)
+                    } else {
+                        sb.append(java.lang.Long.toUnsignedString(rawUnsignedBits))
+                    }
+                }
+                KIND_NEGATIVE -> {
+                    if (rawUnsignedBits >= 0L) {
+                        sb.append(rawUnsignedBits.inv())
+                    } else if (rawUnsignedBits != -1L) {
+                        sb.append('-').append(java.lang.Long.toUnsignedString(rawUnsignedBits + 1L))
+                    } else {
+                        sb.append("-18446744073709551616")
+                    }
+                }
+                else -> sb.append(value)
+            }
+        }
 
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is Int) return false
-            return value == other.value
+            if (rawKind != other.rawKind) return false
+            return if (rawKind != KIND_BIGNUM) {
+                rawUnsignedBits == other.rawUnsignedBits
+            } else {
+                value == other.value
+            }
         }
 
-        override fun hashCode(): kotlin.Int = value.hashCode()
+        override fun hashCode(): kotlin.Int =
+            when (rawKind) {
+                KIND_UNSIGNED -> {
+                    val u = rawUnsignedBits
+                    if (u == 0L) {
+                        0
+                    } else {
+                        val hi = (u ushr 32).toInt()
+                        val lo = u.toInt()
+                        if (hi == 0) lo else 31 * hi + lo
+                    }
+                }
+                KIND_NEGATIVE -> {
+                    val u = rawUnsignedBits
+                    if (u == -1L) {
+                        -961
+                    } else {
+                        val mag64 = u + 1L
+                        val hi = (mag64 ushr 32).toInt()
+                        val lo = mag64.toInt()
+                        if (hi == 0) -lo else -(31 * hi + lo)
+                    }
+                }
+                else -> value.hashCode()
+            }
 
-        override fun toString(): String = "PlutusData.Int(value=$value)"
+        override fun toString(): String =
+            buildString(32) {
+                append("PlutusData.Int(value=")
+                appendDecimalTo(this)
+                append(')')
+            }
+
+        internal companion object {
+            internal const val KIND_UNSIGNED: Byte = 0
+            internal const val KIND_NEGATIVE: Byte = 1
+            internal const val KIND_BIGNUM: Byte = 2
+
+            @JvmSynthetic
+            internal fun fromUnsignedBits(
+                kind: Byte,
+                unsignedBits: Long,
+            ): Int = Int(rawKind = kind, rawUnsignedBits = unsignedBits, initialBigInt = null)
+        }
     }
 
     /**
@@ -414,7 +534,6 @@ public sealed class PlutusData : Comparable<PlutusData> {
         private val EXTENDED_CONSTR_FIRST: ULong = 1280uL
         private val EXTENDED_CONSTR_LAST: ULong = 1400uL
         private val GENERAL_CONSTR_TAG_ULONG: ULong = 102uL
-        private val MAX_UINT64_BIGINT: BigInteger = CborInteger.MAX_VALUE
 
         private val PLUTUS_ENCODER_CONFIG: CborEncoderConfig =
             CborEncoderConfig(
@@ -812,9 +931,10 @@ public sealed class PlutusData : Comparable<PlutusData> {
                             }
                             Map.fromDecoded(top.entries, chunked = top.chunked)
                         }
-                        CborTokenType.UNSIGNED_INTEGER,
-                        CborTokenType.NEGATIVE_INTEGER,
-                        -> Int(parser.bigIntegerValue)
+                        CborTokenType.UNSIGNED_INTEGER ->
+                            Int.fromUnsignedBits(Int.KIND_UNSIGNED, parser.ulongValue.toLong())
+                        CborTokenType.NEGATIVE_INTEGER ->
+                            Int.fromUnsignedBits(Int.KIND_NEGATIVE, parser.ulongValue.toLong())
                         CborTokenType.BYTE_STRING,
                         CborTokenType.START_INDEFINITE_BYTE_STRING,
                         -> Bytes(readBoundedPlutusBytesSuspend(parser, tok, "PlutusData byte string"))
@@ -942,8 +1062,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
                                         )
                                     }
                                     val mag = readBoundedPlutusBytesSuspend(parser, innerTok, "PlutusData bignum (tag $tagNum)")
-                                    val unsigned = if (mag.isEmpty()) BigInteger.ZERO else BigInteger(1, mag)
-                                    Int(if (tagNum == 3uL) unsigned.not() else unsigned)
+                                    decodePlutusBignum(tagNum, mag)
                                 }
                                 else -> throw CborException("Unsupported CBOR tag $tagNum in PlutusData", offset = parser.currentOffset)
                             }
@@ -1027,9 +1146,10 @@ public sealed class PlutusData : Comparable<PlutusData> {
                             }
                             Map.fromDecoded(top.entries, chunked = top.chunked)
                         }
-                        CborTokenType.UNSIGNED_INTEGER,
-                        CborTokenType.NEGATIVE_INTEGER,
-                        -> Int(parser.bigIntegerValue)
+                        CborTokenType.UNSIGNED_INTEGER ->
+                            Int.fromUnsignedBits(Int.KIND_UNSIGNED, parser.ulongValue.toLong())
+                        CborTokenType.NEGATIVE_INTEGER ->
+                            Int.fromUnsignedBits(Int.KIND_NEGATIVE, parser.ulongValue.toLong())
                         CborTokenType.BYTE_STRING,
                         CborTokenType.START_INDEFINITE_BYTE_STRING,
                         -> Bytes(readBoundedPlutusBytesBlocking(parser, tok, "PlutusData byte string"))
@@ -1157,8 +1277,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
                                         )
                                     }
                                     val mag = readBoundedPlutusBytesBlocking(parser, innerTok, "PlutusData bignum (tag $tagNum)")
-                                    val unsigned = if (mag.isEmpty()) BigInteger.ZERO else BigInteger(1, mag)
-                                    Int(if (tagNum == 3uL) unsigned.not() else unsigned)
+                                    decodePlutusBignum(tagNum, mag)
                                 }
                                 else -> throw CborException("Unsupported CBOR tag $tagNum in PlutusData", offset = parser.currentOffset)
                             }
@@ -1293,26 +1412,64 @@ public sealed class PlutusData : Comparable<PlutusData> {
         // Iterative token streaming encode (suspend & blocking)
         // =========================================================================================
 
-        private sealed class StreamWriteTask {
-            class Node(
-                val data: PlutusData,
-            ) : StreamWriteTask()
+        private const val PLUTUS_CURSOR_LIST_1: Byte = 1
+        private const val PLUTUS_CURSOR_LIST_2: Byte = 2
+        private const val PLUTUS_CURSOR_MAP_KEY: Byte = 3
+        private const val PLUTUS_CURSOR_MAP_VAL: Byte = 4
 
-            class EndArray(
-                val count: kotlin.Int = 1,
-            ) : StreamWriteTask()
+        private class PlutusWriteCursor {
+            var containers: Array<Any?> = arrayOfNulls(16)
+            var indices: IntArray = IntArray(16)
+            var flags: ByteArray = ByteArray(16)
+            var top: kotlin.Int = 0
 
-            object EndMap : StreamWriteTask()
+            fun push(
+                container: Any,
+                index: kotlin.Int,
+                flag: Byte,
+            ) {
+                val idx = top
+                if (idx == containers.size) {
+                    val newCap = idx shl 1
+                    containers = containers.copyOf(newCap)
+                    indices = indices.copyOf(newCap)
+                    flags = flags.copyOf(newCap)
+                }
+                containers[idx] = container
+                indices[idx] = index
+                flags[idx] = flag
+                top = idx + 1
+            }
 
-            class ListRemaining(
-                val items: kotlin.collections.List<PlutusData>,
-                var nextIndex: kotlin.Int,
-            ) : StreamWriteTask()
+            fun pop(slot: kotlin.Int) {
+                containers[slot] = null
+                top = slot
+            }
 
-            class MapRemaining(
-                val entries: kotlin.collections.List<Pair<PlutusData, PlutusData>>,
-                var nextIndex: kotlin.Int,
-            ) : StreamWriteTask()
+            fun reset() {
+                for (i in 0 until top) {
+                    containers[i] = null
+                }
+                top = 0
+            }
+        }
+
+        private val plutusWriteCursorPool = ThreadLocal<PlutusWriteCursor>()
+
+        private fun acquirePlutusWriteCursor(): PlutusWriteCursor {
+            val pooled = plutusWriteCursorPool.get()
+            if (pooled != null) {
+                plutusWriteCursorPool.set(null)
+                return pooled
+            }
+            return PlutusWriteCursor()
+        }
+
+        private fun releasePlutusWriteCursor(cursor: PlutusWriteCursor) {
+            cursor.reset()
+            if (cursor.containers.size <= 256) {
+                plutusWriteCursorPool.set(cursor)
+            }
         }
 
         private suspend fun writeToSuspendIterative(
@@ -1320,107 +1477,147 @@ public sealed class PlutusData : Comparable<PlutusData> {
             generator: CborGenerator,
             mode: WireMode,
         ) {
-            val stack = ArrayDeque<StreamWriteTask>()
-            stack.addLast(StreamWriteTask.Node(root))
-            while (stack.isNotEmpty()) {
-                when (val task = stack.removeLast()) {
-                    is StreamWriteTask.EndArray -> {
-                        repeat(task.count) { generator.writeEndArray() }
-                    }
-                    StreamWriteTask.EndMap -> generator.writeEndMap()
-                    is StreamWriteTask.ListRemaining -> {
-                        val idx = task.nextIndex++
-                        if (task.nextIndex < task.items.size) {
-                            stack.addLast(task)
+            val cursor = PlutusWriteCursor()
+            emitOrPushPlutusSuspend(cursor, root, generator, mode)
+            while (cursor.top > 0) {
+                val slot = cursor.top - 1
+                when (cursor.flags[slot]) {
+                    PLUTUS_CURSOR_LIST_1 -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val items = cursor.containers[slot] as kotlin.collections.List<PlutusData>
+                        val idx = cursor.indices[slot]
+                        if (idx < items.size) {
+                            cursor.indices[slot] = idx + 1
+                            emitOrPushPlutusSuspend(cursor, items[idx], generator, mode)
+                        } else {
+                            cursor.pop(slot)
+                            generator.writeEndArray()
                         }
-                        stack.addLast(StreamWriteTask.Node(task.items[idx]))
                     }
-                    is StreamWriteTask.MapRemaining -> {
-                        val idx = task.nextIndex++
-                        if (task.nextIndex < task.entries.size) {
-                            stack.addLast(task)
+                    PLUTUS_CURSOR_LIST_2 -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val items = cursor.containers[slot] as kotlin.collections.List<PlutusData>
+                        val idx = cursor.indices[slot]
+                        if (idx < items.size) {
+                            cursor.indices[slot] = idx + 1
+                            emitOrPushPlutusSuspend(cursor, items[idx], generator, mode)
+                        } else {
+                            cursor.pop(slot)
+                            generator.writeEndArray()
+                            generator.writeEndArray()
                         }
-                        val (k, v) = task.entries[idx]
-                        stack.addLast(StreamWriteTask.Node(v))
-                        stack.addLast(StreamWriteTask.Node(k))
                     }
-                    is StreamWriteTask.Node -> {
-                        when (val d = task.data) {
-                            is Int -> emitPlutusIntSuspend(d.value, generator)
-                            is Bytes -> emitBoundedBytesSuspend(d.rawBytes, generator)
-                            is List -> emitPlutusListStartSuspend(d.items, d.effectiveChunked(mode), endArraysToClose = 1, generator, stack)
-                            is Constr -> {
-                                val alt = d.ulongAlternative
-                                val use102 = d.effectiveUseGeneralTag102(mode)
-                                val fieldsIndef = d.effectiveFieldsChunked(mode)
-                                when {
-                                    use102 -> {
-                                        generator.writeTag(GENERAL_CONSTR_TAG_ULONG)
-                                        if (d.effectiveGeneralOuterChunked(mode)) {
-                                            generator.writeStartIndefiniteArray()
-                                        } else {
-                                            generator.writeStartArray(2L)
-                                        }
-                                        generator.writeUnsignedInteger(alt)
-                                        emitPlutusListStartSuspend(d.fields, fieldsIndef, endArraysToClose = 2, generator, stack)
-                                    }
-                                    alt <= 6uL -> {
-                                        generator.writeTag(COMPACT_CONSTR_FIRST + alt)
-                                        emitPlutusListStartSuspend(d.fields, fieldsIndef, endArraysToClose = 1, generator, stack)
-                                    }
-                                    else -> {
-                                        generator.writeTag(EXTENDED_CONSTR_FIRST + (alt - 7uL))
-                                        emitPlutusListStartSuspend(d.fields, fieldsIndef, endArraysToClose = 1, generator, stack)
-                                    }
-                                }
+                    PLUTUS_CURSOR_MAP_KEY -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val entries = cursor.containers[slot] as kotlin.collections.List<Pair<PlutusData, PlutusData>>
+                        val idx = cursor.indices[slot]
+                        if (idx < entries.size) {
+                            cursor.flags[slot] = PLUTUS_CURSOR_MAP_VAL
+                            emitOrPushPlutusSuspend(cursor, entries[idx].first, generator, mode)
+                        } else {
+                            cursor.pop(slot)
+                            generator.writeEndMap()
+                        }
+                    }
+                    else -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val entries = cursor.containers[slot] as kotlin.collections.List<Pair<PlutusData, PlutusData>>
+                        val idx = cursor.indices[slot]
+                        cursor.indices[slot] = idx + 1
+                        cursor.flags[slot] = PLUTUS_CURSOR_MAP_KEY
+                        emitOrPushPlutusSuspend(cursor, entries[idx].second, generator, mode)
+                    }
+                }
+            }
+        }
+
+        private suspend fun emitOrPushPlutusSuspend(
+            cursor: PlutusWriteCursor,
+            d: PlutusData,
+            generator: CborGenerator,
+            mode: WireMode,
+        ) {
+            when (d) {
+                is Int -> emitPlutusIntSuspend(d, generator)
+                is Bytes -> emitBoundedBytesSuspend(d.rawBytes, generator)
+                is List -> emitPlutusListStartSuspend(cursor, d.items, d.effectiveChunked(mode), PLUTUS_CURSOR_LIST_1, generator)
+                is Constr -> {
+                    val alt = d.ulongAlternative
+                    val use102 = d.effectiveUseGeneralTag102(mode)
+                    val fieldsIndef = d.effectiveFieldsChunked(mode)
+                    when {
+                        use102 -> {
+                            generator.writeTag(GENERAL_CONSTR_TAG_ULONG)
+                            if (d.effectiveGeneralOuterChunked(mode)) {
+                                generator.writeStartIndefiniteArray()
+                            } else {
+                                generator.writeStartArray(2L)
                             }
-                            is Map -> {
-                                if (d.effectiveChunked(mode)) {
-                                    generator.writeStartIndefiniteMap()
-                                } else {
-                                    generator.writeStartMap(d.entries.size.toLong())
-                                }
-                                stack.addLast(StreamWriteTask.EndMap)
-                                if (d.entries.isNotEmpty()) {
-                                    stack.addLast(StreamWriteTask.MapRemaining(d.entries, 0))
-                                }
-                            }
+                            generator.writeUnsignedInteger(alt)
+                            emitPlutusListStartSuspend(cursor, d.fields, fieldsIndef, PLUTUS_CURSOR_LIST_2, generator)
                         }
+                        alt <= 6uL -> {
+                            generator.writeTag(COMPACT_CONSTR_FIRST + alt)
+                            emitPlutusListStartSuspend(cursor, d.fields, fieldsIndef, PLUTUS_CURSOR_LIST_1, generator)
+                        }
+                        else -> {
+                            generator.writeTag(EXTENDED_CONSTR_FIRST + (alt - 7uL))
+                            emitPlutusListStartSuspend(cursor, d.fields, fieldsIndef, PLUTUS_CURSOR_LIST_1, generator)
+                        }
+                    }
+                }
+                is Map -> {
+                    if (d.effectiveChunked(mode)) {
+                        generator.writeStartIndefiniteMap()
+                    } else {
+                        generator.writeStartMap(d.entries.size.toLong())
+                    }
+                    if (d.entries.isEmpty()) {
+                        generator.writeEndMap()
+                    } else {
+                        cursor.push(d.entries, 0, PLUTUS_CURSOR_MAP_KEY)
                     }
                 }
             }
         }
 
         private suspend fun emitPlutusListStartSuspend(
+            cursor: PlutusWriteCursor,
             items: kotlin.collections.List<PlutusData>,
             chunked: Boolean,
-            endArraysToClose: kotlin.Int,
+            listFlag: Byte,
             generator: CborGenerator,
-            stack: ArrayDeque<StreamWriteTask>,
         ) {
             if (chunked) {
                 generator.writeStartIndefiniteArray()
             } else {
                 generator.writeStartArray(items.size.toLong())
             }
-            stack.addLast(StreamWriteTask.EndArray(endArraysToClose))
-            if (items.isNotEmpty()) {
-                stack.addLast(StreamWriteTask.ListRemaining(items, 0))
+            if (items.isEmpty()) {
+                generator.writeEndArray()
+                if (listFlag == PLUTUS_CURSOR_LIST_2) {
+                    generator.writeEndArray()
+                }
+            } else {
+                cursor.push(items, 0, listFlag)
             }
         }
 
         private suspend fun emitPlutusIntSuspend(
-            value: BigInteger,
+            item: Int,
             generator: CborGenerator,
         ) {
-            if (value >= CborInteger.MIN_VALUE && value <= CborInteger.MAX_VALUE) {
-                generator.writeBigInteger(value)
-                return
+            when (item.rawKind) {
+                Int.KIND_UNSIGNED -> generator.writeUnsignedInteger(item.rawUnsignedBits.toULong())
+                Int.KIND_NEGATIVE -> generator.writeNegativeInteger(item.rawUnsignedBits.toULong())
+                else -> {
+                    val big = item.value
+                    val negative = big.signum() < 0
+                    val magnitude = unsignedMagnitudeBytes(if (negative) big.not() else big)
+                    generator.writeTag((if (negative) CborBignum.NEGATIVE_TAG else CborBignum.UNSIGNED_TAG).toULong())
+                    emitBoundedBytesSuspend(magnitude, generator)
+                }
             }
-            val negative = value.signum() < 0
-            val magnitude = unsignedMagnitudeBytes(if (negative) value.not() else value)
-            generator.writeTag((if (negative) CborBignum.NEGATIVE_TAG else CborBignum.UNSIGNED_TAG).toULong())
-            emitBoundedBytesSuspend(magnitude, generator)
         }
 
         private suspend fun emitBoundedBytesSuspend(
@@ -1446,107 +1643,151 @@ public sealed class PlutusData : Comparable<PlutusData> {
             generator: CborGenerator,
             mode: WireMode,
         ) {
-            val stack = ArrayDeque<StreamWriteTask>()
-            stack.addLast(StreamWriteTask.Node(root))
-            while (stack.isNotEmpty()) {
-                when (val task = stack.removeLast()) {
-                    is StreamWriteTask.EndArray -> {
-                        repeat(task.count) { generator.writeEndArrayBlocking() }
-                    }
-                    StreamWriteTask.EndMap -> generator.writeEndMapBlocking()
-                    is StreamWriteTask.ListRemaining -> {
-                        val idx = task.nextIndex++
-                        if (task.nextIndex < task.items.size) {
-                            stack.addLast(task)
-                        }
-                        stack.addLast(StreamWriteTask.Node(task.items[idx]))
-                    }
-                    is StreamWriteTask.MapRemaining -> {
-                        val idx = task.nextIndex++
-                        if (task.nextIndex < task.entries.size) {
-                            stack.addLast(task)
-                        }
-                        val (k, v) = task.entries[idx]
-                        stack.addLast(StreamWriteTask.Node(v))
-                        stack.addLast(StreamWriteTask.Node(k))
-                    }
-                    is StreamWriteTask.Node -> {
-                        when (val d = task.data) {
-                            is Int -> emitPlutusIntBlocking(d.value, generator)
-                            is Bytes -> emitBoundedBytesBlocking(d.rawBytes, generator)
-                            is List -> emitPlutusListStartBlocking(d.items, d.effectiveChunked(mode), endArraysToClose = 1, generator, stack)
-                            is Constr -> {
-                                val alt = d.ulongAlternative
-                                val use102 = d.effectiveUseGeneralTag102(mode)
-                                val fieldsIndef = d.effectiveFieldsChunked(mode)
-                                when {
-                                    use102 -> {
-                                        generator.writeTagBlocking(GENERAL_CONSTR_TAG)
-                                        if (d.effectiveGeneralOuterChunked(mode)) {
-                                            generator.writeStartIndefiniteArrayBlocking()
-                                        } else {
-                                            generator.writeStartArrayBlocking(2L)
-                                        }
-                                        generator.writeUnsignedLongBlocking(alt.toLong())
-                                        emitPlutusListStartBlocking(d.fields, fieldsIndef, endArraysToClose = 2, generator, stack)
-                                    }
-                                    alt <= 6uL -> {
-                                        generator.writeTagBlocking((COMPACT_CONSTR_FIRST + alt).toLong())
-                                        emitPlutusListStartBlocking(d.fields, fieldsIndef, endArraysToClose = 1, generator, stack)
-                                    }
-                                    else -> {
-                                        generator.writeTagBlocking((EXTENDED_CONSTR_FIRST + (alt - 7uL)).toLong())
-                                        emitPlutusListStartBlocking(d.fields, fieldsIndef, endArraysToClose = 1, generator, stack)
-                                    }
-                                }
-                            }
-                            is Map -> {
-                                if (d.effectiveChunked(mode)) {
-                                    generator.writeStartIndefiniteMapBlocking()
-                                } else {
-                                    generator.writeStartMapBlocking(d.entries.size.toLong())
-                                }
-                                stack.addLast(StreamWriteTask.EndMap)
-                                if (d.entries.isNotEmpty()) {
-                                    stack.addLast(StreamWriteTask.MapRemaining(d.entries, 0))
-                                }
+            val cursor = acquirePlutusWriteCursor()
+            try {
+                emitOrPushPlutusBlocking(cursor, root, generator, mode)
+                while (cursor.top > 0) {
+                    val slot = cursor.top - 1
+                    when (cursor.flags[slot]) {
+                        PLUTUS_CURSOR_LIST_1 -> {
+                            @Suppress("UNCHECKED_CAST")
+                            val items = cursor.containers[slot] as kotlin.collections.List<PlutusData>
+                            val idx = cursor.indices[slot]
+                            if (idx < items.size) {
+                                cursor.indices[slot] = idx + 1
+                                emitOrPushPlutusBlocking(cursor, items[idx], generator, mode)
+                            } else {
+                                cursor.pop(slot)
+                                generator.writeEndArrayBlocking()
                             }
                         }
+                        PLUTUS_CURSOR_LIST_2 -> {
+                            @Suppress("UNCHECKED_CAST")
+                            val items = cursor.containers[slot] as kotlin.collections.List<PlutusData>
+                            val idx = cursor.indices[slot]
+                            if (idx < items.size) {
+                                cursor.indices[slot] = idx + 1
+                                emitOrPushPlutusBlocking(cursor, items[idx], generator, mode)
+                            } else {
+                                cursor.pop(slot)
+                                generator.writeEndArrayBlocking()
+                                generator.writeEndArrayBlocking()
+                            }
+                        }
+                        PLUTUS_CURSOR_MAP_KEY -> {
+                            @Suppress("UNCHECKED_CAST")
+                            val entries = cursor.containers[slot] as kotlin.collections.List<Pair<PlutusData, PlutusData>>
+                            val idx = cursor.indices[slot]
+                            if (idx < entries.size) {
+                                cursor.flags[slot] = PLUTUS_CURSOR_MAP_VAL
+                                emitOrPushPlutusBlocking(cursor, entries[idx].first, generator, mode)
+                            } else {
+                                cursor.pop(slot)
+                                generator.writeEndMapBlocking()
+                            }
+                        }
+                        else -> {
+                            @Suppress("UNCHECKED_CAST")
+                            val entries = cursor.containers[slot] as kotlin.collections.List<Pair<PlutusData, PlutusData>>
+                            val idx = cursor.indices[slot]
+                            cursor.indices[slot] = idx + 1
+                            cursor.flags[slot] = PLUTUS_CURSOR_MAP_KEY
+                            emitOrPushPlutusBlocking(cursor, entries[idx].second, generator, mode)
+                        }
+                    }
+                }
+            } finally {
+                releasePlutusWriteCursor(cursor)
+            }
+        }
+
+        private fun emitOrPushPlutusBlocking(
+            cursor: PlutusWriteCursor,
+            d: PlutusData,
+            generator: CborGenerator,
+            mode: WireMode,
+        ) {
+            when (d) {
+                is Int -> emitPlutusIntBlocking(d, generator)
+                is Bytes -> emitBoundedBytesBlocking(d.rawBytes, generator)
+                is List -> emitPlutusListStartBlocking(cursor, d.items, d.effectiveChunked(mode), PLUTUS_CURSOR_LIST_1, generator)
+                is Constr -> {
+                    val alt = d.ulongAlternative
+                    val use102 = d.effectiveUseGeneralTag102(mode)
+                    val fieldsIndef = d.effectiveFieldsChunked(mode)
+                    when {
+                        use102 -> {
+                            generator.writeTagBlocking(GENERAL_CONSTR_TAG)
+                            if (d.effectiveGeneralOuterChunked(mode)) {
+                                generator.writeStartIndefiniteArrayBlocking()
+                            } else {
+                                generator.writeStartArrayBlocking(2L)
+                            }
+                            generator.writeUnsignedLongBlocking(alt.toLong())
+                            emitPlutusListStartBlocking(cursor, d.fields, fieldsIndef, PLUTUS_CURSOR_LIST_2, generator)
+                        }
+                        alt <= 6uL -> {
+                            generator.writeTagBlocking((COMPACT_CONSTR_FIRST + alt).toLong())
+                            emitPlutusListStartBlocking(cursor, d.fields, fieldsIndef, PLUTUS_CURSOR_LIST_1, generator)
+                        }
+                        else -> {
+                            generator.writeTagBlocking((EXTENDED_CONSTR_FIRST + (alt - 7uL)).toLong())
+                            emitPlutusListStartBlocking(cursor, d.fields, fieldsIndef, PLUTUS_CURSOR_LIST_1, generator)
+                        }
+                    }
+                }
+                is Map -> {
+                    if (d.effectiveChunked(mode)) {
+                        generator.writeStartIndefiniteMapBlocking()
+                    } else {
+                        generator.writeStartMapBlocking(d.entries.size.toLong())
+                    }
+                    if (d.entries.isEmpty()) {
+                        generator.writeEndMapBlocking()
+                    } else {
+                        cursor.push(d.entries, 0, PLUTUS_CURSOR_MAP_KEY)
                     }
                 }
             }
         }
 
         private fun emitPlutusListStartBlocking(
+            cursor: PlutusWriteCursor,
             items: kotlin.collections.List<PlutusData>,
             chunked: Boolean,
-            endArraysToClose: kotlin.Int,
+            listFlag: Byte,
             generator: CborGenerator,
-            stack: ArrayDeque<StreamWriteTask>,
         ) {
             if (chunked) {
                 generator.writeStartIndefiniteArrayBlocking()
             } else {
                 generator.writeStartArrayBlocking(items.size.toLong())
             }
-            stack.addLast(StreamWriteTask.EndArray(endArraysToClose))
-            if (items.isNotEmpty()) {
-                stack.addLast(StreamWriteTask.ListRemaining(items, 0))
+            if (items.isEmpty()) {
+                generator.writeEndArrayBlocking()
+                if (listFlag == PLUTUS_CURSOR_LIST_2) {
+                    generator.writeEndArrayBlocking()
+                }
+            } else {
+                cursor.push(items, 0, listFlag)
             }
         }
 
         private fun emitPlutusIntBlocking(
-            value: BigInteger,
+            item: Int,
             generator: CborGenerator,
         ) {
-            if (value >= CborInteger.MIN_VALUE && value <= CborInteger.MAX_VALUE) {
-                generator.writeBigIntegerBlocking(value)
-                return
+            when (item.rawKind) {
+                Int.KIND_UNSIGNED -> generator.writeUnsignedLongBlocking(item.rawUnsignedBits)
+                Int.KIND_NEGATIVE -> generator.writeNegativeIntegerBlocking(item.rawUnsignedBits)
+                else -> {
+                    val big = item.value
+                    val negative = big.signum() < 0
+                    val magnitude = unsignedMagnitudeBytes(if (negative) big.not() else big)
+                    generator.writeTagBlocking(if (negative) CborBignum.NEGATIVE_TAG else CborBignum.UNSIGNED_TAG)
+                    emitBoundedBytesBlocking(magnitude, generator)
+                }
             }
-            val negative = value.signum() < 0
-            val magnitude = unsignedMagnitudeBytes(if (negative) value.not() else value)
-            generator.writeTagBlocking(if (negative) CborBignum.NEGATIVE_TAG else CborBignum.UNSIGNED_TAG)
-            emitBoundedBytesBlocking(magnitude, generator)
         }
 
         private fun emitBoundedBytesBlocking(
@@ -1600,7 +1841,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
             while (true) {
                 var completed: CborDataItem =
                     when (current) {
-                        is Int -> CborBignum.encodeChunked(current.value, maxChunkBytes = MAX_CHUNK_BYTES, preferBasicInteger = true)
+                        is Int -> plutusIntToDataItem(current)
                         is Bytes -> encodeBoundedBytes(current.rawBytes)
                         is List -> {
                             val listChunked = current.effectiveChunked(mode)
@@ -1629,7 +1870,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
                             val fieldsChunked = current.effectiveFieldsChunked(mode)
                             val (constrTag, generalDisc) =
                                 when {
-                                    use102 -> CborTag(GENERAL_CONSTR_TAG_ULONG) to CborInteger(BigInteger(alt.toString()))
+                                    use102 -> CborTag(GENERAL_CONSTR_TAG_ULONG) to CborInteger(alt)
                                     alt <= 6uL -> CborTag(COMPACT_CONSTR_FIRST + alt) to null
                                     else -> CborTag(EXTENDED_CONSTR_FIRST + (alt - 7uL)) to null
                                 }
@@ -1856,13 +2097,16 @@ public sealed class PlutusData : Comparable<PlutusData> {
                                 throw CborException("PlutusData bignum tag $tagNum requires a byte string, got ${current.majorType}")
                             }
                             validateBoundedBytes(current, "PlutusData bignum (tag $tagNum)")
-                            completed = Int(CborBignum.decode(current))
+                            completed = decodePlutusBignum(tagNum, extractBytes(current))
                         }
                         else -> throw CborException("Unsupported CBOR tag $tagNum in PlutusData")
                     }
                 } else {
                     when (current) {
-                        is CborInteger -> completed = Int(current.value)
+                        is CborInteger -> {
+                            val kind = if (current.majorType == CborMajorType.NEGATIVE_INTEGER) Int.KIND_NEGATIVE else Int.KIND_UNSIGNED
+                            completed = Int.fromUnsignedBits(kind, current.ulongValue.toLong())
+                        }
                         is CborByteString -> {
                             validateBoundedBytes(current, "PlutusData byte string")
                             completed = Bytes(extractBytes(current))
@@ -2104,7 +2348,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
                             stack.addLast(ak to bk)
                         }
                     }
-                    a is Int && b is Int -> if (a.value != b.value) return false
+                    a is Int && b is Int -> if (a != b) return false
                     a is Bytes && b is Bytes -> if (!a.rawBytes.contentEquals(b.rawBytes)) return false
                     else -> return false
                 }
@@ -2136,7 +2380,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
             while (true) {
                 var completedHash: kotlin.Int =
                     when (current) {
-                        is Int -> current.value.hashCode()
+                        is Int -> current.hashCode()
                         is Bytes -> current.rawBytes.contentHashCode()
                         is List -> {
                             if (current.items.isEmpty()) {
@@ -2248,7 +2492,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
                     if (ordA != ordB) return ordA.compareTo(ordB)
                     when (a) {
                         is Int -> {
-                            val cmp = a.value.compareTo((b as Int).value)
+                            val cmp = comparePlutusInts(a, b as Int)
                             if (cmp != 0) return cmp
                         }
                         is Bytes -> {
@@ -2359,7 +2603,11 @@ public sealed class PlutusData : Comparable<PlutusData> {
             var current: PlutusData = root
             while (true) {
                 when (current) {
-                    is Int -> sb.append("PlutusData.Int(value=").append(current.value).append(')')
+                    is Int -> {
+                        sb.append("PlutusData.Int(value=")
+                        current.appendDecimalTo(sb)
+                        sb.append(')')
+                    }
                     is Bytes -> sb.append("PlutusData.Bytes(hex=").append(current.rawBytes.toHexString()).append(')')
                     is Constr -> {
                         sb.append("PlutusData.Constr(alternative=").append(current.ulongAlternative).append(", fields=[")
@@ -2468,7 +2716,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
                 when (current) {
                     is Int -> {
                         sb.append(if (pretty) "{\"int\": " else "{\"int\":")
-                        sb.append(current.value)
+                        current.appendDecimalTo(sb)
                         sb.append('}')
                     }
                     is Bytes -> {
@@ -2747,13 +2995,15 @@ public sealed class PlutusData : Comparable<PlutusData> {
                 throw CborException("Unterminated JSON string starting at offset ${start - 1}")
             }
 
-            fun readBigInteger(): BigInteger {
+            fun readPlutusInt(): Int {
                 skipWhitespace()
                 val start = pos
                 if (pos >= input.length) {
                     throw CborException("Expected JSON integer at offset $pos")
                 }
+                var negative = false
                 if (input[pos] == '-') {
+                    negative = true
                     pos++
                     if (pos >= input.length) {
                         throw CborException("Invalid JSON integer '-' at offset $start")
@@ -2777,17 +3027,53 @@ public sealed class PlutusData : Comparable<PlutusData> {
                 if (pos < input.length && (input[pos] == '.' || input[pos] == 'e' || input[pos] == 'E')) {
                     throw CborException("Fractional or exponential JSON numbers are invalid in PlutusData at offset $start")
                 }
+                val digitCount = pos - firstDigitPos
+                if (digitCount <= 18) {
+                    var acc = 0L
+                    for (i in firstDigitPos until pos) {
+                        acc = acc * 10L + (input[i] - '0').toLong()
+                    }
+                    if (acc == 0L) return Int.fromUnsignedBits(Int.KIND_UNSIGNED, 0L)
+                    return if (negative) Int(-acc) else Int(acc)
+                }
+                if (digitCount <= 20) {
+                    var u = 0uL
+                    var fitsU64 = true
+                    var isExactTwoPow64 = false
+                    for (i in firstDigitPos until pos) {
+                        val d = (input[i] - '0').toULong()
+                        if (u < 1844674407370955161uL || (u == 1844674407370955161uL && d <= 5uL)) {
+                            u = u * 10uL + d
+                        } else if (negative && i == pos - 1 && u == 1844674407370955161uL && d == 6uL) {
+                            isExactTwoPow64 = true
+                        } else {
+                            fitsU64 = false
+                            break
+                        }
+                    }
+                    if (isExactTwoPow64) {
+                        return Int.fromUnsignedBits(Int.KIND_NEGATIVE, -1L)
+                    }
+                    if (fitsU64) {
+                        return if (!negative) {
+                            Int.fromUnsignedBits(Int.KIND_UNSIGNED, u.toLong())
+                        } else {
+                            Int.fromUnsignedBits(Int.KIND_NEGATIVE, (u - 1uL).toLong())
+                        }
+                    }
+                }
                 val slice = input.substring(start, pos)
-                return if (slice == "-0") BigInteger.ZERO else BigInteger(slice)
+                return Int(BigInteger(slice))
             }
 
             fun readUnsignedLong(): ULong {
+                skipWhitespace()
                 val start = pos
-                val big = readBigInteger()
-                if (big.signum() < 0 || big > MAX_UINT64_BIGINT) {
-                    throw CborException("PlutusData JSON constructor alternative must be in 0..2^64-1, got $big at offset $start")
+                val parsed = readPlutusInt()
+                if (parsed.rawKind != Int.KIND_UNSIGNED) {
+                    throw CborException("PlutusData JSON constructor alternative must be in 0..2^64-1, got ${parsed.value} at offset $start")
                 }
-                return big.toLong().toULong()
+                return parsed.rawUnsignedBits.toULong()
             }
 
             fun readHexBytes(): ByteArray {
@@ -2865,9 +3151,9 @@ public sealed class PlutusData : Comparable<PlutusData> {
                 var completed: PlutusData =
                     when (firstKey) {
                         "int" -> {
-                            val v = reader.readBigInteger()
+                            val v = reader.readPlutusInt()
                             reader.expectChar('}')
-                            Int(v)
+                            v
                         }
                         "bytes" -> {
                             val b = reader.readHexBytes()
@@ -3070,6 +3356,83 @@ public sealed class PlutusData : Comparable<PlutusData> {
                 }
             }
         }
+
+        private fun plutusIntToDataItem(item: Int): CborDataItem =
+            when (item.rawKind) {
+                Int.KIND_UNSIGNED -> CborInteger(item.rawUnsignedBits.toULong())
+                Int.KIND_NEGATIVE -> {
+                    val u = item.rawUnsignedBits
+                    if (u >= 0L) {
+                        CborInteger(u.inv())
+                    } else {
+                        decodeNegativeU64CborInteger(u)
+                    }
+                }
+                else -> CborBignum.encodeChunked(item.value, maxChunkBytes = MAX_CHUNK_BYTES, preferBasicInteger = true)
+            }
+
+        private fun decodeNegativeU64CborInteger(u: Long): CborDataItem {
+            val raw =
+                byteArrayOf(
+                    0x3b,
+                    (u ushr 56).toByte(),
+                    (u ushr 48).toByte(),
+                    (u ushr 40).toByte(),
+                    (u ushr 32).toByte(),
+                    (u ushr 24).toByte(),
+                    (u ushr 16).toByte(),
+                    (u ushr 8).toByte(),
+                    u.toByte(),
+                )
+            return Cbor.decodeFull(raw)
+        }
+
+        private fun decodePlutusBignum(
+            tagNum: ULong,
+            mag: ByteArray,
+        ): Int {
+            var firstNonZero = 0
+            while (firstNonZero < mag.size && mag[firstNonZero] == 0.toByte()) {
+                firstNonZero++
+            }
+            val minLen = mag.size - firstNonZero
+            if (minLen <= 8) {
+                var uBits = 0L
+                for (i in firstNonZero until mag.size) {
+                    uBits = (uBits shl 8) or (mag[i].toLong() and 0xffL)
+                }
+                return Int.fromUnsignedBits(
+                    if (tagNum == 3uL) Int.KIND_NEGATIVE else Int.KIND_UNSIGNED,
+                    uBits,
+                )
+            }
+            val unsigned = BigInteger(1, mag)
+            return Int(if (tagNum == 3uL) unsigned.not() else unsigned)
+        }
+
+        private fun comparePlutusInts(
+            a: Int,
+            b: Int,
+        ): kotlin.Int =
+            when (a.rawKind) {
+                Int.KIND_UNSIGNED ->
+                    when (b.rawKind) {
+                        Int.KIND_UNSIGNED -> java.lang.Long.compareUnsigned(a.rawUnsignedBits, b.rawUnsignedBits)
+                        Int.KIND_NEGATIVE -> 1
+                        else -> if (b.value.signum() > 0) -1 else 1
+                    }
+                Int.KIND_NEGATIVE ->
+                    when (b.rawKind) {
+                        Int.KIND_UNSIGNED -> -1
+                        Int.KIND_NEGATIVE -> java.lang.Long.compareUnsigned(b.rawUnsignedBits, a.rawUnsignedBits)
+                        else -> if (b.value.signum() > 0) -1 else 1
+                    }
+                else ->
+                    when (b.rawKind) {
+                        Int.KIND_BIGNUM -> a.value.compareTo(b.value)
+                        else -> if (a.value.signum() > 0) 1 else -1
+                    }
+            }
 
         private fun extractBytes(byteString: CborByteString): ByteArray = byteString.toByteArray()
 

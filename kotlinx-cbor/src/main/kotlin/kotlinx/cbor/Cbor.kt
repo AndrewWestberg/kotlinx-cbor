@@ -670,13 +670,12 @@ internal fun encodeCanonicalKeyToByteArray(
 
 @JvmSynthetic
 internal fun writeConfiguredItem(
-    out: ByteArrayOutputStream,
+    out: OutputStream,
     root: CborDataItem,
     config: CborEncoderConfig,
     inMapKey: Boolean = false,
 ) {
-    val bytes = CborDirectEncoder.encodeToByteArray(root, config, inMapKey)
-    out.write(bytes, 0, bytes.size)
+    CborGenerator.encodeItemToOutputStream(out, root, config, inMapKey)
 }
 
 @JvmSynthetic
@@ -704,6 +703,38 @@ internal fun validatePlainMapPairUniqueKeys(
 }
 
 @JvmSynthetic
+internal fun validatePlainCborMapUniqueKeys(
+    map: CborMap,
+    entries: Map<CborDataItem, CborDataItem>,
+    normalizeBignums: Boolean,
+) {
+    if (map.exclusiveRawItems && map.verifiedImmutablePlainKeys) return
+    if (entries.size <= 1 || entries is CanonicalMap) {
+        if (map.exclusiveRawItems && entries.isEmpty()) map.verifiedImmutablePlainKeys = true
+        return
+    }
+    if (entries is java.util.HashMap<*, *>) {
+        var needsFullCheck = false
+        for (k in entries.keys) {
+            val immutableWithoutNormalization =
+                when (k) {
+                    is CborInteger, is CborSimpleValue, is CborFloat -> true
+                    is CborTextString -> !k.chunked
+                    else -> false
+                }
+            if (!immutableWithoutNormalization) {
+                needsFullCheck = true
+                break
+            }
+        }
+        if (!needsFullCheck) {
+            if (map.exclusiveRawItems) map.verifiedImmutablePlainKeys = true
+            return
+        }
+    }
+    validatePlainMapUniqueKeysSlow(entries, normalizeBignums)
+}
+
 internal fun validatePlainMapUniqueKeys(
     entries: Map<CborDataItem, CborDataItem>,
     normalizeBignums: Boolean,
@@ -711,19 +742,28 @@ internal fun validatePlainMapUniqueKeys(
     if (entries.size <= 1 || entries is CanonicalMap) return
     val cls = entries.javaClass
     if (cls === LinkedHashMap::class.java || cls === HashMap::class.java) {
-        if (!normalizeBignums) return
-        var hasBignumKey = false
+        var needsFullCheck = false
         for (k in entries.keys) {
-            if (!k.isRawSliceLocked && k is CborByteString) {
-                val tagVal = k.tag?.ulongValue
-                if (tagVal == 2uL || tagVal == 3uL) {
-                    hasBignumKey = true
-                    break
+            val immutableWithoutNormalization =
+                when (k) {
+                    is CborInteger, is CborSimpleValue, is CborFloat -> true
+                    is CborTextString -> !k.chunked
+                    else -> false
                 }
+            if (!immutableWithoutNormalization) {
+                needsFullCheck = true
+                break
             }
         }
-        if (!hasBignumKey) return
+        if (!needsFullCheck) return
     }
+    validatePlainMapUniqueKeysSlow(entries, normalizeBignums)
+}
+
+private fun validatePlainMapUniqueKeysSlow(
+    entries: Map<CborDataItem, CborDataItem>,
+    normalizeBignums: Boolean,
+) {
     val seen = HashSet<CborDataItem>(entries.size * 2)
     for (k in entries.keys) {
         val effectiveKey =

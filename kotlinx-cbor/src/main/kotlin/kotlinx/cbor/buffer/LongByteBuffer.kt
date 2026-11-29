@@ -177,13 +177,18 @@ public class LongByteBuffer private constructor(
     }
 
     @JvmSynthetic
+    internal fun rawMemorySegment(): MemorySegment = memorySegment
+
+    @JvmSynthetic
     internal fun asSlice(): MemorySegment {
-        return memorySegment.asSlice(position, remaining())
+        val rem = remaining()
+        return if (position == 0L && rem == memorySegment.byteSize()) memorySegment else memorySegment.asSlice(position, rem)
     }
 
     @JvmSynthetic
     internal fun normalizedSliceOrSelf(): LongByteBuffer {
         val rem = remaining()
+        if (position == 0L && rem == memorySegment.byteSize()) return this
         return if (position >= 0L && rem >= 0L && position <= memorySegment.byteSize() - rem) {
             memorySegment.asSlice(position, rem).asLongByteBuffer()
         } else {
@@ -197,7 +202,8 @@ public class LongByteBuffer private constructor(
     }
 
     @JvmSynthetic
-    internal fun contentSlice(): MemorySegment = memorySegment.asSlice(0, limit)
+    internal fun contentSlice(): MemorySegment =
+        if (limit == memorySegment.byteSize()) memorySegment else memorySegment.asSlice(0, limit)
 
     @JvmSynthetic
     internal fun internalSegment(): MemorySegment = memorySegment
