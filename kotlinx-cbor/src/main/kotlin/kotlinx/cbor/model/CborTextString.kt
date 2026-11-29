@@ -54,6 +54,9 @@ public class CborTextString
         internal fun cachedValueOrNull(): String? = cachedValue
 
         @JvmSynthetic
+        internal fun cachedBufferOrNull(): LongByteBuffer? = cachedBuffer
+
+        @JvmSynthetic
         internal fun previewChunks(): List<CborTextString> = semanticChunks()
 
         @get:Throws(CborException::class)
