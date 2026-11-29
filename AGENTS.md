@@ -9,23 +9,25 @@
 ## Environment & Build Flags
 
 - **JDK**: Java 21 is required (`kotlin { jvmToolchain(Versions.JAVA) }`, matching `.github/workflows/test.yml` and `.github/workflows/ktlint.yml`).
-- **`-PisGithubActions`**: Passing `-PisGithubActions` matches the flag used in GitHub Actions workflows and skips auto-installing `.git/hooks/pre-commit` during `compileKotlin`, `check`, and IDE sync in `build.gradle.kts` (historically it also skipped `MavenRepoAuthPlugin` when local `~/.m2/settings.xml` publishing credentials were absent).
+- **`-PisGithubActions`**: Passing `-PisGithubActions` matches the flag used in GitHub Actions workflows and skips auto-running `installKtlintGitPreCommitHook` during `compileKotlin`, `check`, and IDE sync in `build.gradle.kts` (historically it also skipped `MavenRepoAuthPlugin` when local `~/.m2/settings.xml` publishing credentials were absent).
 
 ## Git Pre-Commit Hook Setup
 
-Local Gradle builds (`compileKotlin`, `check`, and IDE sync via `prepareKotlinBuildScriptModel`) automatically install `.git/hooks/pre-commit` when `.git` is present and `-PisGithubActions` is not passed.
+Local Gradle builds (`compileKotlin`, `check`, and IDE sync via `prepareKotlinBuildScriptModel`) incrementally copy the tracked `scripts/git-pre-commit.sh` script to `<common-git-dir>/hooks/pre-commit` (`rwxr-xr-x`) via `installKtlintGitPreCommitHook` across standard `.git` clones and Git worktrees (`gitdir:` / `commondir`) when `.git` is present and `-PisGithubActions` is not passed (source archives without `.git` skip hook registration).
 
-On a fresh clone **before** running the first local build, install the `ktlintCheck` Git pre-commit hook explicitly so commits cannot bypass formatting checks:
+On a fresh clone or Git worktree **before** running the first local build, install the tracked pre-commit hook explicitly so commits cannot bypass formatting checks:
 
 ```bash
-./gradlew addKtlintCheckGitPreCommitHook -PisGithubActions
+./gradlew installKtlintGitPreCommitHook
 ```
+
+At commit time, `scripts/git-pre-commit.sh` reads NUL-delimited staged paths via `git --no-pager diff --cached --name-status -z`, exports the staged index into a temporary snapshot directory via `git checkout-index --all --prefix` (cleaned up on `EXIT`, `INT`, `TERM`, and `HUP`), and runs `./gradlew ktlintCheck :buildSrc:ktlintCheck -PisGithubActions` with `-PktlintStagedDir` and NUL-delimited `-PktlintStagedTargetsFile` (omitting `-PktlintStagedTargetsFile` whenever `.editorconfig` is staged so all staged Kotlin and Gradle `.kts` files are checked against the staged `.editorconfig`) without touching unstaged working-tree files.
 
 > Note: `.idea/ktlint-plugin.xml` configures the IntelliJ KtLint plugin in `DISTRACT_FREE` mode, so always rely on the pre-commit hook and the Gradle ktlint commands below before committing.
 
 ## Linting & Formatting
 
-Formatting rules are isolated in `.editorconfig` (`root = true`, `LF` defaults, `CRLF` for `gradlew.bat`) alongside `.gitattributes`, enforced for `*.kt` and `*.kts` files by `org.jlleitschuh.gradle.ktlint` (`Versions.KTLINT` in `buildSrc/src/main/kotlin/Versions.kt`) and across tracked text files by `checkLineEndings` (wired into `ktlintCheck` and `check`). Root/subproject `ktlintCheck` and `ktlintFormat` cover `main`, `test`, `benchmark`, and project Gradle `.kts` scripts (`build.gradle.kts`, `settings.gradle.kts`), while `:buildSrc` applies `org.jlleitschuh.gradle.ktlint` directly via `:buildSrc:ktlintCheck` and `:buildSrc:ktlintFormat`.
+Formatting rules are isolated in `.editorconfig` (`root = true`, `LF` defaults, `CRLF` for `gradlew.bat`) alongside `.gitattributes`, enforced for `*.kt` and `*.kts` files by `org.jlleitschuh.gradle.ktlint` (`Versions.KTLINT` in `buildSrc/src/main/kotlin/Versions.kt`) and across tracked text files by `checkLineEndings` (wired into `ktlintCheck` and `check`). Root/subproject `ktlintCheck` and `ktlintFormat` cover `main`, `test`, `benchmark`, and project Gradle `.kts` scripts (`build.gradle.kts`, `settings.gradle.kts`), while `:buildSrc` applies `org.jlleitschuh.gradle.ktlint` directly via `:buildSrc:ktlintCheck` and `:buildSrc:ktlintFormat`. Passing `-PktlintStagedDir=<dir>` rebases `KtLintCheckTask` and `checkLineEndings` inputs to an exported staged snapshot, and optional `-PktlintStagedTargetsFile=<nul-file>` restricts `KtLintCheckTask` checks to matching NUL-delimited repository-relative paths.
 
 - **Check formatting and line endings locally**:
   ```bash
