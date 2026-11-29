@@ -50,6 +50,12 @@ abstract class PublishingTestArgumentProvider : CommandLineArgumentProvider {
     @get:Input
     abstract val projectVersion: Property<String>
 
+    @get:Input
+    abstract val coroutinesVersion: Property<String>
+
+    @get:Input
+    abstract val kotlinVersion: Property<String>
+
     @get:InputFiles
     @get:Classpath
     abstract val kotlinCompilerClasspath: ConfigurableFileCollection
@@ -66,6 +72,10 @@ abstract class PublishingTestArgumentProvider : CommandLineArgumentProvider {
             "-Dkotlinx.cbor.mainJar=${mainJar.get().asFile.absolutePath}",
             "-Dkotlinx.cbor.sourcesJar=${sourcesJar.get().asFile.absolutePath}",
             "-Dkotlinx.cbor.javadocJar=${javadocJar.get().asFile.absolutePath}",
+            "-Dkotlinx.cbor.projectGroup=${projectGroup.get()}",
+            "-Dkotlinx.cbor.projectVersion=${projectVersion.get()}",
+            "-Dkotlinx.cbor.coroutinesVersion=${coroutinesVersion.get()}",
+            "-Dkotlinx.cbor.kotlinVersion=${kotlinVersion.get()}",
             "-Dkotlinx.cbor.resolvedArtifacts=${entries.joinToString("|")}",
             "-Dkotlinx.cbor.kotlinCompilerClasspath=${kotlinCompilerClasspath.files.joinToString(
                 File.pathSeparator,

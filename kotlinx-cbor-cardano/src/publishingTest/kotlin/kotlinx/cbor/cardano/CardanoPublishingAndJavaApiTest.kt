@@ -171,8 +171,13 @@ class CardanoPublishingAndJavaApiTest {
     @Test
     fun `cardano POM exports core and stdlib in compile scope and archives contain expected entries`() {
         val (cardanoRoot, cardanoDeps) = parsePom()
-        assertEquals("kotlinx.cbor", cardanoRoot.childText("groupId"))
+        val expectedGroup = requiredProperty("kotlinx.cbor.projectGroup")
+        val expectedProjectVersion = requiredProperty("kotlinx.cbor.projectVersion")
+        val expectedKotlinVersion = requiredProperty("kotlinx.cbor.kotlinVersion")
+
+        assertEquals(expectedGroup, cardanoRoot.childText("groupId"))
         assertEquals("kotlinx-cbor-cardano", cardanoRoot.childText("artifactId"))
+        assertEquals(expectedProjectVersion, cardanoRoot.childText("version"))
         assertEquals("KotlinX Cbor Cardano", cardanoRoot.childText("name"))
         assertEquals(
             "Cardano CDDL, ledger, and Plutus Data CBOR extensions for KotlinX Cbor",
@@ -186,13 +191,31 @@ class CardanoPublishingAndJavaApiTest {
         assertEquals("andrewwestberg@gmail.com", developer.childText("email"))
         assertNull(developer.childTextOrNull("organization"))
 
-        val coreDep = cardanoDeps.firstOrNull { it.groupId == "kotlinx.cbor" && it.artifactId == "kotlinx-cbor" }
-        assertTrue(coreDep != null, "Expected kotlinx.cbor:kotlinx-cbor dependency in kotlinx-cbor-cardano POM: $cardanoDeps")
-        assertEquals("compile", coreDep.scope)
-
-        val stdlibDep = cardanoDeps.firstOrNull { it.artifactId == "kotlin-stdlib" }
-        assertTrue(stdlibDep != null, "Expected kotlin-stdlib in kotlinx-cbor-cardano POM: $cardanoDeps")
-        assertEquals("compile", stdlibDep.scope)
+        val expectedCardanoDeps =
+            setOf(
+                PomDependency(
+                    groupId = expectedGroup,
+                    artifactId = "kotlinx-cbor",
+                    version = expectedProjectVersion,
+                    scope = "compile",
+                ),
+                PomDependency(
+                    groupId = "org.jetbrains.kotlin",
+                    artifactId = "kotlin-stdlib",
+                    version = expectedKotlinVersion,
+                    scope = "compile",
+                ),
+            )
+        val actualCardanoDepSet = cardanoDeps.toSet()
+        val unexpectedCardanoDeps = actualCardanoDepSet - expectedCardanoDeps
+        val missingCardanoDeps = expectedCardanoDeps - actualCardanoDepSet
+        assertEquals(
+            expectedCardanoDeps,
+            actualCardanoDepSet,
+            "Cardano POM dependency set mismatch (unexpected=${unexpectedCardanoDeps.map { "${it.coordinates} (${it.scope})" }}, " +
+                "missing=${missingCardanoDeps.map { "${it.coordinates} (${it.scope})" }}, actual=$cardanoDeps)",
+        )
+        assertEquals(expectedCardanoDeps.size, cardanoDeps.size, "Duplicate Cardano POM dependencies found: $cardanoDeps")
 
         val cardanoMainJar = File(requiredProperty("kotlinx.cbor.mainJar"))
         val cardanoSourcesJar = File(requiredProperty("kotlinx.cbor.sourcesJar"))

@@ -274,12 +274,12 @@ val isMavenCentralTaskRequested =
             leafName.equals("publish", ignoreCase = true)
     }
 
-val cleanStagingMaven =
-    tasks.register<Delete>("cleanStagingMaven") {
-        group = "publishing"
-        description = "Cleans build/staging-maven before staging publications."
-        delete(stagingMavenDir)
-    }
+tasks.register<Delete>("cleanStagingMaven") {
+    group = "publishing"
+    description = "Cleans root and subproject staging-maven directories."
+    delete(stagingMavenDir)
+    delete(subprojects.map { it.layout.buildDirectory.dir("staging-maven") })
+}
 
 dokka {
     dokkaGeneratorIsolation.set(
@@ -490,18 +490,21 @@ subprojects {
         }
     }
 
+    val subprojectStagingMavenDir = layout.buildDirectory.dir("staging-maven")
+
     configure<PublishingExtension> {
         repositories {
             maven {
                 name = "stagingMaven"
-                url = uri(stagingMavenDir)
+                url = uri(subprojectStagingMavenDir)
             }
         }
     }
 
     tasks.withType<PublishToMavenRepository>().configureEach {
         if (name.endsWith("ToStagingMavenRepository")) {
-            dependsOn(cleanStagingMaven)
+            outputs.dir(subprojectStagingMavenDir)
+            doFirst(CleanDirectoryAction(subprojectStagingMavenDir))
         }
     }
 
@@ -544,7 +547,9 @@ subprojects {
                                     )
                                     runtimeClasspath.from(runtimeClasspathConfig)
                                     projectGroup.set(moduleGroup)
-                                    projectVersion.set(moduleVersion)
+                                    projectVersion.set(Versions.PROJECT)
+                                    coroutinesVersion.set(Versions.COROUTINES)
+                                    kotlinVersion.set(Versions.KOTLIN_PLUGIN)
                                     runtimeCoordinates.set(
                                         runtimeArtifactsProvider.map(
                                             PublishingTestArgumentProvider.moduleCoordinatesTransformer(
@@ -570,22 +575,52 @@ subprojects {
     }
 }
 
+val rootGroupId = group.toString()
+val subprojectStagingDirs =
+    subprojects.map { subproject ->
+        subproject.layout.buildDirectory.dir("staging-maven")
+    }
+val subprojectStagingTasks =
+    subprojects.map { subproject ->
+        "${subproject.path}:publishAllPublicationsToStagingMavenRepository"
+    }
+val subprojectDirectStagingTasks =
+    subprojects.map { subproject ->
+        subproject.tasks.withType<PublishToMavenRepository>().matching {
+            it.name.endsWith("ToStagingMavenRepository")
+        }
+    }
+
+val generateStagedPublicationManifest =
+    tasks.register<GenerateStagedManifestTask>("generateStagedPublicationManifest") {
+        group = "verification"
+        description = "Verifies staged checksum sidecars and generates a timestamp-normalized publication manifest."
+        dependsOn(subprojectStagingTasks)
+        mustRunAfter(subprojectDirectStagingTasks)
+        stagingRepoDirs.from(subprojectStagingDirs)
+        groupId.set(rootGroupId)
+        projectVersion.set(Versions.PROJECT)
+        manifestFile.set(layout.buildDirectory.file("reports/verify-published-artifacts/staged-manifest.txt"))
+    }
+
 val dokkaHtmlPublication = tasks.named<DokkaGeneratePublicationTask>("dokkaGeneratePublicationHtml")
 
 val verifyPublishedArtifacts =
     tasks.register<VerifyPublishedArtifactsTask>("verifyPublishedArtifacts") {
         group = "verification"
-        description = "Publishes modules to build/staging-maven and verifies POMs, .module metadata, JARs, and Dokka HTML."
-        dependsOn(
-            subprojects.map { subproject ->
-                "${subproject.path}:publishAllPublicationsToStagingMavenRepository"
-            },
-        )
+        description =
+            "Publishes modules to isolated staging-maven directories and verifies digests, metadata, dependencies, JARs, and Dokka HTML."
+        dependsOn(subprojectStagingTasks)
+        dependsOn(generateStagedPublicationManifest)
         dependsOn(dokkaHtmlPublication)
-        stagingRepoDir.set(stagingMavenDir)
+        mustRunAfter(subprojectDirectStagingTasks)
+        stagedManifestFile.set(generateStagedPublicationManifest.flatMap { it.manifestFile })
+        stagingRepoDirs.from(subprojectStagingDirs)
         dokkaHtmlDir.set(dokkaHtmlPublication.flatMap { it.outputDirectory })
-        groupId.set(project.group.toString())
-        projectVersion.set(project.version.toString())
+        groupId.set(rootGroupId)
+        projectVersion.set(Versions.PROJECT)
+        coroutinesVersion.set(Versions.COROUTINES)
+        kotlinVersion.set(Versions.KOTLIN_PLUGIN)
         reportFile.set(layout.buildDirectory.file("reports/verify-published-artifacts/summary.txt"))
     }
 

@@ -1,26 +1,30 @@
 import groovy.json.JsonSlurper
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
+import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.CacheableTask
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
-import org.w3c.dom.Element
 import java.io.File
 import java.util.jar.JarFile
-import javax.xml.parsers.DocumentBuilderFactory
 
 @CacheableTask
 abstract class VerifyPublishedArtifactsTask : DefaultTask() {
-    @get:InputDirectory
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val stagingRepoDir: DirectoryProperty
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val stagedManifestFile: RegularFileProperty
+
+    @get:Internal
+    abstract val stagingRepoDirs: ConfigurableFileCollection
 
     @get:InputDirectory
     @get:PathSensitive(PathSensitivity.RELATIVE)
@@ -32,12 +36,28 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
     @get:Input
     abstract val projectVersion: Property<String>
 
+    @get:Input
+    abstract val coroutinesVersion: Property<String>
+
+    @get:Input
+    abstract val kotlinVersion: Property<String>
+
     @get:OutputFile
     abstract val reportFile: RegularFileProperty
 
+    private data class PomDependencyCoord(
+        val groupId: String,
+        val artifactId: String,
+        val version: String,
+        val scope: String,
+    ) {
+        override fun toString(): String = "$groupId:$artifactId:$version ($scope)"
+    }
+
     private data class ModuleExpectation(
         val artifactId: String,
-        val expectedCompileDependencies: Set<String>,
+        val expectedPomDependencies: Set<PomDependencyCoord>,
+        val expectedModuleDependencies: Set<String>,
         val requiredClassEntries: Set<String>,
         val requiredSourceEntries: Set<String>,
         val requiredJavadocEntries: Set<String>,
@@ -46,16 +66,40 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
 
     @TaskAction
     fun verify() {
-        val stagingRoot = stagingRepoDir.get().asFile
+        val manifest = stagedManifestFile.get().asFile
+        requireFile(manifest, "Staged publication manifest")
+
+        val stagingDirs = stagingRepoDirs.files
         val htmlRoot = dokkaHtmlDir.get().asFile
         val expectedGroup = groupId.get()
         val expectedVersion = projectVersion.get()
+        val expectedCoroutinesVersion = coroutinesVersion.get()
+        val expectedKotlinVersion = kotlinVersion.get()
 
         val modules =
             listOf(
                 ModuleExpectation(
                     artifactId = "kotlinx-cbor",
-                    expectedCompileDependencies = setOf("kotlinx-coroutines-core-jvm", "kotlin-stdlib"),
+                    expectedPomDependencies =
+                        setOf(
+                            PomDependencyCoord(
+                                groupId = "org.jetbrains.kotlinx",
+                                artifactId = "kotlinx-coroutines-core-jvm",
+                                version = expectedCoroutinesVersion,
+                                scope = "compile",
+                            ),
+                            PomDependencyCoord(
+                                groupId = "org.jetbrains.kotlin",
+                                artifactId = "kotlin-stdlib",
+                                version = expectedKotlinVersion,
+                                scope = "compile",
+                            ),
+                        ),
+                    expectedModuleDependencies =
+                        setOf(
+                            "org.jetbrains.kotlinx:kotlinx-coroutines-core:$expectedCoroutinesVersion",
+                            "org.jetbrains.kotlin:kotlin-stdlib:$expectedKotlinVersion",
+                        ),
                     requiredClassEntries =
                         setOf(
                             "kotlinx/cbor/Cbor.class",
@@ -82,7 +126,26 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
                 ),
                 ModuleExpectation(
                     artifactId = "kotlinx-cbor-cardano",
-                    expectedCompileDependencies = setOf("kotlinx-cbor"),
+                    expectedPomDependencies =
+                        setOf(
+                            PomDependencyCoord(
+                                groupId = expectedGroup,
+                                artifactId = "kotlinx-cbor",
+                                version = expectedVersion,
+                                scope = "compile",
+                            ),
+                            PomDependencyCoord(
+                                groupId = "org.jetbrains.kotlin",
+                                artifactId = "kotlin-stdlib",
+                                version = expectedKotlinVersion,
+                                scope = "compile",
+                            ),
+                        ),
+                    expectedModuleDependencies =
+                        setOf(
+                            "$expectedGroup:kotlinx-cbor:$expectedVersion",
+                            "org.jetbrains.kotlin:kotlin-stdlib:$expectedKotlinVersion",
+                        ),
                     requiredClassEntries =
                         setOf(
                             "kotlinx/cbor/cardano/KeepRaw.class",
@@ -107,15 +170,47 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
                 ),
             )
 
+        if (stagingDirs.size != modules.size) {
+            throw GradleException(
+                "Expected ${modules.size} isolated module staging directories, found ${stagingDirs.size}: $stagingDirs",
+            )
+        }
+
         val summaryLines = mutableListOf<String>()
         for (module in modules) {
-            summaryLines += verifyStagedModule(stagingRoot, expectedGroup, expectedVersion, module)
+            val moduleStagingRoot = resolveModuleStagingRoot(stagingDirs, expectedGroup, module.artifactId)
+            summaryLines += verifyStagedModule(moduleStagingRoot, expectedGroup, expectedVersion, module)
         }
         summaryLines += verifyAggregatedDokkaHtml(htmlRoot)
 
         val outFile = reportFile.get().asFile
         outFile.parentFile.mkdirs()
         outFile.writeText(summaryLines.joinToString(separator = "\n", postfix = "\n"))
+    }
+
+    private fun resolveModuleStagingRoot(
+        stagingDirs: Set<File>,
+        expectedGroup: String,
+        artifactId: String,
+    ): File {
+        val groupPath = expectedGroup.replace('.', '/')
+        val byOwnerDir = stagingDirs.filter { it.parentFile?.parentFile?.name == artifactId }
+        val resolved =
+            if (byOwnerDir.size == 1) {
+                byOwnerDir.single()
+            } else {
+                val byContent = stagingDirs.filter { it.resolve("$groupPath/$artifactId").isDirectory }
+                if (byContent.size != 1) {
+                    throw GradleException(
+                        "Unable to resolve unique staging directory for '$artifactId' in $stagingDirs",
+                    )
+                }
+                byContent.single()
+            }
+        if (!resolved.isDirectory) {
+            throw GradleException("Missing staging directory for '$artifactId' at ${resolved.absolutePath}")
+        }
+        return resolved
     }
 
     private fun verifyStagedModule(
@@ -126,7 +221,14 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
     ): String {
         val groupPath = expectedGroup.replace('.', '/')
         val moduleDir = stagingRoot.resolve("$groupPath/${spec.artifactId}")
-        requireFile(moduleDir.resolve("maven-metadata.xml"), "Maven metadata for ${spec.artifactId}")
+        if (!moduleDir.isDirectory) {
+            throw GradleException("Missing staged module directory for ${spec.artifactId}: ${moduleDir.absolutePath}")
+        }
+
+        val moduleMetadataXml = moduleDir.resolve("maven-metadata.xml")
+        requireFile(moduleMetadataXml, "Maven metadata for ${spec.artifactId}")
+        StagedPublicationDigests.verifySidecarsForFile(moduleMetadataXml)
+        verifyModuleMavenMetadata(moduleMetadataXml, expectedGroup, spec.artifactId, expectedVersion)
 
         val versionDir = moduleDir.resolve(expectedVersion)
         if (!versionDir.isDirectory) {
@@ -160,14 +262,69 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
         }
         val mainJarFile = mainJarFiles.single()
 
-        for (artifact in listOf(pomFile, moduleMetadataFile, mainJarFile, sourcesJarFile, javadocJarFile)) {
-            for (hashExt in listOf(".md5", ".sha1", ".sha256", ".sha512")) {
-                requireFile(File(artifact.parentFile, "${artifact.name}$hashExt"), "Checksum $hashExt for ${artifact.name}")
+        val primaryArtifacts = listOf(pomFile, moduleMetadataFile, mainJarFile, sourcesJarFile, javadocJarFile)
+        val computedArtifactDigests =
+            primaryArtifacts.associateWith { artifact ->
+                StagedPublicationDigests.verifySidecarsForFile(artifact)
             }
+
+        val isSnapshot = expectedVersion.endsWith("-SNAPSHOT")
+        val expectedPrimaryFileSet =
+            if (isSnapshot) {
+                val snapshotMetadataXml = versionDir.resolve("maven-metadata.xml")
+                requireFile(snapshotMetadataXml, "Snapshot Maven metadata for ${spec.artifactId}:$expectedVersion")
+                StagedPublicationDigests.verifySidecarsForFile(snapshotMetadataXml)
+                verifySnapshotMavenMetadata(
+                    snapshotMetadataXml = snapshotMetadataXml,
+                    expectedGroup = expectedGroup,
+                    expectedArtifactId = spec.artifactId,
+                    expectedVersion = expectedVersion,
+                    pomFile = pomFile,
+                    moduleMetadataFile = moduleMetadataFile,
+                    mainJarFile = mainJarFile,
+                    sourcesJarFile = sourcesJarFile,
+                    javadocJarFile = javadocJarFile,
+                )
+                (primaryArtifacts + snapshotMetadataXml).toSet()
+            } else {
+                checkEquals("${spec.artifactId}-$expectedVersion.pom", pomFile.name, "staged POM filename")
+                checkEquals("${spec.artifactId}-$expectedVersion.module", moduleMetadataFile.name, "staged .module filename")
+                checkEquals("${spec.artifactId}-$expectedVersion.jar", mainJarFile.name, "staged main JAR filename")
+                checkEquals("${spec.artifactId}-$expectedVersion-sources.jar", sourcesJarFile.name, "staged sources JAR filename")
+                checkEquals("${spec.artifactId}-$expectedVersion-javadoc.jar", javadocJarFile.name, "staged javadoc JAR filename")
+                primaryArtifacts.toSet()
+            }
+
+        if (primaryFiles.toSet() != expectedPrimaryFileSet) {
+            val unexpected = primaryFiles.toSet() - expectedPrimaryFileSet
+            throw GradleException(
+                "Unexpected staged files in ${versionDir.absolutePath}: ${unexpected.map(File::getName)}",
+            )
         }
 
-        verifyPom(pomFile, expectedGroup, spec.artifactId, expectedVersion, spec.expectedCompileDependencies)
-        verifyGradleModuleMetadata(moduleMetadataFile, javadocJarFile)
+        verifyStagingTreeIsolation(
+            stagingRoot = stagingRoot,
+            moduleDir = moduleDir,
+            versionDir = versionDir,
+            moduleMetadataXml = moduleMetadataXml,
+            expectedVersionFiles = expectedPrimaryFileSet,
+            primaryArtifacts = primaryArtifacts,
+        )
+
+        verifyPom(pomFile, expectedGroup, spec.artifactId, expectedVersion, spec.expectedPomDependencies)
+        verifyGradleModuleMetadata(
+            moduleFile = moduleMetadataFile,
+            expectedGroup = expectedGroup,
+            expectedArtifactId = spec.artifactId,
+            expectedVersion = expectedVersion,
+            expectedDependencies = spec.expectedModuleDependencies,
+            mainJarFile = mainJarFile,
+            mainJarDigests = computedArtifactDigests.getValue(mainJarFile),
+            sourcesJarFile = sourcesJarFile,
+            sourcesJarDigests = computedArtifactDigests.getValue(sourcesJarFile),
+            javadocJarFile = javadocJarFile,
+            javadocJarDigests = computedArtifactDigests.getValue(javadocJarFile),
+        )
         verifyJarEntries(
             jarFile = mainJarFile,
             label = "${spec.artifactId} main JAR",
@@ -194,6 +351,193 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
         return "Verified ${spec.artifactId}:$expectedVersion (javadocHtmlEntries=$htmlCount, javadocBytes=${javadocJarFile.length()})"
     }
 
+    private fun verifyStagingTreeIsolation(
+        stagingRoot: File,
+        moduleDir: File,
+        versionDir: File,
+        moduleMetadataXml: File,
+        expectedVersionFiles: Set<File>,
+        primaryArtifacts: List<File>,
+    ) {
+        val allowedFiles = HashSet<File>()
+
+        fun addWithSidecars(target: File) {
+            allowedFiles += target
+            for (ext in StagedPublicationDigests.CHECKSUM_EXTENSIONS) {
+                allowedFiles += File(target.parentFile, "${target.name}$ext")
+            }
+        }
+
+        addWithSidecars(moduleMetadataXml)
+        for (target in expectedVersionFiles) {
+            addWithSidecars(target)
+        }
+        for (artifact in primaryArtifacts) {
+            val ascFile = File(artifact.parentFile, "${artifact.name}.asc")
+            if (ascFile.isFile) {
+                StagedPublicationDigests.verifySidecarsForFile(ascFile)
+                addWithSidecars(ascFile)
+            }
+        }
+
+        val allStagedFiles =
+            stagingRoot
+                .walkTopDown()
+                .filter(File::isFile)
+                .toSet()
+
+        val unexpectedFiles = allStagedFiles - allowedFiles
+        if (unexpectedFiles.isNotEmpty()) {
+            val relPaths = unexpectedFiles.map { it.relativeTo(stagingRoot).invariantSeparatorsPath }.sorted()
+            throw GradleException(
+                "Unexpected or cross-module files found in isolated staging directory ${stagingRoot.absolutePath} " +
+                    "(module=${moduleDir.name}, version=${versionDir.name}): $relPaths",
+            )
+        }
+    }
+
+    private fun verifyModuleMavenMetadata(
+        moduleMetadataXml: File,
+        expectedGroup: String,
+        expectedArtifactId: String,
+        expectedVersion: String,
+    ) {
+        with(StagedPublicationDigests) {
+            val root = parseXmlDocument(moduleMetadataXml)
+            checkEquals("metadata", root.tagName, "${moduleMetadataXml.name} root tag")
+            checkEquals(expectedGroup, root.childText("groupId"), "${moduleMetadataXml.name} groupId")
+            checkEquals(expectedArtifactId, root.childText("artifactId"), "${moduleMetadataXml.name} artifactId")
+
+            val versioning = root.childElement("versioning")
+            checkEquals(expectedVersion, versioning.childText("latest"), "${moduleMetadataXml.name} versioning.latest")
+            if (!expectedVersion.endsWith("-SNAPSHOT")) {
+                checkEquals(expectedVersion, versioning.childText("release"), "${moduleMetadataXml.name} versioning.release")
+            }
+            val versions =
+                versioning
+                    .childElement("versions")
+                    .childElements("version")
+                    .map { it.textContent.trim() }
+            if (versions != listOf(expectedVersion)) {
+                throw GradleException(
+                    "Expected ${moduleMetadataXml.absolutePath} <versions> to be [$expectedVersion], got $versions",
+                )
+            }
+            val lastUpdated = versioning.childText("lastUpdated")
+            if (!LAST_UPDATED_REGEX.matches(lastUpdated)) {
+                throw GradleException(
+                    "Invalid <lastUpdated> '$lastUpdated' in ${moduleMetadataXml.absolutePath}; expected 14 digits",
+                )
+            }
+        }
+    }
+
+    private fun verifySnapshotMavenMetadata(
+        snapshotMetadataXml: File,
+        expectedGroup: String,
+        expectedArtifactId: String,
+        expectedVersion: String,
+        pomFile: File,
+        moduleMetadataFile: File,
+        mainJarFile: File,
+        sourcesJarFile: File,
+        javadocJarFile: File,
+    ) {
+        with(StagedPublicationDigests) {
+            val root = parseXmlDocument(snapshotMetadataXml)
+            checkEquals("metadata", root.tagName, "${snapshotMetadataXml.name} root tag")
+            checkEquals(expectedGroup, root.childText("groupId"), "${snapshotMetadataXml.name} snapshot groupId")
+            checkEquals(expectedArtifactId, root.childText("artifactId"), "${snapshotMetadataXml.name} snapshot artifactId")
+            checkEquals(expectedVersion, root.childText("version"), "${snapshotMetadataXml.name} snapshot version")
+
+            val versioning = root.childElement("versioning")
+            val lastUpdated = versioning.childText("lastUpdated")
+            if (!LAST_UPDATED_REGEX.matches(lastUpdated)) {
+                throw GradleException(
+                    "Invalid <lastUpdated> '$lastUpdated' in ${snapshotMetadataXml.absolutePath}; expected 14 digits",
+                )
+            }
+
+            val snapshot = versioning.childElement("snapshot")
+            val timestamp = snapshot.childText("timestamp")
+            val buildNumber = snapshot.childText("buildNumber")
+            if (!SNAPSHOT_TIMESTAMP_REGEX.matches(timestamp)) {
+                throw GradleException(
+                    "Invalid snapshot <timestamp> '$timestamp' in ${snapshotMetadataXml.absolutePath}; expected YYYYMMDD.HHMMSS",
+                )
+            }
+            if (!BUILD_NUMBER_REGEX.matches(buildNumber)) {
+                throw GradleException(
+                    "Invalid snapshot <buildNumber> '$buildNumber' in ${snapshotMetadataXml.absolutePath}; expected positive integer",
+                )
+            }
+
+            val baseVersion = expectedVersion.removeSuffix("-SNAPSHOT")
+            val expectedSnapshotValue = "$baseVersion-$timestamp-$buildNumber"
+            val snapshotVersionElements =
+                versioning
+                    .childElement("snapshotVersions")
+                    .childElements("snapshotVersion")
+
+            val actualNonAscFilesByKey = LinkedHashMap<Pair<String?, String>, String>()
+            for (sv in snapshotVersionElements) {
+                val classifier = sv.childTextOrNull("classifier")
+                val extension = sv.childText("extension")
+                val value = sv.childText("value")
+                val updated = sv.childText("updated")
+
+                checkEquals(
+                    expectedSnapshotValue,
+                    value,
+                    "${snapshotMetadataXml.name} snapshotVersion($classifier, $extension) value",
+                )
+                if (!LAST_UPDATED_REGEX.matches(updated)) {
+                    throw GradleException(
+                        "Invalid snapshotVersion <updated> '$updated' in ${snapshotMetadataXml.absolutePath}; expected 14 digits",
+                    )
+                }
+
+                val stagedFileName =
+                    if (classifier == null) {
+                        "$expectedArtifactId-$value.$extension"
+                    } else {
+                        "$expectedArtifactId-$value-$classifier.$extension"
+                    }
+                val stagedFile = File(snapshotMetadataXml.parentFile, stagedFileName)
+                if (!stagedFile.isFile) {
+                    throw GradleException(
+                        "Snapshot metadata ${snapshotMetadataXml.absolutePath} references missing staged artifact '$stagedFileName'",
+                    )
+                }
+
+                if (!extension.endsWith(".asc")) {
+                    val key = classifier to extension
+                    val previous = actualNonAscFilesByKey.put(key, stagedFileName)
+                    if (previous != null) {
+                        throw GradleException(
+                            "Duplicate snapshotVersion entry for classifier=$classifier, extension=$extension in ${snapshotMetadataXml.absolutePath}",
+                        )
+                    }
+                }
+            }
+
+            val expectedFilesByKey =
+                mapOf(
+                    (null to "pom") to pomFile.name,
+                    (null to "module") to moduleMetadataFile.name,
+                    (null to "jar") to mainJarFile.name,
+                    ("sources" to "jar") to sourcesJarFile.name,
+                    ("javadoc" to "jar") to javadocJarFile.name,
+                )
+            if (actualNonAscFilesByKey != expectedFilesByKey) {
+                throw GradleException(
+                    "Snapshot metadata <snapshotVersions> mismatch in ${snapshotMetadataXml.absolutePath}: " +
+                        "expected $expectedFilesByKey, got $actualNonAscFilesByKey",
+                )
+            }
+        }
+    }
+
     private fun singleArtifact(
         files: List<File>,
         prefix: String,
@@ -214,37 +558,48 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
         expectedGroup: String,
         expectedArtifactId: String,
         expectedVersion: String,
-        expectedCompileDependencies: Set<String>,
+        expectedDependencies: Set<PomDependencyCoord>,
     ) {
-        val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(pomFile)
-        val root = doc.documentElement
-        root.normalize()
+        with(StagedPublicationDigests) {
+            val root = parseXmlDocument(pomFile)
 
-        checkEquals(expectedGroup, root.childText("groupId"), "${pomFile.name} groupId")
-        checkEquals(expectedArtifactId, root.childText("artifactId"), "${pomFile.name} artifactId")
-        checkEquals(expectedVersion, root.childText("version"), "${pomFile.name} version")
-        requireNonBlank(root.childText("name"), "${pomFile.name} name")
-        requireNonBlank(root.childText("description"), "${pomFile.name} description")
-        requireNonBlank(root.childText("url"), "${pomFile.name} url")
-        requireNonBlank(root.childElement("licenses").childElement("license").childText("name"), "${pomFile.name} license")
-        requireNonBlank(root.childElement("developers").childElement("developer").childText("id"), "${pomFile.name} developer")
-        requireNonBlank(root.childElement("scm").childText("url"), "${pomFile.name} scm.url")
+            checkEquals(expectedGroup, root.childText("groupId"), "${pomFile.name} groupId")
+            checkEquals(expectedArtifactId, root.childText("artifactId"), "${pomFile.name} artifactId")
+            checkEquals(expectedVersion, root.childText("version"), "${pomFile.name} version")
+            requireNonBlank(root.childText("name"), "${pomFile.name} name")
+            requireNonBlank(root.childText("description"), "${pomFile.name} description")
+            requireNonBlank(root.childText("url"), "${pomFile.name} url")
+            requireNonBlank(root.childElement("licenses").childElement("license").childText("name"), "${pomFile.name} license")
+            requireNonBlank(root.childElement("developers").childElement("developer").childText("id"), "${pomFile.name} developer")
+            requireNonBlank(root.childElement("scm").childText("url"), "${pomFile.name} scm.url")
 
-        val depsNode = root.childElementOrNull("dependencies")
-        val compileDeps =
-            if (depsNode == null) {
-                emptySet()
-            } else {
-                depsNode
-                    .childElements("dependency")
-                    .filter { (it.childTextOrNull("scope") ?: "compile") == "compile" }
-                    .map { it.childText("artifactId") }
-                    .toSet()
+            if (root.childElementOrNull("dependencyManagement") != null) {
+                throw GradleException("Unexpected <dependencyManagement> section in ${pomFile.name}")
             }
-        for (expectedDep in expectedCompileDependencies) {
-            if (expectedDep !in compileDeps) {
+
+            val depsNode = root.childElementOrNull("dependencies")
+            val actualDepsList =
+                depsNode
+                    ?.childElements("dependency")
+                    ?.map { dep ->
+                        PomDependencyCoord(
+                            groupId = dep.childText("groupId"),
+                            artifactId = dep.childText("artifactId"),
+                            version = dep.childText("version"),
+                            scope = dep.childTextOrNull("scope") ?: "compile",
+                        )
+                    }.orEmpty()
+
+            val actualDepsSet = actualDepsList.toSet()
+            if (actualDepsList.size != actualDepsSet.size) {
+                throw GradleException("Duplicate dependencies in ${pomFile.name}: $actualDepsList")
+            }
+            if (actualDepsSet != expectedDependencies) {
+                val unexpected = actualDepsSet - expectedDependencies
+                val missing = expectedDependencies - actualDepsSet
                 throw GradleException(
-                    "Expected compile dependency '$expectedDep' in ${pomFile.name}, found: $compileDeps",
+                    "POM dependency set mismatch in ${pomFile.name}: " +
+                        "unexpected=$unexpected, missing=$missing, actual=$actualDepsList",
                 )
             }
         }
@@ -253,50 +608,216 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
     @Suppress("UNCHECKED_CAST")
     private fun verifyGradleModuleMetadata(
         moduleFile: File,
+        expectedGroup: String,
+        expectedArtifactId: String,
+        expectedVersion: String,
+        expectedDependencies: Set<String>,
+        mainJarFile: File,
+        mainJarDigests: StagedPublicationDigests.ComputedDigests,
+        sourcesJarFile: File,
+        sourcesJarDigests: StagedPublicationDigests.ComputedDigests,
         javadocJarFile: File,
+        javadocJarDigests: StagedPublicationDigests.ComputedDigests,
     ) {
         val parsed =
-            JsonSlurper().parse(moduleFile) as? Map<String, Any?>
-                ?: throw GradleException("Invalid JSON object in ${moduleFile.absolutePath}")
+            try {
+                JsonSlurper().parse(moduleFile) as? Map<String, Any?>
+            } catch (ex: Exception) {
+                throw GradleException("Malformed JSON in ${moduleFile.absolutePath}: ${ex.message}", ex)
+            } ?: throw GradleException("Invalid JSON object in ${moduleFile.absolutePath}")
+
+        checkEquals("1.1", parsed["formatVersion"]?.toString(), "${moduleFile.name} formatVersion")
+
+        val component =
+            parsed["component"] as? Map<String, Any?>
+                ?: throw GradleException("Missing 'component' object in ${moduleFile.name}")
+        checkEquals(expectedGroup, component["group"]?.toString(), "${moduleFile.name} component.group")
+        checkEquals(expectedArtifactId, component["module"]?.toString(), "${moduleFile.name} component.module")
+        checkEquals(expectedVersion, component["version"]?.toString(), "${moduleFile.name} component.version")
+        val componentAttributes =
+            component["attributes"] as? Map<String, Any?>
+                ?: throw GradleException("Missing 'component.attributes' in ${moduleFile.name}")
+        val expectedStatus = if (expectedVersion.endsWith("-SNAPSHOT")) "integration" else "release"
+        checkEquals(
+            expectedStatus,
+            componentAttributes["org.gradle.status"]?.toString(),
+            "${moduleFile.name} component.attributes['org.gradle.status']",
+        )
+
         val variants =
             parsed["variants"] as? List<Map<String, Any?>>
                 ?: throw GradleException("Missing 'variants' array in ${moduleFile.absolutePath}")
         val variantByName = variants.associateBy { it["name"] as? String ?: "" }
-
-        for (requiredVariant in listOf("apiElements", "runtimeElements", "sourcesElements", "javadocElements")) {
-            if (requiredVariant !in variantByName) {
-                throw GradleException(
-                    "Missing '$requiredVariant' variant in ${moduleFile.name}; found variants: ${variantByName.keys}",
-                )
-            }
+        if (variants.size != variantByName.size) {
+            throw GradleException("Duplicate variant names in ${moduleFile.name}: ${variants.map { it["name"] }}")
         }
 
-        val javadocVariant = variantByName.getValue("javadocElements")
-        val attributes =
-            javadocVariant["attributes"] as? Map<String, Any?>
-                ?: throw GradleException("Missing attributes on javadocElements in ${moduleFile.name}")
-        checkEquals("documentation", attributes["org.gradle.category"]?.toString(), "${moduleFile.name} javadocElements category")
-        checkEquals("javadoc", attributes["org.gradle.docstype"]?.toString(), "${moduleFile.name} javadocElements docstype")
-
-        val files =
-            javadocVariant["files"] as? List<Map<String, Any?>>
-                ?: throw GradleException("Missing files array on javadocElements in ${moduleFile.name}")
-        if (files.isEmpty()) {
-            throw GradleException("Empty files array on javadocElements in ${moduleFile.name}")
-        }
-        val fileEntry = files.single()
-        val url = fileEntry["url"] as? String ?: ""
-        if (!url.endsWith("-javadoc.jar")) {
-            throw GradleException("Expected javadocElements file url to end with '-javadoc.jar' in ${moduleFile.name}, got '$url'")
-        }
-        val recordedSize = (fileEntry["size"] as? Number)?.toLong() ?: 0L
-        if (recordedSize <= 1024L || recordedSize != javadocJarFile.length()) {
+        val expectedVariantNames = setOf("apiElements", "runtimeElements", "sourcesElements", "javadocElements")
+        if (variantByName.keys != expectedVariantNames) {
             throw GradleException(
-                "Unexpected javadocElements size in ${moduleFile.name}: recorded=$recordedSize, actual=${javadocJarFile.length()}",
+                "Unexpected variants in ${moduleFile.name}: expected $expectedVariantNames, got ${variantByName.keys}",
             )
         }
-        for (hashKey in listOf("sha512", "sha256", "sha1", "md5")) {
-            requireNonBlank(fileEntry[hashKey]?.toString(), "${moduleFile.name} javadocElements $hashKey")
+
+        data class VariantSpec(
+            val name: String,
+            val expectedAttributes: Map<String, String>,
+            val expectedDependencies: Set<String>,
+            val expectedFileName: String,
+            val targetFile: File,
+            val targetDigests: StagedPublicationDigests.ComputedDigests,
+            val minByteSize: Long,
+        )
+
+        val variantSpecs =
+            listOf(
+                VariantSpec(
+                    name = "apiElements",
+                    expectedAttributes =
+                        mapOf(
+                            "org.gradle.category" to "library",
+                            "org.gradle.libraryelements" to "jar",
+                            "org.gradle.usage" to "java-api",
+                        ),
+                    expectedDependencies = expectedDependencies,
+                    expectedFileName = "$expectedArtifactId-$expectedVersion.jar",
+                    targetFile = mainJarFile,
+                    targetDigests = mainJarDigests,
+                    minByteSize = 1L,
+                ),
+                VariantSpec(
+                    name = "runtimeElements",
+                    expectedAttributes =
+                        mapOf(
+                            "org.gradle.category" to "library",
+                            "org.gradle.libraryelements" to "jar",
+                            "org.gradle.usage" to "java-runtime",
+                        ),
+                    expectedDependencies = expectedDependencies,
+                    expectedFileName = "$expectedArtifactId-$expectedVersion.jar",
+                    targetFile = mainJarFile,
+                    targetDigests = mainJarDigests,
+                    minByteSize = 1L,
+                ),
+                VariantSpec(
+                    name = "sourcesElements",
+                    expectedAttributes =
+                        mapOf(
+                            "org.gradle.category" to "documentation",
+                            "org.gradle.docstype" to "sources",
+                        ),
+                    expectedDependencies = emptySet(),
+                    expectedFileName = "$expectedArtifactId-$expectedVersion-sources.jar",
+                    targetFile = sourcesJarFile,
+                    targetDigests = sourcesJarDigests,
+                    minByteSize = 1L,
+                ),
+                VariantSpec(
+                    name = "javadocElements",
+                    expectedAttributes =
+                        mapOf(
+                            "org.gradle.category" to "documentation",
+                            "org.gradle.docstype" to "javadoc",
+                        ),
+                    expectedDependencies = emptySet(),
+                    expectedFileName = "$expectedArtifactId-$expectedVersion-javadoc.jar",
+                    targetFile = javadocJarFile,
+                    targetDigests = javadocJarDigests,
+                    minByteSize = 1025L,
+                ),
+            )
+
+        for (vSpec in variantSpecs) {
+            val variant = variantByName.getValue(vSpec.name)
+            val attributes =
+                variant["attributes"] as? Map<String, Any?>
+                    ?: throw GradleException("Missing attributes on ${vSpec.name} in ${moduleFile.name}")
+            for ((attrKey, expectedAttrVal) in vSpec.expectedAttributes) {
+                checkEquals(
+                    expectedAttrVal,
+                    attributes[attrKey]?.toString(),
+                    "${moduleFile.name} ${vSpec.name} attribute '$attrKey'",
+                )
+            }
+
+            val dependencyConstraints = variant["dependencyConstraints"] as? List<*>
+            if (!dependencyConstraints.isNullOrEmpty()) {
+                throw GradleException(
+                    "Unexpected dependencyConstraints on ${vSpec.name} in ${moduleFile.name}: $dependencyConstraints",
+                )
+            }
+
+            val rawDeps = (variant["dependencies"] as? List<Map<String, Any?>>).orEmpty()
+            val actualDepsList =
+                rawDeps.map { dep ->
+                    val depGroup =
+                        dep["group"] as? String
+                            ?: throw GradleException("Missing dependency group on ${vSpec.name} in ${moduleFile.name}: $dep")
+                    val depModule =
+                        dep["module"] as? String
+                            ?: throw GradleException("Missing dependency module on ${vSpec.name} in ${moduleFile.name}: $dep")
+                    val versionObj =
+                        dep["version"] as? Map<String, Any?>
+                            ?: throw GradleException("Missing dependency version object on ${vSpec.name} in ${moduleFile.name}: $dep")
+                    val requiresVersion =
+                        versionObj["requires"] as? String
+                            ?: throw GradleException("Missing dependency version.requires on ${vSpec.name} in ${moduleFile.name}: $dep")
+                    if (versionObj.keys != setOf("requires")) {
+                        throw GradleException(
+                            "Unexpected version constraint keys on ${vSpec.name} in ${moduleFile.name}: $versionObj",
+                        )
+                    }
+                    "$depGroup:$depModule:$requiresVersion"
+                }
+            val actualDepsSet = actualDepsList.toSet()
+            if (actualDepsList.size != actualDepsSet.size) {
+                throw GradleException(
+                    "Duplicate dependencies on ${vSpec.name} in ${moduleFile.name}: $actualDepsList",
+                )
+            }
+            if (actualDepsSet != vSpec.expectedDependencies) {
+                val unexpected = actualDepsSet - vSpec.expectedDependencies
+                val missing = vSpec.expectedDependencies - actualDepsSet
+                throw GradleException(
+                    "Variant '${vSpec.name}' dependency set mismatch in ${moduleFile.name}: " +
+                        "unexpected=$unexpected, missing=$missing, actual=$actualDepsList",
+                )
+            }
+
+            val files =
+                variant["files"] as? List<Map<String, Any?>>
+                    ?: throw GradleException("Missing files array on ${vSpec.name} in ${moduleFile.name}")
+            if (files.size != 1) {
+                throw GradleException(
+                    "Expected exactly 1 file entry on ${vSpec.name} in ${moduleFile.name}, found ${files.size}",
+                )
+            }
+            val fileEntry = files.single()
+            checkEquals(vSpec.expectedFileName, fileEntry["name"]?.toString(), "${moduleFile.name} ${vSpec.name} file.name")
+            checkEquals(vSpec.expectedFileName, fileEntry["url"]?.toString(), "${moduleFile.name} ${vSpec.name} file.url")
+
+            val recordedSize = (fileEntry["size"] as? Number)?.toLong() ?: -1L
+            val actualSize = vSpec.targetFile.length()
+            if (recordedSize < vSpec.minByteSize || recordedSize != actualSize) {
+                throw GradleException(
+                    "Unexpected ${vSpec.name} file size in ${moduleFile.name}: recorded=$recordedSize, actual=$actualSize",
+                )
+            }
+
+            for ((hashKey, hexLen) in MODULE_HASH_SPECS) {
+                val recordedHash = fileEntry[hashKey]?.toString() ?: ""
+                if (!StagedPublicationDigests.isLowercaseHex(recordedHash, hexLen)) {
+                    throw GradleException(
+                        "Invalid ${vSpec.name} $hashKey format in ${moduleFile.name}: expected $hexLen lowercase hex chars, got '$recordedHash'",
+                    )
+                }
+                val expectedHash = vSpec.targetDigests.byModuleHashKey(hashKey)
+                if (recordedHash != expectedHash) {
+                    throw GradleException(
+                        "Variant '${vSpec.name}' $hashKey mismatch in ${moduleFile.name}: expected $expectedHash, got $recordedHash",
+                    )
+                }
+            }
         }
     }
 
@@ -441,20 +962,16 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
         }
     }
 
-    private fun Element.childElements(tag: String): List<Element> =
-        (0 until childNodes.length)
-            .mapNotNull { childNodes.item(it) as? Element }
-            .filter { it.tagName == tag }
-
-    private fun Element.childElementOrNull(tag: String): Element? = childElements(tag).firstOrNull()
-
-    private fun Element.childElement(tag: String): Element =
-        childElementOrNull(tag)
-            ?: throw GradleException("Missing <$tag> element under <$tagName>")
-
-    private fun Element.childTextOrNull(tag: String): String? = childElementOrNull(tag)?.textContent?.trim()
-
-    private fun Element.childText(tag: String): String =
-        childTextOrNull(tag)
-            ?: throw GradleException("Missing <$tag> text under <$tagName>")
+    companion object {
+        private val LAST_UPDATED_REGEX = Regex("""^\d{14}$""")
+        private val SNAPSHOT_TIMESTAMP_REGEX = Regex("""^\d{8}\.\d{6}$""")
+        private val BUILD_NUMBER_REGEX = Regex("""^[1-9]\d*$""")
+        private val MODULE_HASH_SPECS =
+            listOf(
+                "sha512" to 128,
+                "sha256" to 64,
+                "sha1" to 40,
+                "md5" to 32,
+            )
+    }
 }

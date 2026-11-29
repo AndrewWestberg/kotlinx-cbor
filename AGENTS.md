@@ -89,7 +89,7 @@ Formatting rules are isolated in `.editorconfig` (`root = true`, `LF` defaults, 
   ```bash
   ./gradlew :buildSrc:check test publishingTest -PisGithubActions --build-cache --configuration-cache --continue
   ```
-- **Verify staged Maven publications, Javadoc JARs, `.module` metadata, and aggregated Dokka HTML standalone** (cleans `build/staging-maven`, publishes both modules unsigned by default, builds `build/dokka/html` with `failOnWarning = true`, and runs `VerifyPublishedArtifactsTask`):
+- **Verify staged Maven publications, Javadoc JARs, `.module` metadata, and aggregated Dokka HTML standalone** (stages each subproject unsigned by default into its isolated `<module>/build/staging-maven` repository, verifies raw sidecar digests and normalizes `-SNAPSHOT` timestamps into `build/reports/verify-published-artifacts/staged-manifest.txt` via `generateStagedPublicationManifest`, builds `build/dokka/html` with `failOnWarning = true`, and runs `VerifyPublishedArtifactsTask` over checksums, `maven-metadata.xml`, `.module` metadata, exact POM/`.module` dependencies, JAR entries, and Dokka links; use `./gradlew cleanStagingMaven` for manual staging cleanup):
   ```bash
   ./gradlew verifyPublishedArtifacts -PisGithubActions --build-cache --configuration-cache
   ```

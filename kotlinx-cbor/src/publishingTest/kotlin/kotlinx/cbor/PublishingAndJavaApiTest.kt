@@ -173,8 +173,14 @@ class PublishingAndJavaApiTest {
     @Test
     fun `generated POM exports coroutines in compile scope and preserves coordinates and metadata`() {
         val (root, dependencies) = parsePom()
-        assertEquals("kotlinx.cbor", root.childText("groupId"))
+        val expectedGroup = requiredProperty("kotlinx.cbor.projectGroup")
+        val expectedProjectVersion = requiredProperty("kotlinx.cbor.projectVersion")
+        val expectedCoroutinesVersion = requiredProperty("kotlinx.cbor.coroutinesVersion")
+        val expectedKotlinVersion = requiredProperty("kotlinx.cbor.kotlinVersion")
+
+        assertEquals(expectedGroup, root.childText("groupId"))
         assertEquals("kotlinx-cbor", root.childText("artifactId"))
+        assertEquals(expectedProjectVersion, root.childText("version"))
         assertEquals("KotlinX Cbor", root.childText("name"))
         assertEquals("Kotlin Cbor implementation", root.childText("description"))
         assertEquals("https://github.com/AndrewWestberg/kotlinx-cbor", root.childText("url"))
@@ -185,19 +191,31 @@ class PublishingAndJavaApiTest {
         assertEquals("andrewwestberg@gmail.com", developer.childText("email"))
         assertNull(developer.childTextOrNull("organization"))
 
-        val coroutinesDep = dependencies.firstOrNull { it.artifactId == "kotlinx-coroutines-core-jvm" }
-        assertTrue(coroutinesDep != null, "Expected kotlinx-coroutines-core-jvm in POM dependencies: $dependencies")
-        assertEquals("org.jetbrains.kotlinx", coroutinesDep.groupId)
-        assertEquals("compile", coroutinesDep.scope)
-
-        val stdlibDep = dependencies.firstOrNull { it.artifactId == "kotlin-stdlib" }
-        assertTrue(stdlibDep != null, "Expected kotlin-stdlib in POM dependencies: $dependencies")
-        assertEquals("compile", stdlibDep.scope)
-
-        assertFalse(
-            dependencies.any { it.artifactId.contains("kotlinx-coroutines-jdk8") },
-            "Unused kotlinx-coroutines-jdk8 should not be published in POM dependencies: $dependencies"
+        val expectedDependencies =
+            setOf(
+                PomDependency(
+                    groupId = "org.jetbrains.kotlinx",
+                    artifactId = "kotlinx-coroutines-core-jvm",
+                    version = expectedCoroutinesVersion,
+                    scope = "compile",
+                ),
+                PomDependency(
+                    groupId = "org.jetbrains.kotlin",
+                    artifactId = "kotlin-stdlib",
+                    version = expectedKotlinVersion,
+                    scope = "compile",
+                ),
+            )
+        val actualDependencySet = dependencies.toSet()
+        val unexpectedDependencies = actualDependencySet - expectedDependencies
+        val missingDependencies = expectedDependencies - actualDependencySet
+        assertEquals(
+            expectedDependencies,
+            actualDependencySet,
+            "POM dependency set mismatch (unexpected=${unexpectedDependencies.map { "${it.coordinates} (${it.scope})" }}, " +
+                "missing=${missingDependencies.map { "${it.coordinates} (${it.scope})" }}, actual=$dependencies)",
         )
+        assertEquals(expectedDependencies.size, dependencies.size, "Duplicate POM dependencies found: $dependencies")
     }
 
     @Test
