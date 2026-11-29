@@ -68,13 +68,17 @@ Formatting rules are isolated in `.editorconfig` (`root = true`, `LF` defaults, 
 - **Bounded daemon and Dokka worker memory**: `gradle.properties` enables `org.gradle.configuration-cache=true` and configures `-Xmx2g -XX:MaxMetaspaceSize=1g` for both `org.gradle.jvmargs` and `kotlin.daemon.jvmargs`, and `build.gradle.kts` bounds Dokka `ProcessIsolation` workers (`maxHeapSize = "2g"`, `-XX:MaxMetaspaceSize=1g`) so concurrent HTML and Javadoc generation stays within GitHub Actions runner memory limits.
 - **Layered CI, Gradle, JUnit, Kotest, subprocess, and fixture timeouts**:
   - **GitHub Actions workflows**: `.github/workflows/test.yml` enforces `timeout-minutes: 20` on `jobs.build` (`name: build`) and `timeout-minutes: 25` on `jobs.ledger` (`name: ledger`) and uploads JUnit XML/HTML artifacts on `if: failure() || cancelled()`; `.github/workflows/ktlint.yml` enforces `timeout-minutes: 10` on `jobs.build` (`name: ktlint`).
-  - **Gradle tasks**: `build.gradle.kts` sets a `15m` default `Task.timeout` on all `Test` tasks (`:kotlinx-cbor:test`, `:kotlinx-cbor:publishingTest`, `:kotlinx-cbor-cardano:test`, `:kotlinx-cbor-cardano:publishingTest`), while `kotlinx-cbor-cardano/build.gradle.kts` sets `10m` on `fetchLedgerFixtures` and `30m` on `ledgerTest`. Override locally with `-PtestTimeoutMinutes=<minutes>` or `-PfixtureTaskTimeoutMinutes=<minutes>`.
-  - **JUnit 6.1.3 & Kotest 6.2.7**: `build.gradle.kts` configures `junit.jupiter.execution.timeout.default=1m` and `junit.jupiter.execution.timeout.lifecycle.method.default=1m` on JUnit's default `SAME_THREAD` mode (preserving thread-confined `Arena.ofConfined()` tests) plus `kotest.framework.timeout=60000` (`60s` in ms). Long-running suites declare `@Timeout` overrides (`5m` on `PublishingAndJavaApiTest`, `CardanoPublishingAndJavaApiTest`, and `KotlinXCborParseLedgerTest` `guild`/`preprod`, `20m` on `KotlinXCborParseLedgerTest` `mainnet`). Override or disable locally on forked `Test` JVMs via `-Djunit.jupiter.execution.timeout.default=<duration>`, `-Djunit.jupiter.execution.timeout.lifecycle.method.default=<duration>`, `-Djunit.jupiter.execution.timeout.mode=disabled`, or `-Dkotest.framework.timeout=<millis>`.
+  - **Gradle tasks**: `build.gradle.kts` and `buildSrc/build.gradle.kts` set a `15m` default `Task.timeout` on all `Test` tasks (`:buildSrc:test`, `:kotlinx-cbor:test`, `:kotlinx-cbor:publishingTest`, `:kotlinx-cbor-cardano:test`, `:kotlinx-cbor-cardano:publishingTest`), with a `2g` max heap on `:buildSrc:test` and `8g` on subproject `Test` tasks, while `kotlinx-cbor-cardano/build.gradle.kts` sets `10m` on `fetchLedgerFixtures` and `30m` on `ledgerTest`. Override locally with `-PtestTimeoutMinutes=<minutes>` or `-PfixtureTaskTimeoutMinutes=<minutes>`.
+  - **JUnit 6.1.3 & Kotest 6.2.7**: `build.gradle.kts` and `buildSrc/build.gradle.kts` configure `junit.jupiter.execution.timeout.default=1m` and `junit.jupiter.execution.timeout.lifecycle.method.default=1m` on JUnit's default `SAME_THREAD` mode (preserving thread-confined `Arena.ofConfined()` tests) plus `kotest.framework.timeout=60000` (`60s` in ms). Long-running suites declare `@Timeout` overrides (`5m` on `PublishingAndJavaApiTest`, `CardanoPublishingAndJavaApiTest`, and `KotlinXCborParseLedgerTest` `guild`/`preprod`, `20m` on `KotlinXCborParseLedgerTest` `mainnet`). Override or disable locally on forked `Test` JVMs via `-Djunit.jupiter.execution.timeout.default=<duration>`, `-Djunit.jupiter.execution.timeout.lifecycle.method.default=<duration>`, `-Djunit.jupiter.execution.timeout.mode=disabled`, or `-Dkotest.framework.timeout=<millis>`.
   - **Child JVM processes**: `PublishingAndJavaApiTest.runProcess` and `CardanoPublishingAndJavaApiTest.runProcess` redirect combined stdout/stderr to a temporary file before waiting, enforce a `60s` per-process timeout across `javac`, `java`, and `K2JVMCompiler` invocations, and forcibly destroy timed-out child process trees (`Process.descendants()`). Override locally via `-Dkotlinx.cbor.subprocessTimeoutSeconds=<seconds>`.
   - **Fixture archive downloads**: `scripts/fetch-fixtures.sh` bounds each `gh release download` invocation to `300` seconds by default via `FIXTURE_DOWNLOAD_TIMEOUT` and cleans up temporary `build/fixtures/.download.*` directories on timeout, error, or signal termination. Override locally via `FIXTURE_DOWNLOAD_TIMEOUT=<seconds>` (forwarded automatically by `fetchLedgerFixtures`).
-- **Run unit, property, and publishing tests** (matches `jobs.build` (`name: build`) in `.github/workflows/test.yml` on `master` pushes, pull requests, and `workflow_dispatch`):
+- **Validate `buildSrc` plugins/tasks and run `buildSrc` unit tests** (enforces stricter `ValidatePlugins` checks with `failOnWarning = true` and runs `:buildSrc:test` on JUnit Platform; Gradle does not wire `:buildSrc:check` into root `check`):
   ```bash
-  ./gradlew test publishingTest -PisGithubActions --build-cache --configuration-cache --continue
+  ./gradlew :buildSrc:check -PisGithubActions --build-cache --configuration-cache
+  ```
+- **Run `buildSrc` checks, unit, property, and publishing tests** (matches `jobs.build` (`name: build`) in `.github/workflows/test.yml` on `master` pushes, pull requests, and `workflow_dispatch`):
+  ```bash
+  ./gradlew :buildSrc:check test publishingTest -PisGithubActions --build-cache --configuration-cache --continue
   ```
 - **Verify staged Maven publications, Javadoc JARs, `.module` metadata, and aggregated Dokka HTML** (cleans `build/staging-maven`, publishes both modules, builds `build/dokka/html` with `failOnWarning = true`, and runs `VerifyPublishedArtifactsTask` as in `jobs.build` (`name: build`) of `.github/workflows/test.yml` on `master` pushes, pull requests, and `workflow_dispatch`):
   ```bash
@@ -87,7 +91,7 @@ Formatting rules are isolated in `.editorconfig` (`root = true`, `LF` defaults, 
 - **Verify build and configuration cache serialization locally**:
   ```bash
   ./gradlew ktlintCheck :buildSrc:ktlintCheck -PisGithubActions --build-cache --configuration-cache
-  ./gradlew test publishingTest -PisGithubActions --build-cache --configuration-cache --continue
+  ./gradlew :buildSrc:check test publishingTest -PisGithubActions --build-cache --configuration-cache --continue
   ./gradlew checkKotlinAbi -PisGithubActions --build-cache --configuration-cache
   ./gradlew verifyPublishedArtifacts -PRELEASE_SIGNING_ENABLED=false -PisGithubActions --build-cache --configuration-cache
   ./gradlew publishToMavenLocal -PRELEASE_SIGNING_ENABLED=false -PisGithubActions --build-cache --configuration-cache
@@ -102,8 +106,8 @@ Formatting rules are isolated in `.editorconfig` (`root = true`, `LF` defaults, 
   ./gradlew ledgerTest -PisGithubActions --build-cache --configuration-cache --continue
   ./gradlew ledgerTest -PisGithubActions -PledgerDir=/path/to/ledgers --configuration-cache --continue
   ```
-- **Strict JUnit discovery**: All Gradle `Test` tasks (`test`, `publishingTest`, and `ledgerTest`) configure `-Djunit.platform.discovery.issue.severity.critical=WARNING` in `build.gradle.kts` and fail on JUnit Platform discovery warnings or errors. `@Test` methods must return `Unit` (declare an explicit `: Unit` return type on expression-bodied tests such as `= runBlocking { ... }` when the trailing expression returns a non-`Unit` value).
+- **Strict JUnit discovery**: All Gradle `Test` tasks (`:buildSrc:test`, `test`, `publishingTest`, and `ledgerTest`) configure `-Djunit.platform.discovery.issue.severity.critical=WARNING` in `build.gradle.kts` and `buildSrc/build.gradle.kts` and fail on JUnit Platform discovery warnings or errors. `@Test` methods must return `Unit` (declare an explicit `: Unit` return type on expression-bodied tests such as `= runBlocking { ... }` when the trailing expression returns a non-`Unit` value).
 - **Strict Kotlin compiler warnings**: All `KotlinCompile` tasks across subprojects (`build.gradle.kts`) and `:buildSrc` (`buildSrc/build.gradle.kts`) configure `allWarningsAsErrors.set(true)` and fail on any Kotlin compiler warning. Because cached or `UP-TO-DATE` tasks skip compiler diagnostics, pass `--rerun-tasks` when re-verifying warnings across unchanged inputs:
   ```bash
-  ./gradlew test publishingTest -PisGithubActions --rerun-tasks --continue
+  ./gradlew :buildSrc:check test publishingTest -PisGithubActions --rerun-tasks --continue
   ```
