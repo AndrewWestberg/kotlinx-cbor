@@ -1,6 +1,7 @@
 package kotlinx.cbor
 
 import kotlinx.cbor.buffer.LongByteBuffer
+import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import kotlinx.cbor.buffer.LongCircularByteBuffer
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.flow.Flow
@@ -324,6 +325,7 @@ public class CborBytePipe
             require(maxBytes > 0) { "maxBytes must be positive, got $maxBytes" }
             while (true) {
                 var emptyChunk = false
+                var retainedChunk: LongByteBuffer? = null
                 var wakeSingle: CancellableContinuation<Unit>? = null
                 var wakeList: ArrayList<CancellableContinuation<Unit>>? = null
                 val bytes: ByteArray? =
@@ -331,14 +333,43 @@ public class CborBytePipe
                         when {
                             ring.currentSize > 0L -> {
                                 val size = minOf(ring.currentSize, maxBytes.toLong()).toInt()
-                                val out = ByteArray(size)
-                                ring.readAvailable(out, 0, size)
-                                bytesReadTotal += size
-                                readEpoch++
-                                wakeSingle = singleWaiter
-                                singleWaiter = null
-                                wakeList = takeExtraWaitersLocked()
-                                out
+                                if (closed) {
+                                    val contiguous = ring.peekContiguousUnread(retainSlice = false)
+                                    if (contiguous.byteSize() >= size.toLong()) {
+                                        val slice =
+                                            if (contiguous.byteSize() == size.toLong()) {
+                                                contiguous
+                                            } else {
+                                                contiguous.asSlice(0L, size.toLong())
+                                            }
+                                        ring.retainAndReadSkip(size.toLong())
+                                        bytesReadTotal += size
+                                        readEpoch++
+                                        wakeSingle = singleWaiter
+                                        singleWaiter = null
+                                        wakeList = takeExtraWaitersLocked()
+                                        retainedChunk = slice.asLongByteBuffer()
+                                        null
+                                    } else {
+                                        val out = ByteArray(size)
+                                        ring.readAvailable(out, 0, size)
+                                        bytesReadTotal += size
+                                        readEpoch++
+                                        wakeSingle = singleWaiter
+                                        singleWaiter = null
+                                        wakeList = takeExtraWaitersLocked()
+                                        out
+                                    }
+                                } else {
+                                    val out = ByteArray(size)
+                                    ring.readAvailable(out, 0, size)
+                                    bytesReadTotal += size
+                                    readEpoch++
+                                    wakeSingle = singleWaiter
+                                    singleWaiter = null
+                                    wakeList = takeExtraWaitersLocked()
+                                    out
+                                }
                             }
                             pendingEmptyChunks > 0 -> {
                                 pendingEmptyChunks--
@@ -354,6 +385,7 @@ public class CborBytePipe
                     }
                 resumeWaiters(wakeSingle, wakeList)
                 if (emptyChunk) return LongByteBuffer.allocate(0)
+                if (retainedChunk != null) return retainedChunk
                 if (bytes != null) return LongByteBuffer.wrap(bytes)
                 awaitReadableOrClosedInternal(includeEmptyChunks = true)
             }

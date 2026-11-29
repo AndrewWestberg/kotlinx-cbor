@@ -170,6 +170,13 @@ public class LongByteBuffer private constructor(
     }
 
     @JvmSynthetic
+    internal fun writableHeapArrayOrNull(): ByteArray? {
+        if (memorySegment.isReadOnly || memorySegment.address() != 0L) return null
+        val arr = memorySegment.heapBase().orElse(null) as? ByteArray ?: return null
+        return if (memorySegment.byteSize() == arr.size.toLong()) arr else null
+    }
+
+    @JvmSynthetic
     internal fun asSlice(): MemorySegment {
         return memorySegment.asSlice(position, remaining())
     }
