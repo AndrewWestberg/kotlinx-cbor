@@ -16,6 +16,7 @@ permissions:
   contents: read
 jobs:
   build:
+    name: build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -44,6 +45,7 @@ jobs:
         run: ./gradlew verifyPublishedArtifacts -PRELEASE_SIGNING_ENABLED=false -PisGithubActions --build-cache --configuration-cache
 
   ledger:
+    name: ledger
     needs: build
     if: >-
       github.event_name != 'pull_request' ||
