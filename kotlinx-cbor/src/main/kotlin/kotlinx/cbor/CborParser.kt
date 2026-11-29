@@ -2765,6 +2765,16 @@ public class CborParser private constructor(
         }
     }
 
+    private fun materializePipeKeyNode(
+        keyNode: DeferredNode,
+        spoolTracker: ActiveTreeSpool,
+    ): CborDataItem {
+        val keyStartRel = keyNode.firstRelStart()
+        val keyEndRel = keyNode.bodyRelEnd
+        val tempKeySeg = spoolTracker.extractAvailableRange(window, keyStartRel, keyEndRel)
+        return materializeDeferredWithOffset(keyNode, tempKeySeg, -keyStartRel)
+    }
+
     private fun attachChildToPipeFrame(
         frame: PipeTreeFrame,
         child: DeferredNode,
@@ -2778,13 +2788,20 @@ public class CborParser private constructor(
                     frame.pendingKeyNode = child
                 } else {
                     frame.pendingKeyNode = null
-                    val keyStartRel = keyNode.firstRelStart()
-                    val keyEndRel = keyNode.bodyRelEnd
-                    val tempKeySeg = spoolTracker.extractAvailableRange(window, keyStartRel, keyEndRel)
-                    val keyItem = materializeDeferredWithOffset(keyNode, tempKeySeg, -keyStartRel)
+                    val pairs = frame.entryPairs!!
+                    if (pairs.isEmpty()) {
+                        pairs.add(keyNode to child)
+                        return
+                    }
+                    val seen =
+                        frame.seenKeyIndices ?: HashMap<CborDataItem, Int>(maxOf(4, frame.cappedInitCap)).also { map ->
+                            map[materializePipeKeyNode(pairs[0].first, spoolTracker)] = 0
+                            frame.seenKeyIndices = map
+                        }
+                    val keyItem = materializePipeKeyNode(keyNode, spoolTracker)
                     when (config.duplicateMapKeyPolicy) {
                         DuplicateMapKeyPolicy.REJECT -> {
-                            if (frame.seenKeyIndices!!.put(keyItem, frame.entryPairs!!.size) != null) {
+                            if (seen.put(keyItem, pairs.size) != null) {
                                 fail(
                                     reason = "Duplicate map key ${previewCborItem(keyItem)}",
                                     streamFailOffset = frame.keyStartStreamOffset,
@@ -2792,27 +2809,27 @@ public class CborParser private constructor(
                                     frameCount = frame.parserFrameDepth,
                                 )
                             }
-                            frame.entryPairs.add(keyNode to child)
+                            pairs.add(keyNode to child)
                         }
                         DuplicateMapKeyPolicy.KEEP_FIRST -> {
-                            if (frame.seenKeyIndices!!.putIfAbsent(keyItem, frame.entryPairs!!.size) == null) {
-                                frame.entryPairs.add(keyNode to child)
+                            if (seen.putIfAbsent(keyItem, pairs.size) == null) {
+                                pairs.add(keyNode to child)
                             }
                         }
                         DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST -> {
-                            val existingIdx = frame.seenKeyIndices!!.putIfAbsent(keyItem, frame.entryPairs!!.size)
+                            val existingIdx = seen.putIfAbsent(keyItem, pairs.size)
                             if (existingIdx == null) {
-                                frame.entryPairs.add(keyNode to child)
+                                pairs.add(keyNode to child)
                             } else {
-                                val firstKeyNode = frame.entryPairs[existingIdx].first
-                                frame.entryPairs[existingIdx] = firstKeyNode to child
+                                val firstKeyNode = pairs[existingIdx].first
+                                pairs[existingIdx] = firstKeyNode to child
                             }
                         }
                         DuplicateMapKeyPolicy.KEEP_ALL -> {
-                            if (frame.seenKeyIndices!!.put(keyItem, frame.entryPairs!!.size) != null) {
+                            if (seen.put(keyItem, pairs.size) != null) {
                                 frame.sawDuplicateKeys = true
                             }
-                            frame.entryPairs.add(keyNode to child)
+                            pairs.add(keyNode to child)
                         }
                     }
                 }
@@ -2952,7 +2969,7 @@ public class CborParser private constructor(
         val parserFrameDepth: Int,
         maxPreallocBytes: Int,
     ) {
-        private val cappedInitCap: Int =
+        val cappedInitCap: Int =
             if (!indefinite && declaredRemaining > 0L) {
                 minOf(declaredRemaining, maxOf(16, maxPreallocBytes / 32).toLong(), 64L).toInt()
             } else {
@@ -2961,7 +2978,7 @@ public class CborParser private constructor(
 
         val children: ArrayList<DeferredNode>? = if (major in 2..4) ArrayList(cappedInitCap) else null
         val entryPairs: ArrayList<Pair<DeferredNode, DeferredNode>>? = if (major == 5) ArrayList(cappedInitCap) else null
-        val seenKeyIndices: HashMap<CborDataItem, Int>? = if (major == 5) HashMap(maxOf(4, cappedInitCap)) else null
+        var seenKeyIndices: HashMap<CborDataItem, Int>? = null
         var sawDuplicateKeys: Boolean = false
         var pendingKeyNode: DeferredNode? = null
         var keyStartStreamOffset: Long = 0L

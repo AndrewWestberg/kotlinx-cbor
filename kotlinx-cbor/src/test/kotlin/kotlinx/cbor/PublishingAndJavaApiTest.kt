@@ -5,6 +5,7 @@ import kotlinx.cbor.model.CborInteger
 import kotlinx.cbor.model.CborTag
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.api.io.TempDir
 import org.w3c.dom.Element
 import java.io.ByteArrayInputStream
@@ -12,15 +13,19 @@ import java.io.DataInputStream
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.TimeUnit
 import java.util.jar.JarFile
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.test.fail
 
+@Timeout(value = 5, unit = TimeUnit.MINUTES)
 class PublishingAndJavaApiTest {
     private data class PomDependency(
         val groupId: String,
@@ -112,14 +117,60 @@ class PublishingAndJavaApiTest {
         return Path.of(System.getProperty("java.home"), "bin", "$tool$suffix").toString()
     }
 
-    private fun runProcess(command: List<String>): Pair<Int, String> {
-        val process =
-            ProcessBuilder(command)
-                .redirectErrorStream(true)
-                .start()
-        val output = process.inputStream.bufferedReader().readText()
-        val exitCode = process.waitFor()
-        return exitCode to output
+    private fun subprocessTimeoutSeconds(): Long =
+        System
+            .getProperty(SUBPROCESS_TIMEOUT_SECONDS_PROPERTY)
+            ?.trim()
+            ?.toLongOrNull()
+            ?.takeIf { it > 0L }
+            ?: DEFAULT_SUBPROCESS_TIMEOUT_SECONDS
+
+    private fun destroyProcessTree(process: Process) {
+        val initialDescendants = runCatching { process.descendants().toList() }.getOrDefault(emptyList())
+        runCatching { process.destroyForcibly() }
+        val remainingDescendants = runCatching { process.descendants().toList() }.getOrDefault(emptyList())
+        val allDescendants = (initialDescendants + remainingDescendants).distinct()
+        for (descendant in allDescendants) {
+            runCatching { descendant.destroyForcibly() }
+        }
+        runCatching { process.waitFor(5, TimeUnit.SECONDS) }
+        for (descendant in allDescendants) {
+            runCatching { descendant.onExit().get(5, TimeUnit.SECONDS) }
+        }
+    }
+
+    internal fun runProcess(
+        command: List<String>,
+        timeoutMillis: Long = TimeUnit.SECONDS.toMillis(subprocessTimeoutSeconds()),
+    ): Pair<Int, String> {
+        val outputFile = Files.createTempFile("kotlinx-cbor-process-", ".log")
+        var process: Process? = null
+        try {
+            val started =
+                ProcessBuilder(command)
+                    .redirectErrorStream(true)
+                    .redirectOutput(outputFile.toFile())
+                    .start()
+            process = started
+            val completed = started.waitFor(timeoutMillis, TimeUnit.MILLISECONDS)
+            if (!completed) {
+                destroyProcessTree(started)
+                val capturedOutput = runCatching { outputFile.toFile().readText(Charsets.UTF_8) }.getOrDefault("")
+                fail(
+                    "Child process timed out after ${timeoutMillis}ms: ${command.joinToString(" ")}\n" +
+                        "Captured output:\n$capturedOutput",
+                )
+            }
+            val output = outputFile.toFile().readText(Charsets.UTF_8)
+            return started.exitValue() to output
+        } catch (interrupted: InterruptedException) {
+            process?.let(::destroyProcessTree)
+            Thread.currentThread().interrupt()
+            throw interrupted
+        } finally {
+            process?.takeIf { it.isAlive }?.let(::destroyProcessTree)
+            runCatching { Files.deleteIfExists(outputFile) }
+        }
     }
 
     @Test
@@ -1959,8 +2010,113 @@ class PublishingAndJavaApiTest {
 
         // Confirm invalid UTF-8 62fffe is strictly rejected at runtime through the public decoder with exact diagnostics
         val invalidUtf8Bytes = byteArrayOf(0x62, 0xff.toByte(), 0xfe.toByte())
-        val ex = kotlin.test.assertFailsWith<CborException> { Cbor.decodeFull(invalidUtf8Bytes) }
+        val ex = assertFailsWith<CborException> { Cbor.decodeFull(invalidUtf8Bytes) }
         assertEquals(1L, ex.offset)
         assertEquals(0xff, ex.offendingByte)
+    }
+
+    @Test
+    fun `runProcess captures large output without pipe deadlock and destroys timed-out child process trees`(
+        @TempDir tempDir: Path,
+    ) {
+        val helperSource = tempDir.resolve("ProcessHelper.java")
+        Files.writeString(
+            helperSource,
+            """
+            import java.util.Arrays;
+
+            public class ProcessHelper {
+                public static void main(String[] args) throws Exception {
+                    String mode = args[0];
+                    if ("large-output".equals(mode)) {
+                        char[] line = new char[1024];
+                        Arrays.fill(line, 'x');
+                        String chunk = new String(line);
+                        for (int i = 0; i < 256; i++) {
+                            System.out.println(chunk);
+                        }
+                        System.out.println("LARGE_OUTPUT_DONE");
+                        return;
+                    }
+                    if ("child-sleeper".equals(mode)) {
+                        Thread.sleep(60_000L);
+                        return;
+                    }
+                    if ("hang-with-descendant".equals(mode)) {
+                        Process child = new ProcessBuilder(
+                            args[1],
+                            "-cp",
+                            args[2],
+                            "ProcessHelper",
+                            "child-sleeper"
+                        ).start();
+                        char[] padding = new char[1024];
+                        Arrays.fill(padding, 'p');
+                        String padLine = new String(padding);
+                        for (int i = 0; i < 160; i++) {
+                            System.out.println(padLine);
+                        }
+                        System.out.println("DESCENDANT_PID=" + child.pid());
+                        System.out.flush();
+                        Thread.sleep(60_000L);
+                    }
+                }
+            }
+            """.trimIndent(),
+        )
+        val classesDir = tempDir.resolve("helper-classes").also { Files.createDirectories(it) }
+        val (compileExit, compileOut) =
+            runProcess(
+                listOf(
+                    javaExecutable("javac"),
+                    "--release",
+                    "21",
+                    "-d",
+                    classesDir.toString(),
+                    helperSource.toString(),
+                ),
+            )
+        assertEquals(0, compileExit, "Failed to compile ProcessHelper.java:\n$compileOut")
+
+        val javaBin = javaExecutable("java")
+        val (largeExit, largeOut) =
+            runProcess(
+                listOf(javaBin, "-cp", classesDir.toString(), "ProcessHelper", "large-output"),
+            )
+        assertEquals(0, largeExit)
+        assertTrue(largeOut.length > 256 * 1024, "Expected >256 KiB output, got ${largeOut.length} chars")
+        assertTrue("LARGE_OUTPUT_DONE" in largeOut)
+
+        val timeoutError =
+            assertFailsWith<AssertionError> {
+                runProcess(
+                    command =
+                        listOf(
+                            javaBin,
+                            "-cp",
+                            classesDir.toString(),
+                            "ProcessHelper",
+                            "hang-with-descendant",
+                            javaBin,
+                            classesDir.toString(),
+                        ),
+                    timeoutMillis = 1_500L,
+                )
+            }
+        val message = timeoutError.message.orEmpty()
+        assertTrue("Child process timed out after 1500ms" in message, "Unexpected timeout message:\n$message")
+        val pidMatch = Regex("DESCENDANT_PID=(\\d+)").find(message)
+        assertTrue(pidMatch != null, "Expected captured output with DESCENDANT_PID in failure message:\n$message")
+        val descendantPid = pidMatch.groupValues[1].toLong()
+        val descendantHandle = ProcessHandle.of(descendantPid).orElse(null)
+        if (descendantHandle != null) {
+            runCatching { descendantHandle.onExit().get(5, TimeUnit.SECONDS) }
+            assertFalse(descendantHandle.isAlive, "Expected descendant process $descendantPid to be forcibly terminated")
+        }
+    }
+
+    companion object {
+        private const val SUBPROCESS_TIMEOUT_SECONDS_PROPERTY = "kotlinx.cbor.subprocessTimeoutSeconds"
+        private const val DEFAULT_SUBPROCESS_TIMEOUT_SECONDS = 60L
     }
 }

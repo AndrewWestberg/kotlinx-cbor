@@ -21,6 +21,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.api.io.TempDir
 import org.opentest4j.TestAbortedException
@@ -30,6 +31,7 @@ import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
+import java.util.concurrent.TimeUnit
 
 class KotlinXCborParseLedgerTest {
     internal data class LedgerStreamSummary(
@@ -40,6 +42,7 @@ class KotlinXCborParseLedgerTest {
     )
 
     @Tag("ledger")
+    @Timeout(value = 5, unit = TimeUnit.MINUTES)
     @Test
     fun `test parse ledger guild`(): Unit =
         runBlocking {
@@ -80,6 +83,7 @@ class KotlinXCborParseLedgerTest {
         }
 
     @Tag("ledger")
+    @Timeout(value = 5, unit = TimeUnit.MINUTES)
     @Test
     fun `test parse ledger preprod`(): Unit =
         runBlocking {
@@ -90,6 +94,7 @@ class KotlinXCborParseLedgerTest {
 
     @Tag("ledger")
     @Tag("mainnet")
+    @Timeout(value = 20, unit = TimeUnit.MINUTES)
     @Test
     fun `test parse ledger mainnet`(): Unit =
         runBlocking {
