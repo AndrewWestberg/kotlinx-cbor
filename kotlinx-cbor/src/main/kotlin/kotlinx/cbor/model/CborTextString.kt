@@ -89,7 +89,11 @@ public class CborTextString
 
         @JvmSynthetic
         internal fun streamingFlowOrNull(): Flow<CborTextString>? =
-            if (chunked && !hasRawWire && chunks.isEmpty() && !flowCollected) chunkWriterFlow else null
+            if (chunked && !hasRawWire && chunks.isEmpty() && !flowCollected && chunkWriterFlow !== emptyFlow<CborTextString>()) {
+                chunkWriterFlow
+            } else {
+                null
+            }
 
         private fun semanticChunks(): List<CborTextString> {
             if (chunks.isEmpty() && !hasRawWire && !flowCollected) {
