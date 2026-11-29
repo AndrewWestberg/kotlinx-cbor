@@ -1,8 +1,10 @@
 package kotlinx.cbor.cardano
 
 import kotlinx.cbor.Cbor
+import kotlinx.cbor.CborDecoderConfig
 import kotlinx.cbor.CborException
 import kotlinx.cbor.CborGenerator
+import kotlinx.cbor.CborStreamConstraints
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.model.CborArray
 import kotlinx.cbor.model.CborByteString
@@ -13,9 +15,14 @@ import kotlinx.cbor.model.CborTag
 import kotlinx.cbor.model.CborTextString
 import kotlinx.cbor.model.isRawSliceLocked
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.MathContext
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 import kotlin.math.nextDown
 import kotlin.math.nextUp
 import kotlin.test.assertContentEquals
@@ -433,5 +440,102 @@ class CardanoAstFidelityAndBufferTest {
         assertEquals(unitInt, codec.decodeUnitInterval(LongByteBuffer.wrap(codec.encodeUnitIntervalToByteArray(unitInt))))
         assertEquals(nonNegInt, codec.decodeNonNegativeInterval(LongByteBuffer.wrap(codec.encodeNonNegativeIntervalToByteArray(nonNegInt))))
         assertEquals(posInt, codec.decodePositiveInterval(LongByteBuffer.wrap(codec.encodePositiveIntervalToByteArray(posInt))))
+    }
+
+    @Test
+    fun `KeepRaw rejects above 2 GiB embedded Tag 24 slices upfront before inner decode and rolls back buffer cursors on failure`(
+        @TempDir tempDir: Path,
+    ) {
+        val innerLen = Int.MAX_VALUE.toLong() + 32L
+        val prefixPad = 4L
+        val totalSize = prefixPad + 11L + innerLen + 1L // 4B pad + d8 18 5b <8B len> + innerLen + 1B trailing
+        val sparsePath = tempDir.resolve("sparse-keepraw-over-2gib.cbor")
+        FileChannel.open(
+            sparsePath,
+            StandardOpenOption.CREATE_NEW,
+            StandardOpenOption.WRITE,
+            StandardOpenOption.READ,
+        ).use { ch ->
+            val header =
+                ByteBuffer.allocate(16).apply {
+                    putInt(0x11223344) // 4-byte prefix
+                    put(0xd8.toByte())
+                    put(0x18.toByte())
+                    put(0x5b.toByte())
+                    putLong(innerLen)
+                    put(0xff.toByte()) // invalid inner break byte to prove upfront length check runs BEFORE CborEmbedded.decode!
+                    flip()
+                }
+            ch.write(header, 0L)
+            ch.write(ByteBuffer.wrap(byteArrayOf(0x01)), totalSize - 1L)
+        }
+
+        val unboundedCfg = CborDecoderConfig(streamConstraints = CborStreamConstraints.UNBOUNDED)
+        LongByteBuffer.mapReadOnly(sparsePath).use { mapped ->
+            val buf = mapped.buffer
+
+            // 1. KeepRaw.decodeFirstTag24 rejects >2 GiB inner payload upfront and restores cursor to prefixPad
+            buf.position(prefixPad)
+            val firstTag24Ex =
+                assertFailsWith<CborException> {
+                    KeepRaw.decodeFirstTag24(buf, unboundedCfg, CardanoEra.CONWAY, Long.MAX_VALUE) { it }
+                }
+            assertTrue(
+                firstTag24Ex.message!!.contains("exceeds ByteArray capacity"),
+                "Expected upfront ByteArray capacity error before inner decode, got: ${firstTag24Ex.message}",
+            )
+            assertEquals(prefixPad, buf.position())
+
+            // 2. Direct KeepRaw.decodeEmbeddedTag24 on parsed >2 GiB Tag 24 item fails upfront before CborEmbedded.decode
+            val outerItem = Cbor.decodeFirst(buf, unboundedCfg)
+            assertEquals(totalSize - 1L, buf.position())
+            val embeddedEx =
+                assertFailsWith<CborException> {
+                    KeepRaw.decodeEmbeddedTag24(outerItem, unboundedCfg, CardanoEra.CONWAY, Long.MAX_VALUE) { it }
+                }
+            assertTrue(
+                embeddedEx.message!!.contains("exceeds ByteArray capacity"),
+                "Expected upfront ByteArray capacity error before inner decode, got: ${embeddedEx.message}",
+            )
+
+            // 3. KeepRaw.decodeTag24 on exact [prefixPad .. totalSize - 1) slice rolls back position & limit on failure
+            buf.position(prefixPad)
+            buf.limit(totalSize - 1L)
+            val fullTag24Ex =
+                assertFailsWith<CborException> {
+                    KeepRaw.decodeTag24(buf, unboundedCfg, CardanoEra.CONWAY, Long.MAX_VALUE) { it }
+                }
+            assertTrue(fullTag24Ex.message!!.contains("exceeds ByteArray capacity"))
+            assertEquals(prefixPad, buf.position())
+            assertEquals(totalSize - 1L, buf.limit())
+
+            // 4. KeepRaw.decodeFirst on >2 GiB outer item rolls back position & limit on failure
+            val firstRawEx =
+                assertFailsWith<CborException> {
+                    KeepRaw.decodeFirst(buf, unboundedCfg, Long.MAX_VALUE) { it }
+                }
+            assertTrue(firstRawEx.message!!.contains("exceeds ByteArray capacity"))
+            assertEquals(prefixPad, buf.position())
+            assertEquals(totalSize - 1L, buf.limit())
+        }
+
+        // 5. Post-parse decoder / tag failures on KeepRaw and CardanoCbor buffer methods roll back cursor
+        val wrongTagWire = byteArrayOf(0xaa.toByte(), 0xc1.toByte(), 0x00, 0x01) // pad + 1(0) + trailing 1
+        val wrongBuf = LongByteBuffer.wrap(wrongTagWire).apply { position(1L) }
+        assertFailsWith<CborException> {
+            KeepRaw.decodeFirstTag24(wrongBuf, CardanoEra.CONWAY) { it }
+        }
+        assertEquals(1L, wrongBuf.position())
+
+        val emptyMapWire = byteArrayOf(0xaa.toByte(), 0xa0.toByte(), 0x01) // pad + {} + trailing 1
+        val emptyMapBuf = LongByteBuffer.wrap(emptyMapWire).apply { position(1L) }
+        assertFailsWith<CborException> {
+            CardanoCbor.DIJKSTRA.decodeFirstNonEmptyOrderedMap(
+                emptyMapBuf,
+                { (it as CborTextString).value },
+                { (it as CborInteger).longValueExact() },
+            )
+        }
+        assertEquals(1L, emptyMapBuf.position())
     }
 }

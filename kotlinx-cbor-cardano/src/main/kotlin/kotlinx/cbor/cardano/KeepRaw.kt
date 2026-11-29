@@ -156,6 +156,7 @@ public class KeepRaw<out T> private constructor(
         ): KeepRaw<T> {
             val effectiveConfig = constrainMaxMessageBytes(config, maxMessageBytes)
             val startPos = buffer.position()
+            val oldLimit = buffer.limit()
             val remaining = buffer.remaining()
             if (remaining > maxMessageBytes) {
                 throw CborException("CBOR payload length ($remaining bytes) exceeds maxMessageBytes ($maxMessageBytes)")
@@ -163,15 +164,20 @@ public class KeepRaw<out T> private constructor(
             if (remaining > Int.MAX_VALUE.toLong()) {
                 throw CborException("KeepRaw retained slice length ($remaining bytes) exceeds ByteArray capacity (${Int.MAX_VALUE})")
             }
-            val item = Cbor.decodeFull(buffer, effectiveConfig)
-            val endPos = buffer.position()
-            val oldLimit = buffer.limit()
-            buffer.position(startPos)
-            buffer.limit(endPos)
-            val raw = buffer.toByteArray()
-            buffer.limit(oldLimit)
-            buffer.position(endPos)
-            return KeepRaw(decoder.decode(item), raw)
+            try {
+                val item = Cbor.decodeFull(buffer, effectiveConfig)
+                val endPos = buffer.position()
+                buffer.position(startPos)
+                buffer.limit(endPos)
+                val raw = buffer.toByteArray()
+                buffer.limit(oldLimit)
+                buffer.position(endPos)
+                return KeepRaw(decoder.decode(item), raw)
+            } catch (t: Throwable) {
+                buffer.limit(oldLimit)
+                buffer.position(startPos)
+                throw t
+            }
         }
 
         /**
@@ -239,22 +245,28 @@ public class KeepRaw<out T> private constructor(
         ): KeepRaw<T> {
             val effectiveConfig = constrainMaxMessageBytes(config, maxMessageBytes)
             val startPos = buffer.position()
-            val item = Cbor.decodeFirst(buffer, effectiveConfig)
-            val consumedLong = buffer.position() - startPos
-            if (consumedLong > maxMessageBytes) {
-                throw CborException("CBOR payload length ($consumedLong bytes) exceeds maxMessageBytes ($maxMessageBytes)")
-            }
-            if (consumedLong > Int.MAX_VALUE.toLong()) {
-                throw CborException("KeepRaw retained slice length ($consumedLong bytes) exceeds ByteArray capacity (${Int.MAX_VALUE})")
-            }
-            val endPos = buffer.position()
             val oldLimit = buffer.limit()
-            buffer.position(startPos)
-            buffer.limit(startPos + consumedLong)
-            val raw = buffer.toByteArray()
-            buffer.limit(oldLimit)
-            buffer.position(endPos)
-            return KeepRaw(decoder.decode(item), raw)
+            try {
+                val item = Cbor.decodeFirst(buffer, effectiveConfig)
+                val consumedLong = buffer.position() - startPos
+                if (consumedLong > maxMessageBytes) {
+                    throw CborException("CBOR payload length ($consumedLong bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+                }
+                if (consumedLong > Int.MAX_VALUE.toLong()) {
+                    throw CborException("KeepRaw retained slice length ($consumedLong bytes) exceeds ByteArray capacity (${Int.MAX_VALUE})")
+                }
+                val endPos = buffer.position()
+                buffer.position(startPos)
+                buffer.limit(startPos + consumedLong)
+                val raw = buffer.toByteArray()
+                buffer.limit(oldLimit)
+                buffer.position(endPos)
+                return KeepRaw(decoder.decode(item), raw)
+            } catch (t: Throwable) {
+                buffer.limit(oldLimit)
+                buffer.position(startPos)
+                throw t
+            }
         }
 
         /**
@@ -352,12 +364,18 @@ public class KeepRaw<out T> private constructor(
             decoder: CborItemDecoder<T>,
         ): KeepRaw<T> {
             val effectiveConfig = constrainMaxMessageBytes(config, maxMessageBytes)
+            val startPos = buffer.position()
             val remaining = buffer.remaining()
             if (remaining > maxMessageBytes) {
                 throw CborException("CBOR Tag 24 outer payload length ($remaining bytes) exceeds maxMessageBytes ($maxMessageBytes)")
             }
-            val outerItem = Cbor.decodeFull(buffer, effectiveConfig)
-            return decodeEmbeddedTag24(outerItem, effectiveConfig, era, maxMessageBytes, decoder)
+            try {
+                val outerItem = Cbor.decodeFull(buffer, effectiveConfig)
+                return decodeEmbeddedTag24(outerItem, effectiveConfig, era, maxMessageBytes, decoder)
+            } catch (t: Throwable) {
+                buffer.position(startPos)
+                throw t
+            }
         }
 
         /**
@@ -427,12 +445,17 @@ public class KeepRaw<out T> private constructor(
         ): KeepRaw<T> {
             val effectiveConfig = constrainMaxMessageBytes(config, maxMessageBytes)
             val startPos = buffer.position()
-            val outerItem = Cbor.decodeFirst(buffer, effectiveConfig)
-            val consumed = buffer.position() - startPos
-            if (consumed > maxMessageBytes) {
-                throw CborException("CBOR Tag 24 outer payload length ($consumed bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+            try {
+                val outerItem = Cbor.decodeFirst(buffer, effectiveConfig)
+                val consumed = buffer.position() - startPos
+                if (consumed > maxMessageBytes) {
+                    throw CborException("CBOR Tag 24 outer payload length ($consumed bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+                }
+                return decodeEmbeddedTag24(outerItem, effectiveConfig, era, maxMessageBytes, decoder)
+            } catch (t: Throwable) {
+                buffer.position(startPos)
+                throw t
             }
-            return decodeEmbeddedTag24(outerItem, effectiveConfig, era, maxMessageBytes, decoder)
         }
 
         /**
@@ -477,6 +500,9 @@ public class KeepRaw<out T> private constructor(
             val innerLen = bstr.byteLength
             if (innerLen > maxMessageBytes) {
                 throw CborException("Embedded CBOR Tag 24 payload length ($innerLen bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+            }
+            if (innerLen > Int.MAX_VALUE.toLong()) {
+                throw CborException("KeepRaw retained slice length ($innerLen bytes) exceeds ByteArray capacity (${Int.MAX_VALUE})")
             }
             val innerItem = CborEmbedded.decode(bstr, effectiveConfig, requireTag = true)
             val innerBytes = bstr.toByteArray()

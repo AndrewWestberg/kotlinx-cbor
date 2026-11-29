@@ -1,11 +1,13 @@
 package kotlinx.cbor
 
 import kotlinx.cbor.buffer.LongByteBuffer
+import kotlinx.cbor.buffer.MappedLongByteBuffer
 import kotlinx.cbor.ktx.cborArray
 import kotlinx.cbor.ktx.cborMap
 import kotlinx.cbor.model.CborArray
 import kotlinx.cbor.model.CborBignum
 import kotlinx.cbor.model.CborByteString
+import kotlinx.cbor.model.CborEmbedded
 import kotlinx.cbor.model.CborInteger
 import kotlinx.cbor.model.CborMap
 import kotlinx.cbor.model.CborTag
@@ -16,12 +18,16 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.OutputStream
 import java.lang.reflect.Modifier
 import java.math.BigInteger
 import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -577,6 +583,22 @@ class CborStreamContextAndSyncSinkTest {
             val item = p.readDataItemBlocking() as CborArray
             assertEquals("abc", (item[0] as CborTextString).value)
         }
+
+        // Read-only heap ByteBuffer also parses zero-copy without cloning into a temporary ByteArray
+        val roBacking = ByteArray(5 + inner.size + 4) { 0xee.toByte() }
+        inner.copyInto(roBacking, destinationOffset = 5)
+        val roHeapBuf = ByteBuffer.wrap(roBacking, 5, inner.size).asReadOnlyBuffer()
+        Cbor.DEFAULT.createParser(roHeapBuf).use { p ->
+            assertEquals(roBacking.size - 4, roHeapBuf.position())
+            assertEquals(CborTokenType.START_ARRAY, p.nextTokenBlocking())
+            assertEquals(CborTokenType.TEXT_STRING, p.nextTokenBlocking())
+            assertEquals("abc", p.readTextBlocking())
+            roBacking[11] = 'Z'.code.toByte()
+            assertEquals(CborTokenType.TEXT_STRING, p.nextTokenBlocking())
+            assertEquals("Zyz", p.readTextBlocking())
+            assertEquals(CborTokenType.END_ARRAY, p.nextTokenBlocking())
+            assertNull(p.nextTokenBlocking())
+        }
     }
 
     @Test
@@ -867,27 +889,173 @@ class CborStreamContextAndSyncSinkTest {
         }
 
     @Test
+    fun `zero-copy buffer and embedded Tag 24 decoders share backing slices preserve cursors on error and read sparse above 2 GiB files`(
+        @TempDir tempDir: Path,
+    ) {
+        // Definite Tag 24 wrapping an inner definite byte string: d8 18 45 (44 11 22 33 44)
+        val innerBstrWire = "4411223344".hexToByteArray()
+        val tag24Wire = "d818454411223344".hexToByteArray()
+        val trailingWire = "626f6b".hexToByteArray() // "ok"
+
+        // 1. LongByteBuffer decodeFull, decodeFirst, decodeSequence, and CborEmbedded.decode share backing slice
+        val lbbBacking = byteArrayOf(0xaa.toByte(), 0xbb.toByte()) + tag24Wire + trailingWire
+        val lbb = LongByteBuffer.wrap(lbbBacking).apply { position(2L) }
+        val outerFromLbb = Cbor.decodeFirst(lbb) as CborByteString
+        assertEquals(2L + tag24Wire.size, lbb.position())
+        val innerFromEmbedded = CborEmbedded.decode(outerFromLbb) as CborByteString
+        assertContentEquals(byteArrayOf(0x11, 0x22, 0x33, 0x44), innerFromEmbedded.toByteArray())
+        // Mutating caller backing array reflects directly in both outer and embedded decoded byte strings
+        lbbBacking[2 + 4] = 0x77
+        assertEquals(0x77.toByte(), innerFromEmbedded.toByteArray()[0])
+        lbbBacking[2 + 4] = 0x11
+        assertEquals(CborTextString("ok"), Cbor.decodeFull(lbb))
+        assertFalse(lbb.hasRemaining())
+
+        // Sequence decode shares backing slices and leaves position untouched on mid-sequence error
+        val seqBacking = byteArrayOf(0xcc.toByte()) + tag24Wire + innerBstrWire
+        val seqBuf = LongByteBuffer.wrap(seqBacking).apply { position(1L) }
+        val seqItems = Cbor.decodeSequence(seqBuf)
+        assertEquals(2, seqItems.size)
+        assertEquals(seqBacking.size.toLong(), seqBuf.position())
+        val embeddedSeqBacking = "d81846420102420304".hexToByteArray() // 24(h'420102420304') -> two bstrs
+        val embeddedSeqOuter = Cbor.decodeFull(LongByteBuffer.wrap(embeddedSeqBacking))
+        val embeddedSeq = CborEmbedded.decodeSequence(embeddedSeqOuter)
+        assertEquals(2, embeddedSeq.size)
+        embeddedSeqBacking[5] = 0x7f
+        assertEquals(0x7f.toByte(), (embeddedSeq[0] as CborByteString).toByteArray()[1])
+
+        val badSeqBuf = LongByteBuffer.wrap(byteArrayOf(0xdd.toByte(), 0x01, 0x18)).apply { position(1L) }
+        assertFailsWith<CborException> { Cbor.decodeSequence(badSeqBuf) }
+        assertEquals(1L, badSeqBuf.position())
+
+        // 2. Writable heap, read-only heap, and direct ByteBuffers share backing memory without copying
+        val roBacking = byteArrayOf(0xee.toByte()) + innerBstrWire + trailingWire
+        val roBb = ByteBuffer.wrap(roBacking, 1, innerBstrWire.size + trailingWire.size).asReadOnlyBuffer()
+        val roDecoded = Cbor.DEFAULT.decodeFirst(roBb) as CborByteString
+        assertEquals(1 + innerBstrWire.size, roBb.position())
+        roBacking[2] = 0x55
+        assertEquals(0x55.toByte(), roDecoded.toByteArray()[0])
+        assertEquals(CborTextString("ok"), Cbor.DEFAULT.decodeFull(roBb))
+        assertFalse(roBb.hasRemaining())
+
+        val directBb = ByteBuffer.allocateDirect(1 + innerBstrWire.size + trailingWire.size)
+        directBb.put(0xef.toByte()).put(innerBstrWire).put(trailingWire).flip()
+        directBb.position(1)
+        val directDecoded = Cbor.decodeFirst(directBb) as CborByteString
+        assertEquals(1 + innerBstrWire.size, directBb.position())
+        directBb.put(2, 0x66.toByte())
+        assertEquals(0x66.toByte(), directDecoded.toByteArray()[0])
+        assertEquals(CborTextString("ok"), Cbor.decodeFull(directBb))
+        assertFalse(directBb.hasRemaining())
+
+        // 3. Sparse >2 GiB MappedLongByteBuffer prefix decode without OutOfMemoryError + arena sharing
+        val prefixBytes =
+            Cbor.encodeToByteArray(
+                cborArray {
+                    add(42L)
+                    add(byteArrayOf(0xca.toByte(), 0xfe.toByte(), 0xba.toByte(), 0xbe.toByte()))
+                },
+            )
+        val secondItemBytes = Cbor.encodeToByteArray(CborTextString("tail"))
+        val sparsePrefixPath = tempDir.resolve("sparse-prefix-over-2gib.cbor")
+        val overTwoGibSize = Int.MAX_VALUE.toLong() + 65_536L
+        FileChannel.open(
+            sparsePrefixPath,
+            StandardOpenOption.CREATE_NEW,
+            StandardOpenOption.WRITE,
+            StandardOpenOption.READ,
+        ).use { ch ->
+            ch.write(ByteBuffer.wrap(prefixBytes + secondItemBytes), 0L)
+            ch.write(ByteBuffer.wrap(byteArrayOf(0x00)), overTwoGibSize - 1L)
+        }
+
+        var escapedSliceItem: CborByteString? = null
+        LongByteBuffer.mapReadOnly(sparsePrefixPath).use { mapped ->
+            assertEquals(overTwoGibSize, mapped.buffer.remaining())
+            val first = Cbor.decodeFirst(mapped.buffer) as CborArray
+            assertEquals(prefixBytes.size.toLong(), mapped.buffer.position())
+            assertEquals(CborInteger(42L), first[0])
+            val innerSlice = first[1] as CborByteString
+            assertContentEquals(
+                byteArrayOf(0xca.toByte(), 0xfe.toByte(), 0xba.toByte(), 0xbe.toByte()),
+                innerSlice.toByteArray(),
+            )
+            escapedSliceItem = innerSlice
+            assertEquals(CborTextString("tail"), Cbor.decodeFirst(mapped.buffer))
+            assertEquals((prefixBytes.size + secondItemBytes.size).toLong(), mapped.buffer.position())
+        }
+        // Closing MappedLongByteBuffer closes the shared Arena backing the zero-copy slice
+        assertFailsWith<IllegalStateException> {
+            escapedSliceItem!!.toByteArray()
+        }
+
+        // 4. Sparse >2 GiB definite Tag 24 embedded byte string decodes zero-copy via CborEmbedded.decode
+        val innerPayloadLen = Int.MAX_VALUE.toLong() + 32L
+        val outerBstrLen = 9L + innerPayloadLen // 0x5b + 8-byte length + innerPayloadLen
+        val totalTag24Size = 11L + outerBstrLen // d8 18 (2) + 5b <8B> (9) + outerBstrLen
+        val sparseTag24Path = tempDir.resolve("sparse-tag24-over-2gib.cbor")
+        FileChannel.open(
+            sparseTag24Path,
+            StandardOpenOption.CREATE_NEW,
+            StandardOpenOption.WRITE,
+            StandardOpenOption.READ,
+        ).use { ch ->
+            val header =
+                ByteBuffer.allocate(21).apply {
+                    put(0xd8.toByte())
+                    put(0x18.toByte())
+                    put(0x5b.toByte())
+                    putLong(outerBstrLen)
+                    put(0x5b.toByte())
+                    putLong(innerPayloadLen)
+                    put(0x5a.toByte()) // first byte of inner >2 GiB byte string
+                    flip()
+                }
+            ch.write(header, 0L)
+            ch.write(ByteBuffer.wrap(byteArrayOf(0xa5.toByte())), totalTag24Size - 1L)
+        }
+
+        val unboundedCfg = CborDecoderConfig(streamConstraints = CborStreamConstraints.UNBOUNDED)
+        LongByteBuffer.mapReadOnly(sparseTag24Path).use { mapped ->
+            val outerTag24 = Cbor.decodeFull(mapped.buffer, unboundedCfg) as CborByteString
+            assertEquals(totalTag24Size, mapped.buffer.position())
+            assertEquals(outerBstrLen, outerTag24.byteLength)
+
+            val innerBstr = CborEmbedded.decode(outerTag24, unboundedCfg) as CborByteString
+            assertEquals(innerPayloadLen, innerBstr.byteLength)
+            val innerView = innerBstr.longByteBuffer
+            assertEquals(0x5a.toByte(), innerView.get())
+            innerView.position(innerPayloadLen - 1L)
+            assertEquals(0xa5.toByte(), innerView.get())
+        }
+    }
+
+    @Test
     fun `public streaming and context classes do not expose MemorySegment or Arena in public or protected signatures`() {
         val classes =
             listOf(
                 Cbor::class.java,
+                CborCodec::class.java,
+                CborEmbedded::class.java,
                 CborGenerator::class.java,
                 CborParser::class.java,
                 CborWriteContext::class.java,
                 CborReadContext::class.java,
+                LongByteBuffer::class.java,
+                MappedLongByteBuffer::class.java,
             )
         val forbiddenTypes = setOf("java.lang.foreign.MemorySegment", "java.lang.foreign.Arena")
 
         for (cls in classes) {
             for (ctor in cls.declaredConstructors) {
-                if (Modifier.isPublic(ctor.modifiers) || Modifier.isProtected(ctor.modifiers)) {
+                if ((Modifier.isPublic(ctor.modifiers) || Modifier.isProtected(ctor.modifiers)) && !ctor.isSynthetic) {
                     for (param in ctor.parameterTypes) {
                         assertFalse(param.name in forbiddenTypes, "Forbidden FFM parameter ${param.name} in $ctor")
                     }
                 }
             }
             for (method in cls.declaredMethods) {
-                if (Modifier.isPublic(method.modifiers) || Modifier.isProtected(method.modifiers)) {
+                if ((Modifier.isPublic(method.modifiers) || Modifier.isProtected(method.modifiers)) && !method.isSynthetic) {
                     assertFalse(method.returnType.name in forbiddenTypes, "Forbidden FFM return ${method.returnType.name} in $method")
                     for (param in method.parameterTypes) {
                         assertFalse(param.name in forbiddenTypes, "Forbidden FFM parameter ${param.name} in $method")
@@ -895,7 +1063,7 @@ class CborStreamContextAndSyncSinkTest {
                 }
             }
             for (field in cls.declaredFields) {
-                if (Modifier.isPublic(field.modifiers) || Modifier.isProtected(field.modifiers)) {
+                if ((Modifier.isPublic(field.modifiers) || Modifier.isProtected(field.modifiers)) && !field.isSynthetic) {
                     assertFalse(field.type.name in forbiddenTypes, "Forbidden FFM field ${field.type.name} in $field")
                 }
             }
