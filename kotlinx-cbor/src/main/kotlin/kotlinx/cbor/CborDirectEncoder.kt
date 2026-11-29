@@ -554,7 +554,7 @@ internal object CborDirectEncoder {
         depth: Int,
     ): Long {
         val config = ctx.config
-        val rawPairs = cur.internalEntryPairs()
+        val rawPairs = cur.materializeStreamingPairsForEncoding()
         if (config.canonicalMode == CanonicalMode.NONE) {
             if (rawPairs != null) {
                 if (!config.allowDuplicateMapKeys) {
@@ -576,7 +576,7 @@ internal object CborDirectEncoder {
             cur.semanticItems()
             val entries = cur.rawItems
             if (!config.allowDuplicateMapKeys) {
-                validatePlainMapUniqueKeys(entries, config.normalizeBignums)
+                validatePlainCborMapUniqueKeys(cur, entries, config.normalizeBignums)
             }
             var total =
                 if (cur.chunked && !config.definiteLengthsOnly) {
@@ -733,7 +733,7 @@ internal object CborDirectEncoder {
                 }
             }
             is CborMap -> {
-                val rawPairs = cur.internalEntryPairs()
+                val rawPairs = cur.materializeStreamingPairsForEncoding()
                 if (rawPairs != null) {
                     if (config.canonicalMode == CanonicalMode.NONE && !config.allowDuplicateMapKeys) {
                         validatePlainMapPairUniqueKeys(rawPairs, config.normalizeBignums)
@@ -750,7 +750,7 @@ internal object CborDirectEncoder {
                     cur.semanticItems()
                     val entries = cur.rawItems
                     if (config.canonicalMode == CanonicalMode.NONE && !config.allowDuplicateMapKeys) {
-                        validatePlainMapUniqueKeys(entries, config.normalizeBignums)
+                        validatePlainCborMapUniqueKeys(cur, entries, config.normalizeBignums)
                     }
                     if (entries.isNotEmpty()) {
                         stack.addLast(LengthTask.MapIter(entries.entries.iterator(), curInMapKey))
