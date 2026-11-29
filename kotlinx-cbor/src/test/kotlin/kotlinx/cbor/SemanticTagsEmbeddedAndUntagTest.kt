@@ -43,13 +43,34 @@ class SemanticTagsEmbeddedAndUntagTest {
         assertEquals(ZoneOffset.ofHours(2), roundTrippedPlus2.offset)
         assertEquals(offsetPlus2.toInstant(), CborDateTime.decodeInstant(encodedPlus2))
 
-        // Lowercase 't'/'z', >9 fractional digits, -00:00, leap second :60, and chunked text string
-        val lowerCaseItem = CborTextString("2013-03-21t20:04:00.123456789999z", tag = CborTag(CborTag.STANDARD_DATE_TIME))
-        assertEquals(Instant.ofEpochSecond(1363896240L, 123_456_789L), lowerCaseItem.toInstant())
+        // >9 fractional digits (uppercase 'T'/'Z'), -00:00, ±23:59 offsets, ±18:00 bounds, leap second :60, and chunked text string
+        val subNanoItem = CborTextString("2013-03-21T20:04:00.123456789999Z", tag = CborTag(CborTag.STANDARD_DATE_TIME))
+        assertTrue(CborDateTime.isDateTime(subNanoItem))
+        assertEquals(Instant.ofEpochSecond(1363896240L, 123_456_789L), subNanoItem.toInstant())
         val negZeroOffset = CborTextString("2013-03-21T20:04:00-00:00", tag = CborTag(CborTag.STANDARD_DATE_TIME))
         assertEquals(expectedOffsetUtc, negZeroOffset.toOffsetDateTime())
+        val offsetPlus18 = CborTextString("2013-03-21T20:04:00+18:00", tag = CborTag(CborTag.STANDARD_DATE_TIME))
+        assertEquals(ZoneOffset.ofHours(18), CborDateTime.decodeStandardOffsetDateTime(offsetPlus18).offset)
+        val offsetMinus18 = CborTextString("2013-03-21T20:04:00-18:00", tag = CborTag(CborTag.STANDARD_DATE_TIME))
+        assertEquals(ZoneOffset.ofHours(-18), CborDateTime.decodeStandardOffsetDateTime(offsetMinus18).offset)
+        val offsetPlus2359 = CborTextString("2013-03-21T20:04:00+23:59", tag = CborTag(CborTag.STANDARD_DATE_TIME))
+        assertTrue(CborDateTime.isDateTime(offsetPlus2359))
+        assertEquals(Instant.parse("2013-03-20T20:05:00Z"), CborDateTime.decodeStandardInstant(offsetPlus2359))
+        assertEquals(Instant.parse("2013-03-20T20:05:00Z"), offsetPlus2359.toInstant())
+        assertNull(CborDateTime.decodeOffsetDateTimeOrNull(offsetPlus2359))
+        assertFailsWith<CborException> { CborDateTime.decodeStandardOffsetDateTime(offsetPlus2359) }
+        assertFailsWith<CborException> { offsetPlus2359.toOffsetDateTime() }
+        val offsetMinus2359 = CborTextString("2013-03-21T20:04:00-23:59", tag = CborTag(CborTag.STANDARD_DATE_TIME))
+        assertTrue(CborDateTime.isDateTime(offsetMinus2359))
+        assertEquals(Instant.parse("2013-03-22T20:03:00Z"), CborDateTime.decodeStandardInstant(offsetMinus2359))
+        assertFailsWith<CborException> { CborDateTime.decodeStandardOffsetDateTime(offsetMinus2359) }
+        val offsetPlus1801 = CborTextString("2013-03-21T20:04:00+18:01", tag = CborTag(CborTag.STANDARD_DATE_TIME))
+        assertEquals(Instant.parse("2013-03-21T02:03:00Z"), CborDateTime.decodeStandardInstant(offsetPlus1801))
+        assertFailsWith<CborException> { CborDateTime.decodeStandardOffsetDateTime(offsetPlus1801) }
         val leapSecond = CborTextString("2016-12-31T23:59:60Z", tag = CborTag(CborTag.STANDARD_DATE_TIME))
         assertEquals(OffsetDateTime.of(2016, 12, 31, 23, 59, 59, 0, ZoneOffset.UTC), leapSecond.toOffsetDateTime())
+        val leapSecondPlus2359 = CborTextString("2017-01-01T23:58:60+23:59", tag = CborTag(CborTag.STANDARD_DATE_TIME))
+        assertEquals(Instant.parse("2016-12-31T23:59:59Z"), CborDateTime.decodeStandardInstant(leapSecondPlus2359))
         val chunkedDateText =
             CborTextString(
                 tag = CborTag(CborTag.STANDARD_DATE_TIME),
@@ -77,11 +98,28 @@ class SemanticTagsEmbeddedAndUntagTest {
         assertEquals(expectedHalfSec, decodedTag1Float.toInstant())
         assertEquals(expectedHalfSec.atOffset(ZoneOffset.UTC), decodedTag1Float.toOffsetDateTime())
 
-        // Negative epoch integers and fractional floats (including -0.0 and pre-1970 timestamps)
+        // Negative epoch integers, fractional floats, Instant.MAX/MIN bounds, and exact binary64 nanosecond rounding
         val preEpoch = Instant.ofEpochSecond(-1L, 500_000_000L) // -0.5s
         val encodedPreEpoch = CborDateTime.encodeEpochDateTimeToByteArray(preEpoch)
         assertEquals(preEpoch, CborDateTime.decodeInstant(encodedPreEpoch))
         assertEquals(Instant.EPOCH, Cbor.decodeFull("c1f98000".hexToByteArray()).toInstant())
+        val encodedMaxInstant = CborDateTime.encodeEpochDateTime(Instant.MAX)
+        assertTrue(CborDateTime.isDateTime(encodedMaxInstant))
+        assertEquals(
+            Instant.ofEpochSecond(31_556_889_864_403_196L),
+            CborDateTime.decodeEpochInstant(encodedMaxInstant),
+        )
+        assertEquals(Instant.MIN, CborDateTime.decodeEpochInstant(CborDateTime.encodeEpochDateTime(Instant.MIN)))
+        assertEquals(
+            Instant.MIN,
+            CborDateTime.decodeEpochInstant(CborDateTime.encodeEpochDateTime(Instant.MIN.plusNanos(1))),
+        )
+        val exactBinary64Item = CborDateTime.encodeEpochDateTime(0.1234567895)
+        assertTrue(CborDateTime.isDateTime(exactBinary64Item))
+        assertEquals(
+            Instant.parse("1970-01-01T00:00:00.123456789Z"),
+            CborDateTime.decodeEpochInstant(exactBinary64Item),
+        )
 
         // Generic decoding still accepts non-conforming 0xc000 while typed conversion throws CborException
         val nonConformingTag0 = Cbor.decodeFull("c000".hexToByteArray())
@@ -118,6 +156,8 @@ class SemanticTagsEmbeddedAndUntagTest {
             )
         for (hex in invalidTemporalWireVectors) {
             val item = Cbor.decodeFull(hex.hexToByteArray())
+            assertFalse(CborDateTime.isDateTime(item), "Expected isDateTime=false for $hex")
+            assertEquals(CborDateTime.decodeInstantOrNull(item) != null, CborDateTime.isDateTime(item))
             assertFailsWith<CborException>("Expected CborException for $hex") { item.toInstant() }
             assertFailsWith<CborException>("Expected CborException for $hex") { item.toOffsetDateTime() }
             assertNull(item.toInstantOrNull())
@@ -127,8 +167,12 @@ class SemanticTagsEmbeddedAndUntagTest {
         val malformedRfc3339Strings =
             listOf(
                 "",
+                "yesterday",
                 "not-a-timestamp",
                 "2013-03-21",
+                "2013-03-21t20:04:00z", // lowercase 't' and 'z' violate RFC 4287 section 3.3
+                "2013-03-21t20:04:00Z", // lowercase 't'
+                "2013-03-21T20:04:00z", // lowercase 'z'
                 "2013-03-21 20:04:00Z", // space instead of T
                 "2013-03-21T20:04Z", // missing seconds
                 "2013-03-21T20:04:00", // missing offset
@@ -145,6 +189,8 @@ class SemanticTagsEmbeddedAndUntagTest {
             )
         for (bad in malformedRfc3339Strings) {
             val item = CborTextString(bad, tag = CborTag(CborTag.STANDARD_DATE_TIME))
+            assertFalse(CborDateTime.isDateTime(item), "Expected isDateTime=false for '$bad'")
+            assertEquals(CborDateTime.decodeInstantOrNull(item) != null, CborDateTime.isDateTime(item))
             assertFailsWith<CborException>("Expected CborException for '$bad'") { item.toInstant() }
             assertFailsWith<CborException>("Expected CborException for '$bad'") { item.toOffsetDateTime() }
         }
@@ -182,22 +228,83 @@ class SemanticTagsEmbeddedAndUntagTest {
             )
         assertEquals(URI("https://example.org/api/v1?x=1#top"), chunkedUri.toUri())
 
-        // Opaque URIs with schemes (urn:, did:, mailto:) round-trip
-        for (valid in listOf("urn:isbn:0451450523", "did:key:z6MkhaXg", "mailto:ops@example.com")) {
+        // Opaque URIs with schemes (urn:, did:, mailto:) and IPv6 literals round-trip
+        for (valid in listOf(
+            "urn:isbn:0451450523",
+            "did:key:z6MkhaXg",
+            "mailto:ops@example.com",
+            "http://[::1]:8080/path",
+            "http://[::ffff:192.0.2.128]/path",
+        )) {
             val encoded = CborUri.encode(valid)
+            assertTrue(CborUri.isUri(encoded))
             assertEquals(URI(valid), encoded.toUri())
+            assertEquals(URI(valid), encoded.toUri(requireScheme = true))
         }
 
-        // Invalid URIs, missing scheme, wrong tags, outer tags, and non-text items fail with CborException
-        for (invalidUri in listOf("", "relative/path", "not a uri", "://missing-scheme", "http://[::1", "http://bad%ZZescape")) {
+        // RFC 8949 Section 3.4.5.3 / RFC 3986 URI-reference accepts relative references by default,
+        // while requireScheme = true enforces the RFC 3986 URI production
+        for (relativeRef in listOf("", "/relative/path", "/relative/only", "relative/path", "#frag", "?query=1", "//example.com/path", "./this:that")) {
+            val encodedFromString = CborUri.encode(relativeRef)
+            assertTrue(CborUri.isUri(encodedFromString), "Expected isUri=true for '$relativeRef'")
+            val expectedRelUri = URI(relativeRef)
+            assertEquals(expectedRelUri, encodedFromString.toUri())
+            assertEquals(expectedRelUri, expectedRelUri.toCborUri().toUri())
+            assertEquals(expectedRelUri, CborUri.decode(CborUri.encodeToByteArray(expectedRelUri)))
+            assertFailsWith<CborException>("Expected requireScheme=true encode failure for '$relativeRef'") {
+                CborUri.encode(relativeRef, requireScheme = true)
+            }
+            assertFailsWith<CborException>("Expected requireScheme=true URI.toCborUri failure for '$relativeRef'") {
+                expectedRelUri.toCborUri(requireScheme = true)
+            }
+            assertNull(encodedFromString.toUriOrNull(requireScheme = true))
+            assertFailsWith<CborException>("Expected requireScheme=true decode failure for '$relativeRef'") {
+                encodedFromString.toUri(requireScheme = true)
+            }
+        }
+
+        // Empty authorities ("foo://", "//") and IPvFuture are valid RFC 3986 strings for encode and isUri,
+        // while java.net.URI decoding fails cleanly with CborException when host URI cannot represent them
+        val emptyAuthScheme = CborUri.encode("foo://")
+        assertEquals(CborTextString("foo://", tag = CborTag(CborTag.URI)), CborUri.encode("foo://", requireScheme = true))
+        assertTrue(CborUri.isUri(emptyAuthScheme))
+        assertNull(emptyAuthScheme.toUriOrNull())
+        assertFailsWith<CborException> { emptyAuthScheme.toUri() }
+        val emptyAuthRel = CborUri.encode("//")
+        assertTrue(CborUri.isUri(emptyAuthRel))
+        assertFailsWith<CborException> { CborUri.encode("//", requireScheme = true) }
+        assertNull(emptyAuthRel.toUriOrNull())
+        assertFailsWith<CborException> { emptyAuthRel.toUri() }
+        val ipvFutureItem = CborUri.encode("http://[v1.fe80::a+en1]/path")
+        assertTrue(CborUri.isUri(ipvFutureItem))
+        assertFailsWith<CborException> { ipvFutureItem.toUri() }
+
+        // Non-ASCII IRIs and malformed RFC 3986 strings fail with CborException across encode, isUri, and decode
+        for (invalidUri in listOf(
+            "https://example.com/ü",
+            "https://example.com/水",
+            "not a uri",
+            "://missing-scheme",
+            "1bad:scheme",
+            "this_bad:that",
+            "http://[::1",
+            "http://[::1]extra",
+            "http://[1:2:3:4:5:6:7:8:9]",
+            "http://[::ffff:256.0.0.1]",
+            "http://[::ffff:01.0.0.1]",
+            "http://bad%ZZescape",
+            "http://bad%2",
+            "http://example.com/a[b]",
+            "http://example.com/#a#b",
+        )) {
             assertFailsWith<CborException>("Expected encode failure for '$invalidUri'") { CborUri.encode(invalidUri) }
             val badItem = CborTextString(invalidUri, tag = CborTag(CborTag.URI))
-            assertFalse(CborUri.isUri(badItem))
+            assertFalse(CborUri.isUri(badItem), "Expected isUri=false for '$invalidUri'")
             assertNull(badItem.toUriOrNull())
             assertFailsWith<CborException>("Expected decode failure for '$invalidUri'") { badItem.toUri() }
         }
-        assertFailsWith<CborException> { URI.create("/relative/only").toCborUri() }
-        assertEquals(URI.create("/relative/only"), URI.create("/relative/only").toCborUri(requireScheme = false).toUri(requireScheme = false))
+        assertFailsWith<CborException> { URI("https://example.com/ü").toCborUri() }
+        assertFailsWith<CborException> { URI("https://example.com/水").toCborUri() }
 
         for (badHex in listOf(
             "76687474703a2f2f7777772e6578616d706c652e636f6d", // untagged
