@@ -829,4 +829,111 @@ class UnifiedParserAndStreamConstraintsTest {
             }
         }
     }
+
+    @Test
+    fun `readCurrentDetachedDataItemSlice handles empty single-entry multi-entry and duplicate-key maps`() {
+        val sequenceWire =
+            ByteArrayOutputStream().apply {
+                // 0-entry map: {}
+                write("a0".hexToByteArray())
+                // 1-entry non-bstr map: {1: "only"} (exercises lazy null seenKeyIndices fast path)
+                write(
+                    CborGenerator.toByteArray {
+                        writeStartMapBlocking(1)
+                        writeIntBlocking(1)
+                        writeTextStringBlocking("only")
+                        writeEndMapBlocking()
+                    },
+                )
+                // Multi-entry nested map: {"a": {10: "ten"}, "b": [1, 2]}
+                write(
+                    CborGenerator.toByteArray {
+                        writeStartMapBlocking(2)
+                        writeTextStringBlocking("a")
+                        writeStartMapBlocking(1)
+                        writeIntBlocking(10)
+                        writeTextStringBlocking("ten")
+                        writeEndMapBlocking()
+                        writeTextStringBlocking("b")
+                        writeStartArrayBlocking(2)
+                        writeIntBlocking(1)
+                        writeIntBlocking(2)
+                        writeEndArrayBlocking()
+                        writeEndMapBlocking()
+                    },
+                )
+            }.toByteArray()
+
+        for (unmodifiable in listOf(false, true)) {
+            val backingCopy = sequenceWire.copyOf()
+            val parser = CborParser.fromBytes(backingCopy)
+
+            assertEquals(CborTokenType.START_MAP, parser.nextTokenBlocking())
+            val emptyMap =
+                (if (unmodifiable) parser.readCurrentDetachedUnmodifiableDataItemBlocking() else parser.readCurrentDetachedDataItemBlocking()) as CborMap
+            assertEquals(0, emptyMap.size)
+            assertEquals(unmodifiable, emptyMap.isUnmodifiable)
+
+            assertEquals(CborTokenType.START_MAP, parser.nextTokenBlocking())
+            val singleMap =
+                (if (unmodifiable) parser.readCurrentDetachedUnmodifiableDataItemBlocking() else parser.readCurrentDetachedDataItemBlocking()) as CborMap
+            assertEquals(1, singleMap.size)
+            assertEquals(CborTextString("only"), singleMap[CborInteger(1)])
+            assertEquals(unmodifiable, singleMap.isUnmodifiable)
+
+            assertEquals(CborTokenType.START_MAP, parser.nextTokenBlocking())
+            val multiMap =
+                (if (unmodifiable) parser.readCurrentDetachedUnmodifiableDataItemBlocking() else parser.readCurrentDetachedDataItemBlocking()) as CborMap
+            assertEquals(2, multiMap.size)
+            val nestedSingle = multiMap[CborTextString("a")] as CborMap
+            assertEquals(CborTextString("ten"), nestedSingle[CborInteger(10)])
+            assertEquals(unmodifiable, multiMap.isUnmodifiable)
+            assertEquals(unmodifiable, nestedSingle.isUnmodifiable)
+            assertNull(parser.nextTokenBlocking())
+
+            // Mutating input array must not mutate detached wire slices
+            val expectedSingleHex = Cbor.rawBytesOrNull(singleMap)!!.toHexString()
+            backingCopy.fill(0xff.toByte())
+            assertEquals(expectedSingleHex, Cbor.rawBytesOrNull(singleMap)!!.toHexString())
+        }
+
+        // Duplicate keys: {1: "first", 2: "two", 1_0(0x1801): "last"}
+        val dupWireHex = "a301656669727374026374776f1801646c617374"
+        val dupWire = dupWireHex.hexToByteArray()
+
+        for (unmodifiable in listOf(false, true)) {
+            val rejectParser = CborParser.fromBytes(dupWire, CborDecoderConfig(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT))
+            assertEquals(CborTokenType.START_MAP, rejectParser.nextTokenBlocking())
+            assertFailsWith<CborException> {
+                if (unmodifiable) rejectParser.readCurrentDetachedUnmodifiableDataItemBlocking() else rejectParser.readCurrentDetachedDataItemBlocking()
+            }
+
+            val keepFirstParser = CborParser.fromBytes(dupWire, CborDecoderConfig(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_FIRST))
+            assertEquals(CborTokenType.START_MAP, keepFirstParser.nextTokenBlocking())
+            val keepFirstMap =
+                (if (unmodifiable) keepFirstParser.readCurrentDetachedUnmodifiableDataItemBlocking() else keepFirstParser.readCurrentDetachedDataItemBlocking()) as CborMap
+            assertEquals(2, keepFirstMap.size)
+            assertEquals(CborTextString("first"), keepFirstMap[CborInteger(1)])
+            assertEquals(CborTextString("two"), keepFirstMap[CborInteger(2)])
+
+            val overwriteParser = CborParser.fromBytes(dupWire, CborDecoderConfig(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST))
+            assertEquals(CborTokenType.START_MAP, overwriteParser.nextTokenBlocking())
+            val overwriteMap =
+                (if (unmodifiable) overwriteParser.readCurrentDetachedUnmodifiableDataItemBlocking() else overwriteParser.readCurrentDetachedDataItemBlocking()) as CborMap
+            assertEquals(2, overwriteMap.size)
+            assertEquals(CborTextString("last"), overwriteMap[CborInteger(1)])
+            assertEquals(CborTextString("two"), overwriteMap[CborInteger(2)])
+
+            val keepAllParser = CborParser.fromBytes(dupWire, CborDecoderConfig(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_ALL))
+            assertEquals(CborTokenType.START_MAP, keepAllParser.nextTokenBlocking())
+            val keepAllMap =
+                (if (unmodifiable) keepAllParser.readCurrentDetachedUnmodifiableDataItemBlocking() else keepAllParser.readCurrentDetachedDataItemBlocking()) as CborMap
+            assertEquals(3, keepAllMap.entryPairs.size)
+            assertEquals(
+                listOf("first", "two", "last"),
+                keepAllMap.entryPairs.map { (_, v) -> (v as CborTextString).value },
+            )
+            assertEquals(dupWireHex, Cbor.rawBytesOrNull(keepAllMap)!!.toHexString())
+        }
+    }
 }

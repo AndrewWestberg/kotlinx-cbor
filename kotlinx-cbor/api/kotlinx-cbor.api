@@ -74,6 +74,8 @@ public final class kotlinx/cbor/Cbor {
 	public static final fun decodeSequence ([BLkotlinx/cbor/CborDecoderConfig;)Ljava/util/List;
 	public static synthetic fun decodeSequence$default (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;ILjava/lang/Object;)Ljava/util/List;
 	public static synthetic fun decodeSequence$default ([BLkotlinx/cbor/CborDecoderConfig;ILjava/lang/Object;)Ljava/util/List;
+	public static final fun detachRawSlice (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun detachRawSliceUnmodifiable (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/model/CborDataItem;
 	public static final fun encode (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/buffer/LongByteBuffer;
 	public static final fun encode (Lkotlinx/cbor/model/CborDataItem;Lkotlinx/cbor/CborEncoderConfig;)Lkotlinx/cbor/buffer/LongByteBuffer;
 	public static final fun encode (Lkotlinx/cbor/model/CborDataItem;Lkotlinx/cbor/CborEncoderConfig;Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/buffer/LongByteBuffer;
@@ -260,6 +262,7 @@ public final class kotlinx/cbor/CborCodec {
 	public final fun decodeFull ([BII)Lkotlinx/cbor/model/CborDataItem;
 	public final fun decodeSequence (Lkotlinx/cbor/buffer/LongByteBuffer;)Ljava/util/List;
 	public final fun decodeSequence ([B)Ljava/util/List;
+	public final fun detachRawSlice (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun encode (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/buffer/LongByteBuffer;
 	public final fun encode (Lkotlinx/cbor/model/CborDataItem;Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/buffer/LongByteBuffer;
 	public static synthetic fun encode$default (Lkotlinx/cbor/CborCodec;Lkotlinx/cbor/model/CborDataItem;Lkotlinx/cbor/buffer/LongByteBuffer;ILjava/lang/Object;)Lkotlinx/cbor/buffer/LongByteBuffer;
@@ -610,6 +613,10 @@ public final class kotlinx/cbor/CborParser : java/io/Closeable {
 	public final fun readBytesBlocking ()[B
 	public final fun readCurrentDataItem (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun readCurrentDataItemBlocking ()Lkotlinx/cbor/model/CborDataItem;
+	public final fun readCurrentDetachedDataItem (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun readCurrentDetachedDataItemBlocking ()Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun readCurrentDetachedUnmodifiableDataItem (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final synthetic fun readCurrentDetachedUnmodifiableDataItemBlocking ()Lkotlinx/cbor/model/CborDataItem;
 	public final fun readDataItem (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun readDataItemBlocking ()Lkotlinx/cbor/model/CborDataItem;
 	public final fun readDataItemFull (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -627,6 +634,11 @@ public final class kotlinx/cbor/CborParser : java/io/Closeable {
 	public final fun readText (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun readTextBlocking ()Ljava/lang/String;
 	public final fun reset ()V
+	public final fun reset ([B)V
+	public final fun reset ([BI)V
+	public final fun reset ([BII)V
+	public final fun reset ([BIILkotlinx/cbor/CborDecoderConfig;)V
+	public static synthetic fun reset$default (Lkotlinx/cbor/CborParser;[BIILkotlinx/cbor/CborDecoderConfig;ILjava/lang/Object;)V
 	public final fun skipBytes (JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun skipBytesBlocking (J)J
 	public final fun skipChildren (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
