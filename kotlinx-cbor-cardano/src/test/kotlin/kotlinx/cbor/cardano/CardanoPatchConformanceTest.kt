@@ -702,15 +702,16 @@ class CardanoPatchConformanceTest {
                 write(0x80) // [] invalid_transactions
             }.toByteArray()
 
-        // Default Conway preset enforces maxNestingDepth = 1000; opt into UNBOUNDED for 5,383-deep stack-safety check
+        // Default CardanoTransactionReader nesting depth (> 10,772) decodes 5,383-deep native script directly,
+        // while an explicit Conway preset cap (maxNestingDepth = 1000) still fails as configured.
         assertFailsWith<CborException> {
-            CardanoTransactionReader.decodeBlockTransactions(preprod5183974Bytes)
+            CardanoTransactionReader.decodeBlockTransactions(preprod5183974Bytes, CardanoEra.CONWAY.decoderConfig)
         }
+        val preprodTxs = CardanoTransactionReader.decodeBlockTransactions(preprod5183974Bytes)
         val unboundedConwayConfig =
             CardanoEra.CONWAY.decoderConfig.copy(
                 streamConstraints = kotlinx.cbor.CborStreamConstraints.UNBOUNDED,
             )
-        val preprodTxs = CardanoTransactionReader.decodeBlockTransactions(preprod5183974Bytes, unboundedConwayConfig)
         assertEquals(1, preprodTxs.size)
         val decodedDeepScript = assertNotNull(preprodTxs.single().witnessSet.nativeScripts).single()
         assertIs<CardanoNativeScript.All>(decodedDeepScript)

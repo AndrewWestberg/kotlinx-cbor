@@ -410,8 +410,19 @@ public class CborArray
             internal fun trusted(
                 items: MutableList<CborDataItem>,
                 tag: CborTag?,
-                cbor: Any,
+                cbor: Any?,
                 chunked: Boolean,
-            ): CborArray = CborArray(items, InvalidatingMutableList(items), tag, cbor, chunked, emptyFlow(), trustedSlice = true)
+                preserveIndefiniteFraming: Boolean = false,
+            ): CborArray =
+                CborArray(
+                    rawItems = items,
+                    items = InvalidatingMutableList(items),
+                    tag = tag,
+                    rawSlice = cbor,
+                    chunked = chunked || preserveIndefiniteFraming,
+                    chunkWriterFlow = emptyFlow(),
+                    trustedSlice = true,
+                    preserveIndefiniteFraming = preserveIndefiniteFraming,
+                )
         }
     }
