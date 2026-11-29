@@ -1,7 +1,12 @@
+import org.gradle.api.provider.Provider
+import org.gradle.api.tasks.testing.Test
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
+import org.gradle.api.tasks.testing.logging.TestLogEvent
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 import org.jlleitschuh.gradle.ktlint.tasks.BaseKtLintCheckTask
 import org.jlleitschuh.gradle.ktlint.tasks.GenerateReportsTask
 import org.jlleitschuh.gradle.ktlint.tasks.KtLintCheckTask
+import java.time.Duration
 
 plugins {
     `kotlin-dsl`
@@ -51,19 +56,38 @@ val stagedTargets: Set<String>? =
                 .toHashSet()
         }
 
+val versionsSource =
+    providers
+        .fileContents(layout.projectDirectory.file("src/main/kotlin/Versions.kt"))
+        .asText
+
+fun versionFromSource(
+    sourceProvider: Provider<String>,
+    constantName: String,
+): Provider<String> =
+    sourceProvider.map { source ->
+        Regex("""const val ${Regex.escape(constantName)}\s*=\s*"([^"]+)"""")
+            .find(source)
+            ?.groupValues
+            ?.get(1)
+            ?: error("Missing $constantName in buildSrc/src/main/kotlin/Versions.kt")
+    }
+
+val junitVersion = versionFromSource(versionsSource, "JUNIT")
+val kotestVersion = versionFromSource(versionsSource, "KOTEST")
+val truthVersion = versionFromSource(versionsSource, "TRUTH")
+
 ktlint {
-    version.set(
-        providers
-            .fileContents(layout.projectDirectory.file("src/main/kotlin/Versions.kt"))
-            .asText
-            .map { versionsSource ->
-                Regex("""const val KTLINT\s*=\s*"([^"]+)"""")
-                    .find(versionsSource)
-                    ?.groupValues
-                    ?.get(1)
-                    ?: error("Missing KTLINT in buildSrc/src/main/kotlin/Versions.kt")
-            },
-    )
+    version.set(versionFromSource(versionsSource, "KTLINT"))
+}
+
+dependencies {
+    testImplementation(kotlin("test"))
+    testImplementation(junitVersion.map { "org.junit.jupiter:junit-jupiter:$it" })
+    testImplementation(kotestVersion.map { "io.kotest:kotest-runner-junit5:$it" })
+    testImplementation(kotestVersion.map { "io.kotest:kotest-property:$it" })
+    testImplementation(truthVersion.map { "com.google.truth:truth:$it" })
+    testRuntimeOnly(junitVersion.map { "org.junit.platform:junit-platform-launcher:$it" })
 }
 
 tasks.named("addKtlintCheckGitPreCommitHook") {
@@ -174,6 +198,37 @@ tasks.withType<GenerateReportsTask>().configureEach {
     if (lintTaskName != null) {
         val lintSource = files(tasks.named<BaseKtLintCheckTask>(lintTaskName).map { it.source })
         onlyIf { !lintSource.isEmpty }
+    }
+}
+
+tasks.validatePlugins {
+    enableStricterValidation.set(true)
+    failOnWarning.set(true)
+}
+
+val testTimeoutMinutes = providers.gradleProperty("testTimeoutMinutes").map(String::toLong)
+val junitDefaultTimeout = providers.systemProperty("junit.jupiter.execution.timeout.default")
+val junitLifecycleTimeout = providers.systemProperty("junit.jupiter.execution.timeout.lifecycle.method.default")
+val junitTimeoutMode = providers.systemProperty("junit.jupiter.execution.timeout.mode")
+val kotestTimeoutMillis = providers.systemProperty("kotest.framework.timeout")
+
+tasks.withType<Test>().configureEach {
+    useJUnitPlatform()
+    maxHeapSize = "2g"
+    timeout.set(testTimeoutMinutes.map(Duration::ofMinutes).orElse(Duration.ofMinutes(15)))
+    systemProperty("junit.platform.discovery.issue.severity.critical", "WARNING")
+    systemProperty("junit.jupiter.execution.timeout.default", junitDefaultTimeout.getOrElse("1m"))
+    systemProperty("junit.jupiter.execution.timeout.lifecycle.method.default", junitLifecycleTimeout.getOrElse("1m"))
+    junitTimeoutMode.orNull?.let { mode ->
+        systemProperty("junit.jupiter.execution.timeout.mode", mode)
+    }
+    systemProperty("kotest.framework.timeout", kotestTimeoutMillis.getOrElse("60000"))
+    testLogging {
+        events(TestLogEvent.FAILED)
+        exceptionFormat = TestExceptionFormat.FULL
+        showExceptions = true
+        showCauses = true
+        showStackTraces = true
     }
 }
 
