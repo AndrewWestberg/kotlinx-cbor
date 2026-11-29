@@ -645,11 +645,18 @@ public class CborGenerator private constructor(
         val rawWire = item.rawWireOrNull()
         if (rawWire != null) {
             val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
+            val bypassForZero =
+                config.canonicalizeNegativeZero &&
+                    when (item) {
+                        is CborFloat -> item.value.toRawBits() == Long.MIN_VALUE
+                        is CborArray, is CborMap -> true
+                        else -> false
+                    }
             val canUseRaw =
                 if (item.isRawSliceLocked) {
                     hasCompleteRawChain(item)
                 } else {
-                    retainSlices && hasCompleteRawChain(item) && !shouldBypassRetainedSliceForZero(item, false)
+                    retainSlices && hasCompleteRawChain(item) && !bypassForZero
                 }
             if (canUseRaw) {
                 val outerTag = item.tag
@@ -2061,7 +2068,19 @@ public class CborGenerator private constructor(
         if (!curInMapKey && tryWriteChannelRootItemNoFlush(item)) {
             return true
         }
-        if (tryWriteFullRawSliceSuspend(item, curInMapKey)) {
+        val negZeroBypass =
+            if (config.retainParsedSlices &&
+                config.canonicalMode == CanonicalMode.NONE &&
+                config.canonicalizeNegativeZero &&
+                item.hasRawWire &&
+                !item.isRawSliceLocked &&
+                (item is CborArray || item is CborMap)
+            ) {
+                CborDirectEncoder.collectNegativeZeroBypassMap(item)
+            } else {
+                null
+            }
+        if (tryWriteFullRawSliceSuspend(item, negZeroBypass)) {
             return true
         }
         if (config.normalizeBignums && item is CborByteString) {
@@ -2084,7 +2103,11 @@ public class CborGenerator private constructor(
         val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
         writeTagChainSuspend(item.tag, retainSlices = retainSlices)
         val rawBody = item.rawWireOrNull()
-        if (retainSlices && rawBody != null && !shouldBypassRetainedSliceForZero(item, curInMapKey)) {
+        val bypassForZero =
+            (config.canonicalizeNegativeZero || (curInMapKey && config.canonicalMode != CanonicalMode.NONE)) &&
+                item is CborFloat &&
+                item.value.toRawBits() == Long.MIN_VALUE
+        if (retainSlices && rawBody != null && !bypassForZero) {
             writeRawWireInline(rawBody) { flushBufferSuspend() }
             return true
         }
@@ -2111,6 +2134,13 @@ public class CborGenerator private constructor(
         root: CborDataItem,
         initialInMapKey: Boolean = isInsideMapKey(),
     ) {
+        val retainSlicesOuter = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
+        val negZeroBypass =
+            if (retainSlicesOuter && config.canonicalizeNegativeZero && !root.isRawSliceLocked) {
+                CborDirectEncoder.collectNegativeZeroBypassMap(root)
+            } else {
+                null
+            }
         val stack = ArrayDeque<WriteTask>()
         stack.addLast(WriteTask.Item(root, initialInMapKey))
 
@@ -2159,7 +2189,7 @@ public class CborGenerator private constructor(
                 is WriteTask.Item -> {
                     val item = task.item
                     val curInMapKey = task.inMapKey
-                    if (tryWriteFullRawSliceSuspend(item, curInMapKey)) {
+                    if (tryWriteFullRawSliceSuspend(item, negZeroBypass)) {
                         continue
                     }
 
@@ -2174,7 +2204,7 @@ public class CborGenerator private constructor(
                     val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
                     writeTagChainInline(item.tag, retainSlices = retainSlices) { flushBufferSuspend() }
 
-                    if (retainSlices && item.hasRawWire && !shouldBypassRetainedSliceForZero(item, curInMapKey)) {
+                    if (retainSlices && item.hasRawWire && !shouldBypassRetainedSliceForZero(item, negZeroBypass)) {
                         writeRawWireInline(item.rawWireOrNull()!!) { flushBufferSuspend() }
                         continue
                     }
@@ -2275,14 +2305,13 @@ public class CborGenerator private constructor(
 
     private fun shouldBypassRetainedSliceForZero(
         item: CborDataItem,
-        curInMapKey: Boolean,
+        negZeroBypass: java.util.IdentityHashMap<CborDataItem, Boolean>?,
     ): Boolean =
-        shouldCanonicalizeNegativeZero(curInMapKey) &&
-            containsNegativeZeroForEncoding(item, curInMapKey, config)
+        CborDirectEncoder.shouldBypassSliceForNegZero(item, config.canonicalizeNegativeZero, negZeroBypass)
 
     private suspend fun tryWriteFullRawSliceSuspend(
         item: CborDataItem,
-        curInMapKey: Boolean,
+        negZeroBypass: java.util.IdentityHashMap<CborDataItem, Boolean>?,
     ): Boolean {
         if (!item.hasRawWire) return false
         if (item.isRawSliceLocked && hasCompleteRawChain(item)) {
@@ -2291,7 +2320,7 @@ public class CborGenerator private constructor(
             return true
         }
         val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
-        if (retainSlices && hasCompleteRawChain(item) && !shouldBypassRetainedSliceForZero(item, curInMapKey)) {
+        if (retainSlices && hasCompleteRawChain(item) && !shouldBypassRetainedSliceForZero(item, negZeroBypass)) {
             writeTagChainInline(item.tag, retainSlices = true) { flushBufferSuspend() }
             writeRawWireInline(item.rawWireOrNull()!!) { flushBufferSuspend() }
             return true
@@ -2301,7 +2330,7 @@ public class CborGenerator private constructor(
 
     private fun tryWriteFullRawSliceSync(
         item: CborDataItem,
-        curInMapKey: Boolean,
+        negZeroBypass: java.util.IdentityHashMap<CborDataItem, Boolean>?,
     ): Boolean {
         if (!item.hasRawWire) return false
         if (item.isRawSliceLocked && hasCompleteRawChain(item)) {
@@ -2310,7 +2339,7 @@ public class CborGenerator private constructor(
             return true
         }
         val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
-        if (retainSlices && hasCompleteRawChain(item) && !shouldBypassRetainedSliceForZero(item, curInMapKey)) {
+        if (retainSlices && hasCompleteRawChain(item) && !shouldBypassRetainedSliceForZero(item, negZeroBypass)) {
             writeTagChainInline(item.tag, retainSlices = true) { flushBufferSync() }
             writeRawWireInline(item.rawWireOrNull()!!) { flushBufferSync() }
             return true
@@ -2386,6 +2415,13 @@ public class CborGenerator private constructor(
     }
 
     private fun writeDataItemTreeSync(root: CborDataItem) {
+        val retainSlicesOuter = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
+        val negZeroBypass =
+            if (retainSlicesOuter && config.canonicalizeNegativeZero && !root.isRawSliceLocked) {
+                CborDirectEncoder.collectNegativeZeroBypassMap(root)
+            } else {
+                null
+            }
         val stack = ArrayDeque<WriteTask>()
         stack.addLast(WriteTask.Item(root, isInsideMapKey()))
 
@@ -2434,7 +2470,7 @@ public class CborGenerator private constructor(
                 is WriteTask.Item -> {
                     val item = task.item
                     val curInMapKey = task.inMapKey
-                    if (tryWriteFullRawSliceSync(item, curInMapKey)) {
+                    if (tryWriteFullRawSliceSync(item, negZeroBypass)) {
                         continue
                     }
 
@@ -2449,7 +2485,7 @@ public class CborGenerator private constructor(
                     val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
                     writeTagChainInline(item.tag, retainSlices = retainSlices) { flushBufferSync() }
 
-                    if (retainSlices && item.hasRawWire && !shouldBypassRetainedSliceForZero(item, curInMapKey)) {
+                    if (retainSlices && item.hasRawWire && !shouldBypassRetainedSliceForZero(item, negZeroBypass)) {
                         writeRawWireInline(item.rawWireOrNull()!!) { flushBufferSync() }
                         continue
                     }

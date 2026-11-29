@@ -200,6 +200,9 @@ public class LongByteBuffer private constructor(
     internal fun contentSlice(): MemorySegment = memorySegment.asSlice(0, limit)
 
     @JvmSynthetic
+    internal fun internalSegment(): MemorySegment = memorySegment
+
+    @JvmSynthetic
     internal fun contentEquals(other: LongByteBuffer): Boolean =
         limit == other.limit && MemorySegment.mismatch(memorySegment, 0, limit, other.memorySegment, 0, other.limit) < 0
 
