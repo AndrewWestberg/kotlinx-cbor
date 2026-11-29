@@ -109,7 +109,24 @@ public class CardanoCbor
         public fun encode(
             item: CborDataItem,
             buffer: LongByteBuffer? = null,
-        ): LongByteBuffer = appendOrWrap(buffer, encodeToByteArray(item))
+        ): LongByteBuffer {
+            if (buffer == null) {
+                val out = cbor.encode(item)
+                checkPayloadSize(out)
+                return out
+            }
+            val startPos = buffer.position()
+            val savedLimit = buffer.limit()
+            cbor.encode(item, buffer)
+            val endPos = buffer.limit()
+            buffer.limit(savedLimit)
+            buffer.position(endPos)
+            val written = endPos - startPos
+            if (written > maxMessageBytes) {
+                throw CborException("CBOR payload length ($written bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+            }
+            return buffer
+        }
 
         @Throws(CborException::class)
         public fun encodeToByteArray(item: CborDataItem): ByteArray = cbor.encodeToByteArray(item)

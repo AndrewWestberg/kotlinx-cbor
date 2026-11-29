@@ -2,11 +2,11 @@ package kotlinx.cbor.model
 
 import kotlinx.cbor.Cbor
 import kotlinx.cbor.CborDecoderConfig
+import kotlinx.cbor.CborDirectEncoder
 import kotlinx.cbor.CborEncoderConfig
 import kotlinx.cbor.CborException
 import kotlinx.cbor.CborSliceParsers
 import kotlinx.cbor.buffer.LongByteBuffer
-import java.io.ByteArrayOutputStream
 
 /**
  * RFC 8949 section 3.4.5.1 (`Tag 24` encoded CBOR data item) bidirectional helpers supporting
@@ -53,13 +53,7 @@ public object CborEmbedded {
         items: Iterable<CborDataItem>,
         config: CborEncoderConfig = CborEncoderConfig.DEFAULT,
         enclosingTag: CborTag? = null,
-    ): CborByteString {
-        val out = ByteArrayOutputStream(64)
-        for (item in items) {
-            out.write(Cbor.encodeToByteArray(item, config))
-        }
-        return CborByteString(LongByteBuffer.wrap(out.toByteArray()), tag = CborTag(TAG_ULONG, enclosingTag))
-    }
+    ): CborByteString = CborDirectEncoder.encodeSequenceToByteString(items, config, enclosingTag)
 
     /** Returns `true` if [item] is an unenclosed `Tag 24` [CborByteString]. */
     @JvmStatic

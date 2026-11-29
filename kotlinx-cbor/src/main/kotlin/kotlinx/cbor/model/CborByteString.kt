@@ -40,6 +40,9 @@ public class CborByteString
         private var cachedBuffer: LongByteBuffer? =
             buffer?.normalizedSliceOrSelf()
 
+        @JvmSynthetic
+        internal fun cachedBufferOrNull(): LongByteBuffer? = cachedBuffer
+
         @get:Throws(CborException::class)
         public val longByteBuffer: LongByteBuffer
             get() =
