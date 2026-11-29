@@ -573,4 +573,260 @@ class UnifiedParserAndStreamConstraintsTest {
             )
         }
     }
+
+    @Test
+    fun `pooled FULL and 128-bit BOUNDED key tables enforce exact CBOR equality across scalars strings tags and composites`() {
+        val fullCfg =
+            CborDecoderConfig(
+                duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
+                mapKeyTracking = MapKeyTracking.FULL,
+            )
+        val boundedCfg =
+            CborDecoderConfig(
+                duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
+                mapKeyTracking = MapKeyTracking.BOUNDED,
+                maxTrackedMapKeys = 64,
+            )
+
+        fun assertStreamDuplicate(
+            hex: String,
+            expectedKeyPreview: String? = null,
+        ) {
+            val wire = hex.hexToByteArray()
+            for (cfg in listOf(fullCfg, boundedCfg)) {
+                val sliceEx =
+                    assertFailsWith<CborException>("Expected slice parser ($cfg) to reject $hex") {
+                        val p = CborParser.fromBytes(wire, cfg)
+                        while (p.nextTokenBlocking() != null) {
+                            // drain tokens via skip path
+                        }
+                    }
+                if (expectedKeyPreview != null) {
+                    assertTrue(
+                        sliceEx.message!!.contains("Duplicate map key $expectedKeyPreview"),
+                        "Expected '$expectedKeyPreview' in '${sliceEx.message}'",
+                    )
+                }
+
+                runBlocking {
+                    val pipe = CborBytePipe(capacity = 16L)
+                    val writer =
+                        launch {
+                            var off = 0
+                            while (off < wire.size) {
+                                val n = minOf(3, wire.size - off)
+                                pipe.write(wire, off, n)
+                                off += n
+                            }
+                            pipe.close()
+                        }
+                    val pipeEx =
+                        assertFailsWith<CborException>("Expected pipe parser ($cfg) to reject $hex") {
+                            val p = CborParser(pipe, cfg)
+                            while (true) {
+                                val tok = p.nextToken() ?: break
+                                if (tok == CborTokenType.TEXT_STRING) p.readText()
+                                if (tok == CborTokenType.BYTE_STRING) p.readBytes()
+                            }
+                        }
+                    pipe.abort(pipeEx)
+                    writer.join()
+                    if (expectedKeyPreview != null) {
+                        assertTrue(
+                            pipeEx.message!!.contains("Duplicate map key $expectedKeyPreview"),
+                            "Expected '$expectedKeyPreview' in '${pipeEx.message}'",
+                        )
+                    }
+                }
+            }
+        }
+
+        fun assertStreamDistinct(hex: String) {
+            val wire = hex.hexToByteArray()
+            for (cfg in listOf(fullCfg, boundedCfg)) {
+                val p = CborParser.fromBytes(wire, cfg)
+                while (p.nextTokenBlocking() != null) {
+                    // succeeds
+                }
+                runBlocking {
+                    val pipe = CborBytePipe(capacity = 16L)
+                    val writer =
+                        launch {
+                            var off = 0
+                            while (off < wire.size) {
+                                val n = minOf(3, wire.size - off)
+                                pipe.write(wire, off, n)
+                                off += n
+                            }
+                            pipe.close()
+                        }
+                    val pp = CborParser(pipe, cfg)
+                    while (true) {
+                        val tok = pp.nextToken() ?: break
+                        if (tok == CborTokenType.TEXT_STRING) pp.readText()
+                        if (tok == CborTokenType.BYTE_STRING) pp.readBytes()
+                    }
+                    writer.join()
+                }
+            }
+        }
+
+        // 1. Integer widths: non-preferred encodings of the same integer collide
+        assertStreamDuplicate("a20001180002", "0") // 0 (0x00) vs 0_0 (0x1800)
+        assertStreamDuplicate("a219002a011b000000000000002a02", "42") // 42_1 vs 42_3
+        assertStreamDuplicate("a2200139000002", "-1") // -1 (0x20) vs -1_1 (0x390000)
+        assertStreamDuplicate("a21bffffffffffffffff011bffffffffffffffff02", "18446744073709551615")
+        assertStreamDuplicate("a23bffffffffffffffff013bffffffffffffffff02", "-18446744073709551616")
+        // ULong.MAX_VALUE (major 0, raw -1L) vs -2^64 (major 1, raw -1L) must remain distinct!
+        assertStreamDistinct("a21bffffffffffffffff013bffffffffffffffff02")
+
+        // 2. Plain integers remain distinct from Tag 2 / Tag 3 bignums in generic CBOR data model
+        val nonValidatingFull = fullCfg.copy(validateBignumTags = false)
+        val nonValidatingBounded = boundedCfg.copy(validateBignumTags = false)
+        for (cfg in listOf(nonValidatingFull, nonValidatingBounded)) {
+            // { 42: 1, 2(h'2a'): 2, -1: 3, 3(h'00'): 4 }
+            val p = CborParser.fromBytes("a4182a01c2412a022003c3410004".hexToByteArray(), cfg)
+            while (p.nextTokenBlocking() != null) {
+                // plain ints and tagged byte strings are distinct
+            }
+        }
+        // Duplicate 9-byte Tag 2 bignum: definite vs indefinite chunked byte string collides
+        assertStreamDuplicate(
+            "a2c24901000000000000000001c25f4401000000450000000000ff02",
+        )
+
+        // 3. Signed zeros (+0.0 vs -0.0 collide across widths; 0, +0.0, simple(0) remain distinct)
+        assertStreamDuplicate("a2f9000001fb800000000000000002", "-0.0")
+        assertStreamDuplicate("a2fa8000000001f9000002", "0.0")
+        assertStreamDistinct("a30001f9000002e003") // 0, 0.0, simple(0)
+
+        // 4. NaN bits: identical NaN sign + payload bits collide across widths; distinct NaN payloads/signs do not
+        assertStreamDuplicate("a2f97e0001fb7ff800000000000002", "NaN")
+        assertStreamDuplicate("a2fa7fc0000001f97e0002", "NaN")
+        assertStreamDistinct("a4f97e0001f9fe0002f97e0103fb7ff000000000000104")
+
+        // 5. Definite vs indefinite chunked byte & text strings (empty, ASCII, multi-byte UTF-8)
+        assertStreamDuplicate("a260017fff02", "\"\"") // "" vs (_ )
+        assertStreamDuplicate("a27f60ff016002", "\"\"") // (_ "") vs ""
+        assertStreamDistinct("a240016002") // h'' vs ""
+        // "λ🚀ok" = ce bb f0 9f 9a 80 6f 6b
+        assertStreamDuplicate("a268cebbf09f9a806f6b017f62cebb64f09f9a80626f6bff02", "\"λ🚀ok\"")
+        assertStreamDuplicate("a24a0102030405060708090a015f4301020344040506074308090aff02", "h'0102030405060708090a'")
+
+        // 6. Composite keys: arrays, nested maps with reordered keys, and tagged items with tight maxDocumentBytes
+        val tightCompositeCfg =
+            fullCfg.copy(
+                streamConstraints = CborStreamConstraints(maxDocumentBytes = 48L),
+            )
+        // { [1, "a"]: 0, [1, (_ "a")]: 1 } -> 14 bytes total, composite key [1, "a"] collides
+        assertFailsWith<CborException> {
+            val p = CborParser.fromBytes("a2820161610082017f6161ff01".hexToByteArray(), tightCompositeCfg)
+            while (p.nextTokenBlocking() != null) {
+                // composite key preview parser reuses cached config without tripping outer document offset
+            }
+        }
+        // Nested map keys with reordered entries collide: { {"a": 1, "b": 2}: 0, {"b": 2, "a": 1}: 1 }
+        assertStreamDuplicate("a2a261610161620200a261620261610101")
+        // Distinct tagged vs untagged text keys: { "2026-01-01": 1, 0("2026-01-01"): 2 }
+        assertStreamDistinct("a26a323032362d30312d303101c06a323032362d30312d303102")
+    }
+
+    @Test
+    fun `MapKeyTracking BOUNDED handles maxTrackedMapKeys zero and ParserFrame releases pooled tables above 512`() {
+        // 1. maxTrackedMapKeys = 0 under MapKeyTracking.BOUNDED safely disables token-level window tracking
+        // without throwing or indexing zero-sized arrays, while readDataItem() still enforces REJECT.
+        val zeroBoundedCfg =
+            CborDecoderConfig(
+                duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
+                mapKeyTracking = MapKeyTracking.BOUNDED,
+                maxTrackedMapKeys = 0,
+            )
+        val dupMapWire =
+            CborGenerator.toByteArray(CborEncoderConfig(allowDuplicateMapKeys = true)) {
+                writeStartMapBlocking(4)
+                writeIntBlocking(1)
+                writeIntBlocking(10)
+                writeIntBlocking(1)
+                writeIntBlocking(20)
+                writeTextStringBlocking("dup")
+                writeIntBlocking(30)
+                writeTextStringBlocking("dup")
+                writeIntBlocking(40)
+                writeEndMapBlocking()
+            }
+        val tokenParser = CborParser.fromBytes(dupMapWire, zeroBoundedCfg)
+        while (tokenParser.nextTokenBlocking() != null) {
+            // succeeds cleanly with maxTrackedMapKeys = 0
+        }
+        tokenParser.reset()
+        assertFailsWith<CborException> {
+            tokenParser.readDataItemBlocking()
+        }
+
+        // 2. Pooled scalar, string, and bounded tables release backing arrays > 512 entries on frame reset
+        val largeThenSmallWire =
+            ByteArrayOutputStream().apply {
+                // Sequence of two maps: first has 600 scalar keys + 600 string keys (table cap grows to 1024 > 512),
+                // second has 2 keys (triggers frame reset on depth 0).
+                write(
+                    CborGenerator.toByteArray {
+                        writeStartMapBlocking(1200)
+                        for (i in 0 until 600) {
+                            writeIntBlocking(i)
+                            writeBooleanBlocking(true)
+                        }
+                        for (i in 0 until 600) {
+                            writeTextStringBlocking("key-$i")
+                            writeBooleanBlocking(false)
+                        }
+                        writeEndMapBlocking()
+                    },
+                )
+                write(
+                    CborGenerator.toByteArray {
+                        writeStartMapBlocking(2)
+                        writeIntBlocking(1)
+                        writeTextStringBlocking("a")
+                        writeTextStringBlocking("k")
+                        writeTextStringBlocking("b")
+                        writeEndMapBlocking()
+                    },
+                )
+            }.toByteArray()
+
+        for (cfg in listOf(
+            CborDecoderConfig.DEFAULT,
+            CborDecoderConfig(mapKeyTracking = MapKeyTracking.BOUNDED, maxTrackedMapKeys = 600),
+        )) {
+            val parser = CborParser.fromBytes(largeThenSmallWire, cfg)
+            // Drain first large map (1200 entries)
+            assertEquals(CborTokenType.START_MAP, parser.nextTokenBlocking())
+            parser.skipChildrenBlocking()
+
+            // Start second small map (resets framePool[0] and shrinks >512 tables)
+            assertEquals(CborTokenType.START_MAP, parser.nextTokenBlocking())
+            val framePoolField = CborParser::class.java.getDeclaredField("framePool").apply { isAccessible = true }
+            val frames = framePoolField.get(parser) as List<*>
+            val frame0 = frames[0]!!
+            val scalarStatesField = frame0.javaClass.getDeclaredField("scalarStates").apply { isAccessible = true }
+            val strStatesField = frame0.javaClass.getDeclaredField("strStates").apply { isAccessible = true }
+            assertNull(scalarStatesField.get(frame0), "Expected >512 scalarStates array to be released on frame reset")
+            assertNull(strStatesField.get(frame0), "Expected >512 strStates array to be released on frame reset")
+
+            if (cfg.mapKeyTracking == MapKeyTracking.BOUNDED) {
+                val boundedKeysField = frame0.javaClass.getDeclaredField("boundedKeys").apply { isAccessible = true }
+                val bk = boundedKeysField.get(frame0)!!
+                val bkStatesField = bk.javaClass.getDeclaredField("states").apply { isAccessible = true }
+                assertNull(bkStatesField.get(bk), "Expected >512 BoundedKeyTable states array to be released on reset")
+            }
+
+            // Drain remainder of second map and verify small tables allocate cleanly at initial capacity 16
+            parser.skipChildrenBlocking()
+            assertNull(parser.nextTokenBlocking())
+            if (cfg.mapKeyTracking == MapKeyTracking.FULL) {
+                assertEquals(16, (scalarStatesField.get(frame0) as ByteArray).size)
+                assertEquals(16, (strStatesField.get(frame0) as ByteArray).size)
+            }
+        }
+    }
 }
