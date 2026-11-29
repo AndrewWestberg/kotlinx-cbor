@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
+import java.lang.management.ManagementFactory
 import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
@@ -1179,6 +1180,188 @@ class CborStreamingPipeAndTokenTest {
                 sp.reset()
                 assertEquals(0L, sp.streamOffset)
                 assertEquals(CborInteger(1), sp.readDataItemBlocking())
+            }
+        }
+
+    @Test
+    fun `token streaming under MapKeyTracking FULL and BOUNDED matches NONE with zero per-key heap allocations`() {
+        // Build a nested-maps-text-bytes document (16 outer entries * (1 outer key + 8 inner keys) = 144 keys/doc)
+        // mixing text keys, unsigned/negative int keys, float keys, and byte-string keys.
+        val outerEntries = LinkedHashMap<CborDataItem, CborDataItem>(16)
+        for (i in 0 until 16) {
+            val innerEntries = LinkedHashMap<CborDataItem, CborDataItem>(8)
+            innerEntries[CborTextString("id")] = CborInteger(i.toLong())
+            innerEntries[CborTextString("title")] = CborTextString("item-title-$i")
+            innerEntries[CborTextString("payload")] = CborByteString(ByteArray(24) { (it + i).toByte() })
+            innerEntries[CborInteger(i.toLong())] = CborSimpleValue(if (i % 2 == 0) CborSimpleValueType.TRUE else CborSimpleValueType.FALSE)
+            innerEntries[CborInteger((-1 - i).toLong())] = CborFloat(i * 0.5)
+            innerEntries[CborByteString(byteArrayOf(0x0a, i.toByte()))] = CborInteger((i * 10).toLong())
+            innerEntries[CborFloat(i + 0.25)] = CborSimpleValue(CborSimpleValueType.NULL)
+            innerEntries[CborSimpleValue(if (i < 8) CborSimpleValueType.TRUE else CborSimpleValueType.FALSE)] = CborTextString("ok")
+            outerEntries[CborTextString("section_$i")] = CborMap(innerEntries)
+        }
+        val nestedMapsDoc = Cbor.encodeToByteArray(CborMap(outerEntries))
+        val keysPerDoc = 16 + 16 * 8 // 144 keys per traversal
+
+        val threadBean = ManagementFactory.getThreadMXBean() as? com.sun.management.ThreadMXBean
+        assertNotNull(threadBean, "Expected com.sun.management.ThreadMXBean on JDK 21")
+        if (!threadBean.isThreadAllocatedMemoryEnabled) {
+            threadBean.isThreadAllocatedMemoryEnabled = true
+        }
+        val tid = Thread.currentThread().threadId()
+
+        fun measureSteadyBytesPerKey(tracking: MapKeyTracking): Double {
+            val cfg =
+                CborDecoderConfig(
+                    duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
+                    mapKeyTracking = tracking,
+                    maxTrackedMapKeys = 64,
+                )
+            val parser = CborParser.fromBytes(nestedMapsDoc, cfg)
+            // Warm up JIT and pooled per-depth tables
+            repeat(400) {
+                parser.reset()
+                while (parser.nextTokenBlocking() != null) {
+                    // pure token-skipping traversal
+                }
+            }
+            val rounds = 500
+            val before = threadBean.getThreadAllocatedBytes(tid)
+            repeat(rounds) {
+                parser.reset()
+                while (parser.nextTokenBlocking() != null) {
+                    // pure token-skipping traversal
+                }
+            }
+            val after = threadBean.getThreadAllocatedBytes(tid)
+            return (after - before).toDouble() / (rounds * keysPerDoc).toDouble()
+        }
+
+        fun measureSingleShotBytesPerKey(tracking: MapKeyTracking): Double {
+            val cfg =
+                CborDecoderConfig(
+                    duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
+                    mapKeyTracking = tracking,
+                    maxTrackedMapKeys = 64,
+                )
+            repeat(300) {
+                CborParser.fromBytes(nestedMapsDoc, cfg).use { p ->
+                    while (p.nextTokenBlocking() != null) {
+                        // pure token-skipping traversal
+                    }
+                }
+            }
+            val rounds = 300
+            val before = threadBean.getThreadAllocatedBytes(tid)
+            repeat(rounds) {
+                CborParser.fromBytes(nestedMapsDoc, cfg).use { p ->
+                    while (p.nextTokenBlocking() != null) {
+                        // pure token-skipping traversal
+                    }
+                }
+            }
+            val after = threadBean.getThreadAllocatedBytes(tid)
+            return (after - before).toDouble() / (rounds * keysPerDoc).toDouble()
+        }
+
+        val noneBytesPerKey = measureSteadyBytesPerKey(MapKeyTracking.NONE)
+        val fullBytesPerKey = measureSteadyBytesPerKey(MapKeyTracking.FULL)
+        val boundedBytesPerKey = measureSteadyBytesPerKey(MapKeyTracking.BOUNDED)
+
+        assertTrue(
+            noneBytesPerKey <= 2.0,
+            "Expected MapKeyTracking.NONE steady-state <= 2 B/key, got $noneBytesPerKey B/key",
+        )
+        assertTrue(
+            fullBytesPerKey <= noneBytesPerKey + 2.0,
+            "Expected MapKeyTracking.FULL ($fullBytesPerKey B/key) to match NONE ($noneBytesPerKey B/key) with zero per-key allocations",
+        )
+        assertTrue(
+            boundedBytesPerKey <= noneBytesPerKey + 2.0,
+            "Expected MapKeyTracking.BOUNDED ($boundedBytesPerKey B/key) to match NONE ($noneBytesPerKey B/key) with zero per-key allocations",
+        )
+
+        // Even without parser reuse, per-depth primitive table pooling eliminates O(keys) parser/config/digest allocations
+        val singleShotNone = measureSingleShotBytesPerKey(MapKeyTracking.NONE)
+        val singleShotFull = measureSingleShotBytesPerKey(MapKeyTracking.FULL)
+        val singleShotBounded = measureSingleShotBytesPerKey(MapKeyTracking.BOUNDED)
+        assertTrue(
+            singleShotFull <= singleShotNone + 24.0,
+            "Expected single-shot FULL ($singleShotFull B/key) within pooled-frame constant overhead of NONE ($singleShotNone B/key)",
+        )
+        assertTrue(
+            singleShotBounded <= singleShotNone + 32.0,
+            "Expected single-shot BOUNDED ($singleShotBounded B/key) within pooled-frame constant overhead of NONE ($singleShotNone B/key)",
+        )
+    }
+
+    @Test
+    fun `readContext currentName and containerPath preserve exact formatting across pooled scalar string and complex keys`(): Unit =
+        runBlocking {
+            // Map with 1-element array values so we can inspect both mapCtx.currentName and containerPath() while inValue == true:
+            // 1) indefinite text key (_ "al", "pha") -> [1]
+            // 2) -2^64 negative int key (0x3bffffffffffffffff) -> [2]
+            // 3) -0.0 float16 key (0xf98000) -> [3]
+            // 4) byte string key h'cafe' -> [4]
+            // 5) composite array key [1, "x"] -> [5]
+            val wire =
+                (
+                    "a5" +
+                        "7f62616c63706861ff" + "8101" +
+                        "3bffffffffffffffff" + "8102" +
+                        "f98000" + "8103" +
+                        "42cafe" + "8104" +
+                        "82016178" + "8105"
+                ).hexToByteArray()
+
+            for (tracking in listOf(MapKeyTracking.FULL, MapKeyTracking.BOUNDED, MapKeyTracking.NONE)) {
+                val cfg = CborDecoderConfig(mapKeyTracking = tracking)
+                val pipe = CborBytePipe(capacity = 16L)
+                CoroutineScopeLoop.feedAsync(this, pipe, wire, chunkSize = 4)
+                val parser = CborParser(pipe, cfg)
+
+                assertEquals(CborTokenType.START_MAP, parser.nextToken())
+                val mapCtx = parser.readContext
+
+                // Entry 1: (_ "al", "pha") -> [1]
+                assertEquals(CborTokenType.START_INDEFINITE_TEXT_STRING, parser.nextToken())
+                parser.skipChildren()
+                assertEquals(CborTokenType.START_ARRAY, parser.nextToken())
+                assertEquals("alpha", mapCtx.currentName)
+                assertEquals("$.alpha[0]", parser.containerPath())
+                parser.skipChildren()
+
+                // Entry 2: -2^64 -> [2]
+                assertEquals(CborTokenType.NEGATIVE_INTEGER, parser.nextToken())
+                assertEquals(CborTokenType.START_ARRAY, parser.nextToken())
+                assertEquals("-18446744073709551616", mapCtx.currentName)
+                assertEquals("$[-18446744073709551616][0]", parser.containerPath())
+                parser.skipChildren()
+
+                // Entry 3: -0.0 -> [3]
+                assertEquals(CborTokenType.FLOAT, parser.nextToken())
+                assertEquals(CborTokenType.START_ARRAY, parser.nextToken())
+                assertEquals("-0.0", mapCtx.currentName)
+                assertEquals("$[-0.0][0]", parser.containerPath())
+                parser.skipChildren()
+
+                // Entry 4: h'cafe' -> [4]
+                assertEquals(CborTokenType.BYTE_STRING, parser.nextToken())
+                assertEquals(CborTokenType.START_ARRAY, parser.nextToken())
+                assertEquals("h'cafe'", mapCtx.currentName)
+                assertEquals("$[h'cafe'][0]", parser.containerPath())
+                parser.skipChildren()
+
+                // Entry 5: [1, "x"] -> [5]
+                assertEquals(CborTokenType.START_ARRAY, parser.nextToken())
+                parser.skipChildren()
+                assertEquals(CborTokenType.START_ARRAY, parser.nextToken())
+                assertEquals("[1, \"x\"]", mapCtx.currentName)
+                assertEquals("$[[1, \"x\"]][0]", parser.containerPath())
+                parser.skipChildren()
+
+                assertEquals(CborTokenType.END_MAP, parser.nextToken())
+                assertNull(parser.nextToken())
             }
         }
 
