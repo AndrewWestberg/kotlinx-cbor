@@ -264,6 +264,12 @@ fun isNonStable(version: String): Boolean {
 }
 
 val stagingMavenDir = layout.buildDirectory.dir("staging-maven")
+val isMavenCentralTaskRequested =
+    gradle.startParameter.taskNames.any { taskName ->
+        val leafName = taskName.substringAfterLast(':')
+        (leafName.contains("MavenCentral", ignoreCase = true) && !leafName.equals("dropMavenCentralDeployment", ignoreCase = true)) ||
+            leafName.equals("publish", ignoreCase = true)
+    }
 
 val cleanStagingMaven =
     tasks.register<Delete>("cleanStagingMaven") {
@@ -439,7 +445,9 @@ subprojects {
     }
 
     configure<SigningExtension> {
-        useGpgCmd()
+        if (!providers.gradleProperty("signingInMemoryKey").isPresent) {
+            useGpgCmd()
+        }
     }
 
     configure<MavenPublishBaseExtension> {
@@ -450,7 +458,10 @@ subprojects {
             ),
         )
         publishToMavenCentral()
-        if (providers.gradleProperty("RELEASE_SIGNING_ENABLED").map(String::toBoolean).getOrElse(true)) {
+        val hasExplicitSigningProperty =
+            providers.gradleProperty("signAllPublications").isPresent ||
+                providers.gradleProperty("RELEASE_SIGNING_ENABLED").isPresent
+        if (!hasExplicitSigningProperty && isMavenCentralTaskRequested) {
             signAllPublications()
         }
         pom {
@@ -558,18 +569,23 @@ subprojects {
 
 val dokkaHtmlPublication = tasks.named<DokkaGeneratePublicationTask>("dokkaGeneratePublicationHtml")
 
-tasks.register<VerifyPublishedArtifactsTask>("verifyPublishedArtifacts") {
-    group = "verification"
-    description = "Publishes modules to build/staging-maven and verifies POMs, .module metadata, JARs, and Dokka HTML."
-    dependsOn(
-        subprojects.map { subproject ->
-            "${subproject.path}:publishAllPublicationsToStagingMavenRepository"
-        },
-    )
-    dependsOn(dokkaHtmlPublication)
-    stagingRepoDir.set(stagingMavenDir)
-    dokkaHtmlDir.set(dokkaHtmlPublication.flatMap { it.outputDirectory })
-    groupId.set(project.group.toString())
-    projectVersion.set(project.version.toString())
-    reportFile.set(layout.buildDirectory.file("reports/verify-published-artifacts/summary.txt"))
+val verifyPublishedArtifacts =
+    tasks.register<VerifyPublishedArtifactsTask>("verifyPublishedArtifacts") {
+        group = "verification"
+        description = "Publishes modules to build/staging-maven and verifies POMs, .module metadata, JARs, and Dokka HTML."
+        dependsOn(
+            subprojects.map { subproject ->
+                "${subproject.path}:publishAllPublicationsToStagingMavenRepository"
+            },
+        )
+        dependsOn(dokkaHtmlPublication)
+        stagingRepoDir.set(stagingMavenDir)
+        dokkaHtmlDir.set(dokkaHtmlPublication.flatMap { it.outputDirectory })
+        groupId.set(project.group.toString())
+        projectVersion.set(project.version.toString())
+        reportFile.set(layout.buildDirectory.file("reports/verify-published-artifacts/summary.txt"))
+    }
+
+tasks.named("check") {
+    dependsOn(verifyPublishedArtifacts)
 }
