@@ -521,4 +521,35 @@ class SemanticTagsEmbeddedAndUntagTest {
             assertContentEquals(byteArrayOf(0x0a, 0x0b, 0x0c), parsedFlowBytes.toByteArray())
             assertNull(parser.readDataItemOrNull())
         }
+
+    @Test
+    fun `toByteArray and CborTag Long constructors preserve positions and unsigned 64-bit tags`() =
+        runBlocking {
+            val empty = LongByteBuffer.allocate(0)
+            assertContentEquals(byteArrayOf(), empty.toByteArray())
+
+            val buffer = LongByteBuffer.allocate(5)
+            buffer.put(10).put(20).put(30).put(40).flip()
+            assertEquals(10.toByte(), buffer.get())
+            assertEquals(1L, buffer.position)
+            val sliceBytes = buffer.toByteArray()
+            assertContentEquals(byteArrayOf(20, 30, 40), sliceBytes)
+            assertEquals(1L, buffer.position)
+            assertEquals(4L, buffer.limit)
+            sliceBytes[0] = 99
+            assertEquals(20.toByte(), buffer.get())
+
+            val simpleTag = CborTag(42L)
+            assertEquals(CborTag(42uL), simpleTag)
+            val nestedTag = CborTag(43L, simpleTag)
+            assertEquals(CborTag(43uL, CborTag(42uL)), nestedTag)
+            val maxUnsignedTag = CborTag(-1L)
+            assertEquals(ULong.MAX_VALUE, maxUnsignedTag.ulongValue)
+            assertEquals(CborTag(ULong.MAX_VALUE), maxUnsignedTag)
+            assertContentEquals(
+                "dbffffffffffffffff00".hexToByteArray(),
+                CborInteger(0L, maxUnsignedTag).encodeCbor().toByteArray()
+            )
+            assertNotEquals(CborTag(1L), CborTag(2L))
+        }
 }

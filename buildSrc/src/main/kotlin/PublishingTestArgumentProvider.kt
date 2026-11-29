@@ -1,8 +1,11 @@
+import org.gradle.api.Transformer
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.component.ProjectComponentIdentifier
 import org.gradle.api.artifacts.result.ResolvedArtifactResult
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.ListProperty
+import org.gradle.api.provider.Property
 import org.gradle.api.provider.SetProperty
 import org.gradle.api.tasks.Classpath
 import org.gradle.api.tasks.Input
@@ -17,76 +20,53 @@ import java.io.File
 abstract class PublishingTestArgumentProvider : CommandLineArgumentProvider {
     @get:InputFile
     @get:PathSensitive(PathSensitivity.NONE)
-    abstract val corePomFile: RegularFileProperty
+    abstract val pomFile: RegularFileProperty
 
     @get:InputFile
     @get:PathSensitive(PathSensitivity.NONE)
-    abstract val coreMainJar: RegularFileProperty
+    abstract val mainJar: RegularFileProperty
 
     @get:InputFile
     @get:PathSensitive(PathSensitivity.NONE)
-    abstract val coreSourcesJar: RegularFileProperty
+    abstract val sourcesJar: RegularFileProperty
 
     @get:InputFile
     @get:PathSensitive(PathSensitivity.NONE)
-    abstract val coreJavadocJar: RegularFileProperty
+    abstract val javadocJar: RegularFileProperty
 
     @get:InputFiles
     @get:Classpath
-    abstract val coreRuntimeClasspath: ConfigurableFileCollection
+    abstract val runtimeClasspath: ConfigurableFileCollection
 
     @get:Input
-    abstract val coreRuntimeCoordinates: ListProperty<String>
+    abstract val runtimeCoordinates: ListProperty<String>
 
     @get:Internal
-    abstract val coreRuntimeArtifacts: SetProperty<ResolvedArtifactResult>
-
-    @get:InputFile
-    @get:PathSensitive(PathSensitivity.NONE)
-    abstract val cardanoPomFile: RegularFileProperty
-
-    @get:InputFile
-    @get:PathSensitive(PathSensitivity.NONE)
-    abstract val cardanoMainJar: RegularFileProperty
-
-    @get:InputFile
-    @get:PathSensitive(PathSensitivity.NONE)
-    abstract val cardanoSourcesJar: RegularFileProperty
-
-    @get:InputFile
-    @get:PathSensitive(PathSensitivity.NONE)
-    abstract val cardanoJavadocJar: RegularFileProperty
-
-    @get:InputFiles
-    @get:Classpath
-    abstract val cardanoRuntimeClasspath: ConfigurableFileCollection
+    abstract val runtimeArtifacts: SetProperty<ResolvedArtifactResult>
 
     @get:Input
-    abstract val cardanoRuntimeCoordinates: ListProperty<String>
+    abstract val projectGroup: Property<String>
 
-    @get:Internal
-    abstract val cardanoRuntimeArtifacts: SetProperty<ResolvedArtifactResult>
+    @get:Input
+    abstract val projectVersion: Property<String>
 
     @get:InputFiles
     @get:Classpath
     abstract val kotlinCompilerClasspath: ConfigurableFileCollection
 
     override fun asArguments(): Iterable<String> {
-        val coreArtifactEntries = artifactEntries(coreRuntimeArtifacts.get())
-        val cardanoArtifactEntries =
-            listOf("kotlinx.cbor:kotlinx-cbor:${Versions.PROJECT}=${coreMainJar.get().asFile.absolutePath}") +
-                artifactEntries(cardanoRuntimeArtifacts.get())
+        val entries =
+            artifactEntries(
+                artifacts = runtimeArtifacts.get(),
+                projectGroup = projectGroup.get(),
+                projectVersion = projectVersion.get(),
+            )
         return listOf(
-            "-Dkotlinx.cbor.pomFile=${corePomFile.get().asFile.absolutePath}",
-            "-Dkotlinx.cbor.mainJar=${coreMainJar.get().asFile.absolutePath}",
-            "-Dkotlinx.cbor.sourcesJar=${coreSourcesJar.get().asFile.absolutePath}",
-            "-Dkotlinx.cbor.javadocJar=${coreJavadocJar.get().asFile.absolutePath}",
-            "-Dkotlinx.cbor.resolvedArtifacts=${coreArtifactEntries.joinToString("|")}",
-            "-Dkotlinx.cbor.cardano.pomFile=${cardanoPomFile.get().asFile.absolutePath}",
-            "-Dkotlinx.cbor.cardano.mainJar=${cardanoMainJar.get().asFile.absolutePath}",
-            "-Dkotlinx.cbor.cardano.sourcesJar=${cardanoSourcesJar.get().asFile.absolutePath}",
-            "-Dkotlinx.cbor.cardano.javadocJar=${cardanoJavadocJar.get().asFile.absolutePath}",
-            "-Dkotlinx.cbor.cardano.resolvedArtifacts=${cardanoArtifactEntries.distinct().joinToString("|")}",
+            "-Dkotlinx.cbor.pomFile=${pomFile.get().asFile.absolutePath}",
+            "-Dkotlinx.cbor.mainJar=${mainJar.get().asFile.absolutePath}",
+            "-Dkotlinx.cbor.sourcesJar=${sourcesJar.get().asFile.absolutePath}",
+            "-Dkotlinx.cbor.javadocJar=${javadocJar.get().asFile.absolutePath}",
+            "-Dkotlinx.cbor.resolvedArtifacts=${entries.joinToString("|")}",
             "-Dkotlinx.cbor.kotlinCompilerClasspath=${kotlinCompilerClasspath.files.joinToString(
                 File.pathSeparator,
             ) { it.absolutePath }}",
@@ -94,19 +74,47 @@ abstract class PublishingTestArgumentProvider : CommandLineArgumentProvider {
     }
 
     companion object {
-        fun moduleCoordinates(artifacts: Set<ResolvedArtifactResult>): List<String> =
-            artifacts.mapNotNull { artifact ->
-                val id = artifact.id.componentIdentifier as? ModuleComponentIdentifier
-                id?.let { "${it.group}:${it.module}:${it.version}" }
+        fun coordinateOf(
+            artifact: ResolvedArtifactResult,
+            projectGroup: String,
+            projectVersion: String,
+        ): String? =
+            when (val id = artifact.id.componentIdentifier) {
+                is ModuleComponentIdentifier -> "${id.group}:${id.module}:${id.version}"
+                is ProjectComponentIdentifier -> "$projectGroup:${id.projectName}:$projectVersion"
+                else -> null
             }
 
-        fun cardanoModuleCoordinates(artifacts: Set<ResolvedArtifactResult>): List<String> =
-            (listOf("kotlinx.cbor:kotlinx-cbor:${Versions.PROJECT}") + moduleCoordinates(artifacts)).distinct()
+        fun moduleCoordinates(
+            artifacts: Set<ResolvedArtifactResult>,
+            projectGroup: String,
+            projectVersion: String,
+        ): List<String> =
+            artifacts
+                .mapNotNull { coordinateOf(it, projectGroup, projectVersion) }
+                .distinct()
 
-        private fun artifactEntries(artifacts: Set<ResolvedArtifactResult>): List<String> =
-            artifacts.mapNotNull { artifact ->
-                val id = artifact.id.componentIdentifier as? ModuleComponentIdentifier
-                id?.let { "${it.group}:${it.module}:${it.version}=${artifact.file.absolutePath}" }
+        fun moduleCoordinatesTransformer(
+            projectGroup: String,
+            projectVersion: String,
+        ): Transformer<List<String>, Set<ResolvedArtifactResult>> =
+            Transformer { artifacts ->
+                moduleCoordinates(artifacts, projectGroup, projectVersion)
             }
+
+        private fun artifactEntries(
+            artifacts: Set<ResolvedArtifactResult>,
+            projectGroup: String,
+            projectVersion: String,
+        ): List<String> =
+            artifacts
+                .mapNotNull { artifact ->
+                    coordinateOf(artifact, projectGroup, projectVersion)?.let { coord ->
+                        coord to artifact.file.absolutePath
+                    }
+                }.groupBy({ it.first }, { it.second })
+                .map { (coord, paths) ->
+                    "$coord=${paths.distinct().joinToString(File.pathSeparator)}"
+                }
     }
 }
