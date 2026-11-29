@@ -33,7 +33,7 @@ val stagedRootDir =
             }
             resolved
         }
-val stagedTargets: Set<String>? =
+val stagedTargetsFile: File? =
     ktlintStagedTargetsFileProvider
         .orNull
         ?.trim()
@@ -41,19 +41,7 @@ val stagedTargets: Set<String>? =
         ?.let { rawPath ->
             val candidate = File(rawPath)
             val baseFile = if (candidate.isAbsolute) candidate else repoRootDir.resolve(rawPath)
-            val resolved = baseFile.absoluteFile.normalize()
-            require(resolved.isFile) {
-                "Missing ktlintStagedTargetsFile: ${resolved.absolutePath}"
-            }
-            providers
-                .fileContents(layout.file(providers.provider { resolved }))
-                .asBytes
-                .get()
-                .toString(Charsets.UTF_8)
-                .split('\u0000')
-                .map { it.replace('\\', '/').removePrefix("./").trimStart('/') }
-                .filter(String::isNotEmpty)
-                .toHashSet()
+            baseFile.absoluteFile.normalize()
         }
 
 val versionsSource =
@@ -151,12 +139,12 @@ if (stagedRootDir != null) {
 }
 
 tasks.withType<KtLintCheckTask>().configureEach {
-    val targetSet = stagedTargets
+    val targetsFile = stagedTargetsFile
     val stagedDir = stagedRootDir
     val rootDirFile = repoRootDir
-    if (targetSet != null) {
+    if (targetsFile != null) {
         val matchRoot = stagedDir ?: rootDirFile
-        val targetPaths = targetSet
+        val stagedTargetsPath = targetsFile
         setIncludes(mutableListOf())
         include { element ->
             if (element.isDirectory) {
@@ -167,9 +155,22 @@ tasks.withType<KtLintCheckTask>().configureEach {
                         .normalize()
                         .relativeToOrNull(matchRoot)
                         ?.invariantSeparatorsPath
-                relPath != null &&
-                    (relPath.endsWith(".kt") || relPath.endsWith(".kts")) &&
-                    relPath in targetPaths
+                if (relPath == null || (!relPath.endsWith(".kt") && !relPath.endsWith(".kts"))) {
+                    false
+                } else {
+                    require(stagedTargetsPath.isFile) {
+                        "Missing ktlintStagedTargetsFile: ${stagedTargetsPath.absolutePath}"
+                    }
+                    val targetPaths =
+                        stagedTargetsPath
+                            .readBytes()
+                            .toString(Charsets.UTF_8)
+                            .split('\u0000')
+                            .map { it.replace('\\', '/').removePrefix("./").trimStart('/') }
+                            .filter(String::isNotEmpty)
+                            .toHashSet()
+                    "*" in targetPaths || relPath in targetPaths
+                }
             }
         }
     }
