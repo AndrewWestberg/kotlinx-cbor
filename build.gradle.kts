@@ -184,6 +184,8 @@ if (stagedRootDir != null) {
 val checkLineEndings =
     tasks.register<CheckLineEndingsTask>("checkLineEndings") {
         val stagedDir = stagedRootDir
+        val rootDir = repoRootDir
+        val providerFactory = providers
         val isStagedLineEndingsCheck = stagedDir != null
         val baseDirectory =
             if (stagedDir != null) {
@@ -191,62 +193,22 @@ val checkLineEndings =
             } else {
                 layout.projectDirectory
             }
+        val useGitDiscovery =
+            !isStagedLineEndingsCheck &&
+                InstallGitHookTask.resolveCommonGitDir(rootDir) != null
+        val resolvedPaths =
+            providerFactory.of(CheckLineEndingsTask.PathDiscoveryValueSource::class) {
+                parameters.rootDirectory.set(baseDirectory)
+                parameters.useGit.set(useGitDiscovery)
+            }
         group = "verification"
         description = "Checks tracked text files for LF/CRLF line endings, trailing whitespace, and final newlines."
         rootDirectory.set(baseDirectory)
         reportFile.set(layout.buildDirectory.file("reports/line-endings/checkLineEndings.txt"))
         outputs.cacheIf { !isStagedLineEndingsCheck }
         outputs.upToDateWhen { !isStagedLineEndingsCheck }
-        sourceFiles.from(
-            baseDirectory.files(
-                ".editorconfig",
-                ".gitattributes",
-                ".gitignore",
-                ".idea/gradle.xml",
-                ".idea/ktlint-plugin.xml",
-                ".idea/misc.xml",
-                ".idea/vcs.xml",
-                "buildSrc/.gitignore",
-            ),
-            fileTree(baseDirectory) {
-                include(
-                    ".agent/**",
-                    ".github/**",
-                    "AGENTS.md",
-                    "LICENSE",
-                    "gradlew",
-                    "*.kts",
-                    "*.md",
-                    "*.properties",
-                    "buildSrc/*.kts",
-                    "buildSrc/*.properties",
-                    "buildSrc/src/**",
-                    "gradle/wrapper/*.properties",
-                    "kotlinx-cbor/*.kts",
-                    "kotlinx-cbor/api/**",
-                    "kotlinx-cbor/src/**",
-                    "kotlinx-cbor-cardano/*.kts",
-                    "kotlinx-cbor-cardano/api/**",
-                    "kotlinx-cbor-cardano/src/**",
-                    "scripts/**",
-                )
-                exclude(
-                    "**/build/**",
-                    "**/.gradle/**",
-                    "**/.kotlin/**",
-                    "**/*.bat",
-                    "**/*.jar",
-                    "**/*.cbor",
-                    "**/*.zst",
-                )
-            },
-        )
-        crlfFiles.from(
-            fileTree(baseDirectory) {
-                include("*.bat", "scripts/**/*.bat")
-                exclude("**/build/**", "**/.gradle/**", "**/.kotlin/**")
-            },
-        )
+        sourceFiles.from(resolvedPaths.map(CheckLineEndingsTask.ResolvedPaths::sourceFiles))
+        crlfFiles.from(resolvedPaths.map(CheckLineEndingsTask.ResolvedPaths::crlfFiles))
     }
 
 tasks.named("ktlintCheck") {
