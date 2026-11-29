@@ -3,11 +3,16 @@ package kotlinx.cbor.cardano
 import kotlinx.cbor.Cbor
 import kotlinx.cbor.CborDecoderConfig
 import kotlinx.cbor.CborException
+import kotlinx.cbor.CborParser
+import kotlinx.cbor.CborTokenType
+import kotlinx.cbor.DuplicateMapKeyPolicy
+import kotlinx.cbor.MapKeyTracking
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.model.CborByteString
 import kotlinx.cbor.model.CborDataItem
 import kotlinx.cbor.model.CborEmbedded
 import kotlinx.cbor.model.CborTag
+import java.util.IdentityHashMap
 import java.util.function.Function
 
 /**
@@ -331,8 +336,10 @@ public class KeepRaw<out T> private constructor(
             if (bytes.size.toLong() > maxMessageBytes) {
                 throw CborException("CBOR Tag 24 outer payload length (${bytes.size} bytes) exceeds maxMessageBytes ($maxMessageBytes)")
             }
-            val outerItem = Cbor.decodeFull(bytes, effectiveConfig)
-            return decodeEmbeddedTag24(outerItem, effectiveConfig, era, maxMessageBytes, decoder)
+            val innerBytes = unwrapTag24Bytes(bytes, effectiveConfig, era, maxMessageBytes, requireFullInput = true)
+            val innerConfig = reduceNestingDepth(effectiveConfig, 1)
+            val innerItem = Cbor.decodeFull(innerBytes, innerConfig)
+            return KeepRaw(decoder.decode(innerItem), innerBytes)
         }
 
         /**
@@ -406,13 +413,10 @@ public class KeepRaw<out T> private constructor(
             decoder: CborItemDecoder<T>,
         ): KeepRaw<T> {
             val effectiveConfig = constrainMaxMessageBytes(config, maxMessageBytes)
-            val outerResult = Cbor.decodeFirst(bytes, effectiveConfig)
-            if (outerResult.bytesConsumed > maxMessageBytes) {
-                throw CborException(
-                    "CBOR Tag 24 outer payload length (${outerResult.bytesConsumed} bytes) exceeds maxMessageBytes ($maxMessageBytes)",
-                )
-            }
-            return decodeEmbeddedTag24(outerResult.item, effectiveConfig, era, maxMessageBytes, decoder)
+            val innerBytes = unwrapTag24Bytes(bytes, effectiveConfig, era, maxMessageBytes, requireFullInput = false)
+            val innerConfig = reduceNestingDepth(effectiveConfig, 1)
+            val innerItem = Cbor.decodeFull(innerBytes, innerConfig)
+            return KeepRaw(decoder.decode(innerItem), innerBytes)
         }
 
         /**
@@ -534,6 +538,86 @@ public class KeepRaw<out T> private constructor(
         ): KeepRaw<T> = KeepRaw(value, rawBytes.copyOf())
 
         @JvmSynthetic
+        internal fun <T> trustedFromOwnedBytes(
+            value: T,
+            ownedBytes: ByteArray,
+        ): KeepRaw<T> = KeepRaw(value, ownedBytes)
+
+        @JvmSynthetic
+        internal fun reduceNestingDepth(
+            config: CborDecoderConfig,
+            depthConsumed: Int,
+        ): CborDecoderConfig {
+            if (depthConsumed <= 0) return config
+            CardanoConfigCache.reduceCachedOrNull(config, depthConsumed)?.let { return it }
+            val maxDepth = minOf(config.maxNestingDepth, config.streamConstraints.maxNestingDepth)
+            if (depthConsumed > maxDepth) {
+                throw CborException("Maximum CBOR nesting depth ($maxDepth) exceeded by embedded Tag 24 depth ($depthConsumed)")
+            }
+            val reduced = maxDepth - depthConsumed
+            return config.copy(
+                maxNestingDepth = reduced,
+                streamConstraints = config.streamConstraints.copy(maxNestingDepth = reduced),
+            )
+        }
+
+        private fun unwrapTag24Bytes(
+            bytes: ByteArray,
+            effectiveConfig: CborDecoderConfig,
+            era: CardanoEra,
+            maxMessageBytes: Long,
+            requireFullInput: Boolean,
+        ): ByteArray {
+            val parser = CborParser.fromBytes(bytes, config = effectiveConfig)
+            val firstTok =
+                parser.nextTokenBlocking()
+                    ?: throw CborException("Empty CBOR input for Tag 24 (#6.24)", offset = 0L)
+            if (firstTok != CborTokenType.TAG || parser.tagValue != CborTag.ENCODED_CBOR.toULong()) {
+                throw CborException("Expected CBOR Tag 24 (#6.24) embedded CBOR byte string, got $firstTok")
+            }
+            val bodyTok =
+                parser.nextTokenBlocking()
+                    ?: throw CborException("Truncated CBOR Tag 24 (#6.24) embedded CBOR byte string", offset = parser.streamOffset)
+            if (bodyTok == CborTokenType.TAG) {
+                throw CborException("Expected single CBOR Tag 24 (#6.24), got nested tag ${parser.tagValue}")
+            }
+            if (bodyTok != CborTokenType.BYTE_STRING && bodyTok != CborTokenType.START_INDEFINITE_BYTE_STRING) {
+                throw CborException("CBOR Tag 24 (#6.24) must wrap a byte string, got $bodyTok")
+            }
+            if (bodyTok == CborTokenType.START_INDEFINITE_BYTE_STRING && era == CardanoEra.CONWAY) {
+                throw CborException("Conway embedded CBOR (#6.24) requires a definite-length byte string")
+            }
+            if (bodyTok == CborTokenType.BYTE_STRING) {
+                val innerLen = parser.currentLength
+                if (innerLen > maxMessageBytes) {
+                    throw CborException("Embedded CBOR Tag 24 payload length ($innerLen bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+                }
+                if (innerLen > Int.MAX_VALUE.toLong()) {
+                    throw CborException("KeepRaw retained slice length ($innerLen bytes) exceeds ByteArray capacity (${Int.MAX_VALUE})")
+                }
+            }
+            val innerBytes = parser.readBytesBlocking()
+            if (innerBytes.size.toLong() > maxMessageBytes) {
+                throw CborException(
+                    "Embedded CBOR Tag 24 payload length (${innerBytes.size} bytes) exceeds maxMessageBytes ($maxMessageBytes)",
+                )
+            }
+            if (requireFullInput) {
+                if (parser.nextTokenBlocking() != null) {
+                    throw CborException(
+                        "Trailing bytes after CBOR Tag 24 (#6.24) item at offset ${parser.currentOffset}",
+                        offset = parser.currentOffset,
+                    )
+                }
+            } else if (parser.streamOffset > maxMessageBytes) {
+                throw CborException(
+                    "CBOR Tag 24 outer payload length (${parser.streamOffset} bytes) exceeds maxMessageBytes ($maxMessageBytes)",
+                )
+            }
+            return innerBytes
+        }
+
+        @JvmSynthetic
         internal fun constrainMaxMessageBytes(
             config: CborDecoderConfig,
             maxMessageBytes: Long,
@@ -571,5 +655,98 @@ public class KeepRaw<out T> private constructor(
 
         private fun hasCustomEquals(cls: Class<*>): Boolean =
             cls.getMethod("equals", Any::class.java).declaringClass != Any::class.java
+    }
+}
+
+internal const val DEFAULT_READER_MAX_NESTING_DEPTH: Int = 65_536
+
+internal object CardanoConfigCache {
+    private const val MAX_CACHED_DEPTH: Int = 32
+
+    private class CachedDepthEntry(
+        val family: Array<CborDecoderConfig>,
+        val consumed: Int,
+        val plutusConfig: CborDecoderConfig,
+    )
+
+    private val READER_ERA_CONFIGS: Array<CborDecoderConfig>
+    private val BY_CONFIG: IdentityHashMap<CborDecoderConfig, CachedDepthEntry>
+
+    init {
+        val map = IdentityHashMap<CborDecoderConfig, CachedDepthEntry>(512)
+        val seenBases = IdentityHashMap<CborDecoderConfig, CborDecoderConfig>(16)
+
+        fun buildPlutus(c: CborDecoderConfig): CborDecoderConfig =
+            if (c.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.KEEP_ALL &&
+                c.mapKeyTracking == MapKeyTracking.NONE &&
+                !c.validateBignumTags
+            ) {
+                c
+            } else {
+                c.copy(
+                    duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_ALL,
+                    mapKeyTracking = MapKeyTracking.NONE,
+                    validateBignumTags = false,
+                )
+            }
+
+        fun registerFamily(base: CborDecoderConfig) {
+            if (map.containsKey(base)) return
+            val baseMax = minOf(base.maxNestingDepth, base.streamConstraints.maxNestingDepth)
+            val limit = minOf(MAX_CACHED_DEPTH, baseMax)
+            val family =
+                Array(limit + 1) { d ->
+                    if (d == 0) {
+                        base
+                    } else {
+                        val reduced = baseMax - d
+                        base.copy(
+                            maxNestingDepth = reduced,
+                            streamConstraints = base.streamConstraints.copy(maxNestingDepth = reduced),
+                        )
+                    }
+                }
+            for (d in 0..limit) {
+                val cfg = family[d]
+                map[cfg] = CachedDepthEntry(family, d, buildPlutus(cfg))
+            }
+        }
+
+        val eras = CardanoEra.entries
+        READER_ERA_CONFIGS =
+            Array(eras.size) { ordinal ->
+                val eraBase = eras[ordinal].decoderConfig
+                registerFamily(eraBase)
+                seenBases.getOrPut(eraBase) {
+                    eraBase.copy(
+                        maxNestingDepth = DEFAULT_READER_MAX_NESTING_DEPTH,
+                        streamConstraints = eraBase.streamConstraints.copy(maxNestingDepth = DEFAULT_READER_MAX_NESTING_DEPTH),
+                    ).also { registerFamily(it) }
+                }
+            }
+        BY_CONFIG = map
+    }
+
+    @JvmSynthetic
+    fun readerConfig(era: CardanoEra): CborDecoderConfig = READER_ERA_CONFIGS[era.ordinal]
+
+    @JvmSynthetic
+    fun reduceCachedOrNull(
+        config: CborDecoderConfig,
+        depthConsumed: Int,
+    ): CborDecoderConfig? {
+        val entry = BY_CONFIG[config] ?: return null
+        val target = entry.consumed + depthConsumed
+        return if (target < entry.family.size) entry.family[target] else null
+    }
+
+    @JvmSynthetic
+    fun plutusConfigOrNull(
+        config: CborDecoderConfig,
+        maxMessageBytes: Long,
+    ): CborDecoderConfig? {
+        val entry = BY_CONFIG[config] ?: return null
+        if (maxMessageBytes < config.streamConstraints.maxDocumentBytes) return null
+        return entry.plutusConfig
     }
 }

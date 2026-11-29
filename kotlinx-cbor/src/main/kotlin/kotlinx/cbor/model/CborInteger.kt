@@ -137,6 +137,9 @@ public class CborInteger : CborDiscreteNumber {
     }
 
     @JvmSynthetic
+    internal fun cachedBigIntegerOrNull(): BigInteger? = cachedValue
+
+    @JvmSynthetic
     internal fun copyWithTag(newTag: CborTag?): CborInteger =
         CborInteger(
             rawBits = ulongValue.toLong(),

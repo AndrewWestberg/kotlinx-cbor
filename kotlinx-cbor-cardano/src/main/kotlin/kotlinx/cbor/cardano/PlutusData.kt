@@ -21,6 +21,7 @@ import kotlinx.cbor.model.CborMap
 import kotlinx.cbor.model.CborTag
 import java.math.BigInteger
 import java.util.Arrays
+import java.util.Collections
 
 /**
  * Strongly typed Cardano Plutus Core `Data` AST (`PlutusCore.Data` / `plutus_data` CDDL) supporting:
@@ -196,8 +197,10 @@ public sealed class PlutusData : Comparable<PlutusData> {
         internal val fieldsChunked: Boolean,
         @Suppress("UNUSED_PARAMETER")
         unsignedMarker: Boolean,
+        copyFields: Boolean = true,
     ) : PlutusData() {
-        public val fields: kotlin.collections.List<PlutusData> = fields.toList()
+        public val fields: kotlin.collections.List<PlutusData> =
+            if (copyFields) fields.toList() else wrapOwnedList(fields)
 
         /** Signed view of the unsigned 64-bit constructor alternative (`0..Long.MAX_VALUE` for standard indices). */
         public val alternative: Long
@@ -268,6 +271,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
                     generalOuterChunked = generalOuterChunked && (useGeneralTag102 || alternative > 127uL),
                     fieldsChunked = fieldsChunked,
                     unsignedMarker = true,
+                    copyFields = false,
                 )
         }
     }
@@ -281,8 +285,10 @@ public sealed class PlutusData : Comparable<PlutusData> {
         internal val chunked: Boolean,
         @Suppress("UNUSED_PARAMETER")
         wireMarker: Boolean,
+        copyEntries: Boolean = true,
     ) : PlutusData() {
-        public val entries: kotlin.collections.List<Pair<PlutusData, PlutusData>> = entries.toList()
+        public val entries: kotlin.collections.List<Pair<PlutusData, PlutusData>> =
+            if (copyEntries) entries.toList() else wrapOwnedList(entries)
 
         public constructor(entries: kotlin.collections.List<Pair<PlutusData, PlutusData>>) : this(
             entries = entries,
@@ -313,7 +319,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
             internal fun fromDecoded(
                 entries: kotlin.collections.List<Pair<PlutusData, PlutusData>>,
                 chunked: Boolean,
-            ): Map = Map(entries = entries, chunked = chunked, wireMarker = true)
+            ): Map = Map(entries = entries, chunked = chunked, wireMarker = true, copyEntries = false)
         }
     }
 
@@ -326,8 +332,10 @@ public sealed class PlutusData : Comparable<PlutusData> {
         internal val chunked: Boolean,
         @Suppress("UNUSED_PARAMETER")
         wireMarker: Boolean,
+        copyItems: Boolean = true,
     ) : PlutusData() {
-        public val items: kotlin.collections.List<PlutusData> = items.toList()
+        public val items: kotlin.collections.List<PlutusData> =
+            if (copyItems) items.toList() else wrapOwnedList(items)
 
         public constructor(items: kotlin.collections.List<PlutusData>) : this(
             items = items,
@@ -350,7 +358,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
             internal fun fromDecoded(
                 items: kotlin.collections.List<PlutusData>,
                 chunked: Boolean,
-            ): List = List(items = items, chunked = chunked, wireMarker = true)
+            ): List = List(items = items, chunked = chunked, wireMarker = true, copyItems = false)
         }
     }
 
@@ -495,11 +503,13 @@ public sealed class PlutusData : Comparable<PlutusData> {
     /**
      * Plutus byte string (`B ByteString`) with 64-byte chunking (`bounded_bytes`).
      */
-    public class Bytes(
-        bytes: ByteArray,
-    ) : PlutusData() {
+    public class Bytes private constructor(
         @get:JvmSynthetic
-        internal val rawBytes: ByteArray = bytes.copyOf()
+        internal val rawBytes: ByteArray,
+        @Suppress("UNUSED_PARAMETER")
+        trustedMarker: Boolean,
+    ) : PlutusData() {
+        public constructor(bytes: ByteArray) : this(bytes.copyOf(), true)
 
         public val size: kotlin.Int
             get() = rawBytes.size
@@ -517,6 +527,11 @@ public sealed class PlutusData : Comparable<PlutusData> {
         override fun hashCode(): kotlin.Int = rawBytes.contentHashCode()
 
         override fun toString(): String = "PlutusData.Bytes(hex=${rawBytes.toHexString()})"
+
+        internal companion object {
+            @JvmSynthetic
+            internal fun trusted(ownedBytes: ByteArray): Bytes = Bytes(ownedBytes, true)
+        }
     }
 
     private enum class WireMode {
@@ -534,6 +549,8 @@ public sealed class PlutusData : Comparable<PlutusData> {
         private val EXTENDED_CONSTR_FIRST: ULong = 1280uL
         private val EXTENDED_CONSTR_LAST: ULong = 1400uL
         private val GENERAL_CONSTR_TAG_ULONG: ULong = 102uL
+        private val MAX_UINT64_BIGINT: BigInteger = CborInteger.MAX_VALUE
+        private val SMALL_UINT_CACHE: Array<Int> = Array(256) { Int.fromUnsignedBits(Int.KIND_UNSIGNED, it.toLong()) }
 
         private val PLUTUS_ENCODER_CONFIG: CborEncoderConfig =
             CborEncoderConfig(
@@ -792,7 +809,13 @@ public sealed class PlutusData : Comparable<PlutusData> {
         public fun readFromBlocking(
             parser: CborParser,
             era: CardanoEra = CardanoEra.CONWAY,
-        ): PlutusData = readFromBlockingIterative(parser, era)
+        ): PlutusData = readFromBlockingIterative(parser, era, consumeCurrentToken = false)
+
+        @JvmSynthetic
+        internal fun readCurrentFromBlocking(
+            parser: CborParser,
+            era: CardanoEra = CardanoEra.CONWAY,
+        ): PlutusData = readFromBlockingIterative(parser, era, consumeCurrentToken = true)
 
         /**
          * Converts a [CborDataItem] into a [PlutusData] AST iteratively, reading [CborMap.entryPairs] so
@@ -808,17 +831,73 @@ public sealed class PlutusData : Comparable<PlutusData> {
             era: CardanoEra = CardanoEra.CONWAY,
         ): PlutusData = fromDataItemIterative(item)
 
-        private fun plutusDecoderConfig(
+        @JvmSynthetic
+        internal fun decodeOwnedSlice(
+            bytes: ByteArray,
+            offset: kotlin.Int,
+            length: kotlin.Int,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.CONWAY,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): PlutusData {
+            val effectiveConfig = plutusDecoderConfig(config, maxMessageBytes)
+            if (length.toLong() > maxMessageBytes) {
+                throw CborException("PlutusData CBOR payload length ($length bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+            }
+            return decodePreconfiguredSlice(bytes, offset, length, effectiveConfig, era)
+        }
+
+        @JvmSynthetic
+        internal fun decodePreconfiguredSlice(
+            bytes: ByteArray,
+            offset: kotlin.Int,
+            length: kotlin.Int,
+            preconfiguredPlutusConfig: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.CONWAY,
+        ): PlutusData {
+            val maxMsgBytes = preconfiguredPlutusConfig.streamConstraints.maxDocumentBytes
+            if (length.toLong() > maxMsgBytes) {
+                throw CborException("PlutusData CBOR payload length ($length bytes) exceeds maxMessageBytes ($maxMsgBytes)")
+            }
+            return CardanoParserPool.withBorrowedParser(bytes, offset, length, preconfiguredPlutusConfig) { parser ->
+                val result = readFromBlocking(parser, era)
+                if (parser.nextTokenBlocking() != null) {
+                    throw CborException(
+                        "Trailing bytes after PlutusData item at offset ${parser.currentOffset}",
+                        offset = parser.currentOffset,
+                        containerPath = "$",
+                    )
+                }
+                result
+            }
+        }
+
+        @JvmSynthetic
+        internal fun plutusDecoderConfig(
             base: CborDecoderConfig,
             maxMessageBytes: Long,
         ): CborDecoderConfig {
+            CardanoConfigCache.plutusConfigOrNull(base, maxMessageBytes)?.let { return it }
             val constrained = KeepRaw.constrainMaxMessageBytes(base, maxMessageBytes)
+            if (constrained.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.KEEP_ALL &&
+                constrained.mapKeyTracking == MapKeyTracking.NONE &&
+                !constrained.validateBignumTags
+            ) {
+                return constrained
+            }
             return constrained.copy(
                 duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_ALL,
                 mapKeyTracking = MapKeyTracking.NONE,
                 validateBignumTags = false,
             )
         }
+
+        private fun <T> wrapOwnedList(items: kotlin.collections.List<T>): kotlin.collections.List<T> =
+            when (items.size) {
+                0 -> emptyList()
+                1 -> Collections.singletonList(items[0])
+                else -> Collections.unmodifiableList(items)
+            }
 
         private fun List.effectiveChunked(mode: WireMode): Boolean =
             when (mode) {
@@ -937,7 +1016,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
                             Int.fromUnsignedBits(Int.KIND_NEGATIVE, parser.ulongValue.toLong())
                         CborTokenType.BYTE_STRING,
                         CborTokenType.START_INDEFINITE_BYTE_STRING,
-                        -> Bytes(readBoundedPlutusBytesSuspend(parser, tok, "PlutusData byte string"))
+                        -> Bytes.trusted(readBoundedPlutusBytesSuspend(parser, tok, "PlutusData byte string"))
                         CborTokenType.START_ARRAY -> {
                             stack.addLast(
                                 StreamDecodeFrame.ListFrame(
@@ -1093,30 +1172,143 @@ public sealed class PlutusData : Comparable<PlutusData> {
             }
         }
 
+        private const val PLUTUS_FRAME_LIST: kotlin.Int = 1
+        private const val PLUTUS_FRAME_CONSTR: kotlin.Int = 2
+        private const val PLUTUS_FRAME_MAP: kotlin.Int = 3
+        private const val PLUTUS_FLAG_CHUNKED: kotlin.Int = 1
+        private const val PLUTUS_FLAG_TAG102: kotlin.Int = 2
+        private const val PLUTUS_FLAG_OUTER_CHUNKED: kotlin.Int = 4
+        private const val MAX_RETAINED_PLUTUS_STACK: kotlin.Int = 4096
+
+        private class PlutusDecodeScratch {
+            var frameKinds = IntArray(16)
+            var frameFlags = IntArray(16)
+            var frameStarts = IntArray(16)
+            var frameAlts = LongArray(16)
+            var pendingKeys = arrayOfNulls<PlutusData>(16)
+            var depth: kotlin.Int = 0
+            val items = ArrayList<PlutusData>(32)
+            val pairs = ArrayList<Pair<PlutusData, PlutusData>>(16)
+
+            fun push(
+                kind: kotlin.Int,
+                flags: kotlin.Int,
+                startIdx: kotlin.Int,
+                alt: Long = 0L,
+            ) {
+                val d = depth
+                if (d == frameKinds.size) {
+                    val newCap = d * 2
+                    frameKinds = frameKinds.copyOf(newCap)
+                    frameFlags = frameFlags.copyOf(newCap)
+                    frameStarts = frameStarts.copyOf(newCap)
+                    frameAlts = frameAlts.copyOf(newCap)
+                    pendingKeys = pendingKeys.copyOf(newCap)
+                }
+                frameKinds[d] = kind
+                frameFlags[d] = flags
+                frameStarts[d] = startIdx
+                frameAlts[d] = alt
+                pendingKeys[d] = null
+                depth = d + 1
+            }
+
+            fun resetAfterUse() {
+                for (i in 0 until depth) {
+                    pendingKeys[i] = null
+                }
+                depth = 0
+                items.clear()
+                pairs.clear()
+                if (frameKinds.size > MAX_RETAINED_PLUTUS_STACK) {
+                    frameKinds = IntArray(16)
+                    frameFlags = IntArray(16)
+                    frameStarts = IntArray(16)
+                    frameAlts = LongArray(16)
+                    pendingKeys = arrayOfNulls(16)
+                }
+                if (items.size > MAX_RETAINED_PLUTUS_STACK) {
+                    items.trimToSize()
+                }
+                if (pairs.size > MAX_RETAINED_PLUTUS_STACK) {
+                    pairs.trimToSize()
+                }
+            }
+        }
+
+        private class PlutusScratchPool {
+            val slots = arrayOfNulls<PlutusDecodeScratch>(8)
+            var count: kotlin.Int = 0
+        }
+
+        private val plutusScratchThreadPool = ThreadLocal.withInitial { PlutusScratchPool() }
+
         private fun readFromBlockingIterative(
             parser: CborParser,
             @Suppress("UNUSED_PARAMETER")
             era: CardanoEra,
+            consumeCurrentToken: Boolean = false,
         ): PlutusData {
-            val stack = ArrayDeque<StreamDecodeFrame>()
-            while (true) {
-                val tok =
-                    parser.nextTokenBlocking()
-                        ?: throw CborException(
-                            if (stack.isEmpty()) "Empty CBOR input for PlutusData" else "Truncated PlutusData stream",
-                            offset = parser.streamOffset,
+            val pool = plutusScratchThreadPool.get()
+            val scratch =
+                if (pool.count > 0) {
+                    val idx = --pool.count
+                    val s = pool.slots[idx]!!
+                    pool.slots[idx] = null
+                    s
+                } else {
+                    PlutusDecodeScratch()
+                }
+            try {
+                var useCurrent = consumeCurrentToken
+                while (true) {
+                    val tok =
+                        (
+                            if (useCurrent) {
+                                useCurrent = false
+                                parser.currentToken
+                            } else {
+                                parser.nextTokenBlocking()
+                            }
                         )
+                            ?: throw CborException(
+                                if (scratch.depth == 0) "Empty CBOR input for PlutusData" else "Truncated PlutusData stream",
+                                offset = parser.streamOffset,
+                            )
 
-                val completed: PlutusData? =
-                    when (tok) {
-                        CborTokenType.END_ARRAY -> {
-                            val top =
-                                stack.removeLastOrNull()
-                                    ?: throw CborException("Unexpected END_ARRAY in PlutusData", offset = parser.currentOffset)
-                            when (top) {
-                                is StreamDecodeFrame.ListFrame -> List.fromDecoded(top.items, chunked = top.chunked)
-                                is StreamDecodeFrame.ConstrFrame -> {
-                                    if (top.useGeneralTag102) {
+                    val completed: PlutusData? =
+                        when (tok) {
+                            CborTokenType.END_ARRAY -> {
+                                if (scratch.depth == 0) {
+                                    throw CborException("Unexpected END_ARRAY in PlutusData", offset = parser.currentOffset)
+                                }
+                                val topIdx = scratch.depth - 1
+                                val kind = scratch.frameKinds[topIdx]
+                                if (kind == PLUTUS_FRAME_MAP) {
+                                    throw CborException("Mismatched END_ARRAY inside PlutusData Map", offset = parser.currentOffset)
+                                }
+                                scratch.depth = topIdx
+                                val flags = scratch.frameFlags[topIdx]
+                                val start = scratch.frameStarts[topIdx]
+                                val count = scratch.items.size - start
+                                val ownedItems: kotlin.collections.List<PlutusData> =
+                                    when (count) {
+                                        0 -> emptyList()
+                                        1 -> Collections.singletonList(scratch.items.removeAt(start))
+                                        else -> {
+                                            val list = ArrayList<PlutusData>(count)
+                                            for (i in start until scratch.items.size) {
+                                                list.add(scratch.items[i])
+                                            }
+                                            scratch.items.subList(start, scratch.items.size).clear()
+                                            list
+                                        }
+                                    }
+                                if (kind == PLUTUS_FRAME_LIST) {
+                                    List.fromDecoded(ownedItems, chunked = (flags and PLUTUS_FLAG_CHUNKED) != 0)
+                                } else {
+                                    val useTag102 = (flags and PLUTUS_FLAG_TAG102) != 0
+                                    if (useTag102) {
                                         val outerEnd = parser.nextTokenBlocking()
                                         if (outerEnd != CborTokenType.END_ARRAY) {
                                             throw CborException(
@@ -1126,184 +1318,197 @@ public sealed class PlutusData : Comparable<PlutusData> {
                                         }
                                     }
                                     Constr.fromDecoded(
-                                        alternative = top.rawAlternative.toULong(),
-                                        fields = top.items,
-                                        useGeneralTag102 = top.useGeneralTag102,
-                                        generalOuterChunked = top.generalOuterChunked,
-                                        fieldsChunked = top.fieldsChunked,
+                                        alternative = scratch.frameAlts[topIdx].toULong(),
+                                        fields = ownedItems,
+                                        useGeneralTag102 = useTag102,
+                                        generalOuterChunked = (flags and PLUTUS_FLAG_OUTER_CHUNKED) != 0,
+                                        fieldsChunked = (flags and PLUTUS_FLAG_CHUNKED) != 0,
                                     )
                                 }
-                                is StreamDecodeFrame.MapFrame ->
-                                    throw CborException("Mismatched END_ARRAY inside PlutusData Map", offset = parser.currentOffset)
                             }
-                        }
-                        CborTokenType.END_MAP -> {
-                            val top =
-                                stack.removeLastOrNull() as? StreamDecodeFrame.MapFrame
-                                    ?: throw CborException("Unexpected END_MAP in PlutusData", offset = parser.currentOffset)
-                            if (top.pendingKey != null) {
-                                throw CborException("Odd element count in PlutusData Map", offset = parser.currentOffset)
+                            CborTokenType.END_MAP -> {
+                                if (scratch.depth == 0 || scratch.frameKinds[scratch.depth - 1] != PLUTUS_FRAME_MAP) {
+                                    throw CborException("Unexpected END_MAP in PlutusData", offset = parser.currentOffset)
+                                }
+                                val topIdx = scratch.depth - 1
+                                if (scratch.pendingKeys[topIdx] != null) {
+                                    throw CborException("Odd element count in PlutusData Map", offset = parser.currentOffset)
+                                }
+                                scratch.depth = topIdx
+                                val flags = scratch.frameFlags[topIdx]
+                                val start = scratch.frameStarts[topIdx]
+                                val count = scratch.pairs.size - start
+                                val ownedEntries: kotlin.collections.List<Pair<PlutusData, PlutusData>> =
+                                    when (count) {
+                                        0 -> emptyList()
+                                        1 -> Collections.singletonList(scratch.pairs.removeAt(start))
+                                        else -> {
+                                            val list = ArrayList<Pair<PlutusData, PlutusData>>(count)
+                                            for (i in start until scratch.pairs.size) {
+                                                list.add(scratch.pairs[i])
+                                            }
+                                            scratch.pairs.subList(start, scratch.pairs.size).clear()
+                                            list
+                                        }
+                                    }
+                                Map.fromDecoded(ownedEntries, chunked = (flags and PLUTUS_FLAG_CHUNKED) != 0)
                             }
-                            Map.fromDecoded(top.entries, chunked = top.chunked)
-                        }
-                        CborTokenType.UNSIGNED_INTEGER ->
-                            Int.fromUnsignedBits(Int.KIND_UNSIGNED, parser.ulongValue.toLong())
-                        CborTokenType.NEGATIVE_INTEGER ->
-                            Int.fromUnsignedBits(Int.KIND_NEGATIVE, parser.ulongValue.toLong())
-                        CborTokenType.BYTE_STRING,
-                        CborTokenType.START_INDEFINITE_BYTE_STRING,
-                        -> Bytes(readBoundedPlutusBytesBlocking(parser, tok, "PlutusData byte string"))
-                        CborTokenType.START_ARRAY -> {
-                            stack.addLast(
-                                StreamDecodeFrame.ListFrame(
-                                    items = ArrayList(preallocateCollectionCapacity(parser)),
-                                    chunked = parser.isCurrentIndefinite,
-                                ),
-                            )
-                            null
-                        }
-                        CborTokenType.START_MAP -> {
-                            stack.addLast(
-                                StreamDecodeFrame.MapFrame(
-                                    entries = ArrayList(preallocateCollectionCapacity(parser)),
-                                    chunked = parser.isCurrentIndefinite,
-                                ),
-                            )
-                            null
-                        }
-                        CborTokenType.TAG -> {
-                            val tagNum = parser.tagValue
-                            val innerTok =
-                                parser.nextTokenBlocking()
-                                    ?: throw CborException("Truncated tagged PlutusData item", offset = parser.streamOffset)
-                            if (innerTok == CborTokenType.TAG) {
+                            CborTokenType.UNSIGNED_INTEGER -> {
+                                val u = parser.ulongValue
+                                if (u <= 255uL) SMALL_UINT_CACHE[u.toInt()] else Int.fromUnsignedBits(Int.KIND_UNSIGNED, u.toLong())
+                            }
+                            CborTokenType.NEGATIVE_INTEGER -> Int.fromUnsignedBits(Int.KIND_NEGATIVE, parser.ulongValue.toLong())
+                            CborTokenType.BYTE_STRING,
+                            CborTokenType.START_INDEFINITE_BYTE_STRING,
+                            -> Bytes.trusted(readBoundedPlutusBytesBlocking(parser, tok, "PlutusData byte string"))
+                            CborTokenType.START_ARRAY -> {
+                                scratch.push(
+                                    kind = PLUTUS_FRAME_LIST,
+                                    flags = if (parser.isCurrentIndefinite) PLUTUS_FLAG_CHUNKED else 0,
+                                    startIdx = scratch.items.size,
+                                )
+                                null
+                            }
+                            CborTokenType.START_MAP -> {
+                                scratch.push(
+                                    kind = PLUTUS_FRAME_MAP,
+                                    flags = if (parser.isCurrentIndefinite) PLUTUS_FLAG_CHUNKED else 0,
+                                    startIdx = scratch.pairs.size,
+                                )
+                                null
+                            }
+                            CborTokenType.TAG -> {
+                                val tagNum = parser.tagValue
+                                val innerTok =
+                                    parser.nextTokenBlocking()
+                                        ?: throw CborException("Truncated tagged PlutusData item", offset = parser.streamOffset)
+                                if (innerTok == CborTokenType.TAG) {
+                                    throw CborException(
+                                        "PlutusData does not allow nested enclosing tags ($tagNum(${parser.tagValue}))",
+                                        offset = parser.currentOffset,
+                                    )
+                                }
+                                when {
+                                    tagNum in COMPACT_CONSTR_FIRST..COMPACT_CONSTR_LAST -> {
+                                        if (innerTok != CborTokenType.START_ARRAY) {
+                                            throw CborException(
+                                                "PlutusData Constr tag $tagNum requires a CBOR array, got $innerTok",
+                                                offset = parser.currentOffset,
+                                            )
+                                        }
+                                        scratch.push(
+                                            kind = PLUTUS_FRAME_CONSTR,
+                                            flags = if (parser.isCurrentIndefinite) PLUTUS_FLAG_CHUNKED else 0,
+                                            startIdx = scratch.items.size,
+                                            alt = (tagNum - COMPACT_CONSTR_FIRST).toLong(),
+                                        )
+                                        null
+                                    }
+                                    tagNum in EXTENDED_CONSTR_FIRST..EXTENDED_CONSTR_LAST -> {
+                                        if (innerTok != CborTokenType.START_ARRAY) {
+                                            throw CborException(
+                                                "PlutusData Constr tag $tagNum requires a CBOR array, got $innerTok",
+                                                offset = parser.currentOffset,
+                                            )
+                                        }
+                                        scratch.push(
+                                            kind = PLUTUS_FRAME_CONSTR,
+                                            flags = if (parser.isCurrentIndefinite) PLUTUS_FLAG_CHUNKED else 0,
+                                            startIdx = scratch.items.size,
+                                            alt = ((tagNum - EXTENDED_CONSTR_FIRST) + 7uL).toLong(),
+                                        )
+                                        null
+                                    }
+                                    tagNum == GENERAL_CONSTR_TAG_ULONG -> {
+                                        if (innerTok != CborTokenType.START_ARRAY) {
+                                            throw CborException(
+                                                "PlutusData general Constr tag 102 requires a CBOR array, got $innerTok",
+                                                offset = parser.currentOffset,
+                                            )
+                                        }
+                                        val outerChunked = parser.isCurrentIndefinite
+                                        if (!outerChunked && parser.currentLength != 2L) {
+                                            throw CborException(
+                                                "PlutusData Constr tag 102 requires a 2-element array, got size=${parser.currentLength}",
+                                                offset = parser.currentOffset,
+                                            )
+                                        }
+                                        val discTok =
+                                            parser.nextTokenBlocking()
+                                                ?: throw CborException("Truncated Constr tag 102 discriminator", offset = parser.streamOffset)
+                                        if (discTok != CborTokenType.UNSIGNED_INTEGER) {
+                                            throw CborException(
+                                                "PlutusData Constr tag 102 discriminator must be an untagged unsigned 64-bit integer, got $discTok",
+                                                offset = parser.currentOffset,
+                                            )
+                                        }
+                                        val disc = parser.ulongValue
+                                        val fieldsTok =
+                                            parser.nextTokenBlocking()
+                                                ?: throw CborException("Truncated Constr tag 102 fields", offset = parser.streamOffset)
+                                        if (fieldsTok == CborTokenType.TAG) {
+                                            throw CborException(
+                                                "PlutusData Constr tag 102 fields list must be untagged, got tag ${parser.tagValue}",
+                                                offset = parser.currentOffset,
+                                            )
+                                        }
+                                        if (fieldsTok != CborTokenType.START_ARRAY) {
+                                            throw CborException(
+                                                "PlutusData Constr tag 102 fields requires a CBOR array, got $fieldsTok",
+                                                offset = parser.currentOffset,
+                                            )
+                                        }
+                                        var flags = PLUTUS_FLAG_TAG102
+                                        if (outerChunked) flags = flags or PLUTUS_FLAG_OUTER_CHUNKED
+                                        if (parser.isCurrentIndefinite) flags = flags or PLUTUS_FLAG_CHUNKED
+                                        scratch.push(
+                                            kind = PLUTUS_FRAME_CONSTR,
+                                            flags = flags,
+                                            startIdx = scratch.items.size,
+                                            alt = disc.toLong(),
+                                        )
+                                        null
+                                    }
+                                    tagNum == 2uL || tagNum == 3uL -> {
+                                        if (innerTok != CborTokenType.BYTE_STRING && innerTok != CborTokenType.START_INDEFINITE_BYTE_STRING) {
+                                            throw CborException(
+                                                "PlutusData bignum tag $tagNum requires a byte string, got $innerTok",
+                                                offset = parser.currentOffset,
+                                            )
+                                        }
+                                        val mag = readBoundedPlutusBytesBlocking(parser, innerTok, "PlutusData bignum (tag $tagNum)")
+                                        decodePlutusBignum(tagNum, mag)
+                                    }
+                                    else -> throw CborException("Unsupported CBOR tag $tagNum in PlutusData", offset = parser.currentOffset)
+                                }
+                            }
+                            else ->
                                 throw CborException(
-                                    "PlutusData does not allow nested enclosing tags ($tagNum(${parser.tagValue}))",
+                                    "Unsupported CBOR token $tok in PlutusData (text strings, floats, and simple values are invalid)",
                                     offset = parser.currentOffset,
                                 )
-                            }
-                            when {
-                                tagNum in COMPACT_CONSTR_FIRST..COMPACT_CONSTR_LAST -> {
-                                    if (innerTok != CborTokenType.START_ARRAY) {
-                                        throw CborException(
-                                            "PlutusData Constr tag $tagNum requires a CBOR array, got $innerTok",
-                                            offset = parser.currentOffset,
-                                        )
-                                    }
-                                    stack.addLast(
-                                        StreamDecodeFrame.ConstrFrame(
-                                            rawAlternative = (tagNum - COMPACT_CONSTR_FIRST).toLong(),
-                                            useGeneralTag102 = false,
-                                            generalOuterChunked = false,
-                                            fieldsChunked = parser.isCurrentIndefinite,
-                                            items = ArrayList(preallocateCollectionCapacity(parser)),
-                                        ),
-                                    )
-                                    null
-                                }
-                                tagNum in EXTENDED_CONSTR_FIRST..EXTENDED_CONSTR_LAST -> {
-                                    if (innerTok != CborTokenType.START_ARRAY) {
-                                        throw CborException(
-                                            "PlutusData Constr tag $tagNum requires a CBOR array, got $innerTok",
-                                            offset = parser.currentOffset,
-                                        )
-                                    }
-                                    stack.addLast(
-                                        StreamDecodeFrame.ConstrFrame(
-                                            rawAlternative = ((tagNum - EXTENDED_CONSTR_FIRST) + 7uL).toLong(),
-                                            useGeneralTag102 = false,
-                                            generalOuterChunked = false,
-                                            fieldsChunked = parser.isCurrentIndefinite,
-                                            items = ArrayList(preallocateCollectionCapacity(parser)),
-                                        ),
-                                    )
-                                    null
-                                }
-                                tagNum == GENERAL_CONSTR_TAG_ULONG -> {
-                                    if (innerTok != CborTokenType.START_ARRAY) {
-                                        throw CborException(
-                                            "PlutusData general Constr tag 102 requires a CBOR array, got $innerTok",
-                                            offset = parser.currentOffset,
-                                        )
-                                    }
-                                    val outerChunked = parser.isCurrentIndefinite
-                                    if (!outerChunked && parser.currentLength != 2L) {
-                                        throw CborException(
-                                            "PlutusData Constr tag 102 requires a 2-element array, got size=${parser.currentLength}",
-                                            offset = parser.currentOffset,
-                                        )
-                                    }
-                                    val discTok =
-                                        parser.nextTokenBlocking()
-                                            ?: throw CborException("Truncated Constr tag 102 discriminator", offset = parser.streamOffset)
-                                    if (discTok != CborTokenType.UNSIGNED_INTEGER) {
-                                        throw CborException(
-                                            "PlutusData Constr tag 102 discriminator must be an untagged unsigned 64-bit integer, got $discTok",
-                                            offset = parser.currentOffset,
-                                        )
-                                    }
-                                    val disc = parser.ulongValue
-                                    val fieldsTok =
-                                        parser.nextTokenBlocking()
-                                            ?: throw CborException("Truncated Constr tag 102 fields", offset = parser.streamOffset)
-                                    if (fieldsTok == CborTokenType.TAG) {
-                                        throw CborException(
-                                            "PlutusData Constr tag 102 fields list must be untagged, got tag ${parser.tagValue}",
-                                            offset = parser.currentOffset,
-                                        )
-                                    }
-                                    if (fieldsTok != CborTokenType.START_ARRAY) {
-                                        throw CborException(
-                                            "PlutusData Constr tag 102 fields requires a CBOR array, got $fieldsTok",
-                                            offset = parser.currentOffset,
-                                        )
-                                    }
-                                    stack.addLast(
-                                        StreamDecodeFrame.ConstrFrame(
-                                            rawAlternative = disc.toLong(),
-                                            useGeneralTag102 = true,
-                                            generalOuterChunked = outerChunked,
-                                            fieldsChunked = parser.isCurrentIndefinite,
-                                            items = ArrayList(preallocateCollectionCapacity(parser)),
-                                        ),
-                                    )
-                                    null
-                                }
-                                tagNum == 2uL || tagNum == 3uL -> {
-                                    if (innerTok != CborTokenType.BYTE_STRING && innerTok != CborTokenType.START_INDEFINITE_BYTE_STRING) {
-                                        throw CborException(
-                                            "PlutusData bignum tag $tagNum requires a byte string, got $innerTok",
-                                            offset = parser.currentOffset,
-                                        )
-                                    }
-                                    val mag = readBoundedPlutusBytesBlocking(parser, innerTok, "PlutusData bignum (tag $tagNum)")
-                                    decodePlutusBignum(tagNum, mag)
-                                }
-                                else -> throw CborException("Unsupported CBOR tag $tagNum in PlutusData", offset = parser.currentOffset)
-                            }
                         }
-                        else ->
-                            throw CborException(
-                                "Unsupported CBOR token $tok in PlutusData (text strings, floats, and simple values are invalid)",
-                                offset = parser.currentOffset,
-                            )
-                    }
 
-                if (completed != null) {
-                    if (stack.isEmpty()) return completed
-                    when (val parent = stack.last()) {
-                        is StreamDecodeFrame.ListFrame -> parent.items.add(completed)
-                        is StreamDecodeFrame.ConstrFrame -> parent.items.add(completed)
-                        is StreamDecodeFrame.MapFrame -> {
-                            val k = parent.pendingKey
+                    if (completed != null) {
+                        if (scratch.depth == 0) return completed
+                        val parentIdx = scratch.depth - 1
+                        if (scratch.frameKinds[parentIdx] != PLUTUS_FRAME_MAP) {
+                            scratch.items.add(completed)
+                        } else {
+                            val k = scratch.pendingKeys[parentIdx]
                             if (k == null) {
-                                parent.pendingKey = completed
+                                scratch.pendingKeys[parentIdx] = completed
                             } else {
-                                parent.entries.add(k to completed)
-                                parent.pendingKey = null
+                                scratch.pairs.add(k to completed)
+                                scratch.pendingKeys[parentIdx] = null
                             }
                         }
                     }
+                }
+            } finally {
+                scratch.resetAfterUse()
+                if (pool.count < pool.slots.size) {
+                    pool.slots[pool.count++] = scratch
                 }
             }
         }
@@ -3454,6 +3659,62 @@ public sealed class PlutusData : Comparable<PlutusData> {
                 offset = end
             }
             return CborByteString(chunked = true, chunks = chunks)
+        }
+    }
+}
+
+internal object CardanoParserPool {
+    private const val MAX_POOLED_PARSERS: Int = 8
+    private val EMPTY_BYTES = ByteArray(0)
+
+    private class ThreadSlots {
+        val slots = arrayOfNulls<CborParser>(MAX_POOLED_PARSERS)
+        var count: Int = 0
+    }
+
+    private val threadPool = ThreadLocal.withInitial { ThreadSlots() }
+
+    @JvmSynthetic
+    internal fun acquire(
+        bytes: ByteArray,
+        offset: Int,
+        length: Int,
+        config: CborDecoderConfig,
+    ): CborParser {
+        val pool = threadPool.get()
+        return if (pool.count > 0) {
+            val idx = --pool.count
+            val parser = pool.slots[idx]!!
+            pool.slots[idx] = null
+            parser.reset(bytes, offset, length, config)
+            parser
+        } else {
+            CborParser.fromBytes(bytes, offset, length, config)
+        }
+    }
+
+    @JvmSynthetic
+    internal fun release(parser: CborParser) {
+        parser.reset(EMPTY_BYTES, 0, 0, parser.config)
+        val pool = threadPool.get()
+        if (pool.count < MAX_POOLED_PARSERS) {
+            pool.slots[pool.count++] = parser
+        }
+    }
+
+    @JvmSynthetic
+    internal inline fun <T> withBorrowedParser(
+        bytes: ByteArray,
+        offset: Int,
+        length: Int,
+        config: CborDecoderConfig,
+        block: (CborParser) -> T,
+    ): T {
+        val parser = acquire(bytes, offset, length, config)
+        try {
+            return block(parser)
+        } finally {
+            release(parser)
         }
     }
 }

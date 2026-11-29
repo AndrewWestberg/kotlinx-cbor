@@ -198,6 +198,7 @@ public class CborTextString
                 cbor: Any,
                 chunked: Boolean = false,
                 chunks: MutableList<CborTextString> = mutableListOf(),
-            ): CborTextString = CborTextString(null, tag, cbor, chunked, emptyFlow(), chunks, trustedSlice = true)
+                value: String? = null,
+            ): CborTextString = CborTextString(value, tag, cbor, chunked, emptyFlow(), chunks, trustedSlice = true)
         }
     }

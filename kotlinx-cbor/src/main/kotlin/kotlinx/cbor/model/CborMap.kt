@@ -17,7 +17,7 @@ public class CborMap
     private constructor(
         @get:JvmSynthetic
         internal val rawItems: MutableMap<CborDataItem, CborDataItem>,
-        private val items: InvalidatingMutableMap<CborDataItem, CborDataItem>,
+        private val items: MutableMap<CborDataItem, CborDataItem>,
         tag: CborTag?,
         rawSlice: Any?,
         public val chunked: Boolean,
@@ -27,7 +27,12 @@ public class CborMap
         public val preserveEntryOrder: Boolean = false,
         @get:JvmSynthetic
         internal val exclusiveRawItems: Boolean = false,
+        private val unmodifiable: Boolean = false,
     ) : CborDataItem(CborMajorType.MAP, tag, rawSlice), MutableMap<CborDataItem, CborDataItem> by items {
+        @get:JvmSynthetic
+        internal val isUnmodifiable: Boolean
+            get() = unmodifiable
+
         private var updatingRawPairs: Boolean = false
 
         @get:JvmSynthetic
@@ -67,11 +72,13 @@ public class CborMap
         )
 
         init {
-            items.owner = this
-            items.beforeInvalidate = {
-                verifiedImmutablePlainKeys = false
-                if (!updatingRawPairs) {
-                    rawEntryPairs = null
+            if (items is InvalidatingMutableMap<*, *>) {
+                items.owner = this
+                items.beforeInvalidate = {
+                    verifiedImmutablePlainKeys = false
+                    if (!updatingRawPairs) {
+                        rawEntryPairs = null
+                    }
                 }
             }
             if (!trustedSlice) {
@@ -80,7 +87,7 @@ public class CborMap
                     validateContainerSlice(initialSlice, CborMajorType.MAP, chunked, "CborMap")
                 }
             }
-            if (hasRawWire) {
+            if (!unmodifiable && hasRawWire) {
                 registerCachedSubtree()
             }
         }
@@ -182,6 +189,22 @@ public class CborMap
         @JvmSynthetic
         internal fun copyWithTag(newTag: CborTag?): CborMap {
             val slice = rawWireOrNull()
+            if (unmodifiable) {
+                return CborMap(
+                    rawItems = rawItems,
+                    items = items,
+                    tag = newTag,
+                    rawSlice = slice,
+                    chunked = chunked,
+                    chunkWriterFlow = chunkWriterFlow,
+                    trustedSlice = slice != null,
+                    rawEntryPairs = rawEntryPairs,
+                    preserveEntryOrder = preserveEntryOrder,
+                    unmodifiable = true,
+                ).also { copy ->
+                    copy.flowCollected = flowCollected
+                }
+            }
             return CborMap(
                 rawItems = rawItems,
                 items = InvalidatingMutableMap(rawItems),
@@ -202,6 +225,7 @@ public class CborMap
             key: CborDataItem,
             value: CborDataItem,
         ): CborDataItem? {
+            if (unmodifiable) throw UnsupportedOperationException("CborMap is unmodifiable")
             updatingRawPairs = true
             return try {
                 val prev = materializedItems().put(key, value)
@@ -218,6 +242,7 @@ public class CborMap
         }
 
         override fun remove(key: CborDataItem): CborDataItem? {
+            if (unmodifiable) throw UnsupportedOperationException("CborMap is unmodifiable")
             updatingRawPairs = true
             return try {
                 val prev = materializedItems().remove(key)
@@ -233,12 +258,14 @@ public class CborMap
         }
 
         override fun putAll(from: Map<out CborDataItem, CborDataItem>) {
+            if (unmodifiable) throw UnsupportedOperationException("CborMap is unmodifiable")
             for ((k, v) in from) {
                 put(k, v)
             }
         }
 
         override fun clear() {
+            if (unmodifiable) throw UnsupportedOperationException("CborMap is unmodifiable")
             updatingRawPairs = true
             try {
                 items.clear()
@@ -942,9 +969,10 @@ public class CborMap
             internal fun trusted(
                 items: MutableMap<CborDataItem, CborDataItem>,
                 tag: CborTag?,
-                cbor: Any,
+                cbor: Any?,
                 chunked: Boolean,
                 rawEntryPairs: MutableList<Pair<CborDataItem, CborDataItem>>? = null,
+                preserveEntryOrder: Boolean = false,
             ): CborMap =
                 CborMap(
                     rawItems = items,
@@ -955,10 +983,152 @@ public class CborMap
                     chunkWriterFlow = emptyFlow(),
                     trustedSlice = true,
                     rawEntryPairs = rawEntryPairs,
+                    preserveEntryOrder = preserveEntryOrder,
                     exclusiveRawItems = true,
                 )
+
+            @JvmSynthetic
+            internal fun trustedSmallUnmodifiable(
+                kvs: Array<CborDataItem>,
+                tag: CborTag?,
+                cbor: Any?,
+                chunked: Boolean,
+                rawEntryPairs: List<Pair<CborDataItem, CborDataItem>>? = null,
+                preserveEntryOrder: Boolean = false,
+            ): CborMap {
+                @Suppress("UNCHECKED_CAST")
+                val unmod: MutableMap<CborDataItem, CborDataItem> =
+                    if (kvs.isEmpty()) {
+                        java.util.Collections.emptyMap<CborDataItem, CborDataItem>() as MutableMap<CborDataItem, CborDataItem>
+                    } else {
+                        SmallUnmodifiableCborMap(kvs) as MutableMap<CborDataItem, CborDataItem>
+                    }
+
+                @Suppress("UNCHECKED_CAST")
+                val unmodPairs =
+                    rawEntryPairs?.let {
+                        java.util.Collections.unmodifiableList(it) as MutableList<Pair<CborDataItem, CborDataItem>>
+                    }
+                return CborMap(
+                    rawItems = unmod,
+                    items = unmod,
+                    tag = tag,
+                    rawSlice = cbor,
+                    chunked = chunked,
+                    chunkWriterFlow = emptyFlow(),
+                    trustedSlice = true,
+                    rawEntryPairs = unmodPairs,
+                    preserveEntryOrder = preserveEntryOrder,
+                    unmodifiable = true,
+                )
+            }
+
+            @JvmSynthetic
+            internal fun trustedUnmodifiable(
+                items: Map<CborDataItem, CborDataItem>,
+                tag: CborTag?,
+                cbor: Any?,
+                chunked: Boolean,
+                rawEntryPairs: List<Pair<CborDataItem, CborDataItem>>? = null,
+                preserveEntryOrder: Boolean = false,
+                alreadyUnmodifiable: Boolean = false,
+            ): CborMap {
+                if (!alreadyUnmodifiable && items.size <= 8) {
+                    if (items.isEmpty()) {
+                        return trustedSmallUnmodifiable(EMPTY_DATA_ITEM_ARRAY, tag, cbor, chunked, rawEntryPairs, preserveEntryOrder)
+                    }
+                    val kvs = arrayOfNulls<CborDataItem>(items.size * 2)
+                    var pos = 0
+                    for ((k, v) in items) {
+                        kvs[pos++] = k
+                        kvs[pos++] = v
+                    }
+                    @Suppress("UNCHECKED_CAST")
+                    return trustedSmallUnmodifiable(kvs as Array<CborDataItem>, tag, cbor, chunked, rawEntryPairs, preserveEntryOrder)
+                }
+                @Suppress("UNCHECKED_CAST")
+                val unmod =
+                    if (alreadyUnmodifiable) {
+                        items as MutableMap<CborDataItem, CborDataItem>
+                    } else {
+                        java.util.Collections.unmodifiableMap(items) as MutableMap<CborDataItem, CborDataItem>
+                    }
+
+                @Suppress("UNCHECKED_CAST")
+                val unmodPairs =
+                    rawEntryPairs?.let {
+                        java.util.Collections.unmodifiableList(it) as MutableList<Pair<CborDataItem, CborDataItem>>
+                    }
+                return CborMap(
+                    rawItems = unmod,
+                    items = unmod,
+                    tag = tag,
+                    rawSlice = cbor,
+                    chunked = chunked,
+                    chunkWriterFlow = emptyFlow(),
+                    trustedSlice = true,
+                    rawEntryPairs = unmodPairs,
+                    preserveEntryOrder = preserveEntryOrder,
+                    unmodifiable = true,
+                )
+            }
         }
     }
+
+@JvmSynthetic
+internal val EMPTY_DATA_ITEM_ARRAY: Array<CborDataItem> = emptyArray()
+
+private class SmallUnmodifiableCborMap(
+    private val kvs: Array<CborDataItem>,
+) : java.util.AbstractMap<CborDataItem, CborDataItem>() {
+    override val size: Int
+        get() = kvs.size ushr 1
+
+    override fun isEmpty(): Boolean = kvs.isEmpty()
+
+    override fun containsKey(key: CborDataItem): Boolean {
+        var i = 0
+        while (i < kvs.size) {
+            if (kvs[i] == key) return true
+            i += 2
+        }
+        return false
+    }
+
+    override fun get(key: CborDataItem): CborDataItem? {
+        var i = 0
+        while (i < kvs.size) {
+            if (kvs[i] == key) return kvs[i + 1]
+            i += 2
+        }
+        return null
+    }
+
+    override val entries: MutableSet<MutableMap.MutableEntry<CborDataItem, CborDataItem>>
+        get() =
+            object : java.util.AbstractSet<MutableMap.MutableEntry<CborDataItem, CborDataItem>>() {
+                override val size: Int
+                    get() = kvs.size ushr 1
+
+                override fun iterator(): MutableIterator<MutableMap.MutableEntry<CborDataItem, CborDataItem>> =
+                    object : MutableIterator<MutableMap.MutableEntry<CborDataItem, CborDataItem>> {
+                        private var cursor = 0
+
+                        override fun hasNext(): Boolean = cursor < kvs.size
+
+                        override fun next(): MutableMap.MutableEntry<CborDataItem, CborDataItem> {
+                            if (cursor >= kvs.size) throw NoSuchElementException()
+                            val k = kvs[cursor]
+                            val v = kvs[cursor + 1]
+                            cursor += 2
+                            @Suppress("UNCHECKED_CAST")
+                            return SimpleImmutableEntry(k, v) as MutableMap.MutableEntry<CborDataItem, CborDataItem>
+                        }
+
+                        override fun remove(): Nothing = throw UnsupportedOperationException("CborMap is unmodifiable")
+                    }
+            }
+}
 
 @JvmSynthetic
 internal fun extractStrictBoolean(

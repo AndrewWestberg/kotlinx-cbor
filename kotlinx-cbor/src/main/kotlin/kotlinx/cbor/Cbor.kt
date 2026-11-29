@@ -270,6 +270,12 @@ public class CborCodec
             chunkSize: Int = CborBytePipe.DEFAULT_CHUNK_SIZE,
             closePipeOnClose: Boolean = false,
         ): CborGenerator = CborGenerator(pipe, encoderConfig, chunkSize, closePipeOnClose)
+
+        /**
+         * Returns a deep-cloned copy of [item] whose retained CBOR wire slices and byte-string buffers own a
+         * compact [ByteArray] and hold no parent links to any enclosing container.
+         */
+        public fun <T : CborDataItem> detachRawSlice(item: T): T = Cbor.detachRawSlice(item)
     }
 
 /**
@@ -639,6 +645,17 @@ public object Cbor {
     @JvmStatic
     public fun isRawSliceLocked(item: CborDataItem): Boolean = item.checkRawSliceLocked()
 
+    /**
+     * Returns a deep-cloned copy of [item] whose retained CBOR wire slices and byte-string buffers own a
+     * compact [ByteArray] and hold no parent links (`cachedParents`) to any enclosing [CborArray] or [CborMap],
+     * without re-parsing CBOR wire bytes.
+     */
+    @JvmStatic
+    public fun <T : CborDataItem> detachRawSlice(item: T): T = detachDataItemTree(item, unmodifiableMaps = false)
+
+    @JvmSynthetic
+    public fun <T : CborDataItem> detachRawSliceUnmodifiable(item: T): T = detachDataItemTree(item, unmodifiableMaps = true)
+
     private fun validateArrayBounds(
         size: Int,
         offset: Int,
@@ -660,6 +677,309 @@ public object Cbor {
             config = config,
             initialDepth = 0,
         )
+}
+
+private fun <T : CborDataItem> detachDataItemTree(
+    root: T,
+    unmodifiableMaps: Boolean = false,
+): T {
+    var spanHeapBase: ByteArray? = null
+    var spanStartAddr = 0L
+    var spanEndAddr = 0L
+    var compactSeg: MemorySegment? = null
+
+    val rootBody = root.cbor
+    if (rootBody != null) {
+        val hb = rootBody.heapBase().orElse(null) as? ByteArray
+        if (hb != null) {
+            var minAddr = rootBody.address()
+            var maxAddr = minAddr + rootBody.byteSize()
+            var curTag = root.tag
+            while (curTag != null) {
+                val tSeg = curTag.cbor
+                if (tSeg != null && tSeg.heapBase().orElse(null) === hb) {
+                    val tAddr = tSeg.address()
+                    val tEnd = tAddr + tSeg.byteSize()
+                    if (tAddr < minAddr) minAddr = tAddr
+                    if (tEnd > maxAddr) maxAddr = tEnd
+                }
+                curTag = curTag.tag
+            }
+            val spanLen = maxAddr - minAddr
+            if (minAddr >= 0L && maxAddr <= hb.size.toLong() && spanLen in 0L..Int.MAX_VALUE.toLong()) {
+                spanHeapBase = hb
+                spanStartAddr = minAddr
+                spanEndAddr = maxAddr
+                compactSeg = MemorySegment.ofArray(hb.copyOfRange(minAddr.toInt(), maxAddr.toInt()))
+            }
+        }
+    }
+
+    fun detachSegment(seg: MemorySegment?): MemorySegment? {
+        if (seg == null) return null
+        val cSeg = compactSeg
+        val hb = spanHeapBase
+        if (cSeg != null && hb != null && seg.heapBase().orElse(null) === hb) {
+            val addr = seg.address()
+            val len = seg.byteSize()
+            if (addr >= spanStartAddr && addr + len <= spanEndAddr) {
+                val rel = addr - spanStartAddr
+                return if (rel == 0L && len == cSeg.byteSize()) cSeg else cSeg.asSlice(rel, len)
+            }
+        }
+        val size = seg.byteSize()
+        if (size <= Int.MAX_VALUE.toLong()) {
+            return MemorySegment.ofArray(seg.toArray(ValueLayout.JAVA_BYTE))
+        }
+        val copy = java.lang.foreign.Arena.ofAuto().allocate(size)
+        MemorySegment.copy(seg, 0L, copy, 0L, size)
+        return copy
+    }
+
+    fun detachTagChain(tag: CborTag?): CborTag? {
+        if (tag == null) return null
+        if (tag.tag == null) {
+            val tSeg = detachSegment(tag.cbor)
+            return if (tSeg != null) CborTag.trusted(tag.ulongValue, null, tSeg) else CborTag(tag.ulongValue, null)
+        }
+        val chain = ArrayList<CborTag>(4)
+        var cur: CborTag? = tag
+        while (cur != null) {
+            chain.add(cur)
+            cur = cur.tag
+        }
+        var acc: CborTag? = null
+        for (i in chain.lastIndex downTo 0) {
+            val t = chain[i]
+            val tSeg = detachSegment(t.cbor)
+            acc = if (tSeg != null) CborTag.trusted(t.ulongValue, acc, tSeg) else CborTag(t.ulongValue, acc)
+        }
+        return acc
+    }
+
+    fun isLeaf(item: CborDataItem): Boolean =
+        when (item) {
+            is CborInteger, is CborSimpleValue, is CborFloat -> true
+            is CborByteString -> !item.chunked && item.rawChunks == null
+            is CborTextString -> !item.chunked
+            is CborArray, is CborMap -> false
+        }
+
+    fun finishFlags(
+        orig: CborDataItem,
+        cloned: CborDataItem,
+    ): CborDataItem {
+        cloned.parsedDepth = orig.parsedDepth
+        if (orig.rawSliceLocked && cloned.hasCompleteRawSlice()) {
+            cloned.rawSliceLocked = true
+        }
+        return cloned
+    }
+
+    fun detachLeaf(item: CborDataItem): CborDataItem {
+        val newTag = detachTagChain(item.tag)
+        val newBody = detachSegment(item.cbor)
+        val cloned: CborDataItem =
+            when (item) {
+                is CborInteger ->
+                    CborInteger.trusted(item.ulongValue, item.majorType, newTag, newBody, item.cachedBigIntegerOrNull())
+                is CborSimpleValue ->
+                    when {
+                        newBody != null -> CborSimpleValue.trusted(item.value, item.type, newTag, newBody)
+                        item.cborSimpleValueType == CborSimpleValueType.RESERVED ->
+                            CborSimpleValue(CborSimpleValueType.RESERVED, newTag)
+                        else -> CborSimpleValue.trusted(item.value, item.type, newTag, null)
+                    }
+                is CborFloat -> CborFloat.trusted(item.value, item.type, newTag, newBody)
+                is CborByteString ->
+                    if (newBody != null) {
+                        CborByteString.trusted(newTag, newBody)
+                    } else {
+                        CborByteString(LongByteBuffer.wrap(item.toByteArray()), tag = newTag)
+                    }
+                is CborTextString ->
+                    if (newBody != null) {
+                        CborTextString.trusted(newTag, newBody, value = item.cachedValueOrNull())
+                    } else {
+                        CborTextString(item.value, tag = newTag)
+                    }
+                else -> error("Expected leaf CborDataItem, got ${item.javaClass.simpleName}")
+            }
+        return finishFlags(item, cloned)
+    }
+
+    if (isLeaf(root)) {
+        @Suppress("UNCHECKED_CAST")
+        return detachLeaf(root) as T
+    }
+
+    class DetachStep(
+        val orig: CborDataItem,
+        val childList: List<CborDataItem>? =
+            when (orig) {
+                is CborArray -> orig.semanticItems()
+                is CborByteString -> if (orig.chunked) orig.chunkItems() else orig.rawChunks
+                is CborTextString -> orig.previewChunks()
+                else -> null
+            },
+        val sourcePairs: List<Pair<CborDataItem, CborDataItem>>? =
+            if (orig is CborMap) {
+                orig.internalEntryPairs() ?: orig.semanticItems().entries.map { it.key to it.value }
+            } else {
+                null
+            },
+        val retainExplicitPairs: Boolean = orig is CborMap && orig.internalEntryPairs() != null,
+        var index: Int = 0,
+        var inMapValue: Boolean = false,
+        var builtKey: CborDataItem? = null,
+        val byteChunks: ArrayList<CborByteString>? =
+            if (orig is CborByteString) ArrayList(childList?.size ?: 0) else null,
+        val textChunks: ArrayList<CborTextString>? =
+            if (orig is CborTextString) ArrayList(childList?.size ?: 0) else null,
+        val arrayItems: ArrayList<CborDataItem>? =
+            if (orig is CborArray) ArrayList(childList?.size ?: 0) else null,
+        val mapItems: LinkedHashMap<CborDataItem, CborDataItem>? =
+            if (orig is CborMap) LinkedHashMap(maxOf(4, sourcePairs?.size ?: 0)) else null,
+        val rawPairs: ArrayList<Pair<CborDataItem, CborDataItem>>? =
+            if (orig is CborMap && orig.internalEntryPairs() != null) ArrayList(sourcePairs?.size ?: 0) else null,
+    )
+
+    val work = ArrayList<DetachStep>(8)
+    work.add(DetachStep(root))
+
+    while (true) {
+        val top = work[work.lastIndex]
+        val container = top.orig
+        if (container !is CborMap) {
+            val kids = top.childList!!
+            if (top.index < kids.size) {
+                val child = kids[top.index++]
+                if (!isLeaf(child)) {
+                    work.add(DetachStep(child))
+                } else {
+                    val built = detachLeaf(child)
+                    when (container) {
+                        is CborByteString -> top.byteChunks!!.add(built as CborByteString)
+                        is CborTextString -> top.textChunks!!.add(built as CborTextString)
+                        is CborArray -> top.arrayItems!!.add(built)
+                        else -> error("Unexpected container ${container.javaClass.simpleName}")
+                    }
+                }
+                continue
+            }
+        } else {
+            val pairs = top.sourcePairs!!
+            if (top.index < pairs.size) {
+                val pair = pairs[top.index]
+                if (!top.inMapValue) {
+                    top.inMapValue = true
+                    val k = pair.first
+                    if (!isLeaf(k)) {
+                        work.add(DetachStep(k))
+                    } else {
+                        top.builtKey = detachLeaf(k)
+                    }
+                    continue
+                } else {
+                    top.inMapValue = false
+                    top.index++
+                    val v = pair.second
+                    if (!isLeaf(v)) {
+                        work.add(DetachStep(v))
+                    } else {
+                        val kBuilt = top.builtKey!!
+                        top.builtKey = null
+                        val vBuilt = detachLeaf(v)
+                        top.mapItems!![kBuilt] = vBuilt
+                        if (top.retainExplicitPairs) {
+                            top.rawPairs!!.add(kBuilt to vBuilt)
+                        }
+                    }
+                    continue
+                }
+            }
+        }
+
+        work.removeAt(work.lastIndex)
+        val newTag = detachTagChain(container.tag)
+        val newBody = detachSegment(container.cbor)
+        val finishedRaw: CborDataItem =
+            when (container) {
+                is CborByteString ->
+                    if (newBody != null) {
+                        CborByteString.trusted(newTag, newBody, chunked = container.chunked, chunks = top.byteChunks!!)
+                    } else if (container.chunked) {
+                        CborByteString(buffer = null, tag = newTag, chunked = true, chunks = top.byteChunks!!)
+                    } else {
+                        CborByteString(
+                            buffer = LongByteBuffer.wrap(container.toByteArray()),
+                            tag = newTag,
+                            chunked = false,
+                            chunks = top.byteChunks!!,
+                        )
+                    }
+                is CborTextString ->
+                    if (newBody != null) {
+                        CborTextString.trusted(newTag, newBody, chunked = true, chunks = top.textChunks!!)
+                    } else {
+                        CborTextString(value = null, tag = newTag, chunked = true, chunks = top.textChunks!!)
+                    }
+                is CborArray ->
+                    CborArray.trusted(
+                        items = top.arrayItems!!,
+                        tag = newTag,
+                        cbor = newBody,
+                        chunked = container.chunked,
+                        preserveIndefiniteFraming = container.preserveIndefiniteFraming,
+                    )
+                is CborMap ->
+                    if (unmodifiableMaps) {
+                        CborMap.trustedUnmodifiable(
+                            items = top.mapItems!!,
+                            tag = newTag,
+                            cbor = newBody,
+                            chunked = container.chunked,
+                            rawEntryPairs = top.rawPairs,
+                            preserveEntryOrder = container.preserveEntryOrder,
+                        )
+                    } else {
+                        CborMap.trusted(
+                            items = top.mapItems!!,
+                            tag = newTag,
+                            cbor = newBody,
+                            chunked = container.chunked,
+                            rawEntryPairs = top.rawPairs,
+                            preserveEntryOrder = container.preserveEntryOrder,
+                        )
+                    }
+                else -> error("Unexpected container ${container.javaClass.simpleName}")
+            }
+        val finished = finishFlags(container, finishedRaw)
+        if (work.isEmpty()) {
+            @Suppress("UNCHECKED_CAST")
+            return finished as T
+        }
+
+        val parent = work[work.lastIndex]
+        when (parent.orig) {
+            is CborByteString -> parent.byteChunks!!.add(finished as CborByteString)
+            is CborTextString -> parent.textChunks!!.add(finished as CborTextString)
+            is CborArray -> parent.arrayItems!!.add(finished)
+            is CborMap -> {
+                if (parent.inMapValue) {
+                    parent.builtKey = finished
+                } else {
+                    val kBuilt = parent.builtKey!!
+                    parent.builtKey = null
+                    parent.mapItems!![kBuilt] = finished
+                    if (parent.retainExplicitPairs) {
+                        parent.rawPairs!!.add(kBuilt to finished)
+                    }
+                }
+            }
+            else -> error("Unexpected parent container")
+        }
+    }
 }
 
 @JvmSynthetic
