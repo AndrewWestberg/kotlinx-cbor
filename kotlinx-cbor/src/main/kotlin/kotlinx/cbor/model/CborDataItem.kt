@@ -129,7 +129,7 @@ public sealed class CborDataItem protected constructor(
 
     @JvmSynthetic
     internal fun isMutableContainer(): Boolean =
-        this is CborArray || this is CborMap || (this is CborByteString && rawChunks != null)
+        this is CborArray || (this is CborMap && !this.isUnmodifiable) || (this is CborByteString && rawChunks != null)
 
     @JvmSynthetic
     internal fun addCachedParent(parent: CborDataItem): Boolean =

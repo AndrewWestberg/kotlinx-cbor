@@ -9,6 +9,7 @@ import kotlinx.cbor.model.CborDataItem
 import kotlinx.cbor.model.CborTag
 import java.util.AbstractSet
 import java.util.Arrays
+import java.util.Collections
 
 /**
  * Cardano CDDL `set<T> = #6.258([* T]) / [* T]`, `nonempty_set<T> = #6.258([+ T]) / [+ T]`,
@@ -25,7 +26,7 @@ import java.util.Arrays
  *   canonical CBOR element order per `cardano-ledger-binary` (`decodeSetSkel`), and emits Tag `258` on encode.
  */
 public class CborSet<T> private constructor(
-    private val backing: LinkedHashSet<T>,
+    private val backing: Set<T>,
     public val hasTag258: Boolean,
 ) : AbstractSet<T>() {
     override val size: Int
@@ -127,9 +128,24 @@ public class CborSet<T> private constructor(
 
         @JvmSynthetic
         internal fun <T> create(
-            backing: LinkedHashSet<T>,
+            backing: Set<T>,
             hasTag258: Boolean,
         ): CborSet<T> = CborSet(backing, hasTag258 = hasTag258)
+
+        @JvmSynthetic
+        internal fun <T> empty(hasTag258: Boolean): CborSet<T> = CborSet(emptySet(), hasTag258 = hasTag258)
+
+        @JvmSynthetic
+        internal fun <T> singleton(
+            element: T,
+            hasTag258: Boolean,
+        ): CborSet<T> = CborSet(Collections.singleton(element), hasTag258 = hasTag258)
+
+        @JvmSynthetic
+        internal fun <T> ofOwnedUniqueArray(
+            elements: Array<Any?>,
+            hasTag258: Boolean,
+        ): CborSet<T> = CborSet(SmallOrderedSet(elements), hasTag258 = hasTag258)
 
         @JvmStatic
         @JvmOverloads
@@ -308,5 +324,34 @@ public class CborSet<T> private constructor(
             }
             return Arrays.compareUnsigned(left, right)
         }
+    }
+
+    private class SmallOrderedSet<T>(
+        private val elements: Array<Any?>,
+    ) : AbstractSet<T>() {
+        override val size: Int
+            get() = elements.size
+
+        override fun contains(element: T): Boolean {
+            for (item in elements) {
+                if (item == element) return true
+            }
+            return false
+        }
+
+        override fun iterator(): MutableIterator<T> =
+            object : MutableIterator<T> {
+                private var cursor = 0
+
+                override fun hasNext(): Boolean = cursor < elements.size
+
+                override fun next(): T {
+                    if (cursor >= elements.size) throw NoSuchElementException()
+                    @Suppress("UNCHECKED_CAST")
+                    return elements[cursor++] as T
+                }
+
+                override fun remove(): Nothing = throw UnsupportedOperationException("CborSet is immutable")
+            }
     }
 }
