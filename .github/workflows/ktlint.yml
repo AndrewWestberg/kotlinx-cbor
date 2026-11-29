@@ -4,7 +4,6 @@ name: ktlint
 on:
   push:
     branches:
-      - main
       - master
   pull_request:
 
@@ -29,7 +28,7 @@ jobs:
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v6
         with:
-          cache-read-only: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/main' }}
+          cache-read-only: ${{ github.ref != 'refs/heads/master' }}
           cache-cleanup: on-success
       - name: run ktlint
         run: ./gradlew ktlintCheck :buildSrc:ktlintCheck -PisGithubActions --build-cache --configuration-cache

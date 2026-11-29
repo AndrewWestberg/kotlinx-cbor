@@ -31,7 +31,7 @@ Formatting rules are isolated in `.editorconfig` (`root = true`, `LF` defaults, 
   ```bash
   ./gradlew ktlintCheck :buildSrc:ktlintCheck
   ```
-- **Check formatting and line endings in CI / without pre-commit hook side effects** (matches `jobs.build` (`name: ktlint`) in `.github/workflows/ktlint.yml` on `main`/`master` pushes, pull requests, and `workflow_dispatch`):
+- **Check formatting and line endings in CI / without pre-commit hook side effects** (matches `jobs.build` (`name: ktlint`) in `.github/workflows/ktlint.yml` on `master` pushes, pull requests, and `workflow_dispatch`):
   ```bash
   ./gradlew ktlintCheck :buildSrc:ktlintCheck -PisGithubActions --build-cache --configuration-cache
   ```
@@ -52,7 +52,7 @@ Formatting rules are isolated in `.editorconfig` (`root = true`, `LF` defaults, 
 
 - **Strict explicit API mode**: `KotlinJvmProjectExtension.explicitApi()` in `build.gradle.kts` enables `ExplicitApiMode.Strict` on main compilations (`:kotlinx-cbor:compileKotlin` and `:kotlinx-cbor-cardano:compileKotlin`) while keeping `compileTestKotlin` and `compileBenchmarkKotlin` at `ExplicitApiMode.Disabled`. Every declaration in `src/main/kotlin` must declare an explicit visibility modifier (`public`, `internal`, `protected`, or `private`) and every `public` function or property must declare an explicit return type. Mark non-API helpers `internal` or `private` so accidental public symbols fail compilation immediately.
 - **Reference ABI baselines**: Kotlin ABI validation (`BinariesSource.MAVEN_PUBLICATIONS`) tracks JVM binary descriptors for both published artifacts in `kotlinx-cbor/api/kotlinx-cbor.api` and `kotlinx-cbor-cardano/api/kotlinx-cbor-cardano.api`.
-- **Verify ABI compatibility locally** (matches `jobs.build` (`name: build`) in `.github/workflows/test.yml` on `main`/`master` pushes, pull requests, and `workflow_dispatch`, and checks configuration-cache compatibility):
+- **Verify ABI compatibility locally** (matches `jobs.build` (`name: build`) in `.github/workflows/test.yml` on `master` pushes, pull requests, and `workflow_dispatch`, and checks configuration-cache compatibility):
   ```bash
   ./gradlew checkKotlinAbi -PisGithubActions --build-cache --configuration-cache
   ```
@@ -64,11 +64,11 @@ Formatting rules are isolated in `.editorconfig` (`root = true`, `LF` defaults, 
 ## Testing
 
 - **Bounded daemon and Dokka worker memory**: `gradle.properties` enables `org.gradle.configuration-cache=true` and configures `-Xmx2g -XX:MaxMetaspaceSize=1g` for both `org.gradle.jvmargs` and `kotlin.daemon.jvmargs`, and `build.gradle.kts` bounds Dokka `ProcessIsolation` workers (`maxHeapSize = "2g"`, `-XX:MaxMetaspaceSize=1g`) so concurrent HTML and Javadoc generation stays within GitHub Actions runner memory limits.
-- **Run unit and property tests** (matches `jobs.build` (`name: build`) in `.github/workflows/test.yml` on `main`/`master` pushes, pull requests, and `workflow_dispatch`):
+- **Run unit and property tests** (matches `jobs.build` (`name: build`) in `.github/workflows/test.yml` on `master` pushes, pull requests, and `workflow_dispatch`):
   ```bash
   ./gradlew test -PisGithubActions --build-cache --configuration-cache --continue
   ```
-- **Verify staged Maven publications, Javadoc JARs, `.module` metadata, and aggregated Dokka HTML** (cleans `build/staging-maven`, publishes both modules, builds `build/dokka/html` with `failOnWarning = true`, and runs `VerifyPublishedArtifactsTask` as in `jobs.build` (`name: build`) of `.github/workflows/test.yml` on `main`/`master` pushes, pull requests, and `workflow_dispatch`):
+- **Verify staged Maven publications, Javadoc JARs, `.module` metadata, and aggregated Dokka HTML** (cleans `build/staging-maven`, publishes both modules, builds `build/dokka/html` with `failOnWarning = true`, and runs `VerifyPublishedArtifactsTask` as in `jobs.build` (`name: build`) of `.github/workflows/test.yml` on `master` pushes, pull requests, and `workflow_dispatch`):
   ```bash
   ./gradlew verifyPublishedArtifacts -PRELEASE_SIGNING_ENABLED=false -PisGithubActions --build-cache --configuration-cache
   ```
@@ -89,7 +89,7 @@ Formatting rules are isolated in `.editorconfig` (`root = true`, `LF` defaults, 
   ```bash
   ./gradlew test -PisGithubActions -PledgerDir=/path/to/ledgers --configuration-cache --continue
   ```
-- **Run dedicated ledger verification tests** (matches `jobs.ledger` (`name: ledger`) in `.github/workflows/test.yml` after `jobs.build` on `main`/`master` pushes, `workflow_dispatch` dispatches, and same-repository or public pull requests, skipping private fork pull requests; caches/downloads `guild` and `preprod` fixtures from GitHub releases into `build/fixtures` and fails if expected files are missing when `-PledgerDir` is omitted, while `-PledgerDir` skips absent files via JUnit assumptions; add `-PmainnetFixture` locally to include the 64 GiB heap `mainnet` run):
+- **Run dedicated ledger verification tests** (matches `jobs.ledger` (`name: ledger`) in `.github/workflows/test.yml` after `jobs.build` on `master` pushes, `workflow_dispatch` dispatches, and same-repository or public pull requests, skipping private fork pull requests; caches/downloads `guild` and `preprod` fixtures from GitHub releases into `build/fixtures` and fails if expected files are missing when `-PledgerDir` is omitted, while `-PledgerDir` skips absent files via JUnit assumptions; add `-PmainnetFixture` locally to include the 64 GiB heap `mainnet` run):
   ```bash
   ./gradlew ledgerTest -PisGithubActions --build-cache --configuration-cache --continue
   ./gradlew ledgerTest -PisGithubActions -PledgerDir=/path/to/ledgers --configuration-cache --continue
