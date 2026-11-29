@@ -26,6 +26,7 @@ import org.jlleitschuh.gradle.ktlint.KtlintExtension
 import org.jlleitschuh.gradle.ktlint.tasks.BaseKtLintCheckTask
 import org.jlleitschuh.gradle.ktlint.tasks.GenerateReportsTask
 import org.jlleitschuh.gradle.ktlint.tasks.KtLintCheckTask
+import java.time.Duration
 
 plugins {
     id("base")
@@ -422,9 +423,26 @@ subprojects {
         }
     }
 
+    val testTimeoutMinutes = providers.gradleProperty("testTimeoutMinutes").map(String::toLong)
+    val junitDefaultTimeout = providers.systemProperty("junit.jupiter.execution.timeout.default")
+    val junitLifecycleTimeout = providers.systemProperty("junit.jupiter.execution.timeout.lifecycle.method.default")
+    val junitTimeoutMode = providers.systemProperty("junit.jupiter.execution.timeout.mode")
+    val kotestTimeoutMillis = providers.systemProperty("kotest.framework.timeout")
+    val subprocessTimeoutSeconds = providers.systemProperty("kotlinx.cbor.subprocessTimeoutSeconds")
+
     tasks.withType<Test>().configureEach {
         maxHeapSize = "8g"
+        timeout.set(testTimeoutMinutes.map(Duration::ofMinutes).orElse(Duration.ofMinutes(15)))
         systemProperty("junit.platform.discovery.issue.severity.critical", "WARNING")
+        systemProperty("junit.jupiter.execution.timeout.default", junitDefaultTimeout.getOrElse("1m"))
+        systemProperty("junit.jupiter.execution.timeout.lifecycle.method.default", junitLifecycleTimeout.getOrElse("1m"))
+        junitTimeoutMode.orNull?.let { mode ->
+            systemProperty("junit.jupiter.execution.timeout.mode", mode)
+        }
+        systemProperty("kotest.framework.timeout", kotestTimeoutMillis.getOrElse("60000"))
+        subprocessTimeoutSeconds.orNull?.let { seconds ->
+            systemProperty("kotlinx.cbor.subprocessTimeoutSeconds", seconds)
+        }
         testLogging {
             events(TestLogEvent.FAILED)
             exceptionFormat = TestExceptionFormat.FULL

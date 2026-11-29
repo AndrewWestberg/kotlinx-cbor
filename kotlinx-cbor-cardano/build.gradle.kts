@@ -1,3 +1,5 @@
+import java.time.Duration
+
 plugins {
     `java-library`
     kotlin(Dependencies.KotlinPlugin.JVM_ID)
@@ -52,16 +54,24 @@ val expectedLedgerFixtures =
 val fetchFixturesScript = rootProject.layout.projectDirectory.file("scripts/fetch-fixtures.sh")
 val fixturesChecksums = rootProject.layout.projectDirectory.file("scripts/fixtures.sha256")
 
+val fixtureTaskTimeoutMinutes = providers.gradleProperty("fixtureTaskTimeoutMinutes").map(String::toLong)
+val fixtureDownloadTimeout = providers.environmentVariable("FIXTURE_DOWNLOAD_TIMEOUT")
+val ledgerTestTimeoutMinutes = providers.gradleProperty("testTimeoutMinutes").map(String::toLong)
+
 val fetchLedgerFixtures =
     tasks.register<Exec>("fetchLedgerFixtures") {
         val downloadFixtures = ledgerDir == null
         workingDir = rootProject.projectDir
+        timeout.set(fixtureTaskTimeoutMinutes.map(Duration::ofMinutes).orElse(Duration.ofMinutes(10)))
         onlyIf { downloadFixtures }
         inputs.file(fetchFixturesScript).withPathSensitivity(PathSensitivity.NONE)
         inputs.file(fixturesChecksums).withPathSensitivity(PathSensitivity.NONE)
         inputs.property("fixtureNames", ledgerFixtureNames)
         outputs.files(expectedLedgerFixtures)
         outputs.cacheIf { false }
+        fixtureDownloadTimeout.orNull?.let { downloadTimeout ->
+            environment("FIXTURE_DOWNLOAD_TIMEOUT", downloadTimeout)
+        }
         commandLine("bash", "scripts/fetch-fixtures.sh")
         args(ledgerFixtureNames)
     }
@@ -69,6 +79,7 @@ val fetchLedgerFixtures =
 tasks.register<Test>("ledgerTest") {
     group = "verification"
     description = "Verify the GitHub ledger fixtures; use -PmainnetFixture to include the large mainnet snapshot"
+    timeout.set(ledgerTestTimeoutMinutes.map(Duration::ofMinutes).orElse(Duration.ofMinutes(30)))
     dependsOn(fetchLedgerFixtures)
     testClassesDirs = sourceSets["test"].output.classesDirs
     classpath = sourceSets["test"].runtimeClasspath
