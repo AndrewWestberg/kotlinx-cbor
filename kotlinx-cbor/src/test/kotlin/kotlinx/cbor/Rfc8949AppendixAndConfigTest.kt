@@ -248,6 +248,7 @@ class Rfc8949AppendixAndConfigTest {
                 "bfff00" to 2L,
                 "c074323031332d30332d32315432303a30343a30305a00" to 22L,
             )
+        val padPrefix = byteArrayOf(0xde.toByte(), 0xad.toByte(), 0xbe.toByte())
         for ((hex, expectedPrefixLen) in tooMuchDataVectors) {
             val bytes = hex.hexToByteArray()
             val ex =
@@ -255,6 +256,32 @@ class Rfc8949AppendixAndConfigTest {
                     Cbor.decodeFull(bytes)
                 }
             assertEquals(expectedPrefixLen, ex.offset)
+
+            val padded = padPrefix + bytes
+            val fullLbb = LongByteBuffer.wrap(padded).apply { position(3L) }
+            val fullLbbEx =
+                assertFailsWith<CborException>("Expected LongByteBuffer trailing byte failure for $hex") {
+                    Cbor.decodeFull(fullLbb)
+                }
+            assertEquals(expectedPrefixLen, fullLbbEx.offset)
+            assertEquals(3L, fullLbb.position())
+
+            val heapFullBb = ByteBuffer.wrap(padded, 3, bytes.size)
+            val roFullBb = ByteBuffer.wrap(padded, 3, bytes.size).asReadOnlyBuffer()
+            val directFullBb =
+                ByteBuffer.allocateDirect(padded.size).apply {
+                    put(padded)
+                    flip()
+                    position(3)
+                }
+            for (candidate in listOf(heapFullBb, roFullBb, directFullBb)) {
+                val bbEx =
+                    assertFailsWith<CborException>("Expected ByteBuffer trailing byte failure for $hex") {
+                        Cbor.decodeFull(candidate)
+                    }
+                assertEquals(expectedPrefixLen, bbEx.offset)
+                assertEquals(3, candidate.position())
+            }
 
             val firstResult = Cbor.decodeFirst(bytes)
             assertEquals(expectedPrefixLen, firstResult.bytesConsumed)
@@ -270,6 +297,19 @@ class Rfc8949AppendixAndConfigTest {
             assertEquals(firstResult.item, bbItem)
             assertEquals(expectedPrefixLen.toInt(), bb.position())
             assertTrue(bb.hasRemaining())
+
+            val roFirstBb = ByteBuffer.wrap(padded, 3, bytes.size).asReadOnlyBuffer()
+            assertEquals(firstResult.item, Cbor.decodeFirst(roFirstBb))
+            assertEquals(3 + expectedPrefixLen.toInt(), roFirstBb.position())
+
+            val directFirstBb =
+                ByteBuffer.allocateDirect(padded.size).apply {
+                    put(padded)
+                    flip()
+                    position(3)
+                }
+            assertEquals(firstResult.item, Cbor.decodeFirst(directFirstBb))
+            assertEquals(3 + expectedPrefixLen.toInt(), directFirstBb.position())
         }
     }
 
@@ -300,10 +340,27 @@ class Rfc8949AppendixAndConfigTest {
                 "fa0000",
                 "fb000000",
             )
+        val pad = byteArrayOf(0xaa.toByte(), 0xbb.toByte())
         for (hex in truncatedF2) {
+            val raw = if (hex.isEmpty()) ByteArray(0) else hex.hexToByteArray()
             assertFailsWith<CborException>("Expected truncation failure for '$hex'") {
-                Cbor.decodeFull(if (hex.isEmpty()) ByteArray(0) else hex.hexToByteArray())
+                Cbor.decodeFull(raw)
             }
+            val padded = pad + raw
+            val lbb = LongByteBuffer.wrap(padded).apply { position(2L) }
+            assertFailsWith<CborException> { Cbor.decodeFull(lbb) }
+            assertEquals(2L, lbb.position())
+            assertFailsWith<CborException> { Cbor.decodeFirst(lbb) }
+            assertEquals(2L, lbb.position())
+            if (raw.isNotEmpty()) {
+                assertFailsWith<CborException> { Cbor.decodeSequence(lbb) }
+                assertEquals(2L, lbb.position())
+            }
+            val roBb = ByteBuffer.wrap(padded, 2, raw.size).asReadOnlyBuffer()
+            assertFailsWith<CborException> { Cbor.decodeFull(roBb) }
+            assertEquals(2, roBb.position())
+            assertFailsWith<CborException> { Cbor.decodeFirst(roBb) }
+            assertEquals(2, roBb.position())
         }
 
         // All 32 reserved two-byte simple value encodings f800..f81f plus reserved additional info
@@ -347,9 +404,29 @@ class Rfc8949AppendixAndConfigTest {
                     "bf6161016162ff",
                 )
         for (hex in syntaxF3) {
+            val raw = hex.hexToByteArray()
             assertFailsWith<CborException>("Expected syntax failure for '$hex'") {
-                Cbor.decodeFull(hex.hexToByteArray())
+                Cbor.decodeFull(raw)
             }
+            val padded = pad + raw
+            val lbb = LongByteBuffer.wrap(padded).apply { position(2L) }
+            assertFailsWith<CborException> { Cbor.decodeFull(lbb) }
+            assertEquals(2L, lbb.position())
+            assertFailsWith<CborException> { Cbor.decodeFirst(lbb) }
+            assertEquals(2L, lbb.position())
+            assertFailsWith<CborException> { Cbor.decodeSequence(lbb) }
+            assertEquals(2L, lbb.position())
+
+            val directBb =
+                ByteBuffer.allocateDirect(padded.size).apply {
+                    put(padded)
+                    flip()
+                    position(2)
+                }
+            assertFailsWith<CborException> { Cbor.decodeFull(directBb) }
+            assertEquals(2, directBb.position())
+            assertFailsWith<CborException> { Cbor.decodeFirst(directBb) }
+            assertEquals(2, directBb.position())
         }
     }
 

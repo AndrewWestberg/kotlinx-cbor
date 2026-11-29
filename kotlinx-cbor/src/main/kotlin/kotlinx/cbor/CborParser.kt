@@ -5245,7 +5245,7 @@ public class CborParser private constructor(
         }
 
         /**
-         * Creates a [CborParser] over [buffer]'s remaining bytes (`position .. limit`),
+         * Creates a zero-copy [CborParser] over [buffer]'s remaining bytes (`position .. limit`),
          * advancing `buffer.position` to `limit` without allocating a [CborBytePipe].
          */
         @JvmStatic
@@ -5254,20 +5254,9 @@ public class CborParser private constructor(
             buffer: ByteBuffer,
             config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
         ): CborParser {
-            if (buffer.hasArray() && !buffer.isReadOnly) {
-                val arrayOffset = buffer.arrayOffset() + buffer.position()
-                val len = buffer.remaining()
-                buffer.position(buffer.limit())
-                return fromBytes(buffer.array(), arrayOffset, len, config)
-            }
-            if (buffer.isDirect) {
-                val slice = MemorySegment.ofBuffer(buffer)
-                buffer.position(buffer.limit())
-                return fromSliceSpec(SliceParserSpec(segment = slice), config)
-            }
-            val copy = ByteArray(buffer.remaining())
-            buffer.get(copy)
-            return fromBytes(copy, 0, copy.size, config)
+            val slice = MemorySegment.ofBuffer(buffer)
+            buffer.position(buffer.limit())
+            return fromSliceSpec(SliceParserSpec(segment = slice), config)
         }
     }
 }
@@ -5302,13 +5291,15 @@ internal object CborSliceParsers {
         config: CborDecoderConfig,
         initialDepth: Int = 0,
     ): CborDataItem {
-        val seg = copyBufferToIndependentSegment(buffer)
+        val seg = buffer.asSlice()
         val parser =
             CborParser.fromSliceSpec(
                 SliceParserSpec(segment = seg, baseOffset = 0L, initialDepth = initialDepth),
                 config = config,
             )
-        return parser.readRootFullSliceWithPendingTag(null)
+        val item = parser.readRootFullSliceWithPendingTag(null)
+        buffer.position(buffer.limit())
+        return item
     }
 
     @JvmSynthetic
@@ -5338,8 +5329,10 @@ internal object CborSliceParsers {
         initialDepth: Int = 0,
     ): List<CborDataItem> {
         if (!buffer.hasRemaining()) return emptyList()
-        val seg = copyBufferToIndependentSegment(buffer)
-        return decodeSequenceSegment(seg, config, initialDepth = initialDepth)
+        val seg = buffer.asSlice()
+        val items = decodeSequenceSegment(seg, config, initialDepth = initialDepth)
+        buffer.position(buffer.limit())
+        return items
     }
 
     @JvmSynthetic
@@ -5434,22 +5427,5 @@ internal object CborSliceParsers {
                 containerPath = "$",
             )
         }
-    }
-
-    private fun copyBufferToIndependentSegment(buffer: LongByteBuffer): MemorySegment {
-        val slice = buffer.asSlice()
-        val len = slice.byteSize()
-        val copy =
-            if (len <= (Int.MAX_VALUE - 8).toLong()) {
-                val arr = ByteArray(len.toInt())
-                MemorySegment.copy(slice, ValueLayout.JAVA_BYTE, 0L, arr, 0, len.toInt())
-                MemorySegment.ofArray(arr)
-            } else {
-                val native = Arena.ofAuto().allocate(len)
-                MemorySegment.copy(slice, 0L, native, 0L, len)
-                native
-            }
-        buffer.position(buffer.limit())
-        return copy
     }
 }
