@@ -961,6 +961,87 @@ class PublishingAndJavaApiTest {
                     } catch (CborException expected) {
                         if (expected.getMessage() == null) throw new AssertionError("Missing message");
                     }
+
+                    // Exercise checked CborException on unpaired UTF-16 surrogates across CborGenerator and Cbor
+                    for (String badUtf16 : List.of("\uD800", "\uDC00", "ok\uD83D")) {
+                        try (CborGenerator badGen = CborGenerator.forByteArray()) {
+                            badGen.writeTextStringBlocking(badUtf16);
+                            throw new AssertionError("Expected CborException from CborGenerator.writeTextStringBlocking");
+                        } catch (CborException expected) {
+                            if (expected.getMessage() == null) throw new AssertionError("Missing message");
+                        }
+                        try (CborGenerator badOutGen = CborGenerator.toOutputStream(new java.io.ByteArrayOutputStream())) {
+                            badOutGen.writeDataItemBlocking(new CborTextString(badUtf16));
+                            throw new AssertionError("Expected CborException from CborGenerator.writeDataItemBlocking");
+                        } catch (CborException expected) {
+                            if (expected.getMessage() == null) throw new AssertionError("Missing message");
+                        }
+                        try {
+                            Cbor.encodeToByteArray(new CborTextString(badUtf16));
+                            throw new AssertionError("Expected CborException from Cbor.encodeToByteArray");
+                        } catch (CborException expected) {
+                            if (expected.getMessage() == null) throw new AssertionError("Missing message");
+                        }
+                        try {
+                            Cbor.encode(new CborTextString(badUtf16));
+                            throw new AssertionError("Expected CborException from Cbor.encode");
+                        } catch (CborException expected) {
+                            if (expected.getMessage() == null) throw new AssertionError("Missing message");
+                        }
+                    }
+
+                    // Exercise 9,010-wrapper interleaved tag/array depth cap, cached wire slice retention, and post-clear maxDocumentBytes
+                    byte[] deepInterleaved = new byte[9010 * 2 + 1];
+                    for (int i = 0; i < 9010; i++) {
+                        deepInterleaved[i * 2] = (byte) 0xc0;
+                        deepInterleaved[i * 2 + 1] = (byte) 0x81;
+                    }
+                    try {
+                        Cbor.decodeFull(deepInterleaved);
+                        throw new AssertionError("Expected CborException on 9,010 interleaved tag+array wrappers");
+                    } catch (CborException expected) {
+                        if (expected.getMessage() == null) throw new AssertionError("Missing message");
+                    }
+
+                    byte[] nonCanonicalTaggedText = new byte[] { (byte) 0xd8, 0x2a, 0x78, 0x02, 0x68, 0x69 };
+                    try (CborParser cacheParser = CborParser.fromBytes(nonCanonicalTaggedText)) {
+                        if (cacheParser.nextTokenBlocking() != CborTokenType.TAG ||
+                            cacheParser.nextTokenBlocking() != CborTokenType.TEXT_STRING) {
+                            throw new AssertionError("Expected TAG then TEXT_STRING");
+                        }
+                        if (!"hi".equals(cacheParser.readTextBlocking())) {
+                            throw new AssertionError("Expected first readTextBlocking() == 'hi'");
+                        }
+                        CborDataItem materializedCached = cacheParser.readCurrentDataItemBlocking();
+                        if (!"hi".equals(cacheParser.readTextBlocking()) ||
+                            !Arrays.equals(nonCanonicalTaggedText, Cbor.rawBytesOrNull(materializedCached))) {
+                            throw new AssertionError("Expected cached text and raw wire slice preserved after readCurrentDataItemBlocking");
+                        }
+                    }
+
+                    kotlinx.cbor.CborStreamConstraints tightConstraints =
+                        kotlinx.cbor.CborStreamConstraints.DEFAULT.copy(1000, 65536, 1024L, 1024L, 64L, 4L);
+                    CborDecoderConfig tightDocCfg = CborDecoderConfig.DEFAULT.copy(
+                        DuplicateMapKeyPolicy.REJECT,
+                        true,
+                        false,
+                        null,
+                        false,
+                        1000,
+                        kotlinx.cbor.MapKeyTracking.FULL,
+                        4096,
+                        tightConstraints,
+                        false
+                    );
+                    try (CborBytePipe budgetPipe = new CborBytePipe(64L);
+                         CborParser budgetParser = new CborParser(budgetPipe, tightDocCfg)) {
+                        budgetPipe.writeBlocking(new byte[16], 0, 16);
+                        budgetPipe.clear();
+                        budgetPipe.writeBlocking(new byte[] { (byte) 0x83, 0x01, 0x02, 0x03 }, 0, 4);
+                        if (((CborArray) budgetParser.readDataItemBlocking()).size() != 3) {
+                            throw new AssertionError("Expected 4-byte array to succeed after CborBytePipe.clear()");
+                        }
+                    }
                 }
             }
             """.trimIndent()
