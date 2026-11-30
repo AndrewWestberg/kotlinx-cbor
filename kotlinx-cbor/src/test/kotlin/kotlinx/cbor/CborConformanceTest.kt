@@ -4,9 +4,11 @@ import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.model.*
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
@@ -425,4 +427,396 @@ class CborConformanceTest {
             assertEquals(left.hashCode(), right.hashCode())
             assertTrue(left == right)
         }
+
+    @Test
+    fun `streaming depth 1500 map keys decode hash and compare across small pipe refills`(): Unit =
+        runBlocking {
+            val unbounded = CborDecoderConfig(streamConstraints = CborStreamConstraints.UNBOUNDED)
+            val depth = 1500
+            val wire = ByteArray(depth * 2 + 1)
+            for (i in 0 until depth) {
+                wire[i] = 0xa1.toByte()
+            }
+
+            suspend fun decodeViaSmallPipe(
+                bytes: ByteArray,
+                config: CborDecoderConfig,
+                windowBytes: Long = 64L,
+            ): CborDataItem =
+                coroutineScope {
+                    val pipe = CborBytePipe(windowBytes)
+                    val parser = CborParser(pipe, config, closePipeOnClose = true)
+                    val writer =
+                        launch {
+                            try {
+                                var pos = 0
+                                while (pos < bytes.size) {
+                                    val end = minOf(pos + 19, bytes.size)
+                                    pipe.write(ByteBuffer.wrap(bytes, pos, end - pos))
+                                    pos = end
+                                }
+                                pipe.close()
+                            } catch (_: Throwable) {
+                                // Reader may fail early on duplicate keys and close the pipe.
+                            }
+                        }
+                    try {
+                        parser.readDataItem()
+                    } finally {
+                        parser.close()
+                        writer.join()
+                    }
+                }
+
+            // Warm up pipe and slice decode paths once
+            val warmLeft = decodeViaSmallPipe(wire, unbounded)
+            val warmRight = Cbor.decodeFull(wire, unbounded)
+            assertEquals(warmLeft.hashCode(), warmRight.hashCode())
+            assertEquals(warmLeft, warmRight)
+            assertContentEquals(wire, Cbor.rawBytesOrNull(warmLeft))
+
+            val startNanos = System.nanoTime()
+            val pipedLeft = decodeViaSmallPipe(wire, unbounded, windowBytes = 128L)
+            val pipedRight = decodeViaSmallPipe(wire, unbounded, windowBytes = 128L)
+            assertEquals(pipedLeft.hashCode(), pipedRight.hashCode())
+            assertTrue(pipedLeft == pipedRight)
+            val elapsedMillis = (System.nanoTime() - startNanos) / 1_000_000L
+            assertTrue(elapsedMillis < 500L, "Expected depth-1500 pipe decode + hash + equals well under budget, took ${elapsedMillis}ms")
+
+            // Duplicate depth-1500 map key across small pipe refills preserves exact offset and offending byte
+            val dupMapWire = ByteArray(1 + wire.size + 1 + wire.size + 1)
+            var cursor = 0
+            dupMapWire[cursor++] = 0xa2.toByte()
+            wire.copyInto(dupMapWire, cursor)
+            cursor += wire.size
+            dupMapWire[cursor++] = 0x01
+            wire.copyInto(dupMapWire, cursor)
+            cursor += wire.size
+            dupMapWire[cursor] = 0x02
+
+            val ex = assertFailsWith<CborException> { decodeViaSmallPipe(dupMapWire, unbounded, windowBytes = 64L) }
+            assertEquals((1 + wire.size + 1).toLong(), ex.offset)
+            assertEquals(0xa1, ex.offendingByte)
+        }
+
+    @Test
+    fun `nested multi-entry complex map keys scale linearly under default and bounded tracking`(): Unit =
+        runBlocking {
+            // Build nested 2-entry maps: { { ... { 0: 1, 2: 3 } ... : 1, 2: 3 } : 1, 2: 3 }
+            // Every level has major=5 and arg=2, activating duplicate-key tracking at all depths under CborDecoderConfig.DEFAULT.
+            fun buildNestedTwoEntryMapKeys(levels: Int): ByteArray {
+                val out = java.io.ByteArrayOutputStream(levels * 3 + 4)
+                repeat(levels) { out.write(0xa2) }
+                out.write(0x00)
+                out.write(0x01)
+                out.write(0x02)
+                out.write(0x03)
+                repeat(levels - 1) {
+                    out.write(0x01)
+                    out.write(0x02)
+                    out.write(0x03)
+                }
+                return out.toByteArray()
+            }
+
+            val deepDefaultWire = buildNestedTwoEntryMapKeys(450)
+
+            // 1. Slice token-streaming with CborDecoderConfig.DEFAULT (MapKeyTracking.FULL)
+            CborParser.fromBytes(deepDefaultWire, CborDecoderConfig.DEFAULT).use { parser ->
+                assertEquals(CborTokenType.START_MAP, parser.nextTokenBlocking())
+                parser.skipChildrenBlocking()
+                assertNull(parser.nextTokenBlocking())
+            }
+
+            // 2. Pipe token-streaming across 64-byte refills with CborDecoderConfig.DEFAULT
+            val pipe = CborBytePipe(64L)
+            val pipeParser = CborParser(pipe, CborDecoderConfig.DEFAULT)
+            val tokenCountDeferred =
+                async {
+                    var count = 0
+                    while (pipeParser.nextToken() != null) {
+                        count++
+                    }
+                    count
+                }
+            var off = 0
+            while (off < deepDefaultWire.size) {
+                val n = minOf(31, deepDefaultWire.size - off)
+                pipe.write(ByteBuffer.wrap(deepDefaultWire, off, n))
+                off += n
+            }
+            pipe.close()
+            assertTrue(tokenCountDeferred.await() > 1800)
+            pipeParser.close()
+
+            // 3. Tree materialization over pipe and slice with CborDecoderConfig.DEFAULT
+            val fromSlice = Cbor.decodeFull(deepDefaultWire, CborDecoderConfig.DEFAULT) as CborMap
+            val channel = CborChannel(64L, decoderConfig = CborDecoderConfig.DEFAULT)
+            val writer =
+                async {
+                    var p = 0
+                    while (p < deepDefaultWire.size) {
+                        val n = minOf(29, deepDefaultWire.size - p)
+                        channel.write(ByteBuffer.wrap(deepDefaultWire, p, n))
+                        p += n
+                    }
+                    channel.close()
+                }
+            val fromPipe = channel.read() as CborMap
+            writer.await()
+            assertEquals(fromSlice.hashCode(), fromPipe.hashCode())
+            assertEquals(fromSlice, fromPipe)
+
+            // 4. Bounded tracking with >512B complex key inside deep 2-entry maps over small pipe refills
+            val boundedCfg = CborDecoderConfig(mapKeyTracking = MapKeyTracking.BOUNDED)
+            val bigPayload = ByteArray(1024) { (it and 0xff).toByte() }
+            val boundedWire =
+                CborGenerator.toByteArray {
+                    repeat(200) { writeStartMapBlocking(2L) }
+                    writeStartArrayBlocking(2L)
+                    writeByteStringBlocking(bigPayload)
+                    writeIntBlocking(1)
+                    writeEndArrayBlocking()
+                    writeIntBlocking(10)
+                    writeIntBlocking(2)
+                    writeIntBlocking(20)
+                    writeEndMapBlocking()
+                    repeat(199) {
+                        writeIntBlocking(1)
+                        writeIntBlocking(2)
+                        writeIntBlocking(3)
+                        writeEndMapBlocking()
+                    }
+                }
+            val bPipe = CborBytePipe(64L)
+            val bParser = CborParser(bPipe, boundedCfg)
+            val bReader =
+                async {
+                    while (bParser.nextToken() != null) {
+                        // exhaust all tokens
+                    }
+                }
+            var bp = 0
+            while (bp < boundedWire.size) {
+                val n = minOf(37, boundedWire.size - bp)
+                bPipe.write(ByteBuffer.wrap(boundedWire, bp, n))
+                bp += n
+            }
+            bPipe.close()
+            bReader.await()
+            bParser.close()
+        }
+
+    @Test
+    fun `streaming complex map keys enforce duplicate policies semantic equivalences and table growth across refills`(): Unit =
+        runBlocking {
+            suspend fun streamViaSmallPipe(
+                bytes: ByteArray,
+                config: CborDecoderConfig,
+                tokenMode: Boolean,
+            ): CborDataItem? =
+                coroutineScope {
+                    val pipe = CborBytePipe(32L)
+                    val parser = CborParser(pipe, config, closePipeOnClose = true)
+                    val writer =
+                        launch {
+                            try {
+                                var p = 0
+                                while (p < bytes.size) {
+                                    val n = minOf(7, bytes.size - p)
+                                    pipe.write(ByteBuffer.wrap(bytes, p, n))
+                                    p += n
+                                }
+                                pipe.close()
+                            } catch (_: Throwable) {
+                                // Reader may abort early on duplicate keys and close the pipe.
+                            }
+                        }
+                    try {
+                        if (tokenMode) {
+                            while (parser.nextToken() != null) {
+                                // consume tokens
+                            }
+                            null
+                        } else {
+                            parser.readDataItem()
+                        }
+                    } finally {
+                        parser.close()
+                        writer.join()
+                    }
+                }
+
+            // Key 1: definite [ "ab", -0.0 (half), {1: 2, 3: 4} ]
+            // Key 2 (semantically equal!): indefinite [_ (_ "a", "b"), +0.0 (double), {_ 3 (2B): 4, 1: 2} ]
+            val keyDefiniteHex = "83626162f98000a201020304"
+            val keyIndefiniteHex = "9f7f61616162fffb0000000000000000bf190003040102ffff"
+            val dupComplexHex = "a2" + keyDefiniteHex + "6166" + keyIndefiniteHex + "6173"
+            val dupComplexBytes = dupComplexHex.hexToByteArray()
+
+            // REJECT in both token mode and tree mode
+            for (tokenMode in listOf(true, false)) {
+                val err =
+                    assertFailsWith<CborException> {
+                        streamViaSmallPipe(dupComplexBytes, CborDecoderConfig.DEFAULT, tokenMode = tokenMode)
+                    }
+                assertEquals((1 + keyDefiniteHex.length / 2 + 2).toLong(), err.offset)
+                assertEquals(0x9f, err.offendingByte)
+            }
+
+            // Tagged NaN payload equivalence vs distinctness:
+            // tag 1([f97e01]) == tag 1([fa7fc02000]) -> duplicate rejected
+            val sameNanTagged = "a2c181f97e0101c181fa7fc0200002".hexToByteArray()
+            assertFailsWith<CborException> {
+                streamViaSmallPipe(sameNanTagged, CborDecoderConfig.DEFAULT, tokenMode = true)
+            }
+            // tag 1([f97e01]) != tag 1([f97e00]) -> distinct NaN payloads accepted
+            val distinctNanTagged = "a2c181f97e0101c181f97e0002".hexToByteArray()
+            assertNull(streamViaSmallPipe(distinctNanTagged, CborDecoderConfig.DEFAULT, tokenMode = true))
+            assertEquals(2, (streamViaSmallPipe(distinctNanTagged, CborDecoderConfig.DEFAULT, tokenMode = false) as CborMap).size)
+
+            // KEEP_FIRST, OVERWRITE_WITH_LAST, KEEP_ALL on duplicate complex keys across 7-byte refills
+            val lookupKey = Cbor.decodeFull(keyDefiniteHex.hexToByteArray())
+            val keptFirst =
+                streamViaSmallPipe(
+                    dupComplexBytes,
+                    CborDecoderConfig(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_FIRST),
+                    tokenMode = false,
+                ) as CborMap
+            assertEquals(1, keptFirst.size)
+            assertEquals("f", keptFirst.getString(lookupKey))
+
+            val keptLast =
+                streamViaSmallPipe(
+                    dupComplexBytes,
+                    CborDecoderConfig(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST),
+                    tokenMode = false,
+                ) as CborMap
+            assertEquals(1, keptLast.size)
+            assertEquals("s", keptLast.getString(lookupKey))
+
+            val keptAll =
+                streamViaSmallPipe(
+                    dupComplexBytes,
+                    CborDecoderConfig(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_ALL),
+                    tokenMode = false,
+                ) as CborMap
+            assertEquals(2, keptAll.entryPairs.size)
+            val reversedDupBytes = ("a2" + keyIndefiniteHex + "6173" + keyDefiniteHex + "6166").hexToByteArray()
+            val keptAllReversed =
+                Cbor.decodeFull(
+                    reversedDupBytes,
+                    CborDecoderConfig(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_ALL),
+                ) as CborMap
+            assertEquals(keptAll.hashCode(), keptAllReversed.hashCode())
+            assertEquals(keptAll, keptAllReversed)
+
+            // > 600 distinct complex keys in a single map exercises 128-bit table growth and parser reset shrinking
+            val manyComplexKeysWire =
+                CborGenerator.toByteArray {
+                    writeStartMapBlocking(600L)
+                    for (i in 0 until 600) {
+                        writeStartArrayBlocking(2L)
+                        writeIntBlocking(i)
+                        writeTextStringBlocking("k$i")
+                        writeEndArrayBlocking()
+                        writeIntBlocking(i)
+                    }
+                    writeEndMapBlocking()
+                }
+            assertNull(streamViaSmallPipe(manyComplexKeysWire, CborDecoderConfig.DEFAULT, tokenMode = true))
+            val manyDecoded = streamViaSmallPipe(manyComplexKeysWire, CborDecoderConfig.DEFAULT, tokenMode = false) as CborMap
+            assertEquals(600, manyDecoded.size)
+        }
+
+    @Test
+    fun `wide maps and colliding 32-bit key hashes compare accurately without quadratic blowup`() {
+        // 1. Wide 2,000-entry maps in reversed insertion order with nested container keys and values
+        val count = 2_000
+        val entriesForward = LinkedHashMap<CborDataItem, CborDataItem>(count * 2)
+        for (i in 0 until count) {
+            val k = CborArray(mutableListOf(CborInteger(i.toLong()), CborTextString("key-$i")))
+            val v = CborMap(linkedMapOf(CborTextString("v") to CborInteger((i * 3).toLong())))
+            entriesForward[k] = v
+        }
+        val entriesReverse = LinkedHashMap<CborDataItem, CborDataItem>(count * 2)
+        for (i in (count - 1) downTo 0) {
+            val k = CborArray(mutableListOf(CborInteger(i.toLong()), CborTextString("key-$i")))
+            val v = CborMap(linkedMapOf(CborTextString("v") to CborInteger((i * 3).toLong())))
+            entriesReverse[k] = v
+        }
+        val wideA = CborMap(entriesForward)
+        val wideB = CborMap(entriesReverse)
+        assertEquals(wideA.hashCode(), wideB.hashCode())
+        assertEquals(wideA, wideB)
+
+        val entriesMismatch = LinkedHashMap(entriesReverse)
+        val lastKey = CborArray(mutableListOf(CborInteger((count - 1).toLong()), CborTextString("key-${count - 1}")))
+        entriesMismatch[lastKey] = CborMap(linkedMapOf(CborTextString("v") to CborInteger(-1L)))
+        val wideMismatch = CborMap(entriesMismatch)
+        assertNotEquals(wideA, wideMismatch)
+
+        // 2. Keys with guaranteed identical 32-bit hashCode() ("Aa" and "BB" blocks)
+        val baseCollisions = listOf("Aa", "BB")
+        val collidingStrings = ArrayList<CborTextString>(16)
+        for (a in baseCollisions) {
+            for (b in baseCollisions) {
+                for (c in baseCollisions) {
+                    for (d in baseCollisions) {
+                        collidingStrings.add(CborTextString(a + b + c + d))
+                    }
+                }
+            }
+        }
+        val commonHash = collidingStrings.first().hashCode()
+        for (s in collidingStrings) {
+            assertEquals(commonHash, s.hashCode())
+        }
+
+        val colMapA = CborMap()
+        for ((idx, k) in collidingStrings.withIndex()) {
+            colMapA[k] = CborArray(mutableListOf(CborInteger(idx.toLong())))
+        }
+        val colMapB = CborMap()
+        for (idx in collidingStrings.indices.reversed()) {
+            colMapB[CborTextString(collidingStrings[idx].value)] = CborArray(mutableListOf(CborInteger(idx.toLong())))
+        }
+        assertEquals(colMapA.hashCode(), colMapB.hashCode())
+        assertEquals(colMapA, colMapB)
+
+        colMapB[CborTextString(collidingStrings[0].value)] = CborArray(mutableListOf(CborInteger(999L)))
+        assertNotEquals(colMapA, colMapB)
+
+        // 3. KEEP_ALL multiset equality with 32-bit colliding keys and duplicate entries
+        val multisetA =
+            CborMap.fromEntries(
+                listOf(
+                    CborTextString("AaAa") to CborInteger(1),
+                    CborTextString("AaAa") to CborInteger(2),
+                    CborTextString("BBBB") to CborInteger(1),
+                    CborTextString("AaBB") to CborInteger(3),
+                ),
+            )
+        val multisetB =
+            CborMap.fromEntries(
+                listOf(
+                    CborTextString("AaBB") to CborInteger(3),
+                    CborTextString("AaAa") to CborInteger(2),
+                    CborTextString("BBBB") to CborInteger(1),
+                    CborTextString("AaAa") to CborInteger(1),
+                ),
+            )
+        val multisetWrongMultiplicity =
+            CborMap.fromEntries(
+                listOf(
+                    CborTextString("AaAa") to CborInteger(1),
+                    CborTextString("BBBB") to CborInteger(2),
+                    CborTextString("BBBB") to CborInteger(1),
+                    CborTextString("AaBB") to CborInteger(3),
+                ),
+            )
+        assertEquals(multisetA.hashCode(), multisetB.hashCode())
+        assertEquals(multisetA, multisetB)
+        assertNotEquals(multisetA, multisetWrongMultiplicity)
+    }
 }
