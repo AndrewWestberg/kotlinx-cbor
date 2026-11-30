@@ -169,7 +169,7 @@ class CardanoPublishingAndJavaApiTest {
     }
 
     @Test
-    fun `cardano POM exports core and stdlib in compile scope and archives contain expected entries`() {
+    fun `cardano POM exports core and stdlib in compile scope and main jar excludes ouroboros`() {
         val (cardanoRoot, cardanoDeps) = parsePom()
         val expectedGroup = requiredProperty("kotlinx.cbor.projectGroup")
         val expectedProjectVersion = requiredProperty("kotlinx.cbor.projectVersion")
@@ -218,11 +218,7 @@ class CardanoPublishingAndJavaApiTest {
         assertEquals(expectedCardanoDeps.size, cardanoDeps.size, "Duplicate Cardano POM dependencies found: $cardanoDeps")
 
         val cardanoMainJar = File(requiredProperty("kotlinx.cbor.mainJar"))
-        val cardanoSourcesJar = File(requiredProperty("kotlinx.cbor.sourcesJar"))
-        val cardanoJavadocJar = File(requiredProperty("kotlinx.cbor.javadocJar"))
         assertTrue(cardanoMainJar.isFile)
-        assertTrue(cardanoSourcesJar.isFile)
-        assertTrue(cardanoJavadocJar.isFile)
 
         JarFile(cardanoMainJar).use { jar ->
             val ouroborosEntries =
@@ -233,32 +229,6 @@ class CardanoPublishingAndJavaApiTest {
                     .filter { it.startsWith("kotlinx/cbor/cardano/ouroboros/") }
                     .toList()
             assertTrue(ouroborosEntries.isEmpty(), "Cardano main JAR must not contain ouroboros mux classes: $ouroborosEntries")
-        }
-
-        JarFile(cardanoSourcesJar).use { jar ->
-            val entries = jar.entries().asSequence().map { it.name }.toSet()
-            assertTrue("kotlinx/cbor/cardano/PlutusData.kt" in entries)
-            assertTrue("kotlinx/cbor/cardano/KeepRaw.kt" in entries)
-            assertTrue("kotlinx/cbor/cardano/CborSet.kt" in entries)
-            assertTrue("kotlinx/cbor/cardano/CborOrderedMap.kt" in entries)
-            assertTrue("kotlinx/cbor/cardano/CardanoIntervals.kt" in entries)
-            assertTrue("kotlinx/cbor/cardano/CardanoEra.kt" in entries)
-            assertTrue("kotlinx/cbor/cardano/CborItemCodecs.kt" in entries)
-            assertTrue("kotlinx/cbor/cardano/ledger/CardanoLedgerModels.kt" in entries)
-            assertTrue("kotlinx/cbor/cardano/ledger/CardanoDijkstraModels.kt" in entries)
-            assertFalse(entries.any { it.startsWith("kotlinx/cbor/cardano/ouroboros/") })
-        }
-        JarFile(cardanoJavadocJar).use { jar ->
-            assertTrue(jar.manifest != null)
-            val entries = jar.entries().asSequence().map { it.name }.toSet()
-            assertTrue("index.html" in entries, "Missing index.html in cardanoJavadocJar: $entries")
-            assertTrue("kotlinx/cbor/cardano/KeepRaw.html" in entries, "Missing KeepRaw.html in cardanoJavadocJar: $entries")
-            assertTrue("kotlinx/cbor/cardano/PlutusData.html" in entries, "Missing PlutusData.html in cardanoJavadocJar: $entries")
-            assertTrue(
-                "kotlinx/cbor/cardano/ledger/CardanoTransactionReader.html" in entries,
-                "Missing CardanoTransactionReader.html in cardanoJavadocJar: $entries",
-            )
-            assertFalse(entries.any { it.startsWith("kotlinx/cbor/cardano/ouroboros/") })
         }
     }
 

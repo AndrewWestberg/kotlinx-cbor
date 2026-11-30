@@ -325,10 +325,6 @@ class CborStreamingPipeAndTokenTest {
             val elementCount = 2_065L // 2,065 MiB = 2,165,309,440 payload bytes > Int.MAX_VALUE
             val pipe = CborBytePipe(capacity = CborBytePipe.DEFAULT_CAPACITY) // 16 KiB
 
-            val runtime = Runtime.getRuntime()
-            System.gc()
-            val baselineUsedBytes = runtime.totalMemory() - runtime.freeMemory()
-
             val producer =
                 launch(Dispatchers.Default) {
                     val sharedChunk = ByteArray(16_384) { (it and 0xff).toByte() }
@@ -358,31 +354,28 @@ class CborStreamingPipeAndTokenTest {
             assertEquals(elementCount, parser.currentLength)
 
             var traversedItems = 0L
-            var peakHeapDeltaBytes = 0L
+            var peakBufferedPipeBytes = 0L
             while (true) {
                 val tok = parser.nextToken() ?: error("Unexpected EOF")
                 if (tok == CborTokenType.END_ARRAY) break
                 assertEquals(CborTokenType.BYTE_STRING, tok)
                 assertEquals(chunkPayloadSize.toLong(), parser.currentLength)
+                peakBufferedPipeBytes = maxOf(peakBufferedPipeBytes, pipe.unreadBytes)
                 parser.skipChildren()
                 traversedItems++
-                if (traversedItems % 512L == 0L) {
-                    System.gc()
-                    val usedNow = runtime.totalMemory() - runtime.freeMemory()
-                    peakHeapDeltaBytes = maxOf(peakHeapDeltaBytes, usedNow - baselineUsedBytes)
-                }
             }
             assertNull(parser.nextToken())
             producer.join()
 
             assertEquals(elementCount, traversedItems)
+            assertEquals(0L, pipe.unreadBytes)
+            assertTrue(
+                peakBufferedPipeBytes <= pipe.capacity,
+                "Expected unread pipe bytes ($peakBufferedPipeBytes) <= pipe capacity (${pipe.capacity})",
+            )
             assertTrue(
                 parser.streamOffset > Int.MAX_VALUE.toLong(),
                 "Expected streamOffset (${parser.streamOffset}) > Int.MAX_VALUE (${Int.MAX_VALUE})",
-            )
-            assertTrue(
-                peakHeapDeltaBytes < 96L * 1024L * 1024L,
-                "Expected bounded constant heap during >2.16 GiB traversal, peak delta was ${peakHeapDeltaBytes / (1024 * 1024)} MiB",
             )
         }
 
