@@ -457,17 +457,32 @@ class Rfc8949AppendixAndConfigTest {
         assertIs<CborByteString>(CborInteger.fromBigInteger(twoPow64))
         assertEquals(twoPow64, CborInteger.fromBigInteger(twoPow64).toBigInteger())
 
-        // Non-minimal bignum (leading zero byte or fits in 64-bit integer)
+        // Non-minimal bignum (leading zero byte, fits in 64-bit integer, or indefinite-length chunks)
         val leadingZeroBignum = "c24a00010000000000000000".hexToByteArray()
         val smallValueBignum = "c24105".hexToByteArray() // 2(h'05') == 5, fits in Major Type 0
         val emptyZeroBignum = "c240".hexToByteArray() // 2(h'') == 0
+        val chunkedBignum = "c25f4101480000000000000000ff".hexToByteArray() // 2((_ h'01', h'0000000000000000')) == 2^64
 
-        // Generic default decoder accepts non-minimal bignum tags, while strict/deterministic decoders reject or collapse
+        // Generic DEFAULT and STRICT decoders accept valid non-minimal bignums per RFC 8949 section 3.4.3,
+        // while preferred-serialization and canonical decoders reject them.
         val looseSmall = Cbor.DEFAULT.decodeFull(smallValueBignum)
         assertEquals(BigInteger.valueOf(5), CborBignum.decode(looseSmall, requireMinimal = false))
         assertFailsWith<CborException> { CborBignum.decode(looseSmall, requireMinimal = true) }
-        assertFailsWith<CborException> { Cbor.decodeFull(leadingZeroBignum, CborDecoderConfig.STRICT) }
-        assertFailsWith<CborException> { Cbor.decodeFull(emptyZeroBignum, CborDecoderConfig.CORE_DETERMINISTIC) }
+
+        assertEquals(twoPow64, Cbor.decodeFull(leadingZeroBignum, CborDecoderConfig.STRICT).toBigInteger())
+        assertEquals(BigInteger.valueOf(5), Cbor.decodeFull(smallValueBignum, CborDecoderConfig.STRICT).toBigInteger())
+        assertEquals(BigInteger.ZERO, Cbor.decodeFull(emptyZeroBignum, CborDecoderConfig.STRICT).toBigInteger())
+        assertEquals(twoPow64, Cbor.decodeFull(chunkedBignum, CborDecoderConfig.STRICT).toBigInteger())
+
+        for (preferredCfg in listOf(
+            CborDecoderConfig.CORE_DETERMINISTIC,
+            CborDecoderConfig.LENGTH_FIRST_CANONICAL,
+            CborDecoderConfig(requirePreferredSerialization = true),
+        )) {
+            for (nonMinimal in listOf(leadingZeroBignum, smallValueBignum, emptyZeroBignum, chunkedBignum)) {
+                assertFailsWith<CborException> { Cbor.decodeFull(nonMinimal, preferredCfg) }
+            }
+        }
 
         // Deterministic encoder collapses small Tag 2/Tag 3 bignums to basic integers and strips leading zeros on >64-bit bignums
         assertEquals("05", Cbor.CORE_DETERMINISTIC.encodeToByteArray(looseSmall).toHexString())
@@ -477,9 +492,34 @@ class Rfc8949AppendixAndConfigTest {
             Cbor.CORE_DETERMINISTIC.encodeToByteArray(Cbor.DEFAULT.decodeFull(leadingZeroBignum)).toHexString(),
         )
 
-        // Tag 2 applied to wrong major type is rejected when validateBignumTags = true
+        // Tag 2 or Tag 3 enclosing any tag or non-byte-string item is invalid CBOR per RFC 8949 section 5.2
         assertFailsWith<CborException> {
             Cbor.decodeFull("c200".hexToByteArray(), CborDecoderConfig.STRICT)
+        }
+        for (invalidNestedHex in listOf(
+            "c2d9d9f700", // 2(55799(0))
+            "c2c060", // 2(0(""))
+            "c3c249010000000000000000", // 3(2(2^64))
+            "c2c24105", // 2(2(h'05'))
+        )) {
+            val badBytes = invalidNestedHex.hexToByteArray()
+            for (cfg in listOf(
+                CborDecoderConfig.STRICT,
+                CborDecoderConfig.CORE_DETERMINISTIC,
+                CborDecoderConfig.LENGTH_FIRST_CANONICAL,
+                CborDecoderConfig(requirePreferredSerialization = true),
+            )) {
+                assertFailsWith<CborException>("Expected decodeFull($invalidNestedHex) to fail for $cfg") {
+                    Cbor.decodeFull(badBytes, cfg)
+                }
+                assertFailsWith<CborException>("Expected CborParser($invalidNestedHex) to fail for $cfg") {
+                    CborParser.fromBytes(badBytes, cfg).use { parser ->
+                        while (parser.nextTokenBlocking() != null) {
+                            // drain tokens
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -664,4 +704,146 @@ class Rfc8949AppendixAndConfigTest {
             jobs.awaitAll()
         }
     }
+
+    @Test
+    fun `normalizing encoders CborBignum and CborMap reject nested and non-byte-string bignum tags while preserving Tag 55799`(): Unit =
+        runBlocking {
+            val twoPow64 = BigInteger.ONE.shiftLeft(64)
+
+            // Invalid decoded/constructed bignum items: 2(2(h'05')), 3(2(2^64)), 3(5), and 2(0(h''))
+            val nestedSmall = Cbor.DEFAULT.decodeFull("c2c24105".hexToByteArray())
+            val nestedOppositeSign = Cbor.DEFAULT.decodeFull("c3c249010000000000000000".hexToByteArray())
+            val bignumTaggedInt = Cbor.DEFAULT.decodeFull("c305".hexToByteArray())
+            val bignumEnclosingOtherTag = Cbor.DEFAULT.decodeFull("c2c040".hexToByteArray())
+
+            for (badItem in listOf(nestedSmall, nestedOppositeSign, bignumTaggedInt, bignumEnclosingOtherTag)) {
+                for (codec in listOf(
+                    Cbor.CORE_DETERMINISTIC,
+                    Cbor.LENGTH_FIRST_CANONICAL,
+                    Cbor(encoderConfig = CborEncoderConfig(normalizeBignums = true)),
+                )) {
+                    assertFailsWith<CborException> { codec.encodeToByteArray(badItem) }
+                    assertFailsWith<CborException> { codec.encode(badItem, LongByteBuffer.allocate(64)) }
+                    assertFailsWith<CborException> { codec.encodeToByteArray(CborArray(mutableListOf(badItem))) }
+                    assertFailsWith<CborException> {
+                        codec.encodeToByteArray(CborMap.fromEntries(listOf(badItem to CborInteger(1), CborTextString("z") to CborInteger(2))))
+                    }
+                }
+                assertFailsWith<CborException> {
+                    val m = CanonicalMap(CoreDeterministicComparator)
+                    m[badItem] = CborInteger(1)
+                }
+                assertFailsWith<CborException> {
+                    val out = java.io.ByteArrayOutputStream()
+                    CborGenerator(out, CborEncoderConfig.CORE_DETERMINISTIC).use { gen ->
+                        gen.writeDataItemBlocking(badItem)
+                    }
+                }
+                assertFailsWith<CborException> {
+                    val pipe = CborBytePipe(64)
+                    CborGenerator(pipe, CborEncoderConfig.CORE_DETERMINISTIC, closePipeOnClose = true).use { gen ->
+                        gen.writeDataItem(badItem)
+                    }
+                }
+            }
+
+            // Normalizing CborGenerator rejects writeTag(2/3) followed by inner tag, tagged item, or non-byte-string and clears pending tag state
+            val syncOut = java.io.ByteArrayOutputStream()
+            CborGenerator(syncOut, CborEncoderConfig.CORE_DETERMINISTIC).use { gen ->
+                gen.writeStartArrayBlocking(2)
+                gen.writeTagBlocking(2L)
+                assertFailsWith<CborException> { gen.writeTagBlocking(0L) }
+                gen.writeTagBlocking(3L)
+                assertFailsWith<CborException> {
+                    gen.writeDataItemBlocking(CborByteString(LongByteBuffer.wrap(byteArrayOf(5)), tag = CborTag(0uL)))
+                }
+                gen.writeTagBlocking(2L)
+                assertFailsWith<CborException> { gen.writeIntBlocking(5) }
+                // Pending tag state was cleared on each rejection, so valid items complete the array cleanly
+                gen.writeTagBlocking(55799L)
+                gen.writeTagBlocking(2L)
+                gen.writeByteStringBlocking(byteArrayOf(5))
+                gen.writeIntBlocking(7)
+                gen.writeEndArrayBlocking()
+            }
+            assertEquals("82d9d9f70507", syncOut.toByteArray().toHexString())
+
+            val asyncPipe = CborBytePipe(64)
+            CborGenerator(asyncPipe, CborEncoderConfig.CORE_DETERMINISTIC, closePipeOnClose = true).use { gen ->
+                gen.writeStartMap(1)
+                gen.writeTag(2uL)
+                assertFailsWith<CborException> { gen.writeTag(0uL) }
+                gen.writeTag(3uL)
+                assertFailsWith<CborException> {
+                    gen.writeDataItem(CborInteger(5, tag = CborTag(0uL)))
+                }
+                gen.writeTextString("ok")
+                gen.writeInt(1)
+                gen.writeEndMap()
+            }
+            assertEquals("a1626f6b01", asyncPipe.readChunk(64)!!.hex())
+
+            // Model predicates, BigInteger decoders, and CborMap getters reject 3(2(2^64)) and 3(5) without sign flip
+            assertFalse(CborBignum.isBignum(nestedOppositeSign))
+            assertFalse(CborBignum.isBignum(nestedSmall))
+            assertFalse(CborBignum.isBignum(bignumTaggedInt))
+
+            for (ignoreOuter in listOf(false, true)) {
+                assertFailsWith<CborException> { CborBignum.decode(nestedOppositeSign, ignoreOuterTags = ignoreOuter) }
+                assertFailsWith<CborException> { CborBignum.decode(bignumTaggedInt, ignoreOuterTags = ignoreOuter) }
+                assertNull(CborBignum.decodeOrNull(nestedOppositeSign, ignoreOuterTags = ignoreOuter))
+                assertNull(CborBignum.decodeOrNull(bignumTaggedInt, ignoreOuterTags = ignoreOuter))
+            }
+
+            // Valid non-bignum outer tags such as Tag 55799 remain accepted
+            val selfDescribedBignum = Cbor.DEFAULT.decodeFull("d9d9f7c249010000000000000000".hexToByteArray())
+            val selfDescribedInt = Cbor.DEFAULT.decodeFull("d9d9f705".hexToByteArray())
+            assertTrue(CborBignum.isBignum(selfDescribedBignum))
+            assertEquals(twoPow64, CborBignum.decode(selfDescribedBignum, ignoreOuterTags = true))
+            assertEquals(twoPow64, CborBignum.decodeOrNull(selfDescribedBignum, ignoreOuterTags = true))
+            assertEquals(BigInteger.valueOf(5), CborBignum.decode(selfDescribedInt, ignoreOuterTags = true))
+            assertEquals(BigInteger.valueOf(5), CborBignum.decodeOrNull(selfDescribedInt, ignoreOuterTags = true))
+
+            val map =
+                CborMap.fromEntries(
+                    listOf(
+                        CborTextString("nestedBignum") to nestedOppositeSign,
+                        CborTextString("taggedInt") to bignumTaggedInt,
+                        CborTextString("selfDescribedBignum") to selfDescribedBignum,
+                        CborTextString("selfDescribedInt") to selfDescribedInt,
+                    ),
+                )
+            assertFailsWith<CborException> { map.getBigInteger("nestedBignum") }
+            assertFailsWith<CborException> { map.getBigInteger("taggedInt") }
+            assertNull(map.getBigIntegerOrNull("nestedBignum"))
+            assertNull(map.getBigIntegerOrNull("taggedInt"))
+            assertEquals(twoPow64, map.getBigInteger("selfDescribedBignum"))
+            assertEquals(twoPow64, map.getBigIntegerOrNull("selfDescribedBignum"))
+            assertEquals(BigInteger.valueOf(5), map.getBigInteger("selfDescribedInt"))
+            assertEquals(BigInteger.valueOf(5), map.getBigIntegerOrNull("selfDescribedInt"))
+
+            // CborChannel.read / readFull enforce Tag 2/3 validity on both wire and pre-supplied outer tags
+            suspend fun channelOf(
+                hex: String,
+                decoderConfig: CborDecoderConfig,
+            ): CborChannel =
+                CborChannel(decoderConfig = decoderConfig).apply {
+                    write(ByteBuffer.wrap(hex.hexToByteArray()))
+                    close()
+                }
+
+            assertFailsWith<CborException> {
+                channelOf("c2c060", CborDecoderConfig.STRICT).read()
+            }
+            assertFailsWith<CborException> {
+                channelOf("c060", CborDecoderConfig.STRICT).read(CborTag(2uL))
+            }
+            assertEquals(
+                BigInteger.valueOf(5),
+                CborBignum.decode(channelOf("4105", CborDecoderConfig.STRICT).read(CborTag(2uL))),
+            )
+            assertFailsWith<CborException> {
+                channelOf("4105", CborDecoderConfig.CORE_DETERMINISTIC).readFull(CborTag(2uL))
+            }
+        }
 }

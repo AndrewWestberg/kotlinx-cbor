@@ -497,6 +497,11 @@ class CborDiagnosticTest {
             assertEquals(hex, Cbor.encodeToByteArray(reparsed).toHexString(), "Width-indicated bignum wire round-trip mismatch for $hex")
         }
 
+        val nestedBignumTags = decode("c3c249010000000000000000")
+        assertEquals("3(2(h'010000000000000000'))", nestedBignumTags.toDiagnosticNotation())
+        val bignumTaggedInteger = decode("c305")
+        assertEquals("3(5)", bignumTaggedInteger.toDiagnosticNotation())
+
         // Single-step narrow float rounding, finite overflow rejection, hex floats, and explicit infinities
         assertEquals("f93e00", CborDiagnosticNotation.parseToByteArray("0x1.8p0").toHexString())
         assertEquals("f9b400", CborDiagnosticNotation.parseToByteArray("-0x1.0p-2").toHexString())

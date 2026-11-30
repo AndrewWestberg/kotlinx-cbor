@@ -133,6 +133,7 @@ public class CborParser private constructor(
     private var payloadBytesReadSoFar: Long = 0L
     private var pendingStringCompletion: Boolean = false
     private var pendingStringIsText: Boolean = false
+    private var pendingStringSuppressValidation: Boolean = false
 
     // Stateful UTF-8 decoder across pipe chunks within a single definite text string
     private var utf8Needed: Int = 0
@@ -425,12 +426,18 @@ public class CborParser private constructor(
         }
         utf8Needed = 0
         utf8CheckSecond = false
+        val suppressValidation = pendingStringSuppressValidation
+        pendingStringSuppressValidation = false
         pendingStringCompletion = false
         if (utf8Error != null) {
             currentItemWindowStart = -1L
             consumeWindowUpTo(windowPos)
             onItemCompleted(suppressValidationError = true)
             throw utf8Error
+        }
+        if (suppressValidation) {
+            onItemCompleted(suppressValidationError = true)
+            return
         }
         if (activeSemanticHashers > 0) {
             notifySemanticEndDefiniteString()
@@ -489,7 +496,7 @@ public class CborParser private constructor(
             if (major == 2 && info != 31) {
                 val checkBignum =
                     (
-                        (config.validateBignumTags || config.requirePreferredSerialization) &&
+                        config.requirePreferredSerialization &&
                             pendingTagDepth > 0 &&
                             (innermostPendingTag == 2uL || innermostPendingTag == 3uL)
                     ) ||
@@ -675,7 +682,7 @@ public class CborParser private constructor(
             val innerTag = innermostPendingTag
             if (major == 2 && info != 31 && arg > 0L) {
                 if (hadTags &&
-                    (config.validateBignumTags || config.requirePreferredSerialization) &&
+                    config.requirePreferredSerialization &&
                     (innerTag == 2uL || innerTag == 3uL)
                 ) {
                     if (!tryEnsureWindowReadable()) {
@@ -686,7 +693,7 @@ public class CborParser private constructor(
                         pendingTagDepth = 0
                         syntheticPendingTagDepth = 0
                         innermostPendingTag = 0uL
-                        armPendingStringPayload(arg, isText = false)
+                        armPendingStringPayload(arg, isText = false, suppressValidation = true)
                         fail("Non-preferred leading zero byte in bignum tag $innerTag", streamOffset, 0)
                     }
                 }
@@ -815,7 +822,7 @@ public class CborParser private constructor(
             val innerTag = innermostPendingTag
             if (major == 2 && info != 31 && arg > 0L) {
                 if (hadTags &&
-                    (config.validateBignumTags || config.requirePreferredSerialization) &&
+                    config.requirePreferredSerialization &&
                     (innerTag == 2uL || innerTag == 3uL)
                 ) {
                     val firstPayloadByte = peekNextByteOrFailTruncated(tokenStartOffset)
@@ -823,7 +830,7 @@ public class CborParser private constructor(
                         pendingTagDepth = 0
                         syntheticPendingTagDepth = 0
                         innermostPendingTag = 0uL
-                        armPendingStringPayload(arg, isText = false)
+                        armPendingStringPayload(arg, isText = false, suppressValidation = true)
                         fail("Non-preferred leading zero byte in bignum tag $innerTag", streamOffset, 0)
                     }
                 }
@@ -978,6 +985,12 @@ public class CborParser private constructor(
         inWindowBignumPeek: Boolean,
     ): CborTokenType {
         if (major == 6) {
+            if (pendingTagDepth > 0 &&
+                (config.validateBignumTags || config.requirePreferredSerialization) &&
+                (innermostPendingTag == 2uL || innermostPendingTag == 3uL)
+            ) {
+                fail("Bignum tag $innermostPendingTag requires a byte string, got major type 6", tokenStartOffset, initial)
+            }
             val nextTagDepth =
                 initialDepth.toLong() +
                     depth.toLong() +
@@ -1064,15 +1077,14 @@ public class CborParser private constructor(
                             initial,
                         )
                     }
-                    val bignumTag =
-                        if (hadTags &&
-                            (config.validateBignumTags || config.requirePreferredSerialization) &&
-                            (innerTag == 2uL || innerTag == 3uL)
-                        ) {
-                            innerTag
-                        } else {
-                            0uL
-                        }
+                    if (major == 2 &&
+                        hadTags &&
+                        config.requirePreferredSerialization &&
+                        (innerTag == 2uL || innerTag == 3uL)
+                    ) {
+                        fail("Non-preferred indefinite-length byte string in bignum tag $innerTag", tokenStartOffset, initial)
+                    }
+                    val bignumTag = 0uL
                     if (activeSemanticHashers > 0) {
                         notifySemanticStartIndefiniteString(major)
                     }
@@ -1133,18 +1145,18 @@ public class CborParser private constructor(
 
                 if (major == 2) {
                     if (hadTags &&
-                        (config.validateBignumTags || config.requirePreferredSerialization) &&
+                        config.requirePreferredSerialization &&
                         (innerTag == 2uL || innerTag == 3uL)
                     ) {
                         if (inWindowBignumPeek && arg > 0L) {
                             val firstPayloadByte = window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
                             if (firstPayloadByte == 0) {
-                                armPendingStringPayload(arg, isText = false)
+                                armPendingStringPayload(arg, isText = false, suppressValidation = true)
                                 fail("Non-preferred leading zero byte in bignum tag $innerTag", streamOffset, 0)
                             }
                         }
                         if (arg <= 8L) {
-                            armPendingStringPayload(arg, isText = false)
+                            armPendingStringPayload(arg, isText = false, suppressValidation = true)
                             fail(
                                 "Non-preferred bignum tag $innerTag: payload ($arg bytes) fits in 64-bit integer",
                                 tokenStartOffset,
@@ -1410,6 +1422,7 @@ public class CborParser private constructor(
             remainingPayloadBytes = 0L
             utf8Needed = 0
             utf8CheckSecond = false
+            pendingStringSuppressValidation = false
             pendingStringCompletion = false
             currentItemWindowStart = -1L
             onItemCompleted(suppressValidationError = true)
@@ -1704,6 +1717,7 @@ public class CborParser private constructor(
                 remainingPayloadBytes = 0L
                 utf8Needed = 0
                 utf8CheckSecond = false
+                pendingStringSuppressValidation = false
                 pendingStringCompletion = false
                 currentItemWindowStart = -1L
                 onItemCompleted(suppressValidationError = true)
@@ -1803,12 +1817,18 @@ public class CborParser private constructor(
         }
         utf8Needed = 0
         utf8CheckSecond = false
+        val suppressValidation = pendingStringSuppressValidation
+        pendingStringSuppressValidation = false
         pendingStringCompletion = false
         if (utf8Error != null) {
             currentItemWindowStart = -1L
             consumeWindowUpTo(windowPos)
             onItemCompleted(suppressValidationError = true)
             throw utf8Error
+        }
+        if (suppressValidation) {
+            onItemCompleted(suppressValidationError = true)
+            return
         }
         if (activeSemanticHashers > 0) {
             notifySemanticEndDefiniteString()
@@ -1819,6 +1839,7 @@ public class CborParser private constructor(
     private fun armPendingStringPayload(
         arg: Long,
         isText: Boolean,
+        suppressValidation: Boolean = false,
     ) {
         currentLength = arg
         isCurrentIndefinite = false
@@ -1826,6 +1847,7 @@ public class CborParser private constructor(
         payloadBytesReadSoFar = 0L
         pendingStringCompletion = true
         pendingStringIsText = isText
+        pendingStringSuppressValidation = suppressValidation
         utf8Needed = 0
         utf8CheckSecond = false
     }
@@ -2006,6 +2028,7 @@ public class CborParser private constructor(
         payloadBytesReadSoFar = 0L
         utf8Needed = 0
         utf8CheckSecond = false
+        pendingStringSuppressValidation = false
         pendingStringCompletion = false
         currentToken = null
         currentItemWindowStart = -1L
@@ -2022,6 +2045,35 @@ public class CborParser private constructor(
             cur = cur.tag
         }
         return c
+    }
+
+    private fun seedInitialOuterTagsForMaterialization(initialTag: CborTag?) {
+        if (initialTag == null || pendingTagDepth != 0) return
+        val firstByte = window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
+        val startOffset = streamOffset
+        if (firstByte != 0xff) {
+            if (depth > 0) {
+                validateParentIndefiniteCapacityBeforeChild(framePool[depth - 1], startOffset, firstByte)
+            }
+            currentItemStartOffset = startOffset
+            currentItemWindowStart = windowPos
+            pendingTagRawSpool.reset()
+            onItemStartingInParent(startOffset, firstByte)
+        }
+        if ((config.validateBignumTags || config.requirePreferredSerialization) && CborBignum.hasBignumTag(initialTag.tag)) {
+            fail("Bignum tag 2 or 3 requires a byte string, got major type 6", startOffset, firstByte)
+        }
+        val count = countOuterPendingTags(initialTag)
+        val tags = LongArray(count)
+        var cur = initialTag
+        var idx = count - 1
+        while (cur != null) {
+            tags[idx--] = cur.ulongValue.toLong()
+            cur = cur.tag
+        }
+        for (i in 0 until count) {
+            pushPendingTag(tags[i].toULong())
+        }
     }
 
     // =========================================================================
@@ -2077,6 +2129,7 @@ public class CborParser private constructor(
         activeTreeStartStreamOffset = streamOffset
         syntheticPendingTagDepth = outerTagDepth
         try {
+            seedInitialOuterTagsForMaterialization(initialTag)
             val item =
                 materializeSliceLoop(
                     initialOuterTag = initialTag,
@@ -2930,6 +2983,7 @@ public class CborParser private constructor(
         activeTreePager = pager
         syntheticPendingTagDepth = outerTagDepth
         try {
+            seedInitialOuterTagsForMaterialization(initialTag)
             val item =
                 materializePipeLoop(
                     pager = pager,
@@ -3351,6 +3405,7 @@ public class CborParser private constructor(
                 remainingPayloadBytes = 0L
                 utf8Needed = 0
                 utf8CheckSecond = false
+                pendingStringSuppressValidation = false
                 pendingStringCompletion = false
                 currentItemWindowStart = -1L
                 onItemCompleted(suppressValidationError = true)
@@ -3401,6 +3456,7 @@ public class CborParser private constructor(
         remainingPayloadBytes = 0L
         utf8Needed = 0
         utf8CheckSecond = false
+        pendingStringSuppressValidation = false
         pendingStringCompletion = false
         currentItemWindowStart = -1L
         onItemCompleted(suppressValidationError = true)
@@ -3428,6 +3484,7 @@ public class CborParser private constructor(
         remainingPayloadBytes = 0L
         utf8Needed = 0
         utf8CheckSecond = false
+        pendingStringSuppressValidation = false
         pendingStringCompletion = false
         currentItemWindowStart = -1L
         onItemCompleted(suppressValidationError = true)
@@ -4359,6 +4416,7 @@ public class CborParser private constructor(
         activeSemanticHashers = 0
         activeStringKeyFrame = null
         if (pendingStringCompletion) {
+            pendingStringSuppressValidation = false
             pendingStringCompletion = false
             remainingPayloadBytes = 0L
             payloadBytesReadSoFar = 0L
@@ -4422,6 +4480,7 @@ public class CborParser private constructor(
         payloadBytesReadSoFar = 0L
         pendingStringCompletion = false
         pendingStringIsText = false
+        pendingStringSuppressValidation = false
         utf8Needed = 0
         utf8LeadByte = 0
         utf8LeadOffset = 0L
@@ -4454,6 +4513,7 @@ public class CborParser private constructor(
             activeInnermostTag = 0uL
             pendingTagDepth = 0
             innermostPendingTag = 0uL
+            pendingStringSuppressValidation = false
             pendingStringCompletion = false
             remainingPayloadBytes = 0L
             activeKeyCaptures = 0
@@ -4563,6 +4623,7 @@ public class CborParser private constructor(
             remainingPayloadBytes = 0L
             utf8Needed = 0
             utf8CheckSecond = false
+            pendingStringSuppressValidation = false
             pendingStringCompletion = false
             currentItemWindowStart = -1L
             onItemCompleted(suppressValidationError = true)
@@ -5493,7 +5554,14 @@ public class CborParser private constructor(
             pos: Long,
             suppressError: Boolean,
         ) {
-            if (lazyKeySeg === seg && lazyKeyStart >= 0L && pos >= lazyKeyStart) {
+            if (suppressError) {
+                lazyKeySeg = null
+                lazyKeyStart = -1L
+                lazyKeyEnd = -1L
+                curOrderSpool?.reset()
+                curKeyKind = KEY_NONE
+                hasBoundedHash = false
+            } else if (lazyKeySeg === seg && lazyKeyStart >= 0L && pos >= lazyKeyStart) {
                 lazyKeyEnd = pos
                 keyTotalBytes = pos - lazyKeyStart
             } else if (lazyKeySeg != null) {
