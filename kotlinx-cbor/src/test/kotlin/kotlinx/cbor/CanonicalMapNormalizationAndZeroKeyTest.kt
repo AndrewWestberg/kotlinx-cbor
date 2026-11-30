@@ -16,7 +16,6 @@ import kotlinx.cbor.model.CborFloat
 import kotlinx.cbor.model.CborInteger
 import kotlinx.cbor.model.CborMap
 import kotlinx.cbor.model.CborOtherType
-import kotlinx.cbor.model.CborSimpleValue
 import kotlinx.cbor.model.CborTag
 import kotlinx.cbor.model.CborTextString
 import kotlinx.coroutines.async
@@ -41,50 +40,9 @@ class CanonicalMapNormalizationAndZeroKeyTest {
     @Test
     fun `default CanonicalMap and cborMap builders emit Core Deterministic bytewise order`() {
         runBlocking<Unit> {
-            // RFC 8949 §4.2.1 vs §4.2.3 distinguishing keys:
-            //   10   -> 0a (1 byte)
-            //   100  -> 1864 (2 bytes)
-            //   -1   -> 20 (1 byte)
-            //   "z"  -> 617a (2 bytes)
-            //   "aa" -> 626161 (3 bytes)
-            //   [100]-> 811864 (3 bytes)
-            //   [-1] -> 8120 (2 bytes)
-            //   false-> f4 (1 byte)
-            // Bytewise (Core Deterministic): 0a, 1864, 20, 617a, 626161, 811864, 8120, f4
-            // Length-first (RFC 7049 / §4.2.3): 0a, 20, f4, 1864, 617a, 8120, 626161, 811864
-            val keys =
-                listOf(
-                    CborSimpleValue.FALSE,
-                    CborArray(mutableListOf(CborInteger(-1))),
-                    CborArray(mutableListOf(CborInteger(100))),
-                    CborTextString("aa"),
-                    CborTextString("z"),
-                    CborInteger(-1),
-                    CborInteger(100),
-                    CborInteger(10),
-                )
-            val expectedBytewise =
-                listOf(
-                    CborInteger(10),
-                    CborInteger(100),
-                    CborInteger(-1),
-                    CborTextString("z"),
-                    CborTextString("aa"),
-                    CborArray(mutableListOf(CborInteger(100))),
-                    CborArray(mutableListOf(CborInteger(-1))),
-                    CborSimpleValue.FALSE,
-                )
-            val expectedLengthFirst =
-                listOf(
-                    CborInteger(10),
-                    CborInteger(-1),
-                    CborSimpleValue.FALSE,
-                    CborInteger(100),
-                    CborTextString("z"),
-                    CborArray(mutableListOf(CborInteger(-1))),
-                    CborTextString("aa"),
-                    CborArray(mutableListOf(CborInteger(100))),
-                )
+            val keys = Rfc8949TestVectors.canonicalOrderInputKeys()
+            val expectedBytewise = Rfc8949TestVectors.expectedCoreDeterministicKeys()
+            val expectedLengthFirst = Rfc8949TestVectors.expectedLengthFirstKeys()
 
             val defaultCanonical = CanonicalMap()
             for ((idx, k) in keys.withIndex()) {
@@ -592,7 +550,7 @@ class CanonicalMapNormalizationAndZeroKeyTest {
             val gen = CborGenerator(pipe, narrowCfg, closePipeOnClose = true)
             gen.writeFloat32(sNan32)
             gen.closeSuspend()
-            val suspendBytes = pipe.readRemainingBytesForTest()
+            val suspendBytes = pipe.drainToByteArray()
             assertEquals("fa7f800001", suspendBytes.toHexString())
 
             // Half-width signaling NaN in float32 (payload in top 10 fraction bits, low 13 bits zero: 0x7f802000 -> f97c01)
@@ -620,16 +578,5 @@ class CanonicalMapNormalizationAndZeroKeyTest {
                 }
             assertEquals("f97e00", canonicalizedSNan.toHexString())
         }
-    }
-
-    private suspend fun CborBytePipe.readRemainingBytesForTest(): ByteArray {
-        val out = java.io.ByteArrayOutputStream()
-        val buf = ByteArray(64)
-        while (true) {
-            val n = readAvailable(buf, 0, buf.size)
-            if (n < 0) break
-            if (n > 0) out.write(buf, 0, n)
-        }
-        return out.toByteArray()
     }
 }

@@ -62,6 +62,7 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
         val requiredSourceEntries: Set<String>,
         val requiredJavadocEntries: Set<String>,
         val forbiddenPathSubstrings: Set<String>,
+        val allowedPackageDirs: Set<String>? = null,
     )
 
     @TaskAction
@@ -122,7 +123,15 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
                             "kotlinx/cbor/CborDecoderConfig.html",
                             "kotlinx/cbor/CborEncoderConfig.html",
                         ),
-                    forbiddenPathSubstrings = setOf("cardano"),
+                    forbiddenPathSubstrings = setOf("cardano", "TrustedSlice"),
+                    allowedPackageDirs =
+                        setOf(
+                            "kotlinx/cbor",
+                            "kotlinx/cbor/buffer",
+                            "kotlinx/cbor/canonical",
+                            "kotlinx/cbor/ktx",
+                            "kotlinx/cbor/model",
+                        ),
                 ),
                 ModuleExpectation(
                     artifactId = "kotlinx-cbor-cardano",
@@ -156,6 +165,11 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
                         setOf(
                             "kotlinx/cbor/cardano/KeepRaw.kt",
                             "kotlinx/cbor/cardano/PlutusData.kt",
+                            "kotlinx/cbor/cardano/CborSet.kt",
+                            "kotlinx/cbor/cardano/CborOrderedMap.kt",
+                            "kotlinx/cbor/cardano/CardanoIntervals.kt",
+                            "kotlinx/cbor/cardano/CardanoEra.kt",
+                            "kotlinx/cbor/cardano/CborItemCodecs.kt",
                             "kotlinx/cbor/cardano/ledger/CardanoLedgerModels.kt",
                             "kotlinx/cbor/cardano/ledger/CardanoDijkstraModels.kt",
                         ),
@@ -166,7 +180,7 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
                             "kotlinx/cbor/cardano/PlutusData.html",
                             "kotlinx/cbor/cardano/ledger/CardanoTransactionReader.html",
                         ),
-                    forbiddenPathSubstrings = setOf("kotlinx/cbor/cardano/ouroboros/"),
+                    forbiddenPathSubstrings = setOf("kotlinx/cbor/cardano/ouroboros/", "TrustedSlice"),
                 ),
             )
 
@@ -330,6 +344,7 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
             label = "${spec.artifactId} main JAR",
             requiredEntries = spec.requiredClassEntries,
             forbiddenSubstrings = spec.forbiddenPathSubstrings,
+            allowedPackageDirs = spec.allowedPackageDirs,
             requireHtmlEntries = false,
         )
         verifyJarEntries(
@@ -337,6 +352,7 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
             label = "${spec.artifactId} sources JAR",
             requiredEntries = spec.requiredSourceEntries,
             forbiddenSubstrings = spec.forbiddenPathSubstrings,
+            allowedPackageDirs = spec.allowedPackageDirs,
             requireHtmlEntries = false,
         )
         val htmlCount =
@@ -345,6 +361,7 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
                 label = "${spec.artifactId} javadoc JAR",
                 requiredEntries = spec.requiredJavadocEntries,
                 forbiddenSubstrings = spec.forbiddenPathSubstrings,
+                allowedPackageDirs = spec.allowedPackageDirs,
                 requireHtmlEntries = true,
             )
 
@@ -826,6 +843,7 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
         label: String,
         requiredEntries: Set<String>,
         forbiddenSubstrings: Set<String>,
+        allowedPackageDirs: Set<String>?,
         requireHtmlEntries: Boolean,
     ): Int {
         if (requireHtmlEntries && jarFile.length() <= 1024L) {
@@ -836,6 +854,7 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
                 throw GradleException("Missing META-INF/MANIFEST.MF in $label (${jarFile.absolutePath})")
             }
             val entries = jar.entries().asSequence().toList()
+            val fileEntryNames = entries.filterNot { it.isDirectory }.map { it.name }.toSet()
             val entryNames = entries.map { it.name }.toSet()
             val htmlEntries = entries.filter { !it.isDirectory && it.name.endsWith(".html") }
             if (requireHtmlEntries && htmlEntries.isEmpty()) {
@@ -854,6 +873,21 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
                 val offending = entryNames.filter { it.contains(forbidden, ignoreCase = forbidden == "cardano") }
                 if (offending.isNotEmpty()) {
                     throw GradleException("Forbidden entries matching '$forbidden' found in $label: $offending")
+                }
+            }
+            if (allowedPackageDirs != null) {
+                val unexpected =
+                    if (requireHtmlEntries) {
+                        fileEntryNames.filter {
+                            it.startsWith("kotlinx/") && it.substringBeforeLast('/', "") !in allowedPackageDirs
+                        }
+                    } else {
+                        fileEntryNames.filterNot {
+                            it.startsWith("META-INF/") || it.substringBeforeLast('/', "") in allowedPackageDirs
+                        }
+                    }
+                if (unexpected.isNotEmpty()) {
+                    throw GradleException("Unexpected package entries in $label: $unexpected")
                 }
             }
             return htmlEntries.size
