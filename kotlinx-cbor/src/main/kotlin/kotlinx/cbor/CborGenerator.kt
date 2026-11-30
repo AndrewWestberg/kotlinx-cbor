@@ -4358,7 +4358,7 @@ public class CborGenerator private constructor(
             }
             c.isHighSurrogate() -> {
                 if (i >= len || !text[i].isLowSurrogate()) {
-                    throw CharacterCodingException()
+                    invalidUtf8Surrogate()
                 }
                 val low = text[i++].code
                 val cp = 0x10000 + ((code - 0xd800) shl 10) + (low - 0xdc00)
@@ -4369,7 +4369,7 @@ public class CborGenerator private constructor(
                 pos = p
                 bytesWritten += 4L
             }
-            c.isLowSurrogate() -> throw CharacterCodingException()
+            c.isLowSurrogate() -> invalidUtf8Surrogate()
             else -> {
                 buf[p++] = (0xe0 or (code ushr 12)).toByte()
                 buf[p++] = (0x80 or ((code ushr 6) and 0x3f)).toByte()
@@ -4806,6 +4806,9 @@ public class CborGenerator private constructor(
             return acc
         }
 
+        private fun invalidUtf8Surrogate(): Nothing =
+            throw CborException("Invalid UTF-8 string: unpaired surrogate", CharacterCodingException())
+
         private fun utf8ByteLength(text: String): Long {
             var bytes = 0L
             var i = 0
@@ -4818,12 +4821,12 @@ public class CborGenerator private constructor(
                     code < 0x800 -> bytes += 2L
                     c.isHighSurrogate() -> {
                         if (i >= n || !text[i].isLowSurrogate()) {
-                            throw CharacterCodingException()
+                            invalidUtf8Surrogate()
                         }
                         i++
                         bytes += 4L
                     }
-                    c.isLowSurrogate() -> throw CharacterCodingException()
+                    c.isLowSurrogate() -> invalidUtf8Surrogate()
                     else -> bytes += 3L
                 }
             }
