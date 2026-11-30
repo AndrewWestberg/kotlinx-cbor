@@ -1011,6 +1011,9 @@ internal fun validatePlainMapPairUniqueKeys(
     if (pairs.size <= 1) return
     val seen = HashSet<CborDataItem>(pairs.size * 2)
     for ((k, _) in pairs) {
+        if (!k.isRawSliceLocked && normalizeBignums && k.tag != null) {
+            CborBignum.validateNormalizableTagChain(k)
+        }
         val effectiveKey =
             if (!k.isRawSliceLocked && normalizeBignums && k is CborByteString &&
                 k.tag != null && (k.tag.ulongValue == 2uL || k.tag.ulongValue == 3uL)
@@ -1091,6 +1094,9 @@ private fun validatePlainMapUniqueKeysSlow(
 ) {
     val seen = HashSet<CborDataItem>(entries.size * 2)
     for (k in entries.keys) {
+        if (!k.isRawSliceLocked && normalizeBignums && k.tag != null) {
+            CborBignum.validateNormalizableTagChain(k)
+        }
         val effectiveKey =
             if (!k.isRawSliceLocked && normalizeBignums && k is CborByteString &&
                 k.tag != null && (k.tag.ulongValue == 2uL || k.tag.ulongValue == 3uL)
