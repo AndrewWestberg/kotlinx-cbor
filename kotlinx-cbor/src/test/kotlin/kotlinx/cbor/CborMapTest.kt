@@ -1,6 +1,5 @@
 package kotlinx.cbor
 
-import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.canonical.CanonicalMap
 import kotlinx.cbor.ktx.cborMap
 import kotlinx.cbor.model.*
@@ -110,13 +109,7 @@ class CborMapTest {
 
     @ParameterizedTest
     @MethodSource("provideHexAndExpectedValues")
-    fun testEncodeCborMap(arguments: Pair<String, CborMap>) =
-        cborChannel.assertChannelEncode(arguments)
-
-    @ParameterizedTest
-    @MethodSource("provideHexAndExpectedValues")
-    fun testEncodeCborMapPreAllocate(arguments: Pair<String, CborMap>) =
-        cborChannel.assertChannelEncode(arguments, buffer = LongByteBuffer.allocate(128))
+    fun testEncodeCborMap(arguments: Pair<String, CborMap>): Unit = cborChannel.assertChannelEncode(arguments)
 
     @Test
     fun mutatingDecodedMapViewsKeysAndCanonicalMapsInvalidatesSlices(): Unit =

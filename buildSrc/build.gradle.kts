@@ -62,7 +62,6 @@ fun versionFromSource(
     }
 
 val junitVersion = versionFromSource(versionsSource, "JUNIT")
-val kotestVersion = versionFromSource(versionsSource, "KOTEST")
 val truthVersion = versionFromSource(versionsSource, "TRUTH")
 
 ktlint {
@@ -72,8 +71,6 @@ ktlint {
 dependencies {
     testImplementation(kotlin("test"))
     testImplementation(junitVersion.map { "org.junit.jupiter:junit-jupiter:$it" })
-    testImplementation(kotestVersion.map { "io.kotest:kotest-runner-junit5:$it" })
-    testImplementation(kotestVersion.map { "io.kotest:kotest-property:$it" })
     testImplementation(truthVersion.map { "com.google.truth:truth:$it" })
     testRuntimeOnly(junitVersion.map { "org.junit.platform:junit-platform-launcher:$it" })
 }
@@ -211,7 +208,6 @@ val testTimeoutMinutes = providers.gradleProperty("testTimeoutMinutes").map(Stri
 val junitDefaultTimeout = providers.systemProperty("junit.jupiter.execution.timeout.default")
 val junitLifecycleTimeout = providers.systemProperty("junit.jupiter.execution.timeout.lifecycle.method.default")
 val junitTimeoutMode = providers.systemProperty("junit.jupiter.execution.timeout.mode")
-val kotestTimeoutMillis = providers.systemProperty("kotest.framework.timeout")
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
@@ -223,7 +219,6 @@ tasks.withType<Test>().configureEach {
     junitTimeoutMode.orNull?.let { mode ->
         systemProperty("junit.jupiter.execution.timeout.mode", mode)
     }
-    systemProperty("kotest.framework.timeout", kotestTimeoutMillis.getOrElse("60000"))
     testLogging {
         events(TestLogEvent.FAILED)
         exceptionFormat = TestExceptionFormat.FULL

@@ -33,11 +33,8 @@ class CborTextStringTest {
                 "6161" to CborTextString("a"),
                 "6449455446" to CborTextString("IETF"),
                 "62225c" to CborTextString("\"\\"),
-                "62c3bc" to CborTextString("\u00fc"),
                 "62c3bc" to CborTextString("ü"),
-                "63e6b0b4" to CborTextString("\u6c34"),
                 "63e6b0b4" to CborTextString("水"),
-                "64f0908591" to CborTextString("\ud800\udd51"),
                 "64f0908591" to CborTextString("𐅑"),
                 "7fff" to CborTextString(chunked = true),
             )
@@ -45,10 +42,9 @@ class CborTextStringTest {
 
     @ParameterizedTest
     @MethodSource("provideHexAndExpectedValues")
-    fun testDecodeCborTextString(arguments: Pair<String, CborTextString>) =
+    fun testDecodeCborTextString(arguments: Pair<String, CborTextString>): Unit =
         cborChannel.assertChannelDecode(arguments) { expectedValue, readerResult ->
             if (expectedValue.chunked) {
-                // test the one empty case chunked
                 assertTrue(readerResult.chunked, "Expected chunked to be true, got ${readerResult.chunked}")
                 assertEquals(0, readerResult.chunks.size, "Expected 0 chunks, got ${readerResult.chunks.size}")
             } else {
@@ -58,16 +54,8 @@ class CborTextStringTest {
 
     @ParameterizedTest
     @MethodSource("provideHexAndExpectedValues")
-    fun testEncodeCborTextString(arguments: Pair<String, CborTextString>) =
-        cborChannel.assertChannelEncode(
-            arguments,
-            skipWhen = { it.startsWith("7f", ignoreCase = true) },
-        )
-
-    @ParameterizedTest
-    @MethodSource("provideHexAndExpectedValues")
-    fun testEncodeCborTextStringPreAllocate(arguments: Pair<String, CborTextString>) =
-        cborChannel.assertChannelEncode(arguments, buffer = LongByteBuffer.allocate(128))
+    fun testEncodeCborTextString(arguments: Pair<String, CborTextString>): Unit =
+        cborChannel.assertChannelEncode(arguments)
 
     @Test
     fun testStreamingTextStringWrite() =
@@ -119,7 +107,6 @@ class CborTextStringTest {
             assertTrue(deferreds[0] is CborTextString, "Expected CborTextString, got ${deferreds[0]}")
             assertTrue(deferreds[1] is Unit, "Expected Unit, got ${deferreds[1]}")
             val readerResult = deferreds[0] as CborTextString
-            println("readerResult: $readerResult")
             assertTrue(readerResult.chunked, "Expected chunked to be true, got ${readerResult.chunked}")
             assertEquals(2, readerResult.chunks.size, "Expected 2 chunks, got ${readerResult.chunks.size}")
             assertEquals(

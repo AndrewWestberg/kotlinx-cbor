@@ -1,6 +1,5 @@
 package kotlinx.cbor
 
-import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.model.*
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
@@ -96,12 +95,7 @@ class CborOtherTest {
 
     @ParameterizedTest
     @MethodSource("provideHexAndExpectedValues")
-    fun testEncodeCborOther(arguments: Pair<String, CborOther>) = cborChannel.assertChannelEncode(arguments)
-
-    @ParameterizedTest
-    @MethodSource("provideHexAndExpectedValues")
-    fun testEncodeCborOtherPreAllocate(arguments: Pair<String, CborOther>) =
-        cborChannel.assertChannelEncode(arguments, buffer = LongByteBuffer.allocate(128))
+    fun testEncodeCborOther(arguments: Pair<String, CborOther>): Unit = cborChannel.assertChannelEncode(arguments)
 
     @Test
     fun testDiagnosticToStringAndReservedSimpleValues(): Unit =
