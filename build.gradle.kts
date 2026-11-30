@@ -9,7 +9,6 @@ import org.gradle.api.publish.PublishingExtension
 import org.gradle.api.publish.maven.tasks.GenerateMavenPom
 import org.gradle.api.publish.maven.tasks.PublishToMavenRepository
 import org.gradle.api.tasks.Delete
-import org.gradle.api.tasks.bundling.AbstractArchiveTask
 import org.gradle.api.tasks.bundling.Jar
 import org.gradle.api.tasks.testing.Test
 import org.gradle.api.tasks.testing.logging.TestExceptionFormat
@@ -218,6 +217,11 @@ tasks.named("ktlintCheck") {
 
 tasks.named("check") {
     dependsOn(checkLineEndings)
+    dependsOn(
+        subprojects.map { subproject ->
+            "${subproject.path}:packagingTest"
+        },
+    )
 }
 
 tasks.named("addKtlintCheckGitPreCommitHook") {
@@ -372,8 +376,6 @@ subprojects {
     dependencies {
         add("testImplementation", TestDependencies.Kotlintest.CORE)
         add("testImplementation", TestDependencies.Junit.JUPITER)
-        add("testImplementation", TestDependencies.Kotest.JUNIT5)
-        add("testImplementation", TestDependencies.Kotest.PROPERTY)
         add("testImplementation", TestDependencies.Google.TRUTH)
         add("testRuntimeOnly", TestDependencies.Junit.LAUNCHER)
     }
@@ -401,7 +403,6 @@ subprojects {
     val junitDefaultTimeout = providers.systemProperty("junit.jupiter.execution.timeout.default")
     val junitLifecycleTimeout = providers.systemProperty("junit.jupiter.execution.timeout.lifecycle.method.default")
     val junitTimeoutMode = providers.systemProperty("junit.jupiter.execution.timeout.mode")
-    val kotestTimeoutMillis = providers.systemProperty("kotest.framework.timeout")
     val subprocessTimeoutSeconds = providers.systemProperty("kotlinx.cbor.subprocessTimeoutSeconds")
 
     tasks.withType<Test>().configureEach {
@@ -413,7 +414,6 @@ subprojects {
         junitTimeoutMode.orNull?.let { mode ->
             systemProperty("junit.jupiter.execution.timeout.mode", mode)
         }
-        systemProperty("kotest.framework.timeout", kotestTimeoutMillis.getOrElse("60000"))
         subprocessTimeoutSeconds.orNull?.let { seconds ->
             systemProperty("kotlinx.cbor.subprocessTimeoutSeconds", seconds)
         }
@@ -511,8 +511,8 @@ subprojects {
     @Suppress("UnstableApiUsage")
     configure<TestingExtension> {
         suites {
-            val publishingTest =
-                register<JvmTestSuite>("publishingTest") {
+            val packagingTest =
+                register<JvmTestSuite>("packagingTest") {
                     useJUnitJupiter(Versions.JUNIT)
                     dependencies {
                         implementation(project())
@@ -535,16 +535,6 @@ subprojects {
                                             .flatMap { it.destinationFile },
                                     )
                                     mainJar.set(project.tasks.named<Jar>("jar").flatMap { it.archiveFile })
-                                    sourcesJar.set(
-                                        project.tasks
-                                            .named<AbstractArchiveTask>("sourcesJar")
-                                            .flatMap { it.archiveFile },
-                                    )
-                                    javadocJar.set(
-                                        project.tasks
-                                            .named<AbstractArchiveTask>("javadocJar")
-                                            .flatMap { it.archiveFile },
-                                    )
                                     runtimeClasspath.from(runtimeClasspathConfig)
                                     projectGroup.set(moduleGroup)
                                     projectVersion.set(Versions.PROJECT)
@@ -569,7 +559,7 @@ subprojects {
                 }
 
             tasks.named("check") {
-                dependsOn(publishingTest)
+                dependsOn(packagingTest)
             }
         }
     }
@@ -611,6 +601,11 @@ val verifyPublishedArtifacts =
         description =
             "Publishes modules to isolated staging-maven directories and verifies digests, metadata, dependencies, JARs, and Dokka HTML."
         dependsOn(subprojectStagingTasks)
+        dependsOn(
+            subprojects.map { subproject ->
+                "${subproject.path}:packagingTest"
+            },
+        )
         dependsOn(generateStagedPublicationManifest)
         dependsOn(dokkaHtmlPublication)
         mustRunAfter(subprojectDirectStagingTasks)

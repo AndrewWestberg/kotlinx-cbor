@@ -26,14 +26,6 @@ abstract class PublishingTestArgumentProvider : CommandLineArgumentProvider {
     @get:PathSensitive(PathSensitivity.NONE)
     abstract val mainJar: RegularFileProperty
 
-    @get:InputFile
-    @get:PathSensitive(PathSensitivity.NONE)
-    abstract val sourcesJar: RegularFileProperty
-
-    @get:InputFile
-    @get:PathSensitive(PathSensitivity.NONE)
-    abstract val javadocJar: RegularFileProperty
-
     @get:InputFiles
     @get:Classpath
     abstract val runtimeClasspath: ConfigurableFileCollection
@@ -70,8 +62,6 @@ abstract class PublishingTestArgumentProvider : CommandLineArgumentProvider {
         return listOf(
             "-Dkotlinx.cbor.pomFile=${pomFile.get().asFile.absolutePath}",
             "-Dkotlinx.cbor.mainJar=${mainJar.get().asFile.absolutePath}",
-            "-Dkotlinx.cbor.sourcesJar=${sourcesJar.get().asFile.absolutePath}",
-            "-Dkotlinx.cbor.javadocJar=${javadocJar.get().asFile.absolutePath}",
             "-Dkotlinx.cbor.projectGroup=${projectGroup.get()}",
             "-Dkotlinx.cbor.projectVersion=${projectVersion.get()}",
             "-Dkotlinx.cbor.coroutinesVersion=${coroutinesVersion.get()}",

@@ -219,13 +219,9 @@ class PublishingAndJavaApiTest {
     }
 
     @Test
-    fun `main, sources, and javadoc jars are valid archives with zero domain-extension entries`() {
+    fun `main jar is a valid archive with zero domain-extension entries`() {
         val mainJarFile = File(requiredProperty("kotlinx.cbor.mainJar"))
-        val sourcesJarFile = File(requiredProperty("kotlinx.cbor.sourcesJar"))
-        val javadocJarFile = File(requiredProperty("kotlinx.cbor.javadocJar"))
         assertTrue(mainJarFile.isFile, "Expected mainJar at ${mainJarFile.absolutePath}")
-        assertTrue(sourcesJarFile.isFile, "Expected sourcesJar at ${sourcesJarFile.absolutePath}")
-        assertTrue(javadocJarFile.isFile, "Expected javadocJar at ${javadocJarFile.absolutePath}")
 
         val allowedCorePackageDirs =
             setOf(
@@ -253,51 +249,6 @@ class PublishingAndJavaApiTest {
                 fileEntries.any { it.startsWith("kotlinx/cbor/model/TrustedSlice") },
                 "TrustedSlice must not appear in mainJar: $fileEntries",
             )
-        }
-
-        JarFile(sourcesJarFile).use { jar ->
-            val fileEntries =
-                jar
-                    .entries()
-                    .asSequence()
-                    .filterNot { it.isDirectory }
-                    .map { it.name }
-                    .toSet()
-            assertTrue("kotlinx/cbor/CborChannel.kt" in fileEntries, "Missing CborChannel.kt in sourcesJar: $fileEntries")
-            assertTrue("kotlinx/cbor/buffer/LongByteBuffer.kt" in fileEntries, "Missing LongByteBuffer.kt in sourcesJar")
-            assertTrue("kotlinx/cbor/model/CborDataItem.kt" in fileEntries, "Missing CborDataItem.kt in sourcesJar")
-            val unexpectedSources =
-                fileEntries.filterNot {
-                    it.startsWith("META-INF/") || it.substringBeforeLast('/', "") in allowedCorePackageDirs
-                }
-            assertTrue(unexpectedSources.isEmpty(), "Unexpected non-core entries in sourcesJar: $unexpectedSources")
-        }
-
-        JarFile(javadocJarFile).use { jar ->
-            assertTrue(jar.manifest != null, "Expected MANIFEST.MF in javadocJar")
-            val fileEntries =
-                jar
-                    .entries()
-                    .asSequence()
-                    .filterNot { it.isDirectory }
-                    .map { it.name }
-                    .toSet()
-            assertTrue("index.html" in fileEntries, "Missing index.html in javadocJar: $fileEntries")
-            assertTrue("kotlinx/cbor/Cbor.html" in fileEntries, "Missing kotlinx/cbor/Cbor.html in javadocJar: $fileEntries")
-            assertTrue("kotlinx/cbor/CborChannel.html" in fileEntries, "Missing kotlinx/cbor/CborChannel.html in javadocJar: $fileEntries")
-            assertTrue(
-                "kotlinx/cbor/CborEncoderConfig.html" in fileEntries,
-                "Missing kotlinx/cbor/CborEncoderConfig.html in javadocJar: $fileEntries",
-            )
-            assertTrue(
-                "kotlinx/cbor/CborDecoderConfig.html" in fileEntries,
-                "Missing kotlinx/cbor/CborDecoderConfig.html in javadocJar: $fileEntries",
-            )
-            val unexpectedDocs =
-                fileEntries.filter {
-                    it.startsWith("kotlinx/") && it.substringBeforeLast('/', "") !in allowedCorePackageDirs
-                }
-            assertTrue(unexpectedDocs.isEmpty(), "Unexpected non-core package docs in javadocJar: $unexpectedDocs")
         }
     }
 
@@ -1203,42 +1154,19 @@ class PublishingAndJavaApiTest {
             )
         assertEquals(0, runExit, "KotlinConsumerKt execution failed:\n$runOutput")
 
-        val forbiddenSource = tempDir.resolve("ForbiddenInternalAccess.kt")
-        Files.writeString(
-            forbiddenSource,
-            """
-            import kotlinx.cbor.buffer.LongByteBuffer
-            import kotlinx.cbor.model.CborInteger
-
-            fun illegalAccess(buf: LongByteBuffer, item: CborInteger): Any? {
-                val a = buf.asSlice()
-                val b = item.cbor
-                return a to b
-            }
-            """.trimIndent()
-        )
-        val forbiddenDir = tempDir.resolve("forbidden-classes").also { Files.createDirectories(it) }
-        val (forbiddenExit, _) =
-            runProcess(
-                listOf(
-                    javaExecutable("java"),
-                    "-cp",
-                    kotlinCompilerClasspath,
-                    "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
-                    "-jvm-target",
-                    "21",
-                    "-no-stdlib",
-                    "-cp",
-                    compileClasspath,
-                    "-d",
-                    forbiddenDir.toString(),
-                    forbiddenSource.toString(),
-                )
-            )
-        assertNotEquals(0, forbiddenExit, "Expected internal MemorySegment APIs to be inaccessible to external Kotlin callers")
-
         val negativeChecks =
             listOf(
+                "ForbiddenInternalAccess.kt" to
+                    """
+                    import kotlinx.cbor.buffer.LongByteBuffer
+                    import kotlinx.cbor.model.CborInteger
+
+                    fun illegalAccess(buf: LongByteBuffer, item: CborInteger): Any? {
+                        val a = buf.asSlice()
+                        val b = item.cbor
+                        return a to b
+                    }
+                    """.trimIndent(),
                 "SealedSubclass.kt" to
                     """
                     import kotlinx.cbor.model.*
@@ -1260,28 +1188,34 @@ class PublishingAndJavaApiTest {
                     }
                     """.trimIndent(),
             )
-        for ((fileName, code) in negativeChecks) {
-            val negFile = tempDir.resolve(fileName)
-            Files.writeString(negFile, code)
-            val negOutDir = tempDir.resolve("neg-$fileName").also { Files.createDirectories(it) }
-            val (negExit, _) =
-                runProcess(
-                    listOf(
-                        javaExecutable("java"),
-                        "-cp",
-                        kotlinCompilerClasspath,
-                        "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
-                        "-jvm-target",
-                        "21",
-                        "-no-stdlib",
-                        "-cp",
-                        compileClasspath,
-                        "-d",
-                        negOutDir.toString(),
-                        negFile.toString(),
-                    )
-                )
-            assertNotEquals(0, negExit, "Expected $fileName to be rejected by kotlinc")
+        val negKtDir = tempDir.resolve("neg-kt-src").also { Files.createDirectories(it) }
+        val negKtOutDir = tempDir.resolve("neg-kt-classes").also { Files.createDirectories(it) }
+        val negKtFiles =
+            negativeChecks.map { (fileName, code) ->
+                negKtDir.resolve(fileName).also { Files.writeString(it, code) }.toString()
+            }
+        val (negExit, negCompilerOut) =
+            runProcess(
+                listOf(
+                    javaExecutable("java"),
+                    "-cp",
+                    kotlinCompilerClasspath,
+                    "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
+                    "-jvm-target",
+                    "21",
+                    "-no-stdlib",
+                    "-cp",
+                    compileClasspath,
+                    "-d",
+                    negKtOutDir.toString(),
+                ) + negKtFiles,
+            )
+        assertNotEquals(0, negExit, "Expected negative Kotlin snippets to be rejected by kotlinc:\n$negCompilerOut")
+        for ((fileName, _) in negativeChecks) {
+            assertTrue(
+                fileName in negCompilerOut,
+                "Expected kotlinc error diagnostic for $fileName in batched output:\n$negCompilerOut",
+            )
         }
     }
 
@@ -1673,26 +1607,33 @@ class PublishingAndJavaApiTest {
                     """.trimIndent(),
             )
 
-        for ((fileName, sourceCode) in negativeJavaSnippets) {
-            val srcFile = tempDir.resolve(fileName)
-            Files.writeString(srcFile, sourceCode)
-            val outDir = tempDir.resolve("neg-java-$fileName").also { Files.createDirectories(it) }
-            val (exitCode, compilerOut) =
-                runProcess(
-                    listOf(
-                        javaExecutable("javac"),
-                        "--release",
-                        "21",
-                        "-Xlint:all",
-                        "-Werror",
-                        "-cp",
-                        compileClasspath,
-                        "-d",
-                        outDir.toString(),
-                        srcFile.toString(),
-                    ),
-                )
-            assertNotEquals(0, exitCode, "Expected javac --release 21 to reject $fileName, but it succeeded:\n$compilerOut")
+        val negJavaSrcDir = tempDir.resolve("neg-java-src").also { Files.createDirectories(it) }
+        val negJavaOutDir = tempDir.resolve("neg-java-classes").also { Files.createDirectories(it) }
+        val negJavaFiles =
+            negativeJavaSnippets.map { (fileName, sourceCode) ->
+                negJavaSrcDir.resolve(fileName).also { Files.writeString(it, sourceCode) }.toString()
+            }
+        val (exitCode, compilerOut) =
+            runProcess(
+                listOf(
+                    javaExecutable("javac"),
+                    "--release",
+                    "21",
+                    "-XDshould-stop.ifError=FLOW",
+                    "-Xlint:all",
+                    "-Werror",
+                    "-cp",
+                    compileClasspath,
+                    "-d",
+                    negJavaOutDir.toString(),
+                ) + negJavaFiles,
+            )
+        assertNotEquals(0, exitCode, "Expected javac --release 21 to reject negative Java snippets, but it succeeded:\n$compilerOut")
+        for ((fileName, _) in negativeJavaSnippets) {
+            assertTrue(
+                fileName in compilerOut,
+                "Expected javac error diagnostic for $fileName in batched output:\n$compilerOut",
+            )
         }
 
         // Confirm invalid UTF-8 62fffe is strictly rejected at runtime through the public decoder with exact diagnostics

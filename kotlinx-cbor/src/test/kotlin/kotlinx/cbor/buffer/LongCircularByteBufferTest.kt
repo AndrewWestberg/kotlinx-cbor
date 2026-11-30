@@ -6,234 +6,193 @@ import java.nio.ByteBuffer
 import kotlin.test.assertEquals
 
 class LongCircularByteBufferTest {
+    private fun assertRingState(
+        buffer: LongCircularByteBuffer,
+        capacity: Long,
+        currentSize: Long,
+        readPos: Long,
+        writePos: Long,
+    ) {
+        assertEquals(capacity, buffer.capacity, "Capacity should be $capacity")
+        assertEquals(currentSize, buffer.currentSize, "Current size should be $currentSize")
+        assertEquals(readPos, buffer.readPos, "Read position should be $readPos")
+        assertEquals(writePos, buffer.writePos, "Write position should be $writePos")
+    }
+
+    private suspend fun <T> assertPrimitiveTriple(
+        capacity: Long,
+        values: Triple<T, T, T>,
+        put: suspend LongCircularByteBuffer.(T) -> Unit,
+        get: suspend LongCircularByteBuffer.() -> T,
+    ) {
+        val buffer = LongCircularByteBuffer.allocate(capacity)
+        buffer.put(values.first)
+        buffer.put(values.second)
+        buffer.put(values.third)
+        assertRingState(buffer, capacity = capacity, currentSize = capacity, readPos = 0L, writePos = 0L)
+        assertEquals(values.first, buffer.get())
+        assertEquals(values.second, buffer.get())
+        assertEquals(values.third, buffer.get())
+    }
+
+    private suspend fun <T> assertPrimitiveWrapping(
+        capacity: Long,
+        finalCursor: Long,
+        values: List<T>,
+        put: suspend LongCircularByteBuffer.(T) -> Unit,
+        get: suspend LongCircularByteBuffer.() -> T,
+    ) {
+        val buffer = LongCircularByteBuffer.allocate(capacity)
+        buffer.put(values[0])
+        buffer.put(values[1])
+        buffer.put(values[2])
+        assertEquals(values[0], buffer.get())
+        buffer.put(values[3])
+        val tail = listOf(buffer.get(), buffer.get(), buffer.get())
+        assertRingState(buffer, capacity = capacity, currentSize = 0L, readPos = finalCursor, writePos = finalCursor)
+        assertEquals(values.subList(1, 4), tail)
+    }
+
+    private suspend fun assertBulkSourcePut(putSlice: suspend (LongCircularByteBuffer) -> Unit) {
+        val buffer = LongCircularByteBuffer.allocate(3)
+        putSlice(buffer)
+        assertRingState(buffer, capacity = 3L, currentSize = 3L, readPos = 0L, writePos = 0L)
+    }
+
+    private suspend fun assertBulkSourceWrapping(putSlice: suspend (LongCircularByteBuffer) -> Unit) {
+        val buffer = LongCircularByteBuffer.allocate(5)
+        putSlice(buffer)
+        val first = buffer.getByte()
+        putSlice(buffer)
+        val rest = List(5) { buffer.getByte() }
+        assertRingState(buffer, capacity = 5L, currentSize = 0L, readPos = 1L, writePos = 1L)
+        assertEquals(listOf<Byte>(1, -2, 3, 1, -2, 3), listOf(first) + rest)
+    }
+
     @Test
-    fun testPutAndGet() =
+    fun testPutAndGet(): Unit =
         runBlocking {
             val buffer = LongCircularByteBuffer.allocate(3)
             buffer.putByte(1)
             buffer.putByte(-2)
             buffer.putByte(3)
-            assertEquals(3, buffer.capacity, "Capacity should be 3")
-            assertEquals(3, buffer.currentSize, "Current size should be 3")
-            assertEquals(0, buffer.readPos, "Read position should be 0")
-            assertEquals(0, buffer.writePos, "Write position should be 0")
+            assertRingState(buffer, capacity = 3L, currentSize = 3L, readPos = 0L, writePos = 0L)
         }
 
     @Test
-    fun testShort() =
+    fun testShort(): Unit =
         runBlocking {
-            val buffer = LongCircularByteBuffer.allocate(6)
-            buffer.putShort(1)
-            buffer.putShort(-2)
-            buffer.putShort(3)
-            assertEquals(6, buffer.capacity, "Capacity should be 6")
-            assertEquals(6, buffer.currentSize, "Current size should be 6")
-            assertEquals(0, buffer.readPos, "Read position should be 0")
-            assertEquals(0, buffer.writePos, "Write position should be 0")
-            val short1 = buffer.getShort()
-            val short2 = buffer.getShort()
-            val short3 = buffer.getShort()
-            assertEquals(1.toShort(), short1, "Expected 1, got $short1")
-            assertEquals((-2).toShort(), short2, "Expected -2, got $short2")
-            assertEquals(3.toShort(), short3, "Expected 3, got $short3")
+            assertPrimitiveTriple(
+                capacity = 6L,
+                values = Triple(1.toShort(), (-2).toShort(), 3.toShort()),
+                put = { putShort(it) },
+                get = { getShort() },
+            )
         }
 
     @Test
-    fun testShortWrapping() =
+    fun testShortWrapping(): Unit =
         runBlocking {
-            val buffer = LongCircularByteBuffer.allocate(7)
-            buffer.putShort(1)
-            buffer.putShort(-2)
-            buffer.putShort(3)
-            val short1 = buffer.getShort()
-            buffer.putShort(4)
-            val short2 = buffer.getShort()
-            val short3 = buffer.getShort()
-            val short4 = buffer.getShort()
-            assertEquals(7, buffer.capacity, "Capacity should be 7")
-            assertEquals(0, buffer.currentSize, "Current size should be 0")
-            assertEquals(1, buffer.readPos, "Read position should be 1")
-            assertEquals(1, buffer.writePos, "Write position should be 1")
-            assertEquals(1.toShort(), short1, "Expected 1, got $short1")
-            assertEquals((-2).toShort(), short2, "Expected -2, got $short2")
-            assertEquals(3.toShort(), short3, "Expected 3, got $short3")
-            assertEquals(4.toShort(), short4, "Expected 4, got $short4")
+            assertPrimitiveWrapping(
+                capacity = 7L,
+                finalCursor = 1L,
+                values = listOf(1.toShort(), (-2).toShort(), 3.toShort(), 4.toShort()),
+                put = { putShort(it) },
+                get = { getShort() },
+            )
         }
 
     @Test
-    fun testInt() =
+    fun testInt(): Unit =
         runBlocking {
-            val buffer = LongCircularByteBuffer.allocate(12)
-            buffer.putInt(1)
-            buffer.putInt(-2)
-            buffer.putInt(3)
-            assertEquals(12, buffer.capacity, "Capacity should be 12")
-            assertEquals(12, buffer.currentSize, "Current size should be 12")
-            assertEquals(0, buffer.readPos, "Read position should be 0")
-            assertEquals(0, buffer.writePos, "Write position should be 0")
-            val int1 = buffer.getInt()
-            val int2 = buffer.getInt()
-            val int3 = buffer.getInt()
-            assertEquals(1, int1, "Expected 1, got $int1")
-            assertEquals(-2, int2, "Expected -2, got $int2")
-            assertEquals(3, int3, "Expected 3, got $int3")
+            assertPrimitiveTriple(
+                capacity = 12L,
+                values = Triple(1, -2, 3),
+                put = { putInt(it) },
+                get = { getInt() },
+            )
         }
 
     @Test
-    fun testIntWrapping() =
+    fun testIntWrapping(): Unit =
         runBlocking {
-            val buffer = LongCircularByteBuffer.allocate(14)
-            buffer.putInt(1)
-            buffer.putInt(-2)
-            buffer.putInt(3)
-            val int1 = buffer.getInt()
-            buffer.putInt(4)
-            val int2 = buffer.getInt()
-            val int3 = buffer.getInt()
-            val int4 = buffer.getInt()
-            assertEquals(14, buffer.capacity, "Capacity should be 14")
-            assertEquals(0, buffer.currentSize, "Current size should be 0")
-            assertEquals(2, buffer.readPos, "Read position should be 4")
-            assertEquals(2, buffer.writePos, "Write position should be 4")
-            assertEquals(1, int1, "Expected 1, got $int1")
-            assertEquals(-2, int2, "Expected -2, got $int2")
-            assertEquals(3, int3, "Expected 3, got $int3")
-            assertEquals(4, int4, "Expected 4, got $int4")
+            assertPrimitiveWrapping(
+                capacity = 14L,
+                finalCursor = 2L,
+                values = listOf(1, -2, 3, 4),
+                put = { putInt(it) },
+                get = { getInt() },
+            )
         }
 
     @Test
-    fun testLong() =
+    fun testLong(): Unit =
         runBlocking {
-            val buffer = LongCircularByteBuffer.allocate(24)
-            buffer.putLong(1)
-            buffer.putLong(-2)
-            buffer.putLong(3)
-            assertEquals(24, buffer.capacity, "Capacity should be 24")
-            assertEquals(24, buffer.currentSize, "Current size should be 24")
-            assertEquals(0, buffer.readPos, "Read position should be 0")
-            assertEquals(0, buffer.writePos, "Write position should be 0")
-            val long1 = buffer.getLong()
-            val long2 = buffer.getLong()
-            val long3 = buffer.getLong()
-            assertEquals(1, long1, "Expected 1, got $long1")
-            assertEquals(-2, long2, "Expected -2, got $long2")
-            assertEquals(3, long3, "Expected 3, got $long3")
+            assertPrimitiveTriple(
+                capacity = 24L,
+                values = Triple(1L, -2L, 3L),
+                put = { putLong(it) },
+                get = { getLong() },
+            )
         }
 
     @Test
-    fun testLongWrapping() =
+    fun testLongWrapping(): Unit =
         runBlocking {
-            val buffer = LongCircularByteBuffer.allocate(28)
-            buffer.putLong(1)
-            buffer.putLong(-2)
-            buffer.putLong(3)
-            val long1 = buffer.getLong()
-            buffer.putLong(4)
-            val long2 = buffer.getLong()
-            val long3 = buffer.getLong()
-            val long4 = buffer.getLong()
-            assertEquals(28, buffer.capacity, "Capacity should be 28")
-            assertEquals(0, buffer.currentSize, "Current size should be 0")
-            assertEquals(4, buffer.readPos, "Read position should be 4")
-            assertEquals(4, buffer.writePos, "Write position should be 4")
-            assertEquals(1, long1, "Expected 1, got $long1")
-            assertEquals(-2, long2, "Expected -2, got $long2")
-            assertEquals(3, long3, "Expected 3, got $long3")
-            assertEquals(4, long4, "Expected 4, got $long4")
+            assertPrimitiveWrapping(
+                capacity = 28L,
+                finalCursor = 4L,
+                values = listOf(1L, -2L, 3L, 4L),
+                put = { putLong(it) },
+                get = { getLong() },
+            )
         }
 
     @Test
-    fun testClear() =
+    fun testClear(): Unit =
         runBlocking {
             val buffer = LongCircularByteBuffer.allocate(3)
             buffer.putByte(1)
             buffer.putByte(-2)
             buffer.putByte(3)
             buffer.clear()
-            assertEquals(3, buffer.capacity, "Capacity should be 3")
-            assertEquals(0, buffer.currentSize, "Current size should be 0")
-            assertEquals(0, buffer.readPos, "Read position should be 0")
-            assertEquals(0, buffer.writePos, "Write position should be 0")
+            assertRingState(buffer, capacity = 3L, currentSize = 0L, readPos = 0L, writePos = 0L)
         }
 
     @Test
-    fun testPutByteBuffer() =
+    fun testPutByteBuffer(): Unit =
+        runBlocking {
+            assertBulkSourcePut { it.put(ByteBuffer.wrap(byteArrayOf(1, -2, 3))) }
+        }
+
+    @Test
+    fun testPutByteBufferWrapping(): Unit =
         runBlocking {
             val srcBuffer = ByteBuffer.wrap(byteArrayOf(1, -2, 3))
-            val buffer = LongCircularByteBuffer.allocate(3)
-            buffer.put(srcBuffer)
-            assertEquals(3, buffer.capacity, "Capacity should be 3")
-            assertEquals(3, buffer.currentSize, "Current size should be 3")
-            assertEquals(0, buffer.readPos, "Read position should be 0")
-            assertEquals(0, buffer.writePos, "Write position should be 0")
+            assertBulkSourceWrapping {
+                srcBuffer.rewind()
+                it.put(srcBuffer)
+            }
         }
 
     @Test
-    fun testPutByteBufferWrapping() =
+    fun testPutLongByteBuffer(): Unit =
         runBlocking {
-            val srcBuffer = ByteBuffer.wrap(byteArrayOf(1, -2, 3))
-            val buffer = LongCircularByteBuffer.allocate(5)
-            buffer.put(srcBuffer)
-            val byte1 = buffer.getByte()
-            srcBuffer.rewind()
-            buffer.put(srcBuffer)
-            val byte2 = buffer.getByte()
-            val byte3 = buffer.getByte()
-            val byte4 = buffer.getByte()
-            val byte5 = buffer.getByte()
-            val byte6 = buffer.getByte()
-            assertEquals(5, buffer.capacity, "Capacity should be 5")
-            assertEquals(0, buffer.currentSize, "Current size should be 0")
-            assertEquals(1, buffer.readPos, "Read position should be 2")
-            assertEquals(1, buffer.writePos, "Write position should be 2")
-            assertEquals(1.toByte(), byte1, "Expected 1, got $byte1")
-            assertEquals((-2).toByte(), byte2, "Expected -2, got $byte2")
-            assertEquals(3.toByte(), byte3, "Expected 3, got $byte3")
-            assertEquals(1.toByte(), byte4, "Expected 1, got $byte4")
-            assertEquals((-2).toByte(), byte5, "Expected -2, got $byte5")
-            assertEquals(3.toByte(), byte6, "Expected 3, got $byte6")
+            assertBulkSourcePut { it.put(LongByteBuffer.wrap(byteArrayOf(1, -2, 3))) }
         }
 
     @Test
-    fun testPutLongByteBuffer() =
+    fun testPutLongByteBufferWrapping(): Unit =
         runBlocking {
             val srcBuffer = LongByteBuffer.wrap(byteArrayOf(1, -2, 3))
-            val buffer = LongCircularByteBuffer.allocate(3)
-            buffer.put(srcBuffer)
-            assertEquals(3, buffer.capacity, "Capacity should be 3")
-            assertEquals(3, buffer.currentSize, "Current size should be 3")
-            assertEquals(0, buffer.readPos, "Read position should be 0")
-            assertEquals(0, buffer.writePos, "Write position should be 0")
+            assertBulkSourceWrapping {
+                srcBuffer.rewind()
+                it.put(srcBuffer)
+            }
         }
 
     @Test
-    fun testPutLongByteBufferWrapping() =
-        runBlocking {
-            val srcBuffer = LongByteBuffer.wrap(byteArrayOf(1, -2, 3))
-            val buffer = LongCircularByteBuffer.allocate(5)
-            buffer.put(srcBuffer)
-            val byte1 = buffer.getByte()
-            srcBuffer.rewind()
-            buffer.put(srcBuffer)
-            val byte2 = buffer.getByte()
-            val byte3 = buffer.getByte()
-            val byte4 = buffer.getByte()
-            val byte5 = buffer.getByte()
-            val byte6 = buffer.getByte()
-            assertEquals(5, buffer.capacity, "Capacity should be 5")
-            assertEquals(0, buffer.currentSize, "Current size should be 0")
-            assertEquals(1, buffer.readPos, "Read position should be 2")
-            assertEquals(1, buffer.writePos, "Write position should be 2")
-            assertEquals(1.toByte(), byte1, "Expected 1, got $byte1")
-            assertEquals((-2).toByte(), byte2, "Expected -2, got $byte2")
-            assertEquals(3.toByte(), byte3, "Expected 3, got $byte3")
-            assertEquals(1.toByte(), byte4, "Expected 1, got $byte4")
-            assertEquals((-2).toByte(), byte5, "Expected -2, got $byte5")
-            assertEquals(3.toByte(), byte6, "Expected 3, got $byte6")
-        }
-
-    @Test
-    fun retainedSlicesAndWrappedUnreadDataSurviveReuse() =
+    fun retainedSlicesAndWrappedUnreadDataSurviveReuse(): Unit =
         runBlocking {
             val buffer = LongCircularByteBuffer.allocate(8)
             repeat(6) { buffer.putByte(it.toByte()) }
