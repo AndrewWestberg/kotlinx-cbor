@@ -141,10 +141,17 @@ public class CborParser private constructor(
     private var utf8LeadOffset: Long = 0L
     private var utf8CheckSecond: Boolean = false
 
-    // Active map-key capture count, untagged string key frame, and canonical semantic key hasher count
+    // Active map-key capture counts, untagged string key frame, and canonical semantic key hasher state
     private var activeKeyCaptures: Int = 0
+    private var activeFrameKeyCaptures: Int = 0
+    private var activeComplexSpoolCaptures: Int = 0
+    private var activeFullMapFrames: Int = 0
+    private var sharedComplexKeySpool: ByteSpool? = null
     private var activeSemanticHashers: Int = 0
+    private val parserSemanticHasher = SemanticKeyHasher()
     private var activeStringKeyFrame: ParserFrame? = null
+    private var lazyWindowFrames: Array<ParserFrame?> = arrayOfNulls(8)
+    private var lazyWindowFrameCount: Int = 0
     private var currentTokenCompletedItem: Boolean = false
 
     // Lazily cached preview config and slice parser for composite/tagged map keys
@@ -458,6 +465,7 @@ public class CborParser private constructor(
             if (!top.indefinite && top.remaining == 0L) {
                 depth--
                 enclosingTagDepth -= top.tagCount
+                onFramePopped(top)
                 currentOffset = streamOffset
                 currentItemStartOffset = currentOffset
                 currentItemWindowStart = -1L
@@ -603,6 +611,7 @@ public class CborParser private constructor(
             if (!top.indefinite && top.remaining == 0L) {
                 depth--
                 enclosingTagDepth -= top.tagCount
+                onFramePopped(top)
                 currentOffset = streamOffset
                 currentItemStartOffset = currentOffset
                 currentItemWindowStart = -1L
@@ -743,6 +752,7 @@ public class CborParser private constructor(
             if (!top.indefinite && top.remaining == 0L) {
                 depth--
                 enclosingTagDepth -= top.tagCount
+                onFramePopped(top)
                 currentOffset = streamOffset
                 currentItemStartOffset = currentOffset
                 currentItemWindowStart = -1L
@@ -942,6 +952,7 @@ public class CborParser private constructor(
         }
         depth--
         enclosingTagDepth -= parent.tagCount
+        onFramePopped(parent)
         if (parent.major == 2 && parent.bignumTag != 0uL) {
             if (parent.bignumLeadingZero) {
                 fail("Non-preferred leading zero byte in bignum tag ${parent.bignumTag}", parent.startOffset, initial)
@@ -1086,6 +1097,7 @@ public class CborParser private constructor(
                         fail("Non-preferred indefinite-length byte string in bignum tag $innerTag", tokenStartOffset, initial)
                     }
                     val bignumTag = 0uL
+                    val semMark = parserSemanticHasher.currentStackDepth()
                     if (activeSemanticHashers > 0) {
                         notifySemanticStartIndefiniteString(major)
                     }
@@ -1097,6 +1109,7 @@ public class CborParser private constructor(
                         bignumTag = bignumTag,
                         tagCount = itemTagCount,
                         mapKeyTracking = MapKeyTracking.NONE,
+                        semanticStackMark = semMark,
                     )
                     currentLength = -1L
                     isCurrentIndefinite = true
@@ -1210,6 +1223,7 @@ public class CborParser private constructor(
                         initial,
                     )
                 }
+                val semMark = parserSemanticHasher.currentStackDepth()
                 if (activeSemanticHashers > 0) {
                     if (major == 4) {
                         notifySemanticStartArray()
@@ -1217,6 +1231,12 @@ public class CborParser private constructor(
                         notifySemanticStartMap()
                     }
                 }
+                val tracking =
+                    if (major == 5 && (info == 31 || arg > 1L)) {
+                        effectiveMapKeyTracking()
+                    } else {
+                        MapKeyTracking.NONE
+                    }
                 pushFrame(
                     major = major,
                     startOffset = tokenStartOffset,
@@ -1224,7 +1244,8 @@ public class CborParser private constructor(
                     remaining = arg,
                     bignumTag = 0uL,
                     tagCount = itemTagCount,
-                    mapKeyTracking = if (major == 5) effectiveMapKeyTracking() else MapKeyTracking.NONE,
+                    mapKeyTracking = tracking,
+                    semanticStackMark = semMark,
                 )
                 currentLength = arg
                 isCurrentIndefinite = info == 31
@@ -1393,6 +1414,7 @@ public class CborParser private constructor(
         bignumTag: ULong,
         tagCount: Int,
         mapKeyTracking: MapKeyTracking,
+        semanticStackMark: Int,
     ) {
         val idx = depth
         val frame =
@@ -1404,6 +1426,7 @@ public class CborParser private constructor(
                     framePool.add(it)
                 }
             }
+        frame.semanticStackMark = semanticStackMark
         frame.reset(
             major = major,
             startOffset = startOffset,
@@ -1414,12 +1437,66 @@ public class CborParser private constructor(
             mapKeyTracking = mapKeyTracking,
             maxTrackedMapKeys = config.maxTrackedMapKeys,
         )
+        if (mapKeyTracking == MapKeyTracking.FULL) {
+            frame.countedInFullMapFrames = true
+            activeFullMapFrames++
+        } else {
+            frame.countedInFullMapFrames = false
+        }
         val nextDepth = idx + 1
         if (major == 5 && nextDepth > maxMapFrameDepth) {
             maxMapFrameDepth = nextDepth
         }
         depth = nextDepth
         enclosingTagDepth += tagCount
+    }
+
+    private fun onFramePopped(frame: ParserFrame) {
+        if (frame.countedInFullMapFrames) {
+            frame.countedInFullMapFrames = false
+            if (--activeFullMapFrames <= 0) {
+                activeFullMapFrames = 0
+                resetSharedComplexKeySpool()
+            }
+        }
+    }
+
+    private fun ensureSharedComplexKeySpool(): ByteSpool =
+        sharedComplexKeySpool ?: ByteSpool(64).also { sharedComplexKeySpool = it }
+
+    private fun resetSharedComplexKeySpool() {
+        val spool = sharedComplexKeySpool ?: return
+        if (spool.buffer.size > MAX_RETAINED_ARENA_BYTES) {
+            sharedComplexKeySpool = null
+        } else {
+            spool.reset()
+        }
+    }
+
+    private fun registerLazyWindowFrame(frame: ParserFrame) {
+        if (frame.registeredLazyWindow) return
+        frame.registeredLazyWindow = true
+        if (lazyWindowFrameCount == lazyWindowFrames.size) {
+            lazyWindowFrames = lazyWindowFrames.copyOf(lazyWindowFrames.size * 2)
+        }
+        lazyWindowFrames[lazyWindowFrameCount++] = frame
+    }
+
+    private fun detachRegisteredLazyWindowKeys(currentWinPos: Long) {
+        val count = lazyWindowFrameCount
+        if (count == 0) return
+        val frames = lazyWindowFrames
+        for (i in 0 until count) {
+            val f = frames[i]!!
+            frames[i] = null
+            f.registeredLazyWindow = false
+            if (f.detachLazyKeyBeforeWindowRelease(currentWinPos) && !f.capturingKey) {
+                f.capturingKey = true
+                activeFrameKeyCaptures++
+                activeKeyCaptures++
+            }
+        }
+        lazyWindowFrameCount = 0
     }
 
     /**
@@ -2033,11 +2110,20 @@ public class CborParser private constructor(
 
     private fun finishTreeBuildRecovery(savedBaseDepth: Int) {
         val poppedAnyFrame = depth > savedBaseDepth
+        var lowestSemanticMark = -1
         while (depth > savedBaseDepth) {
             val popped = framePool[--depth]
             enclosingTagDepth -= popped.tagCount
+            lowestSemanticMark = popped.semanticStackMark
+            onFramePopped(popped)
             if (popped.capturingKey) {
                 popped.capturingKey = false
+                activeFrameKeyCaptures = (activeFrameKeyCaptures - 1).coerceAtLeast(0)
+                activeKeyCaptures = (activeKeyCaptures - 1).coerceAtLeast(0)
+            }
+            if (popped.capturingComplexSpool) {
+                popped.capturingComplexSpool = false
+                activeComplexSpoolCaptures = (activeComplexSpoolCaptures - 1).coerceAtLeast(0)
                 activeKeyCaptures = (activeKeyCaptures - 1).coerceAtLeast(0)
             }
             if (popped.capturingSemanticKey) {
@@ -2048,6 +2134,11 @@ public class CborParser private constructor(
                 activeStringKeyFrame = null
             }
             popped.clearPendingKeyPreview()
+        }
+        if (activeSemanticHashers == 0) {
+            parserSemanticHasher.reset()
+        } else if (lowestSemanticMark >= 0) {
+            parserSemanticHasher.truncateTo(lowestSemanticMark)
         }
         pendingTagDepth = 0
         syntheticPendingTagDepth = 0
@@ -3779,6 +3870,7 @@ public class CborParser private constructor(
             if (!top.indefinite && top.remaining == 0L && !(top.major == 5 && top.inValue)) {
                 depth--
                 enclosingTagDepth -= top.tagCount
+                onFramePopped(top)
                 if (activeSemanticHashers > 0) {
                     notifySemanticEndContainer()
                 }
@@ -3815,9 +3907,11 @@ public class CborParser private constructor(
             val needOrderBytes = config.mapOrderValidation != null
             val tracking = parent.mapKeyTracking
 
-            if (tracking == MapKeyTracking.BOUNDED) {
+            if (tracking == MapKeyTracking.BOUNDED || (tracking == MapKeyTracking.FULL && keyMajor in 4..6)) {
+                if (activeSemanticHashers == 0) {
+                    parserSemanticHasher.reset()
+                }
                 parent.capturingSemanticKey = true
-                parent.semanticHasher.reset()
                 activeSemanticHashers++
             }
 
@@ -3827,7 +3921,8 @@ public class CborParser private constructor(
                         if (isInMemorySlice) {
                             parent.beginLazyWindowKey(window, windowPos)
                         } else {
-                            parent.armKeyByteCapture(captureComplexArena = false, captureOrderSpool = true)
+                            parent.armKeyByteCapture(captureOrderSpool = true)
+                            activeFrameKeyCaptures++
                             activeKeyCaptures++
                         }
                     }
@@ -3840,7 +3935,8 @@ public class CborParser private constructor(
                         if (isInMemorySlice) {
                             parent.beginLazyWindowKey(window, windowPos)
                         } else {
-                            parent.armKeyByteCapture(captureComplexArena = false, captureOrderSpool = true)
+                            parent.armKeyByteCapture(captureOrderSpool = true)
+                            activeFrameKeyCaptures++
                             activeKeyCaptures++
                         }
                     }
@@ -3849,14 +3945,20 @@ public class CborParser private constructor(
                     parent.beginComplexKey()
                     if (isInMemorySlice) {
                         parent.beginLazyWindowKey(window, windowPos)
-                    } else if (tracking == MapKeyTracking.FULL || needOrderBytes) {
-                        parent.armKeyByteCapture(
-                            captureComplexArena = tracking == MapKeyTracking.FULL,
-                            captureOrderSpool = needOrderBytes,
-                        )
-                        activeKeyCaptures++
                     } else {
-                        parent.beginLazyWindowKey(window, windowPos)
+                        if (tracking == MapKeyTracking.FULL) {
+                            parent.beginSharedComplexSpool(ensureSharedComplexKeySpool().size)
+                            parent.capturingComplexSpool = true
+                            activeComplexSpoolCaptures++
+                            activeKeyCaptures++
+                        }
+                        if (needOrderBytes) {
+                            parent.armKeyByteCapture(captureOrderSpool = true)
+                            activeFrameKeyCaptures++
+                            activeKeyCaptures++
+                        } else if (tracking != MapKeyTracking.FULL) {
+                            parent.beginLazyWindowKey(window, windowPos)
+                        }
                     }
                 }
             }
@@ -3869,44 +3971,39 @@ public class CborParser private constructor(
     ) {
         val len = endInWin - startInWin
         if (len <= 0L) return
-        for (i in 0 until depth) {
-            val frame = framePool[i]
-            if (frame.capturingKey) {
-                frame.appendKeySlice(window, startInWin, len)
+        if (activeComplexSpoolCaptures > 0) {
+            ensureSharedComplexKeySpool().appendSegment(window, startInWin, len)
+        }
+        if (activeFrameKeyCaptures > 0) {
+            for (i in 0 until depth) {
+                val frame = framePool[i]
+                if (frame.capturingKey && frame.appendKeySliceAndCheckDisarm(window, startInWin, len)) {
+                    frame.capturingKey = false
+                    activeFrameKeyCaptures--
+                    activeKeyCaptures--
+                }
             }
         }
     }
 
     private fun notifySemanticTag(uTag: ULong) {
-        for (i in 0 until depth) {
-            val frame = framePool[i]
-            if (frame.capturingSemanticKey) frame.semanticHasher.onTag(uTag)
-        }
+        parserSemanticHasher.onTag(uTag)
     }
 
     private fun notifySemanticScalar(
         typeCode: Int,
         uArg: ULong,
     ) {
-        for (i in 0 until depth) {
-            val frame = framePool[i]
-            if (frame.capturingSemanticKey) frame.semanticHasher.onScalar(typeCode, uArg)
-        }
+        parserSemanticHasher.onScalar(typeCode, uArg)
     }
 
     private fun notifySemanticFloat(v: Double) {
         val canonicalBits = if (v == 0.0) 0uL else v.toRawBits().toULong()
-        for (i in 0 until depth) {
-            val frame = framePool[i]
-            if (frame.capturingSemanticKey) frame.semanticHasher.onScalar(7, canonicalBits)
-        }
+        parserSemanticHasher.onScalar(7, canonicalBits)
     }
 
     private fun notifySemanticStartDefiniteString(major: Int) {
-        for (i in 0 until depth) {
-            val frame = framePool[i]
-            if (frame.capturingSemanticKey) frame.semanticHasher.onStartDefiniteString(major)
-        }
+        parserSemanticHasher.onStartDefiniteString(major)
     }
 
     private fun notifySemanticStringPayload(
@@ -3914,52 +4011,31 @@ public class CborParser private constructor(
         offset: Long,
         length: Long,
     ) {
-        for (i in 0 until depth) {
-            val frame = framePool[i]
-            if (frame.capturingSemanticKey) frame.semanticHasher.onStringPayload(seg, offset, length)
-        }
+        parserSemanticHasher.onStringPayload(seg, offset, length)
     }
 
     private fun notifySemanticEndDefiniteString() {
-        for (i in 0 until depth) {
-            val frame = framePool[i]
-            if (frame.capturingSemanticKey) frame.semanticHasher.onEndDefiniteString()
-        }
+        parserSemanticHasher.onEndDefiniteString()
     }
 
     private fun notifySemanticStartIndefiniteString(major: Int) {
-        for (i in 0 until depth) {
-            val frame = framePool[i]
-            if (frame.capturingSemanticKey) frame.semanticHasher.onStartIndefiniteString(major)
-        }
+        parserSemanticHasher.onStartIndefiniteString(major)
     }
 
     private fun notifySemanticEndIndefiniteString() {
-        for (i in 0 until depth) {
-            val frame = framePool[i]
-            if (frame.capturingSemanticKey) frame.semanticHasher.onEndIndefiniteString()
-        }
+        parserSemanticHasher.onEndIndefiniteString()
     }
 
     private fun notifySemanticStartArray() {
-        for (i in 0 until depth) {
-            val frame = framePool[i]
-            if (frame.capturingSemanticKey) frame.semanticHasher.onStartArray()
-        }
+        parserSemanticHasher.onStartArray()
     }
 
     private fun notifySemanticStartMap() {
-        for (i in 0 until depth) {
-            val frame = framePool[i]
-            if (frame.capturingSemanticKey) frame.semanticHasher.onStartMap()
-        }
+        parserSemanticHasher.onStartMap()
     }
 
     private fun notifySemanticEndContainer() {
-        for (i in 0 until depth) {
-            val frame = framePool[i]
-            if (frame.capturingSemanticKey) frame.semanticHasher.onEndContainer()
-        }
+        parserSemanticHasher.onEndContainer()
     }
 
     private fun onItemCompleted(suppressValidationError: Boolean = false) {
@@ -3982,18 +4058,27 @@ public class CborParser private constructor(
                     }
                     if (parent.capturingKey) {
                         parent.capturingKey = false
+                        activeFrameKeyCaptures--
+                        activeKeyCaptures--
+                    }
+                    if (parent.capturingComplexSpool) {
+                        parent.capturingComplexSpool = false
+                        activeComplexSpoolCaptures--
                         activeKeyCaptures--
                     }
                     if (parent.capturingSemanticKey) {
                         parent.capturingSemanticKey = false
                         activeSemanticHashers--
                         if (!suppressValidationError) {
-                            parent.finalizeSemanticKey()
-                        } else {
-                            parent.semanticHasher.reset()
+                            parent.finalizeSemanticKey(
+                                parserSemanticHasher.lastCompletedH0,
+                                parserSemanticHasher.lastCompletedH1,
+                            )
+                        } else if (activeSemanticHashers == 0) {
+                            parserSemanticHasher.reset()
                         }
                     }
-                    parent.endKeyCapture(window, windowPos, suppressValidationError)
+                    parent.endKeyCapture(window, windowPos, windowBaseOffset + windowPos, suppressValidationError)
 
                     var orderErrorKeyPreview: String? = null
                     val orderValidation = config.mapOrderValidation
@@ -4060,13 +4145,7 @@ public class CborParser private constructor(
         val pipeEpoch = pipe.readEpoch
         if (windowReadEpoch == pipeEpoch) return
         if (windowLen > 0L) {
-            for (i in 0 until depth) {
-                val f = framePool[i]
-                if (f.detachLazyKeyBeforeWindowRelease(windowPos) && !f.capturingKey) {
-                    f.capturingKey = true
-                    activeKeyCaptures++
-                }
-            }
+            detachRegisteredLazyWindowKeys(windowPos)
             window = EMPTY_SEGMENT
             windowPos = 0L
             windowLen = 0L
@@ -4111,13 +4190,7 @@ public class CborParser private constructor(
         }
         if (windowLen > 0L) {
             // Detach any lazy in-window map key previews before overwriting the ring buffer
-            for (i in 0 until depth) {
-                val f = framePool[i]
-                if (f.detachLazyKeyBeforeWindowRelease(windowPos) && !f.capturingKey) {
-                    f.capturingKey = true
-                    activeKeyCaptures++
-                }
-            }
+            detachRegisteredLazyWindowKeys(windowPos)
             windowBaseOffset += windowPos
             window = EMPTY_SEGMENT
             windowPos = 0L
@@ -4438,13 +4511,18 @@ public class CborParser private constructor(
             if (frame.capturingKey) {
                 frame.capturingKey = false
             }
+            if (frame.capturingComplexSpool) {
+                frame.capturingComplexSpool = false
+            }
             if (frame.capturingSemanticKey) {
                 frame.capturingSemanticKey = false
-                frame.semanticHasher.reset()
             }
         }
         activeKeyCaptures = 0
+        activeFrameKeyCaptures = 0
+        activeComplexSpoolCaptures = 0
         activeSemanticHashers = 0
+        parserSemanticHasher.reset()
         activeStringKeyFrame = null
         if (pendingStringCompletion) {
             pendingStringSuppressValidation = false
@@ -4474,8 +4552,19 @@ public class CborParser private constructor(
     private fun resetFrameAndTokenState(startOffset: Long) {
         val dirtyLimit = minOf(maxMapFrameDepth, framePool.size)
         for (i in 0 until dirtyLimit) {
-            framePool[i].resetPooledStateOnParserReset()
+            val frame = framePool[i]
+            frame.countedInFullMapFrames = false
+            frame.registeredLazyWindow = false
+            frame.resetPooledStateOnParserReset()
         }
+        for (i in 0 until lazyWindowFrameCount) {
+            val f = lazyWindowFrames[i]
+            if (f != null) {
+                f.registeredLazyWindow = false
+                lazyWindowFrames[i] = null
+            }
+        }
+        lazyWindowFrameCount = 0
         maxMapFrameDepth = 0
         depth = 0
         enclosingTagDepth = 0
@@ -4517,7 +4606,12 @@ public class CborParser private constructor(
         utf8LeadOffset = 0L
         utf8CheckSecond = false
         activeKeyCaptures = 0
+        activeFrameKeyCaptures = 0
+        activeComplexSpoolCaptures = 0
+        activeFullMapFrames = 0
+        resetSharedComplexKeySpool()
         activeSemanticHashers = 0
+        parserSemanticHasher.reset()
         activeStringKeyFrame = null
         activeTreePager = null
         pipeSlabPager?.reset()
@@ -4532,6 +4626,11 @@ public class CborParser private constructor(
         try {
             releaseCurrentWindow()
         } finally {
+            for (i in 0 until lazyWindowFrameCount) {
+                lazyWindowFrames[i]?.registeredLazyWindow = false
+                lazyWindowFrames[i] = null
+            }
+            lazyWindowFrameCount = 0
             window = EMPTY_SEGMENT
             windowPos = 0L
             windowLen = 0L
@@ -4548,7 +4647,12 @@ public class CborParser private constructor(
             pendingStringCompletion = false
             remainingPayloadBytes = 0L
             activeKeyCaptures = 0
+            activeFrameKeyCaptures = 0
+            activeComplexSpoolCaptures = 0
+            activeFullMapFrames = 0
+            sharedComplexKeySpool = null
             activeSemanticHashers = 0
+            parserSemanticHasher.reset()
             activeStringKeyFrame = null
             activeTreePager = null
             pipeSlabPager?.reset()
@@ -5027,6 +5131,9 @@ public class CborParser private constructor(
         var bignumTotalLen: Long = 0L
         var bignumSawFirstByte: Boolean = false
         var bignumLeadingZero: Boolean = false
+        var semanticStackMark: Int = 0
+        var countedInFullMapFrames: Boolean = false
+        var registeredLazyWindow: Boolean = false
 
         var scalarStates: ByteArray? = null
         var strStates: ByteArray? = null
@@ -5060,6 +5167,16 @@ public class CborParser private constructor(
                 }
             }
 
+        var capturingComplexSpool: Boolean
+            get() = mapState?.capturingComplexSpool == true
+            set(value) {
+                if (value) {
+                    requireMapState().capturingComplexSpool = true
+                } else {
+                    mapState?.capturingComplexSpool = false
+                }
+            }
+
         var capturingSemanticKey: Boolean
             get() = mapState?.capturingSemanticKey == true
             set(value) {
@@ -5081,9 +5198,6 @@ public class CborParser private constructor(
             set(value) {
                 requireMapState().keyFirstByte = value
             }
-
-        val semanticHasher: SemanticKeyHasher
-            get() = requireMapState().semanticHasher
 
         fun disableDuplicateKeyTrackingForTreeBuild() {
             mapState?.disableDuplicateKeyTrackingForTreeBuild()
@@ -5171,34 +5285,37 @@ public class CborParser private constructor(
             requireMapState().beginLazyWindowKey(seg, pos)
         }
 
-        fun armKeyByteCapture(
-            captureComplexArena: Boolean,
-            captureOrderSpool: Boolean,
-        ) {
-            requireMapState().armKeyByteCapture(captureComplexArena, captureOrderSpool)
+        fun beginSharedComplexSpool(spoolStart: Int) {
+            requireMapState().beginSharedComplexSpool(spoolStart)
         }
 
-        fun appendKeySlice(
+        fun armKeyByteCapture(captureOrderSpool: Boolean) {
+            requireMapState().armKeyByteCapture(captureOrderSpool)
+        }
+
+        fun appendKeySliceAndCheckDisarm(
             seg: MemorySegment,
             offset: Long,
             length: Long,
-        ) {
-            mapState?.appendKeySlice(seg, offset, length)
-        }
+        ): Boolean = mapState?.appendKeySliceAndCheckDisarm(seg, offset, length) == true
 
         fun endKeyCapture(
             seg: MemorySegment,
             pos: Long,
+            streamEndOffset: Long,
             suppressError: Boolean,
         ) {
-            mapState?.endKeyCapture(seg, pos, suppressError)
+            mapState?.endKeyCapture(seg, pos, streamEndOffset, suppressError)
         }
 
         fun detachLazyKeyBeforeWindowRelease(currentWinPos: Long): Boolean =
             mapState?.detachLazyKeyBeforeWindowRelease(currentWinPos) == true
 
-        fun finalizeSemanticKey() {
-            mapState?.finalizeSemanticKey()
+        fun finalizeSemanticKey(
+            h0: Long,
+            h1: Long,
+        ) {
+            mapState?.finalizeSemanticKey(h0, h1)
         }
 
         fun checkAndAdvanceKeyOrder(
@@ -5243,6 +5360,7 @@ public class CborParser private constructor(
         // Active map key state (lazily allocated and pooled per nesting depth)
         var keyActive: Boolean = false
         var capturingKey: Boolean = false
+        var capturingComplexSpool: Boolean = false
         var capturingSemanticKey: Boolean = false
         var keyStartOffset: Long = 0L
         var keyFirstByte: Int = 0
@@ -5269,11 +5387,11 @@ public class CborParser private constructor(
         private var lazyPayloadLen: Long = 0L
 
         // Complex / pipe-straddling / canonical-order capture state
-        private var captureComplexToArena: Boolean = false
+        private var hasComplexSpool: Boolean = false
         private var captureOrderToSpool: Boolean = false
         private var captureStraddlingPrefix: Boolean = false
-        private var curComplexArenaStart: Int = 0
-        private var curComplexArenaLen: Int = 0
+        private var curComplexSpoolStart: Int = 0
+        private var curComplexSpoolLen: Int = 0
         private var keyPreviewPrefix: ByteArray? = null
         private var keyPreviewPrefixLen: Int = 0
         private var keyTotalBytes: Long = 0L
@@ -5292,7 +5410,7 @@ public class CborParser private constructor(
         private var curOrderSpool: ByteSpool? = null
         private var prevCanonicalKeyBytes: ByteArray? = null
 
-        // MapKeyTracking.FULL pooled open-addressed scalar & string tables + map byte arena + complex fallback
+        // MapKeyTracking.FULL pooled open-addressed scalar, string, and 128-bit complex tables + string byte arena
         private inline var scalarStates: ByteArray?
             get() = frame.scalarStates
             set(value) {
@@ -5312,15 +5430,19 @@ public class CborParser private constructor(
         private var strCount: Int = 0
 
         private var mapArena: ByteSpool? = null
-        private var complexKeys: HashSet<CborDataItem>? = null
 
-        // MapKeyTracking.BOUNDED 128-bit semantic hasher + pooled primitive open-addressed LRU table
+        private var complexStates: ByteArray? = null
+        private var complexH0: LongArray? = null
+        private var complexH1: LongArray? = null
+        private var complexOffsets: LongArray? = null
+        private var complexLengths: LongArray? = null
+        private var complexDecodedItems: Array<CborDataItem?>? = null
+        private var complexCount: Int = 0
+
+        // 128-bit semantic key digest + MapKeyTracking.BOUNDED pooled primitive open-addressed LRU table
         private var curBoundedH0: Long = 0L
         private var curBoundedH1: Long = 0L
         private var hasBoundedHash: Boolean = false
-        private var semanticHasherField: SemanticKeyHasher? = null
-        val semanticHasher: SemanticKeyHasher
-            get() = semanticHasherField ?: SemanticKeyHasher().also { semanticHasherField = it }
         private inline var boundedKeys: BoundedKeyTable?
             get() = frame.boundedKeys
             set(value) {
@@ -5339,6 +5461,7 @@ public class CborParser private constructor(
             this.maxTrackedMapKeys = maxTrackedMapKeys
             this.keyActive = false
             this.capturingKey = false
+            this.capturingComplexSpool = false
             this.capturingSemanticKey = false
             this.keyStartOffset = 0L
             this.keyFirstByte = 0
@@ -5355,9 +5478,18 @@ public class CborParser private constructor(
         }
 
         fun resetUnused() {
-            if (keyActive || capturingKey || capturingSemanticKey || lazyPayloadSeg != null || lazyKeySeg != null || cachedKeyItem != null) {
+            if (
+                keyActive ||
+                capturingKey ||
+                capturingComplexSpool ||
+                capturingSemanticKey ||
+                lazyPayloadSeg != null ||
+                lazyKeySeg != null ||
+                cachedKeyItem != null
+            ) {
                 keyActive = false
                 capturingKey = false
+                capturingComplexSpool = false
                 capturingSemanticKey = false
                 lazyPayloadSeg = null
                 lazyKeySeg = null
@@ -5368,13 +5500,13 @@ public class CborParser private constructor(
         fun resetPooledStateOnParserReset() {
             keyActive = false
             capturingKey = false
+            capturingComplexSpool = false
             capturingSemanticKey = false
             hasPrevKey = false
             prevKeySliceStart = -1L
             prevKeySliceEnd = -1L
             prevCanonicalKeyBytes = null
             resetEntryKeyPreviewFields()
-            semanticHasherField?.reset()
             releaseOrClearPooledTables()
         }
 
@@ -5414,13 +5546,20 @@ public class CborParser private constructor(
                     arena.reset()
                 }
             }
-            val ck = complexKeys
-            if (ck != null && ck.isNotEmpty()) {
-                if (ck.size > MAX_RETAINED_TABLE_CAPACITY) {
-                    complexKeys = null
-                } else {
-                    ck.clear()
+            val cStates = complexStates
+            if (cStates != null) {
+                if (cStates.size > MAX_RETAINED_TABLE_CAPACITY) {
+                    complexStates = null
+                    complexH0 = null
+                    complexH1 = null
+                    complexOffsets = null
+                    complexLengths = null
+                    complexDecodedItems = null
+                } else if (complexCount > 0) {
+                    cStates.fill(0)
+                    complexDecodedItems?.fill(null)
                 }
+                complexCount = 0
             }
             val bk = boundedKeys
             if (bk != null) {
@@ -5454,11 +5593,11 @@ public class CborParser private constructor(
             lazyPayloadSeg = null
             lazyPayloadStart = 0L
             lazyPayloadLen = 0L
-            captureComplexToArena = false
+            hasComplexSpool = false
             captureOrderToSpool = false
             captureStraddlingPrefix = false
-            curComplexArenaStart = 0
-            curComplexArenaLen = 0
+            curComplexSpoolStart = 0
+            curComplexSpoolLen = 0
             keyPreviewPrefixLen = 0
             keyTotalBytes = 0L
             cachedKeyItem = null
@@ -5533,6 +5672,9 @@ public class CborParser private constructor(
                     lazyPayloadLen = length
                     curStrTotalBytes = length
                     curStrChunkCount = 1
+                    if (!isInMemorySlice) {
+                        owner.registerLazyWindowFrame(frame)
+                    }
                     return
                 }
                 val lpSeg = lazyPayloadSeg
@@ -5579,53 +5721,58 @@ public class CborParser private constructor(
             lazyKeySeg = seg
             lazyKeyStart = pos
             lazyKeyEnd = -1L
+            if (!owner.isInMemorySlice) {
+                owner.registerLazyWindowFrame(frame)
+            }
         }
 
-        fun armKeyByteCapture(
-            captureComplexArena: Boolean,
-            captureOrderSpool: Boolean,
-        ) {
+        fun beginSharedComplexSpool(spoolStart: Int) {
+            hasComplexSpool = true
+            curComplexSpoolStart = spoolStart
+            curComplexSpoolLen = 0
+        }
+
+        fun armKeyByteCapture(captureOrderSpool: Boolean) {
             capturingKey = true
-            captureComplexToArena = captureComplexArena
             captureOrderToSpool = captureOrderSpool
             captureStraddlingPrefix = false
-            if (captureComplexArena) {
-                val arena = mapArena ?: ByteSpool(64).also { mapArena = it }
-                curComplexArenaStart = arena.size
-                curComplexArenaLen = 0
-            }
             if (captureOrderSpool) {
                 val spool = curOrderSpool ?: ByteSpool(32).also { curOrderSpool = it }
                 spool.reset()
             }
         }
 
-        fun appendKeySlice(
+        fun appendKeySliceAndCheckDisarm(
             seg: MemorySegment,
             offset: Long,
             length: Long,
-        ) {
-            if (length <= 0L) return
+        ): Boolean {
+            if (length <= 0L) return false
             keyTotalBytes += length
-            if (captureComplexToArena) {
-                mapArena!!.appendSegment(seg, offset, length)
-            }
             if (captureOrderToSpool) {
                 curOrderSpool!!.appendSegment(seg, offset, length)
             }
-            if (captureStraddlingPrefix || (!captureComplexToArena && !captureOrderToSpool)) {
+            if (captureStraddlingPrefix || !captureOrderToSpool) {
                 val prefixBuf = keyPreviewPrefix ?: ByteArray(MAX_PREVIEW_CAPTURE_BYTES).also { keyPreviewPrefix = it }
                 if (keyPreviewPrefixLen < prefixBuf.size) {
                     val toCopy = minOf(length, (prefixBuf.size - keyPreviewPrefixLen).toLong()).toInt()
                     MemorySegment.copy(seg, ValueLayout.JAVA_BYTE, offset, prefixBuf, keyPreviewPrefixLen, toCopy)
                     keyPreviewPrefixLen += toCopy
                 }
+                if (keyPreviewPrefixLen >= prefixBuf.size) {
+                    captureStraddlingPrefix = false
+                    if (!captureOrderToSpool) {
+                        return true
+                    }
+                }
             }
+            return false
         }
 
         fun endKeyCapture(
             seg: MemorySegment,
             pos: Long,
+            streamEndOffset: Long,
             suppressError: Boolean,
         ) {
             if (suppressError) {
@@ -5638,21 +5785,28 @@ public class CborParser private constructor(
             } else if (lazyKeySeg === seg && lazyKeyStart >= 0L && pos >= lazyKeyStart) {
                 lazyKeyEnd = pos
                 keyTotalBytes = pos - lazyKeyStart
-            } else if (lazyKeySeg != null) {
-                lazyKeySeg = null
-                lazyKeyStart = -1L
-                lazyKeyEnd = -1L
-            }
-            if (captureComplexToArena) {
-                val arena = mapArena!!
-                if (suppressError) {
-                    arena.truncate(curComplexArenaStart)
-                    curComplexArenaLen = 0
-                } else {
-                    curComplexArenaLen = arena.size - curComplexArenaStart
-                    keyTotalBytes = curComplexArenaLen.toLong()
+            } else {
+                if (lazyKeySeg != null) {
+                    lazyKeySeg = null
+                    lazyKeyStart = -1L
+                    lazyKeyEnd = -1L
                 }
-                captureComplexToArena = false
+                if (!suppressError && curKeyKind == KEY_COMPLEX) {
+                    keyTotalBytes = (streamEndOffset - keyStartOffset).coerceAtLeast(0L)
+                }
+            }
+            if (hasComplexSpool) {
+                val spool = owner.sharedComplexKeySpool
+                if (suppressError) {
+                    if (spool != null && owner.activeComplexSpoolCaptures == 0) {
+                        spool.truncate(curComplexSpoolStart)
+                    }
+                    curComplexSpoolLen = 0
+                    hasComplexSpool = false
+                } else if (spool != null) {
+                    curComplexSpoolLen = spool.size - curComplexSpoolStart
+                    keyTotalBytes = curComplexSpoolLen.toLong()
+                }
             }
             captureOrderToSpool = false
             captureStraddlingPrefix = false
@@ -5660,8 +5814,8 @@ public class CborParser private constructor(
 
         /**
          * Detaches any in-window lazy preview bytes before the pipe window is released.
-         * Returns `true` if a complex key is currently mid-capture across a pipe refill
-         * and needs `appendKeySlice` armed for the remainder of that key.
+         * Returns `true` if a short complex key is currently mid-capture across a pipe refill
+         * and needs `appendKeySliceAndCheckDisarm` armed for up to `MAX_PREVIEW_CAPTURE_BYTES`.
          */
         fun detachLazyKeyBeforeWindowRelease(currentWinPos: Long): Boolean {
             val lpSeg = lazyPayloadSeg
@@ -5693,23 +5847,31 @@ public class CborParser private constructor(
             }
             if (keyActive && start >= 0L && currentWinPos >= start) {
                 val avail = currentWinPos - start
-                val toCopy = minOf(avail, MAX_PREVIEW_CAPTURE_BYTES.toLong()).toInt()
+                keyTotalBytes = avail
+                if (avail > MAX_PREVIEW_CAPTURE_BYTES.toLong()) {
+                    return false
+                }
+                val toCopy = avail.toInt()
                 if (toCopy > 0) {
                     val prefix = keyPreviewPrefix ?: ByteArray(MAX_PREVIEW_CAPTURE_BYTES).also { keyPreviewPrefix = it }
                     MemorySegment.copy(seg, ValueLayout.JAVA_BYTE, start, prefix, 0, toCopy)
                     keyPreviewPrefixLen = toCopy
                 }
-                keyTotalBytes = avail
+                if (toCopy >= MAX_PREVIEW_CAPTURE_BYTES) {
+                    return false
+                }
                 captureStraddlingPrefix = true
                 return true
             }
             return false
         }
 
-        fun finalizeSemanticKey() {
-            val hasher = semanticHasher
-            curBoundedH0 = hasher.finishRootH0()
-            curBoundedH1 = hasher.finishRootH1()
+        fun finalizeSemanticKey(
+            h0: Long,
+            h1: Long,
+        ) {
+            curBoundedH0 = h0
+            curBoundedH1 = h1
             hasBoundedHash = true
         }
 
@@ -5812,13 +5974,168 @@ public class CborParser private constructor(
             when (curKeyKind) {
                 KEY_UINT, KEY_NINT, KEY_SIMPLE, KEY_FLOAT -> recordFullScalarKey(curKeyKind.toByte(), curScalarEqBits)
                 KEY_BYTES, KEY_TEXT -> recordFullStringKey(window)
-                KEY_COMPLEX -> {
-                    val item = tryDecodeComplexItemSafe(window) ?: return true
-                    val ck = complexKeys ?: HashSet<CborDataItem>(16).also { complexKeys = it }
-                    ck.add(item)
-                }
+                KEY_COMPLEX -> recordFullComplexKey(window)
                 else -> true
             }
+
+        private fun recordFullComplexKey(window: MemorySegment): Boolean {
+            if (!hasBoundedHash) return true
+            val h0 = curBoundedH0
+            val h1 = curBoundedH1
+            val encodedOff: Long
+            val len: Long
+            val lSeg = lazyKeySeg
+            if (lSeg === window && lazyKeyStart >= 0L && lazyKeyEnd >= lazyKeyStart) {
+                encodedOff = lazyKeyStart
+                len = lazyKeyEnd - lazyKeyStart
+            } else if (hasComplexSpool) {
+                encodedOff = -(curComplexSpoolStart.toLong() + 1L)
+                len = curComplexSpoolLen.toLong()
+            } else {
+                return true
+            }
+
+            var states = complexStates
+            var h0Arr = complexH0
+            var h1Arr = complexH1
+            var offsets = complexOffsets
+            var lengths = complexLengths
+            if (states == null || h0Arr == null || h1Arr == null || offsets == null || lengths == null) {
+                states = ByteArray(16)
+                h0Arr = LongArray(16)
+                h1Arr = LongArray(16)
+                offsets = LongArray(16)
+                lengths = LongArray(16)
+                complexStates = states
+                complexH0 = h0Arr
+                complexH1 = h1Arr
+                complexOffsets = offsets
+                complexLengths = lengths
+            } else if ((complexCount + 1) * 4 >= states.size * 3) {
+                val newCap = states.size * 2
+                val newStates = ByteArray(newCap)
+                val newH0 = LongArray(newCap)
+                val newH1 = LongArray(newCap)
+                val newOffsets = LongArray(newCap)
+                val newLengths = LongArray(newCap)
+                val oldDecoded = complexDecodedItems
+                val newDecoded = if (oldDecoded != null) arrayOfNulls<CborDataItem>(newCap) else null
+                val newMask = newCap - 1
+                for (i in states.indices) {
+                    if (states[i].toInt() != 0) {
+                        val eh0 = h0Arr[i]
+                        val eh1 = h1Arr[i]
+                        var slot = mixBoundedSlot(eh0, eh1) and newMask
+                        while (newStates[slot].toInt() != 0) {
+                            slot = (slot + 1) and newMask
+                        }
+                        newStates[slot] = 1
+                        newH0[slot] = eh0
+                        newH1[slot] = eh1
+                        newOffsets[slot] = offsets[i]
+                        newLengths[slot] = lengths[i]
+                        if (newDecoded != null) {
+                            newDecoded[slot] = oldDecoded!![i]
+                        }
+                    }
+                }
+                states = newStates
+                h0Arr = newH0
+                h1Arr = newH1
+                offsets = newOffsets
+                lengths = newLengths
+                complexStates = newStates
+                complexH0 = newH0
+                complexH1 = newH1
+                complexOffsets = newOffsets
+                complexLengths = newLengths
+                complexDecodedItems = newDecoded
+            }
+
+            val mask = states.size - 1
+            var idx = mixBoundedSlot(h0, h1) and mask
+            while (true) {
+                if (states[idx].toInt() == 0) {
+                    states[idx] = 1
+                    h0Arr[idx] = h0
+                    h1Arr[idx] = h1
+                    offsets[idx] = encodedOff
+                    lengths[idx] = len
+                    complexCount++
+                    return true
+                }
+                if (h0Arr[idx] == h0 && h1Arr[idx] == h1) {
+                    if (lengths[idx] == len && complexWireEquals(window, offsets[idx], encodedOff, len)) {
+                        return false
+                    }
+                    val curItem = tryDecodeComplexItemSafe(window) ?: return true
+                    val existingItem = decodeComplexSlotSafe(window, states.size, idx, offsets[idx], lengths[idx]) ?: return true
+                    if (existingItem == curItem) {
+                        return false
+                    }
+                }
+                idx = (idx + 1) and mask
+            }
+        }
+
+        private fun complexWireEquals(
+            window: MemorySegment,
+            existingOff: Long,
+            curOff: Long,
+            len: Long,
+        ): Boolean {
+            if (len == 0L) return true
+            if (existingOff >= 0L && curOff >= 0L) {
+                return existingOff == curOff ||
+                    MemorySegment.mismatch(window, existingOff, existingOff + len, window, curOff, curOff + len) < 0L
+            }
+            val spoolBuf = owner.sharedComplexKeySpool?.buffer ?: return false
+            if (existingOff < 0L && curOff < 0L) {
+                val aOff = (-existingOff - 1L).toInt()
+                val bOff = (-curOff - 1L).toInt()
+                val intLen = len.toInt()
+                return Arrays.mismatch(spoolBuf, aOff, aOff + intLen, spoolBuf, bOff, bOff + intLen) < 0
+            }
+            val spoolSeg = MemorySegment.ofArray(spoolBuf)
+            return if (existingOff >= 0L) {
+                val bOff = -curOff - 1L
+                MemorySegment.mismatch(window, existingOff, existingOff + len, spoolSeg, bOff, bOff + len) < 0L
+            } else {
+                val aOff = -existingOff - 1L
+                MemorySegment.mismatch(spoolSeg, aOff, aOff + len, window, curOff, curOff + len) < 0L
+            }
+        }
+
+        private fun decodeComplexSlotSafe(
+            window: MemorySegment,
+            tableCap: Int,
+            slot: Int,
+            encodedOff: Long,
+            len: Long,
+        ): CborDataItem? {
+            var decodedArr = complexDecodedItems
+            if (decodedArr != null) {
+                decodedArr[slot]?.let { return it }
+            }
+            val keyDepth = owner.initialDepth + context.nestingDepth
+            val decoded =
+                try {
+                    if (encodedOff >= 0L) {
+                        owner.decodePreviewKeySegment(window, encodedOff, len, keyDepth)
+                    } else {
+                        val spoolBuf = owner.sharedComplexKeySpool?.buffer ?: return null
+                        owner.decodePreviewKeySegment(MemorySegment.ofArray(spoolBuf), -encodedOff - 1L, len, keyDepth)
+                    }
+                } catch (_: CborException) {
+                    return null
+                }
+            if (decodedArr == null) {
+                decodedArr = arrayOfNulls(tableCap)
+                complexDecodedItems = decodedArr
+            }
+            decodedArr[slot] = decoded
+            return decoded
+        }
 
         private fun recordFullScalarKey(
             targetState: Byte,
@@ -6018,13 +6335,13 @@ public class CborParser private constructor(
                 }
                 return null
             }
-            val arena = mapArena
-            if (arena != null && curComplexArenaLen > 0) {
+            val sharedSpool = owner.sharedComplexKeySpool
+            if (hasComplexSpool && sharedSpool != null && curComplexSpoolLen > 0) {
                 val item =
                     owner.decodePreviewKeySegment(
-                        MemorySegment.ofArray(arena.buffer),
-                        curComplexArenaStart.toLong(),
-                        curComplexArenaLen.toLong(),
+                        MemorySegment.ofArray(sharedSpool.buffer),
+                        curComplexSpoolStart.toLong(),
+                        curComplexSpoolLen.toLong(),
                         keyDepth,
                     )
                 cachedKeyItem = item
@@ -6357,16 +6674,29 @@ public class CborParser private constructor(
         private var pendingTagH1: Long = TAG_SEED1
         private val framePool = ArrayList<HashFrame>(4)
         private var stackDepth: Int = 0
-        private var rootH0: Long = 0L
-        private var rootH1: Long = 0L
-        private var hasRoot: Boolean = false
+        var lastCompletedH0: Long = 0L
+            private set
+        var lastCompletedH1: Long = 0L
+            private set
+
+        fun currentStackDepth(): Int = stackDepth
+
+        fun truncateTo(mark: Int) {
+            if (mark in 0..stackDepth) {
+                stackDepth = mark
+            }
+            pendingTagCount = 0
+            pendingTagH0 = TAG_SEED0
+            pendingTagH1 = TAG_SEED1
+        }
 
         fun reset() {
             pendingTagCount = 0
             pendingTagH0 = TAG_SEED0
             pendingTagH1 = TAG_SEED1
             stackDepth = 0
-            hasRoot = false
+            lastCompletedH0 = 0L
+            lastCompletedH1 = 0L
             if (framePool.size > MAX_RETAINED_TABLE_CAPACITY) {
                 framePool.subList(16, framePool.size).clear()
                 framePool.trimToSize()
@@ -6525,17 +6855,6 @@ public class CborParser private constructor(
             completeItem(out0, out1)
         }
 
-        fun finishRootH0(): Long {
-            check(hasRoot) { "Incomplete semantic key digest" }
-            return rootH0
-        }
-
-        fun finishRootH1(): Long {
-            check(hasRoot) { "Incomplete semantic key digest" }
-            hasRoot = false
-            return rootH1
-        }
-
         private fun pushFrame(
             kind: Int,
             major: Int,
@@ -6558,10 +6877,9 @@ public class CborParser private constructor(
             d0: Long,
             d1: Long,
         ) {
+            lastCompletedH0 = d0
+            lastCompletedH1 = d1
             if (stackDepth == 0) {
-                rootH0 = d0
-                rootH1 = d1
-                hasRoot = true
                 return
             }
             val parent = framePool[stackDepth - 1]
