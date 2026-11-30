@@ -204,7 +204,14 @@ public class CborDecoderConfig
             mapKeyTracking: MapKeyTracking = this.mapKeyTracking,
             maxTrackedMapKeys: Int = this.maxTrackedMapKeys,
             streamConstraints: CborStreamConstraints = this.streamConstraints,
-            requireCanonicalNaN: Boolean = this.requireCanonicalNaN,
+            requireCanonicalNaN: Boolean =
+                if (requirePreferredSerialization != this.requirePreferredSerialization ||
+                    mapOrderValidation != this.mapOrderValidation
+                ) {
+                    requirePreferredSerialization || mapOrderValidation != null
+                } else {
+                    this.requireCanonicalNaN
+                },
         ): CborDecoderConfig {
             val syncedConstraints =
                 if (streamConstraints !== this.streamConstraints && maxNestingDepth == this.maxNestingDepth) {
@@ -332,10 +339,37 @@ public class CborEncoderConfig
         @JvmOverloads
         public fun copy(
             canonicalMode: CanonicalMode = this.canonicalMode,
-            narrowFloats: Boolean = this.narrowFloats,
-            definiteLengthsOnly: Boolean = this.definiteLengthsOnly,
-            normalizeBignums: Boolean = this.normalizeBignums,
-            retainParsedSlices: Boolean = this.retainParsedSlices,
+            narrowFloats: Boolean =
+                if (canonicalMode != this.canonicalMode) {
+                    canonicalMode != CanonicalMode.NONE
+                } else {
+                    this.narrowFloats
+                },
+            definiteLengthsOnly: Boolean =
+                if (canonicalMode != this.canonicalMode) {
+                    canonicalMode != CanonicalMode.NONE
+                } else {
+                    this.definiteLengthsOnly
+                },
+            normalizeBignums: Boolean =
+                if (canonicalMode != this.canonicalMode) {
+                    canonicalMode != CanonicalMode.NONE
+                } else {
+                    this.normalizeBignums
+                },
+            retainParsedSlices: Boolean =
+                if (canonicalMode != this.canonicalMode ||
+                    narrowFloats != this.narrowFloats ||
+                    definiteLengthsOnly != this.definiteLengthsOnly ||
+                    normalizeBignums != this.normalizeBignums
+                ) {
+                    canonicalMode == CanonicalMode.NONE &&
+                        !narrowFloats &&
+                        !definiteLengthsOnly &&
+                        !normalizeBignums
+                } else {
+                    this.retainParsedSlices
+                },
             canonicalizeNaN: Boolean = this.canonicalizeNaN,
             canonicalizeNegativeZero: Boolean = this.canonicalizeNegativeZero,
             allowDuplicateMapKeys: Boolean = this.allowDuplicateMapKeys,
