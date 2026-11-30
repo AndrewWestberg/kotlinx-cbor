@@ -391,7 +391,7 @@ class CborDiagnosticsAndSliceValidationTest {
             assertTrue(tagReserved.message!!.contains("0xdc"))
             assertFalse(tagReserved.message!!.contains("positive integers"))
 
-            // 3. CanonicalComparator cites CanonicalComparator and Long.MAX_VALUE (not Long.MAX_LONG)
+            // 3. CanonicalComparator and CoreDeterministicComparator cite comparator name and Long.MAX_VALUE (not Long.MAX_LONG)
             val oversizedItem = CborByteString(LongByteBuffer.allocate(0).apply { limit = Long.MAX_VALUE })
             val cmpEx =
                 assertFailsWith<IllegalArgumentException> {
@@ -400,6 +400,17 @@ class CborDiagnosticsAndSliceValidationTest {
             assertTrue(cmpEx.message!!.contains("CanonicalComparator"), "Expected CanonicalComparator in: ${cmpEx.message}")
             assertTrue(cmpEx.message!!.contains("Long.MAX_VALUE"), "Expected Long.MAX_VALUE in: ${cmpEx.message}")
             assertFalse(cmpEx.message!!.contains("MAX_LONG"), "Must not cite Long.MAX_LONG: ${cmpEx.message}")
+
+            val coreCmpEx =
+                assertFailsWith<IllegalArgumentException> {
+                    kotlinx.cbor.canonical.CoreDeterministicComparator.compare(CborInteger(0), oversizedItem)
+                }
+            assertTrue(
+                coreCmpEx.message!!.contains("CoreDeterministicComparator"),
+                "Expected CoreDeterministicComparator in: ${coreCmpEx.message}",
+            )
+            assertTrue(coreCmpEx.message!!.contains("Long.MAX_VALUE"), "Expected Long.MAX_VALUE in: ${coreCmpEx.message}")
+            assertFalse(coreCmpEx.message!!.contains("MAX_LONG"), "Must not cite Long.MAX_LONG: ${coreCmpEx.message}")
 
             // 4. LongCircularByteBuffer reports remaining unread bytes and capacity instead of false "Buffer is empty"
             val ring = LongCircularByteBuffer.allocate(8)
