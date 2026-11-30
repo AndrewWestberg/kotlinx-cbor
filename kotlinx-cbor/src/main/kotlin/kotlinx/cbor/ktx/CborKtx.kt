@@ -1,7 +1,7 @@
 package kotlinx.cbor.ktx
 
 import kotlinx.cbor.CanonicalSortOrder
-import kotlinx.cbor.canonical.CanonicalMap
+import kotlinx.cbor.canonical.CanonicalMapStager
 import kotlinx.cbor.canonical.normalizeTagChain
 import kotlinx.cbor.model.CborArray
 import kotlinx.cbor.model.CborByteString
@@ -171,27 +171,44 @@ public class CborArrayBuilder internal constructor(
  * Kotlin primitives, strings, byte arrays, nested containers, or `Pair<CborDataItem, CborDataItem>` entries.
  */
 @CborDsl
-public class CborMapBuilder internal constructor(
-    private val items: MutableMap<CborDataItem, CborDataItem>,
+public class CborMapBuilder private constructor(
+    private val plainItems: MutableMap<CborDataItem, CborDataItem>?,
+    private val canonicalStager: CanonicalMapStager?,
 ) {
+    internal constructor(plainItems: MutableMap<CborDataItem, CborDataItem>) : this(
+        plainItems = plainItems,
+        canonicalStager = null,
+    )
+
+    internal constructor(sortOrder: CanonicalSortOrder) : this(
+        plainItems = null,
+        canonicalStager = CanonicalMapStager(sortOrder),
+    )
+
     /** Adds a `(key, value)` pair to this map, preserving compatibility with pair-based builder call sites. */
     public fun add(entry: Pair<CborDataItem, CborDataItem>) {
-        items[entry.first] = entry.second
+        put(entry.first, entry.second)
     }
 
     public fun putAll(entries: Iterable<Pair<CborDataItem, CborDataItem>>) {
-        val target = items
-        if (target is CanonicalMap) {
-            target.putNormalizedBatch(entries)
+        val stager = canonicalStager
+        if (stager != null) {
+            stager.putAll(entries)
             return
         }
+        val target = plainItems!!
         for ((k, v) in entries) {
             target[k] = v
         }
     }
 
     public fun putAll(map: Map<out CborDataItem, CborDataItem>) {
-        items.putAll(map)
+        val stager = canonicalStager
+        if (stager != null) {
+            stager.putAll(map)
+            return
+        }
+        plainItems!!.putAll(map)
     }
 
     // --- CborDataItem keys ---
@@ -199,7 +216,12 @@ public class CborMapBuilder internal constructor(
     public fun put(
         key: CborDataItem,
         value: CborDataItem,
-    ): CborDataItem? = items.put(key, value)
+    ): CborDataItem? =
+        if (canonicalStager != null) {
+            canonicalStager.put(key, value)
+        } else {
+            plainItems!!.put(key, value)
+        }
 
     @JvmOverloads
     public fun put(
@@ -207,7 +229,7 @@ public class CborMapBuilder internal constructor(
         value: Boolean,
         tag: CborTag? = null,
     ): CborDataItem? =
-        items.put(
+        put(
             key,
             if (tag == null) {
                 if (value) {
@@ -217,56 +239,56 @@ public class CborMapBuilder internal constructor(
                 }
             } else {
                 CborSimpleValue(value, tag)
-            }
+            },
         )
 
     @JvmOverloads
-    public fun put(key: CborDataItem, value: Byte, tag: CborTag? = null): CborDataItem? = items.put(key, CborInteger(value, tag))
+    public fun put(key: CborDataItem, value: Byte, tag: CborTag? = null): CborDataItem? = put(key, CborInteger(value, tag))
 
     @JvmOverloads
-    public fun put(key: CborDataItem, value: Short, tag: CborTag? = null): CborDataItem? = items.put(key, CborInteger(value, tag))
+    public fun put(key: CborDataItem, value: Short, tag: CborTag? = null): CborDataItem? = put(key, CborInteger(value, tag))
 
     @JvmOverloads
-    public fun put(key: CborDataItem, value: Int, tag: CborTag? = null): CborDataItem? = items.put(key, CborInteger(value, tag))
+    public fun put(key: CborDataItem, value: Int, tag: CborTag? = null): CborDataItem? = put(key, CborInteger(value, tag))
 
     @JvmOverloads
-    public fun put(key: CborDataItem, value: Long, tag: CborTag? = null): CborDataItem? = items.put(key, CborInteger(value, tag))
+    public fun put(key: CborDataItem, value: Long, tag: CborTag? = null): CborDataItem? = put(key, CborInteger(value, tag))
 
     @JvmSynthetic
-    public fun put(key: CborDataItem, value: UByte, tag: CborTag? = null): CborDataItem? = items.put(key, CborInteger(value, tag))
+    public fun put(key: CborDataItem, value: UByte, tag: CborTag? = null): CborDataItem? = put(key, CborInteger(value, tag))
 
     @JvmSynthetic
-    public fun put(key: CborDataItem, value: UShort, tag: CborTag? = null): CborDataItem? = items.put(key, CborInteger(value, tag))
+    public fun put(key: CborDataItem, value: UShort, tag: CborTag? = null): CborDataItem? = put(key, CborInteger(value, tag))
 
     @JvmSynthetic
-    public fun put(key: CborDataItem, value: UInt, tag: CborTag? = null): CborDataItem? = items.put(key, CborInteger(value, tag))
+    public fun put(key: CborDataItem, value: UInt, tag: CborTag? = null): CborDataItem? = put(key, CborInteger(value, tag))
 
     @JvmSynthetic
-    public fun put(key: CborDataItem, value: ULong, tag: CborTag? = null): CborDataItem? = items.put(key, CborInteger(value, tag))
+    public fun put(key: CborDataItem, value: ULong, tag: CborTag? = null): CborDataItem? = put(key, CborInteger(value, tag))
 
     @JvmOverloads
-    public fun put(key: CborDataItem, value: Float, tag: CborTag? = null): CborDataItem? = items.put(key, CborFloat(value, tag = tag))
+    public fun put(key: CborDataItem, value: Float, tag: CborTag? = null): CborDataItem? = put(key, CborFloat(value, tag = tag))
 
     @JvmOverloads
-    public fun put(key: CborDataItem, value: Double, tag: CborTag? = null): CborDataItem? = items.put(key, CborFloat(value, tag = tag))
+    public fun put(key: CborDataItem, value: Double, tag: CborTag? = null): CborDataItem? = put(key, CborFloat(value, tag = tag))
 
     @JvmOverloads
     public fun put(key: CborDataItem, value: BigInteger, tag: CborTag? = null): CborDataItem? =
-        items.put(key, CborInteger.fromBigInteger(value, tag))
+        put(key, CborInteger.fromBigInteger(value, tag))
 
     @JvmOverloads
-    public fun put(key: CborDataItem, value: String, tag: CborTag? = null): CborDataItem? = items.put(key, CborTextString(value, tag))
+    public fun put(key: CborDataItem, value: String, tag: CborTag? = null): CborDataItem? = put(key, CborTextString(value, tag))
 
     @JvmOverloads
-    public fun put(key: CborDataItem, value: ByteArray, tag: CborTag? = null): CborDataItem? = items.put(key, CborByteString(value, tag))
+    public fun put(key: CborDataItem, value: ByteArray, tag: CborTag? = null): CborDataItem? = put(key, CborByteString(value, tag))
 
     @JvmOverloads
     public fun putNull(key: CborDataItem, tag: CborTag? = null): CborDataItem? =
-        items.put(key, if (tag == null) CborSimpleValue.NULL else CborSimpleValue(CborSimpleValueType.NULL, tag))
+        put(key, if (tag == null) CborSimpleValue.NULL else CborSimpleValue(CborSimpleValueType.NULL, tag))
 
     @JvmOverloads
     public fun putUndefined(key: CborDataItem, tag: CborTag? = null): CborDataItem? =
-        items.put(key, if (tag == null) CborSimpleValue.UNDEFINED else CborSimpleValue(CborSimpleValueType.UNDEFINED, tag))
+        put(key, if (tag == null) CborSimpleValue.UNDEFINED else CborSimpleValue(CborSimpleValueType.UNDEFINED, tag))
 
     public operator fun set(key: CborDataItem, value: CborDataItem) {
         put(key, value)
@@ -572,7 +594,7 @@ public class CborMapBuilder internal constructor(
         tag: CborTag? = null,
         chunked: Boolean = false,
         block: CborArrayBuilder.() -> Unit,
-    ): CborDataItem? = items.put(key, cborArray(tag = tag, chunked = chunked, block = block))
+    ): CborDataItem? = put(key, cborArray(tag = tag, chunked = chunked, block = block))
 
     @JvmOverloads
     public fun putArray(
@@ -597,7 +619,7 @@ public class CborMapBuilder internal constructor(
         tag: CborTag? = null,
         chunked: Boolean = false,
         block: CborMapBuilder.() -> Unit,
-    ): CborDataItem? = items.put(key, cborMap(canonical = canonical, tag = tag, chunked = chunked, block = block))
+    ): CborDataItem? = put(key, cborMap(canonical = canonical, tag = tag, chunked = chunked, block = block))
 
     @JvmOverloads
     public fun putMap(
@@ -622,7 +644,7 @@ public class CborMapBuilder internal constructor(
         sortOrder: CanonicalSortOrder,
         tag: CborTag? = null,
         block: CborMapBuilder.() -> Unit,
-    ): CborDataItem? = items.put(key, cborMap(sortOrder = sortOrder, tag = tag, block = block))
+    ): CborDataItem? = put(key, cborMap(sortOrder = sortOrder, tag = tag, block = block))
 
     public fun putMap(
         key: String,
@@ -642,7 +664,11 @@ public class CborMapBuilder internal constructor(
     internal fun build(
         tag: CborTag?,
         chunked: Boolean,
-    ): CborMap = CborMap(items = items, tag = tag, chunked = chunked)
+    ): CborMap {
+        val backing: MutableMap<CborDataItem, CborDataItem> =
+            canonicalStager?.build() ?: plainItems!!
+        return CborMap(items = backing, tag = tag, chunked = chunked)
+    }
 }
 
 @JvmOverloads
@@ -663,13 +689,12 @@ public fun cborMap(
     chunked: Boolean = false,
     block: CborMapBuilder.() -> Unit,
 ): CborMap {
-    val items: MutableMap<CborDataItem, CborDataItem> =
+    val builder =
         if (canonical) {
-            CanonicalMap(CanonicalSortOrder.CORE_DETERMINISTIC)
+            CborMapBuilder(CanonicalSortOrder.CORE_DETERMINISTIC)
         } else {
-            mutableMapOf()
+            CborMapBuilder(mutableMapOf())
         }
-    val builder = CborMapBuilder(items)
     builder.block()
     return builder.build(
         tag = if (canonical) normalizeTagChain(tag) else tag,
@@ -683,7 +708,7 @@ public fun cborMap(
     tag: CborTag? = null,
     block: CborMapBuilder.() -> Unit,
 ): CborMap {
-    val builder = CborMapBuilder(CanonicalMap(sortOrder))
+    val builder = CborMapBuilder(sortOrder)
     builder.block()
     return builder.build(tag = normalizeTagChain(tag), chunked = false)
 }
