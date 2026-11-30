@@ -589,6 +589,10 @@ public class CborGenerator private constructor(
 
     @Throws(CborException::class)
     public suspend fun writeFloat32(value: Float) {
+        if (value.isNaN() && config.canonicalizeNaN) {
+            writeCanonicalNaNSuspend()
+            return
+        }
         val effectiveBits = normalizeFloat32ZeroIfConfigured(value)
         if (config.narrowFloats) {
             writeNarrowedFloatSuspend(singleBitsToDoublePreservingNaN(effectiveBits))
@@ -605,6 +609,10 @@ public class CborGenerator private constructor(
 
     @Throws(CborException::class)
     public suspend fun writeFloat64(value: Double) {
+        if (value.isNaN() && config.canonicalizeNaN) {
+            writeCanonicalNaNSuspend()
+            return
+        }
         val effectiveValue = normalizeDoubleZeroIfConfigured(value)
         if (config.narrowFloats) {
             writeNarrowedFloatSuspend(effectiveValue)
@@ -742,18 +750,28 @@ public class CborGenerator private constructor(
         val rawWire = item.rawWireOrNull()
         if (rawWire != null) {
             val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
-            val bypassForZero =
-                config.canonicalizeNegativeZero &&
-                    when (item) {
-                        is CborFloat -> item.value.toRawBits() == Long.MIN_VALUE
-                        is CborArray, is CborMap -> true
-                        else -> false
-                    }
+            val bypassForFloat =
+                (
+                    config.canonicalizeNegativeZero &&
+                        when (item) {
+                            is CborFloat -> item.value.toRawBits() == Long.MIN_VALUE
+                            is CborArray, is CborMap -> true
+                            else -> false
+                        }
+                ) ||
+                    (
+                        config.canonicalizeNaN &&
+                            when (item) {
+                                is CborFloat -> item.value.isNaN()
+                                is CborArray, is CborMap -> true
+                                else -> false
+                            }
+                    )
             val canUseRaw =
                 if (item.isRawSliceLocked) {
                     hasCompleteRawChain(item)
                 } else {
-                    retainSlices && hasCompleteRawChain(item) && !bypassForZero
+                    retainSlices && hasCompleteRawChain(item) && !bypassForFloat
                 }
             if (canUseRaw) {
                 val outerTag = item.tag
@@ -1241,6 +1259,10 @@ public class CborGenerator private constructor(
 
     @Throws(CborException::class)
     public fun writeFloat32Blocking(value: Float) {
+        if (value.isNaN() && config.canonicalizeNaN) {
+            writeCanonicalNaNSync()
+            return
+        }
         val effectiveBits = normalizeFloat32ZeroIfConfigured(value)
         if (config.narrowFloats) {
             writeNarrowedFloatSync(singleBitsToDoublePreservingNaN(effectiveBits))
@@ -1257,6 +1279,10 @@ public class CborGenerator private constructor(
 
     @Throws(CborException::class)
     public fun writeFloat64Blocking(value: Double) {
+        if (value.isNaN() && config.canonicalizeNaN) {
+            writeCanonicalNaNSync()
+            return
+        }
         val effectiveValue = normalizeDoubleZeroIfConfigured(value)
         if (config.narrowFloats) {
             writeNarrowedFloatSync(effectiveValue)
@@ -1483,6 +1509,10 @@ public class CborGenerator private constructor(
             2 -> writeFloat16Blocking(parser.floatValue)
             4 -> {
                 val effectiveFloat = normalizeDoubleZeroIfConfigured(parser.floatValue)
+                if (effectiveFloat.isNaN() && config.canonicalizeNaN) {
+                    writeCanonicalNaNSync()
+                    return
+                }
                 if (config.canonicalMode != CanonicalMode.NONE && effectiveFloat.isNaN()) {
                     throwNonCanonicalNaNError()
                 }
@@ -1505,6 +1535,10 @@ public class CborGenerator private constructor(
             2 -> writeFloat16(parser.floatValue)
             4 -> {
                 val effectiveFloat = normalizeDoubleZeroIfConfigured(parser.floatValue)
+                if (effectiveFloat.isNaN() && config.canonicalizeNaN) {
+                    writeCanonicalNaNSuspend()
+                    return
+                }
                 if (config.canonicalMode != CanonicalMode.NONE && effectiveFloat.isNaN()) {
                     throwNonCanonicalNaNError()
                 }
@@ -2016,6 +2050,10 @@ public class CborGenerator private constructor(
 
     private fun prepareFloat16OrNarrow(value: Double): Long {
         val effectiveValue = normalizeDoubleZeroIfConfigured(value)
+        if (config.canonicalizeNaN && effectiveValue.isNaN()) {
+            prepareSimpleValueWrite(7, indefinite = false)
+            return 0x7e00L
+        }
         if (config.narrowFloats) {
             return NARROW_SENTINEL
         }
@@ -2025,6 +2063,20 @@ public class CborGenerator private constructor(
         }
         prepareSimpleValueWrite(7, indefinite = false)
         return half.toLong()
+    }
+
+    private fun writeCanonicalNaNSync() {
+        prepareSimpleValueWrite(7, indefinite = false)
+        ensureHeaderSpaceSync()
+        putFixedWidth(0xf9, 0x7e00L, 2)
+        completeValueWriteSync()
+    }
+
+    private suspend fun writeCanonicalNaNSuspend() {
+        prepareSimpleValueWrite(7, indefinite = false)
+        if (bufferLimit - pos < 9) flushBufferSuspend()
+        putFixedWidth(0xf9, 0x7e00L, 2)
+        completeValueWriteSuspend()
     }
 
     private fun throwNonCanonicalNaNError(): Nothing {
@@ -2185,8 +2237,17 @@ public class CborGenerator private constructor(
     ) {
         val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
         val prevNegZero = activeNegZeroBypass
-        if (retainSlices && config.canonicalizeNegativeZero && !root.isRawSliceLocked && prevNegZero == null) {
-            activeNegZeroBypass = CborDirectEncoder.collectNegativeZeroBypassMap(root)
+        if (retainSlices &&
+            (config.canonicalizeNegativeZero || config.canonicalizeNaN) &&
+            !root.isRawSliceLocked &&
+            prevNegZero == null
+        ) {
+            activeNegZeroBypass =
+                CborDirectEncoder.collectFloatNormalizationBypassMap(
+                    root,
+                    config.canonicalizeNegativeZero,
+                    config.canonicalizeNaN,
+                )
         }
         val cursor = acquireSyncTreeCursor()
         try {
@@ -2480,7 +2541,7 @@ public class CborGenerator private constructor(
         val rawPairs = item.internalEntryPairs()
         if (rawPairs != null) {
             if (!config.allowDuplicateMapKeys) {
-                validatePlainMapPairUniqueKeys(rawPairs, config.normalizeBignums)
+                validatePlainMapPairUniqueKeys(rawPairs, config.normalizeBignums, config.canonicalizeNaN)
             }
             if (item.chunked && !config.definiteLengthsOnly) {
                 if (rawPairs.isEmpty()) {
@@ -2506,7 +2567,7 @@ public class CborGenerator private constructor(
         }
         val entries = item.readOnlyItems()
         if (!config.allowDuplicateMapKeys) {
-            validatePlainCborMapUniqueKeys(item, entries, config.normalizeBignums)
+            validatePlainCborMapUniqueKeys(item, entries, config.normalizeBignums, config.canonicalizeNaN)
         }
         if (item.chunked && !config.definiteLengthsOnly) {
             if (entries.isEmpty()) {
@@ -2759,6 +2820,8 @@ public class CborGenerator private constructor(
                 key.tag != null && (key.tag.ulongValue == 2uL || key.tag.ulongValue == 3uL)
             ) {
                 normalizeBignumItemForKey(key)
+            } else if (!key.isRawSliceLocked && config.canonicalizeNaN && key is CborFloat && key.value.isNaN()) {
+                CborFloat(Double.NaN, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT, key.tag)
             } else {
                 key
             }
@@ -2775,8 +2838,17 @@ public class CborGenerator private constructor(
     ) {
         val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
         val prevNegZero = activeNegZeroBypass
-        if (retainSlices && config.canonicalizeNegativeZero && !root.isRawSliceLocked && prevNegZero == null) {
-            activeNegZeroBypass = CborDirectEncoder.collectNegativeZeroBypassMap(root)
+        if (retainSlices &&
+            (config.canonicalizeNegativeZero || config.canonicalizeNaN) &&
+            !root.isRawSliceLocked &&
+            prevNegZero == null
+        ) {
+            activeNegZeroBypass =
+                CborDirectEncoder.collectFloatNormalizationBypassMap(
+                    root,
+                    config.canonicalizeNegativeZero,
+                    config.canonicalizeNaN,
+                )
         }
         val cursor = acquireTreeCursor()
         try {
@@ -3081,7 +3153,7 @@ public class CborGenerator private constructor(
         val rawPairs = item.internalEntryPairs()
         if (rawPairs != null) {
             if (!config.allowDuplicateMapKeys) {
-                validatePlainMapPairUniqueKeys(rawPairs, config.normalizeBignums)
+                validatePlainMapPairUniqueKeys(rawPairs, config.normalizeBignums, config.canonicalizeNaN)
             }
             if (item.chunked && !config.definiteLengthsOnly) {
                 if (pos == bufferLimit) flushBufferSuspend()
@@ -3102,7 +3174,7 @@ public class CborGenerator private constructor(
         } else {
             val entries = item.readOnlyItems()
             if (!config.allowDuplicateMapKeys) {
-                validatePlainMapUniqueKeys(entries, config.normalizeBignums)
+                validatePlainMapUniqueKeys(entries, config.normalizeBignums, config.canonicalizeNaN)
             }
             if (item.chunked && !config.definiteLengthsOnly) {
                 if (pos == bufferLimit) flushBufferSuspend()
@@ -3145,10 +3217,11 @@ public class CborGenerator private constructor(
         item: CborDataItem,
         curInMapKey: Boolean,
     ): Boolean =
-        CborDirectEncoder.shouldBypassSliceForNegZero(
+        CborDirectEncoder.shouldBypassSliceForFloatNormalization(
             item = item,
             canonicalizeNegativeZero = shouldCanonicalizeNegativeZero(curInMapKey),
-            negZeroBypass = activeNegZeroBypass,
+            canonicalizeNaN = config.canonicalizeNaN,
+            bypassMap = activeNegZeroBypass,
         )
 
     private fun writeRawWireSync(rawWire: Any) {
@@ -3325,6 +3398,10 @@ public class CborGenerator private constructor(
         inMapKey: Boolean,
     ) {
         val effectiveValue = normalizeDoubleZeroIfConfigured(item.value, extraInMapKey = inMapKey)
+        if (effectiveValue.isNaN() && config.canonicalizeNaN) {
+            putFixedWidth(0xf9, 0x7e00L, 2)
+            return
+        }
         if (config.narrowFloats) {
             putNarrowedFloatBody(effectiveValue)
             return

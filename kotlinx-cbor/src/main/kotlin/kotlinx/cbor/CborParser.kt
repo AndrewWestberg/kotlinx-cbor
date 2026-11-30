@@ -150,6 +150,7 @@ public class CborParser private constructor(
     // Lazily cached preview config and slice parser for composite/tagged map keys
     private var cachedPreviewConfig: CborDecoderConfig? = null
     private var cachedPreviewParser: CborParser? = null
+    private var cachedOrderKeyParser: CborParser? = null
 
     // Active iterative tree materialization state (for paged wire slabs & suppression of redundant key tracking)
     private val pipeSlabPager: WireSlabPager? = if (pipeOrNull != null) WireSlabPager() else null
@@ -1273,13 +1274,14 @@ public class CborParser private constructor(
                     25 -> {
                         val halfBits = arg.toInt() and 0xffff
                         val v = halfBitsToDouble(halfBits)
-                        if (v.isNaN() && (config.requireCanonicalNaN || config.requirePreferredSerialization) && halfBits != 0x7e00) {
+                        if (v.isNaN() && config.requireCanonicalNaN && halfBits != 0x7e00) {
                             fail(
                                 "Non-canonical float16 NaN encoding (expected 0xf97e00)",
                                 tokenStartOffset,
                                 initial,
                             )
                         }
+                        validateDecodedFloatInMapKey(v, tokenStartOffset, initial)
                         floatValue = v
                         floatWidthBytes = 2
                         currentLength = -1L
@@ -1297,13 +1299,14 @@ public class CborParser private constructor(
                     }
                     26 -> {
                         val v = singleBitsToDoublePreservingNaN(arg.toInt())
-                        if (v.isNaN() && (config.requireCanonicalNaN || config.requirePreferredSerialization)) {
+                        if (v.isNaN() && config.requireCanonicalNaN) {
                             fail(
                                 "Non-canonical float32 NaN encoding (expected 0xf97e00)",
                                 tokenStartOffset,
                                 initial,
                             )
                         }
+                        validateDecodedFloatInMapKey(v, tokenStartOffset, initial)
                         if (config.requirePreferredSerialization && shortestFloatByteWidth(v) < 4) {
                             fail("Non-preferred float32 encoding for $v", tokenStartOffset, initial)
                         }
@@ -1324,13 +1327,14 @@ public class CborParser private constructor(
                     }
                     27 -> {
                         val v = Double.fromBits(arg)
-                        if (v.isNaN() && (config.requireCanonicalNaN || config.requirePreferredSerialization)) {
+                        if (v.isNaN() && config.requireCanonicalNaN) {
                             fail(
                                 "Non-canonical float64 NaN encoding (expected 0xf97e00)",
                                 tokenStartOffset,
                                 initial,
                             )
                         }
+                        validateDecodedFloatInMapKey(v, tokenStartOffset, initial)
                         if (config.requirePreferredSerialization && shortestFloatByteWidth(v) < 8) {
                             fail("Non-preferred float64 encoding for $v", tokenStartOffset, initial)
                         }
@@ -1353,6 +1357,32 @@ public class CborParser private constructor(
                 }
             }
         }
+    }
+
+    private fun validateDecodedFloatInMapKey(
+        v: Double,
+        tokenStartOffset: Long,
+        initial: Int,
+    ) {
+        if (v.toRawBits() == Long.MIN_VALUE &&
+            config.requirePreferredSerialization &&
+            config.mapOrderValidation != null &&
+            isInsideMapKey()
+        ) {
+            fail(
+                "Negative zero (-0.0) is not permitted inside deterministic CBOR map keys",
+                tokenStartOffset,
+                initial,
+            )
+        }
+    }
+
+    private fun isInsideMapKey(): Boolean {
+        for (i in 0 until depth) {
+            val f = framePool[i]
+            if (f.major == 5 && !f.inValue) return true
+        }
+        return false
     }
 
     private fun pushFrame(
@@ -4387,6 +4417,7 @@ public class CborParser private constructor(
         rebindForSegmentSlice(seg, baseOffset = 0L, newInitialDepth = 0, newConfig = config)
         if (length == 0 && bytes.isEmpty()) {
             cachedPreviewParser?.releaseSliceReferences()
+            cachedOrderKeyParser?.releaseSliceReferences()
             if (framePool.size > MAX_RETAINED_FRAME_POOL_DEPTH) {
                 framePool.subList(MAX_RETAINED_FRAME_POOL_DEPTH, framePool.size).clear()
                 framePool.trimToSize()
@@ -4845,6 +4876,44 @@ public class CborParser private constructor(
         return parser.readRootFullSliceWithPendingTag(null)
     }
 
+    @JvmSynthetic
+    internal fun canCompareRawKeyBytesDirectly(): Boolean =
+        config.requirePreferredSerialization &&
+            !config.allowIndefiniteLength &&
+            config.requireCanonicalNaN
+
+    @JvmSynthetic
+    internal fun canonicalizeCapturedKeyBytes(
+        segment: MemorySegment,
+        offset: Long,
+        length: Long,
+        keyDepth: Int,
+        order: CanonicalSortOrder,
+    ): ByteArray {
+        val orderDecoderCfg =
+            when (config.duplicateMapKeyPolicy) {
+                DuplicateMapKeyPolicy.KEEP_FIRST -> ORDER_KEY_DECODER_KEEP_FIRST
+                DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST -> ORDER_KEY_DECODER_OVERWRITE_LAST
+                else -> ORDER_KEY_DECODER_KEEP_ALL
+            }
+        val slice = segment.asSlice(offset, length)
+        val parser =
+            cachedOrderKeyParser?.also {
+                it.rebindForSegmentSlice(slice, baseOffset = 0L, newInitialDepth = keyDepth, newConfig = orderDecoderCfg)
+            } ?: fromSliceSpec(
+                SliceParserSpec(segment = slice, baseOffset = 0L, initialDepth = keyDepth),
+                config = orderDecoderCfg,
+            ).also { cachedOrderKeyParser = it }
+        val keyItem = parser.readRootFullSliceWithPendingTag(null)
+        val encoderConfig =
+            if (order == CanonicalSortOrder.CORE_DETERMINISTIC) {
+                CORE_DETERMINISTIC_CANONICAL_NAN_KEY_CONFIG
+            } else {
+                LENGTH_FIRST_CANONICAL_NAN_KEY_CONFIG
+            }
+        return encodeCanonicalKeyToByteArray(keyItem, encoderConfig)
+    }
+
     private fun rebindForPreviewSlice(
         seg: MemorySegment,
         keyDepth: Int,
@@ -4874,6 +4943,7 @@ public class CborParser private constructor(
             effectiveMaxDepth = minOf(newConfig.maxNestingDepth, newConfig.streamConstraints.maxNestingDepth).toLong()
             cachedPreviewConfig = null
             cachedPreviewParser = null
+            cachedOrderKeyParser = null
         }
         val cap = seg.byteSize()
         closed = false
@@ -4903,6 +4973,7 @@ public class CborParser private constructor(
         initialDepth = 0
         documentStartOffset = 0L
         cachedPreviewParser?.releaseSliceReferences()
+        cachedOrderKeyParser?.releaseSliceReferences()
         resetFrameAndTokenState(startOffset = 0L)
         if (framePool.size > MAX_RETAINED_FRAME_POOL_DEPTH) {
             framePool.subList(MAX_RETAINED_FRAME_POOL_DEPTH, framePool.size).clear()
@@ -5219,6 +5290,7 @@ public class CborParser private constructor(
         private var prevKeySliceEnd: Long = -1L
         private var prevOrderSpool: ByteSpool? = null
         private var curOrderSpool: ByteSpool? = null
+        private var prevCanonicalKeyBytes: ByteArray? = null
 
         // MapKeyTracking.FULL pooled open-addressed scalar & string tables + map byte arena + complex fallback
         private inline var scalarStates: ByteArray?
@@ -5273,6 +5345,7 @@ public class CborParser private constructor(
             this.hasPrevKey = false
             this.prevKeySliceStart = -1L
             this.prevKeySliceEnd = -1L
+            this.prevCanonicalKeyBytes = null
             resetEntryKeyPreviewFields()
             releaseOrClearPooledTables()
             if (mapKeyTracking == MapKeyTracking.BOUNDED && maxTrackedMapKeys > 0) {
@@ -5299,6 +5372,7 @@ public class CborParser private constructor(
             hasPrevKey = false
             prevKeySliceStart = -1L
             prevKeySliceEnd = -1L
+            prevCanonicalKeyBytes = null
             resetEntryKeyPreviewFields()
             semanticHasherField?.reset()
             releaseOrClearPooledTables()
@@ -5644,6 +5718,35 @@ public class CborParser private constructor(
             isInMemorySlice: Boolean,
             order: CanonicalSortOrder,
         ): Boolean {
+            if (!owner.canCompareRawKeyBytesDirectly()) {
+                val keyDepth = owner.initialDepth + context.nestingDepth
+                val curCanonical =
+                    if (isInMemorySlice) {
+                        val curStart = lazyKeyStart
+                        val curEnd = lazyKeyEnd
+                        owner.canonicalizeCapturedKeyBytes(window, curStart, curEnd - curStart, keyDepth, order)
+                    } else {
+                        val cur = curOrderSpool!!
+                        val bytes =
+                            owner.canonicalizeCapturedKeyBytes(
+                                MemorySegment.ofArray(cur.buffer),
+                                0L,
+                                cur.size.toLong(),
+                                keyDepth,
+                                order,
+                            )
+                        cur.reset()
+                        bytes
+                    }
+                val prevCanonical = prevCanonicalKeyBytes
+                val outOfOrder =
+                    hasPrevKey &&
+                        prevCanonical != null &&
+                        compareEncodedBytes(prevCanonical, curCanonical, order) >= 0
+                prevCanonicalKeyBytes = curCanonical
+                hasPrevKey = true
+                return outOfOrder
+            }
             if (isInMemorySlice) {
                 val curStart = lazyKeyStart
                 val curEnd = lazyKeyEnd
@@ -7209,6 +7312,31 @@ public class CborParser private constructor(
             buffer.position(buffer.limit())
             return fromSliceSpec(SliceParserSpec(segment = slice), config)
         }
+
+        private val ORDER_KEY_DECODER_KEEP_ALL: CborDecoderConfig =
+            CborDecoderConfig(
+                duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_ALL,
+                allowIndefiniteLength = true,
+                requirePreferredSerialization = false,
+                mapOrderValidation = null,
+                validateBignumTags = false,
+                maxNestingDepth = Int.MAX_VALUE,
+                mapKeyTracking = MapKeyTracking.NONE,
+                streamConstraints = CborStreamConstraints.UNBOUNDED,
+                requireCanonicalNaN = false,
+            )
+
+        private val ORDER_KEY_DECODER_KEEP_FIRST: CborDecoderConfig =
+            ORDER_KEY_DECODER_KEEP_ALL.copy(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_FIRST)
+
+        private val ORDER_KEY_DECODER_OVERWRITE_LAST: CborDecoderConfig =
+            ORDER_KEY_DECODER_KEEP_ALL.copy(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST)
+
+        private val CORE_DETERMINISTIC_CANONICAL_NAN_KEY_CONFIG: CborEncoderConfig =
+            CborEncoderConfig.CORE_DETERMINISTIC.copy(canonicalizeNaN = true)
+
+        private val LENGTH_FIRST_CANONICAL_NAN_KEY_CONFIG: CborEncoderConfig =
+            CborEncoderConfig.LENGTH_FIRST_CANONICAL.copy(canonicalizeNaN = true)
     }
 }
 
