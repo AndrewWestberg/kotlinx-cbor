@@ -104,17 +104,13 @@ class DirectSegmentEncodingTest {
         }
 
         // 2. Auto-allocated off-heap LongByteBuffer when buffer == null
-        var autoBuf: LongByteBuffer? = Cbor.DEFAULT.encode(oversizedArray, null)
-        val nonNullAuto = requireNotNull(autoBuf)
+        val nonNullAuto = Cbor.DEFAULT.encode(oversizedArray, null)
         assertEquals(0L, nonNullAuto.position)
         assertEquals(expectedWireLen, nonNullAuto.limit)
         assertEquals(0x98.toByte(), nonNullAuto.byteAt(0L))
         assertEquals(0x22.toByte(), nonNullAuto.byteAt(1L))
         assertEquals(0x2A.toByte(), nonNullAuto.byteAt(7L))
         assertEquals(0x5D.toByte(), nonNullAuto.byteAt(expectedWireLen - 1L))
-        @Suppress("UNUSED_VALUE")
-        autoBuf = null
-        System.gc()
     }
 
     @Test

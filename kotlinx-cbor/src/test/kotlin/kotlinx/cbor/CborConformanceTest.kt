@@ -1,7 +1,14 @@
 package kotlinx.cbor
 
 import kotlinx.cbor.buffer.LongByteBuffer
-import kotlinx.cbor.model.*
+import kotlinx.cbor.model.CborArray
+import kotlinx.cbor.model.CborDataItem
+import kotlinx.cbor.model.CborFloat
+import kotlinx.cbor.model.CborInteger
+import kotlinx.cbor.model.CborMap
+import kotlinx.cbor.model.CborOtherType
+import kotlinx.cbor.model.CborSimpleValue
+import kotlinx.cbor.model.CborTextString
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -12,8 +19,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
+import java.lang.foreign.ValueLayout
 import java.nio.ByteBuffer
-import kotlin.test.*
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class CborConformanceTest {
     private suspend fun decode(
@@ -28,26 +43,26 @@ class CborConformanceTest {
     }
 
     @Test
-    fun `RFC 8949 appendix F malformed inputs are rejected`() =
+    fun `RFC 8949 appendix F malformed inputs are rejected`(): Unit =
         runBlocking {
-            val invalid =
-                """
-                18 19 1a 1b 1901 1a0102 1b01020304050607 38 58 78 98 9a01ff00 b8 d8 f8 f900 fa0000 fb000000
-                41 61 5affffffff00 5bffffffffffffffff010203 7affffffff00 7b7fffffffffffffff010203
-                81 818181818181818181 8200 a1 a20102 a100 a2000000 c0
-                5f4100 7f6100 9f 9f0102 bf bf01020102 819f 9f8000 9f9f9f9f9fffffffff 9f819f819f9fffffff
-                1c 1d 1e 3c 3d 3e 5c 5d 5e 7c 7d 7e 9c 9d 9e bc bd be dc dd de fc fd fe
-                f800 f801 f818 f81f
-                5f00ff 5f21ff 5f6100ff 5f80ff 5fa0ff 5fc000ff 5fe0ff 7f4100ff
-                5f5f4100ffff 7f7f6100ffff
-                ff 81ff 8200ff a1ff a1ff00 a100ff a20000ff 9f81ff 9f829f819f9fffffffff bf00ff bf000000ff
-                1f 3f df
-                """.trimIndent().split(Regex("\\s+"))
-            for (hex in invalid) assertFailsWith<CborException>(hex) { decode(hex) }
+            for ((hex, _) in Rfc8949TestVectors.APPENDIX_F1_TOO_MUCH_DATA) {
+                assertRejectedAcrossBufferAndStreaming(
+                    bytes = hex.hexToByteArray(),
+                    checkTokenStream = false,
+                    label = hex,
+                )
+            }
+            for (hex in Rfc8949TestVectors.APPENDIX_F2_TRUNCATED) {
+                val bytes = if (hex.isEmpty()) ByteArray(0) else hex.hexToByteArray()
+                assertRejectedAcrossBufferAndStreaming(bytes = bytes, label = hex)
+            }
+            for (hex in Rfc8949TestVectors.APPENDIX_F3_MALFORMED) {
+                assertRejectedAcrossBufferAndStreaming(bytes = hex.hexToByteArray(), label = hex)
+            }
         }
 
     @Test
-    fun `UTF8 rejects overlong surrogates out of range and split code points`() =
+    fun `UTF8 rejects overlong surrogates out of range and split code points`(): Unit =
         runBlocking {
             for (hex in listOf(
                 "61ff",
@@ -59,24 +74,27 @@ class CborConformanceTest {
                 "64f4908080",
                 "65f888808080",
                 "62e282",
-                "7f61c261a2ff"
+                "7f61c261a2ff",
             )) {
-                assertFailsWith<CborException>(hex) { decode(hex) }
+                assertRejectedAcrossBufferAndStreaming(hex.hexToByteArray(), label = hex)
             }
             for ((hex, text) in listOf(
                 "62c280" to "\u0080",
                 "63e0a080" to "\u0800",
                 "63ed9fbf" to "\ud7ff",
                 "64f0908080" to "\ud800\udc00",
-                "64f48fbfbf" to "\udbff\udfff"
+                "64f48fbfbf" to "\udbff\udfff",
             )) {
-                assertEquals(text, (decode(hex) as CborTextString).value)
+                assertEquals(text, (decodeAcrossBufferAndStreaming(hex.hexToByteArray()) as CborTextString).value)
             }
-            assertEquals("ü水", (decode("7f62c3bc63e6b0b4ff") as CborTextString).unchunked().value)
+            assertEquals(
+                "ü水",
+                (decodeAcrossBufferAndStreaming("7f62c3bc63e6b0b4ff".hexToByteArray()) as CborTextString).unchunked().value,
+            )
         }
 
     @Test
-    fun `unsigned integer boundaries and nonpreferred widths retain values`() =
+    fun `unsigned integer boundaries and nonpreferred widths retain values`(): Unit =
         runBlocking {
             for ((hex, value) in listOf(
                 "00" to "0",
@@ -84,38 +102,129 @@ class CborConformanceTest {
                 "19ffff" to "65535",
                 "1affffffff" to "4294967295",
                 "1bffffffffffffffff" to "18446744073709551615",
-                "3bffffffffffffffff" to "-18446744073709551616"
+                "3bffffffffffffffff" to "-18446744073709551616",
             )) {
-                val item = decode(hex) as CborInteger
+                val item = decodeAcrossBufferAndStreaming(hex.hexToByteArray()) as CborInteger
                 assertEquals(value.toBigInteger(), item.value)
-                assertEquals(hex, item.encodeCbor().asSlice().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE).toHexString())
+                assertEquals(hex, item.encodeCbor().asSlice().toArray(ValueLayout.JAVA_BYTE).toHexString())
             }
             assertEquals(ULong.MAX_VALUE, (decode("dbffffffffffffffff00").tag!!).ulongValue)
-            for (value in 0..19) assertEquals(value.toByte(), (decode((224 + value).toByte().toHexString()) as CborSimpleValue).value)
+            for (value in 0..19) {
+                assertEquals(value.toByte(), (decode((224 + value).toByte().toHexString()) as CborSimpleValue).value)
+            }
         }
 
     @Test
-    fun `map keys compare semantically and duplicates are rejected`() =
+    fun `map keys compare semantically and duplicates are rejected`(): Unit =
         runBlocking {
-            val map = decode("a201616161626163") as CborMap
+            val map = decodeAcrossBufferAndStreaming("a201616161626163".hexToByteArray()) as CborMap
             assertEquals("a", (map[CborInteger(1)] as CborTextString).value)
             assertEquals("c", (map[CborTextString("b")] as CborTextString).value)
-            for (hex in listOf(
-                "a20001180002",
-                "a26161017f6161ff02",
-                "a24161015f4161ff02",
-                "a28100019f00ff02",
-                "a2f9000001f9800002",
-                "a2f93c0001fa3f80000002"
-            )) {
-                assertFailsWith<CborException>(hex) { decode(hex) }
+
+            // RFC 8949 §5.6.1 generic-data-model duplicate keys across widths, chunked strings/containers,
+            // ±0.0, float widths, tags, and nested maps with permuted wire entry order:
+            val semanticDuplicates =
+                listOf(
+                    "a20001180002", // 0 vs 0_0
+                    "a22001380002", // -1 vs -1_0
+                    "a240015fff02", // h'' vs ''_
+                    "a260017fff02", // "" vs ""_
+                    "a26161017f6161ff02", // "a" vs (_ "a")
+                    "a24161015f4161ff02", // h'61' vs (_ h'61')
+                    "a28100019f00ff02", // [0] vs [_ 0]
+                    "a2a161610101bf616101ff02", // {"a": 1} vs {_ "a": 1}
+                    "a2f9000001f9800002", // 0.0_1 vs -0.0_1
+                    "a2f9000001fb800000000000000002", // 0.0_1 vs -0.0_3
+                    "a2f93c0001fa3f80000002", // 1.0_1 vs 1.0_2
+                    "a2f93e0001fb3ff800000000000002", // 1.5_1 vs 1.5_3
+                    "a2f97c0001fb7ff000000000000002", // Infinity_1 vs Infinity_3
+                    "a2c10001d801180002", // 1(0) vs 1_0(0_0)
+                    "a2c24001d900025fff02", // 2(h'') vs 2_1(''_)
+                    "a2a261610161620201a261620261610102", // {"a": 1, "b": 2} vs {"b": 2, "a": 1}
+                    "bf6161017f6161ff02ff", // indefinite map with "a" vs (_ "a")
+                )
+            for (hex in semanticDuplicates) {
+                assertRejectedAcrossBufferAndStreaming(hex.hexToByteArray(), label = hex)
             }
-            assertEquals(2, (decode("a20001f9000002") as CborMap).size)
-            assertEquals(2, (decode("a20001c00002") as CborMap).size)
+
+            // Distinct major types / tags remain distinct in the generic CBOR data model (RFC 8949 §2),
+            // whereas extended bignum / canonical modes reject colliding basic-int and Tag 2/3 bignum keys
+            for (distinctHex in listOf("a20001f9000002", "a20001c00002", "a20001613002", "a20001c24002", "a22001c34002")) {
+                assertEquals(2, (decodeAcrossBufferAndStreaming(distinctHex.hexToByteArray()) as CborMap).size)
+            }
+            for (bignumDupHex in listOf("a20001c24002", "a20501c2410502", "a22001c34002", "a2c2410501c242000502")) {
+                val raw = bignumDupHex.hexToByteArray()
+                assertEquals(2, (decodeAcrossBufferAndStreaming(raw, CborDecoderConfig.STRICT) as CborMap).size)
+                for (preferredCfg in listOf(
+                    CborDecoderConfig.CORE_DETERMINISTIC,
+                    CborDecoderConfig.LENGTH_FIRST_CANONICAL,
+                    CborDecoderConfig(requirePreferredSerialization = true),
+                )) {
+                    assertRejectedAcrossBufferAndStreaming(raw, preferredCfg, label = "$bignumDupHex ($preferredCfg)")
+                }
+                val looseMap = Cbor.decodeFull(raw)
+                assertFailsWith<CborException> { Cbor.CORE_DETERMINISTIC.encodeToByteArray(looseMap) }
+                assertFailsWith<CborException> { Cbor.LENGTH_FIRST_CANONICAL.encodeToByteArray(looseMap) }
+            }
+
+            // DuplicateMapKeyPolicy modes (KEEP_FIRST, OVERWRITE_WITH_LAST, KEEP_ALL) across buffer & streaming decoders
+            val definiteVsChunkedKey = "a261616566697273747f6161ff667365636f6e64".hexToByteArray() // {"a": "first", (_ "a"): "second"}
+            val keepFirstCfg = CborDecoderConfig(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_FIRST)
+            val keepFirstMap = decodeAcrossBufferAndStreaming(definiteVsChunkedKey, keepFirstCfg) as CborMap
+            assertEquals(1, keepFirstMap.size)
+            assertEquals("first", (keepFirstMap[CborTextString("a")] as CborTextString).value)
+
+            val overwriteCfg = CborDecoderConfig(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST)
+            val overwriteMap = decodeAcrossBufferAndStreaming(definiteVsChunkedKey, overwriteCfg) as CborMap
+            assertEquals(1, overwriteMap.size)
+            assertEquals("second", (overwriteMap[CborTextString("a")] as CborTextString).value)
+
+            val keepAllCfg = CborDecoderConfig(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_ALL)
+            val keepAllMap = decodeAcrossBufferAndStreaming(definiteVsChunkedKey, keepAllCfg) as CborMap
+            assertEquals(2, keepAllMap.entryPairs.size)
+            assertEquals("first", (keepAllMap.entryPairs[0].second as CborTextString).value)
+            assertEquals("second", (keepAllMap.entryPairs[1].second as CborTextString).value)
+
+            // Streaming CborGenerator rejects semantic duplicate keys by default and allows them only when configured
+            assertFailsWith<CborException> {
+                CborGenerator.toByteArray(CborEncoderConfig.DEFAULT) {
+                    writeStartMapBlocking(2)
+                    writeTextStringBlocking("a")
+                    writeIntBlocking(1)
+                    writeStartIndefiniteTextStringBlocking()
+                    writeTextStringBlocking("a")
+                    writeEndIndefiniteTextStringBlocking()
+                    writeIntBlocking(2)
+                    writeEndMapBlocking()
+                }
+            }
+            assertFailsWith<CborException> {
+                CborGenerator.toByteArray(CborEncoderConfig.CORE_DETERMINISTIC) {
+                    writeStartMapBlocking(2)
+                    writeIntBlocking(0)
+                    writeIntBlocking(1)
+                    writeTagBlocking(2)
+                    writeByteStringBlocking(ByteArray(0))
+                    writeIntBlocking(2)
+                    writeEndMapBlocking()
+                }
+            }
+            val allowedDupWire =
+                CborGenerator.toByteArray(CborEncoderConfig(allowDuplicateMapKeys = true)) {
+                    writeStartMapBlocking(2)
+                    writeTextStringBlocking("a")
+                    writeIntBlocking(1)
+                    writeStartIndefiniteTextStringBlocking()
+                    writeTextStringBlocking("a")
+                    writeEndIndefiniteTextStringBlocking()
+                    writeIntBlocking(2)
+                    writeEndMapBlocking()
+                }
+            assertEquals("a26161017f6161ff02", allowedDupWire.toHexString())
         }
 
     @Test
-    fun `deep containers and tag chains do not consume call stack`() =
+    fun `deep containers and tag chains do not consume call stack`(): Unit =
         runBlocking {
             val unbounded = CborDecoderConfig(streamConstraints = CborStreamConstraints.UNBOUNDED)
             assertFailsWith<CborException> { decode("81".repeat(20000) + "00") }
@@ -154,7 +263,7 @@ class CborConformanceTest {
         }
 
     @Test
-    fun `fragmentation preserves tags frames and chunk boundaries`() =
+    fun `fragmentation preserves tags frames and chunk boundaries`(): Unit =
         runBlocking {
             withTimeout(5000) {
                 val hex = "c182c0636162639f1bffffffffffffffff7f62c3bc63e6b0b4ffff"
@@ -192,7 +301,7 @@ class CborConformanceTest {
         runBlocking {
             withTimeout(5000) {
                 suspend fun exercise(
-                    writeSlice: suspend (CborChannel, ByteArray, Int, Int) -> Unit
+                    writeSlice: suspend (CborChannel, ByteArray, Int, Int) -> Unit,
                 ): Pair<List<CborDataItem>, List<String>> {
                     val channel = CborChannel(8)
                     val published =
@@ -276,17 +385,14 @@ class CborConformanceTest {
         fun scalar(initial: Int): Boolean =
             initial in 0..23 || initial in 32..55 || initial in listOf(64, 96, 128, 160) || initial in 224..247
 
-        fun accepts(bytes: ByteArray): Boolean {
-            val reader = CborReader(java.lang.foreign.MemorySegment.ofArray(bytes))
-            return try {
-                reader.read()
-                reader.position == bytes.size.toLong()
-            } catch (_: CborReader.Incomplete) {
-                false
+        fun accepts(bytes: ByteArray): Boolean =
+            try {
+                Cbor.decodeFull(bytes)
+                true
             } catch (_: CborException) {
                 false
             }
-        }
+
         for (first in 0..255) {
             assertEquals(scalar(first), accepts(byteArrayOf(first.toByte())), first.toString(16))
             for (second in 0..255) {
@@ -307,26 +413,7 @@ class CborConformanceTest {
     }
 
     @Test
-    fun `every binary16 encoding decodes including subnormals and signed zero`() {
-        for (bits in 0..65535) {
-            val reader =
-                CborReader(java.lang.foreign.MemorySegment.ofArray(byteArrayOf(0xf9.toByte(), (bits ushr 8).toByte(), bits.toByte())))
-            val actual = (reader.read() as CborFloat).value
-            val exponent = (bits ushr 10) and 31
-            val fraction = bits and 1023
-            val magnitude =
-                when (exponent) {
-                    0 -> Math.scalb(fraction.toDouble(), -24)
-                    31 -> if (fraction == 0) Double.POSITIVE_INFINITY else Double.NaN
-                    else -> Math.scalb((1024 + fraction).toDouble(), exponent - 25)
-                }
-            val expected = if (bits and 0x8000 != 0) -magnitude else magnitude
-            if (expected.isNaN()) assertTrue(actual.isNaN()) else assertEquals(expected.toRawBits(), actual.toRawBits(), bits.toString(16))
-        }
-    }
-
-    @Test
-    fun `all 65536 binary16 patterns and 1022 signaling NaNs preserve payload parity across codecs`(): Unit =
+    fun `all 65536 binary16 encodings including subnormals signed zero and 1022 signaling NaNs round-trip across public codecs`(): Unit =
         runBlocking {
             var signalingNanCount = 0
             val narrowOnlyConfig = CborEncoderConfig(narrowFloats = true, retainParsedSlices = false)
@@ -336,42 +423,52 @@ class CborConformanceTest {
                 wire[1] = (bits ushr 8).toByte()
                 wire[2] = bits.toByte()
 
+                val exponent = (bits ushr 10) and 31
+                val fraction = bits and 1023
+                val magnitude =
+                    when (exponent) {
+                        0 -> Math.scalb(fraction.toDouble(), -24)
+                        31 -> if (fraction == 0) Double.POSITIVE_INFINITY else Double.NaN
+                        else -> Math.scalb((1024 + fraction).toDouble(), exponent - 25)
+                    }
+                val expected = if (bits and 0x8000 != 0) -magnitude else magnitude
+
+                val decoded = (Cbor.decodeFull(wire) as CborFloat).value
+                if (expected.isNaN()) {
+                    assertTrue(decoded.isNaN(), "Expected NaN at 0x${bits.toString(16)}")
+                } else {
+                    assertEquals(expected.toRawBits(), decoded.toRawBits(), "IEEE 754 binary16 mismatch at 0x${bits.toString(16)}")
+                }
+
                 val v = halfBitsToDouble(bits)
                 val raw = v.toRawBits()
+                assertEquals(raw, decoded.toRawBits(), "Cbor.decodeFull payload mismatch at 0x${bits.toString(16)}")
                 assertEquals(bits, doubleToHalfBits(v), "doubleToHalfBits round-trip mismatch at 0x${bits.toString(16)}")
                 assertEquals(2, shortestFloatByteWidth(v, canonicalizeNaN = false), "shortestFloatByteWidth mismatch at 0x${bits.toString(16)}")
 
-                val exponent = (bits ushr 10) and 31
-                val fraction = bits and 1023
                 if (exponent == 31 && fraction != 0 && (fraction and 0x0200) == 0) {
                     signalingNanCount++
                     assertEquals(0L, raw and 0x0008000000000000L, "Signaling NaN quieted at 0x${bits.toString(16)}")
                 }
 
                 val floatItem = CborFloat(v, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT)
-                val cborBytes = Cbor.encodeToByteArray(floatItem, narrowOnlyConfig)
-                assertContentEquals(wire, cborBytes, "Cbor preferred narrowing mismatch at 0x${bits.toString(16)}")
-
-                val genBytes =
-                    CborGenerator.toByteArray(narrowOnlyConfig) {
-                        writeFloat64Blocking(v)
-                    }
-                assertContentEquals(wire, genBytes, "CborGenerator sync narrowing mismatch at 0x${bits.toString(16)}")
+                assertContentEquals(wire, Cbor.encodeToByteArray(floatItem, narrowOnlyConfig), "Cbor narrowing mismatch at 0x${bits.toString(16)}")
+                assertContentEquals(
+                    wire,
+                    CborGenerator.toByteArray(narrowOnlyConfig) { writeFloat64Blocking(v) },
+                    "CborGenerator sync narrowing mismatch at 0x${bits.toString(16)}",
+                )
 
                 if (!v.isNaN() || bits == 0x7e00) {
                     assertContentEquals(wire, Cbor.CORE_DETERMINISTIC.encodeToByteArray(floatItem))
                     assertContentEquals(
                         wire,
-                        CborGenerator.toByteArray(CborEncoderConfig.CORE_DETERMINISTIC) {
-                            writeFloat64Blocking(v)
-                        },
+                        CborGenerator.toByteArray(CborEncoderConfig.CORE_DETERMINISTIC) { writeFloat64Blocking(v) },
                     )
                 } else {
                     assertFailsWith<CborException> { Cbor.CORE_DETERMINISTIC.encodeToByteArray(floatItem) }
                     assertFailsWith<CborException> {
-                        CborGenerator.toByteArray(CborEncoderConfig.CORE_DETERMINISTIC) {
-                            writeFloat64Blocking(v)
-                        }
+                        CborGenerator.toByteArray(CborEncoderConfig.CORE_DETERMINISTIC) { writeFloat64Blocking(v) }
                     }
                 }
 
@@ -384,11 +481,10 @@ class CborConformanceTest {
                         parser.floatValue.toRawBits()
                     }
                 assertEquals(raw, parsedRaw, "CborParser mismatch at 0x${bits.toString(16)}")
-                assertEquals(raw, (Cbor.decodeFull(wire) as CborFloat).value.toRawBits(), "CborReader mismatch at 0x${bits.toString(16)}")
             }
             assertEquals(1022, signalingNanCount)
 
-            // Verify coroutine CborGenerator narrowing and copyCurrentEvent on signaling NaN 0x7c01 and float32 sNaN
+            // Verify coroutine CborGenerator narrowing and copyCurrentStructureBlocking on signaling NaN 0x7c01 and float32 sNaN
             val sNanHalfWire = "f97c01".hexToByteArray()
             val sNanHalfVal = halfBitsToDouble(0x7c01)
             val pipe = CborBytePipe(64L)
@@ -396,9 +492,7 @@ class CborConformanceTest {
                 gen.writeFloat64(sNanHalfVal)
                 gen.closeSuspend()
             }
-            val out = java.io.ByteArrayOutputStream()
-            pipe.asByteBufferFlow().collect { out.write(it.toByteArray()) }
-            assertContentEquals(sNanHalfWire, out.toByteArray())
+            assertContentEquals(sNanHalfWire, pipe.drainToByteArray())
 
             val sNanSingleWire = "fa7f800001".hexToByteArray()
             val copiedSync =
@@ -412,7 +506,7 @@ class CborConformanceTest {
         }
 
     @Test
-    fun `deep array and map keys hash and compare without recursion`() =
+    fun `deep array and map keys hash and compare without recursion`(): Unit =
         runBlocking {
             val unbounded = CborDecoderConfig(streamConstraints = CborStreamConstraints.UNBOUNDED)
             val arrayKey = "81".repeat(20000) + "00"
