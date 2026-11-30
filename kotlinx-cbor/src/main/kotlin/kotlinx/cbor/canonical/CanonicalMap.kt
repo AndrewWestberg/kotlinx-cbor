@@ -18,6 +18,7 @@ import kotlinx.cbor.model.CborOtherType
 import kotlinx.cbor.model.CborSimpleValue
 import kotlinx.cbor.model.CborTag
 import kotlinx.cbor.model.CborTextString
+import kotlinx.cbor.model.isRawSliceLocked
 import kotlinx.cbor.model.previewCborItem
 import kotlinx.cbor.shortestFloatByteWidth
 import java.util.AbstractSet
@@ -405,6 +406,9 @@ internal fun normalizeCanonicalItem(
     var completed: CborDataItem
 
     while (true) {
+        if (!currentItem.isRawSliceLocked && currentItem.tag != null) {
+            CborBignum.validateNormalizableTagChain(currentItem)
+        }
         when (val item = currentItem) {
             is CborArray -> {
                 item.semanticItems()

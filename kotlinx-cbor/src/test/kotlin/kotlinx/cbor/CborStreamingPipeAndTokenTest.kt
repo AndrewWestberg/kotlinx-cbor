@@ -483,13 +483,34 @@ class CborStreamingPipeAndTokenTest {
                 }
             assertEquals(5L, keyEx.offset)
 
-            // 3. Tag 2 bignum validation: leading zero & fits in 64-bit unsigned integer rejected in STRICT
+            // 3. Tag 2 bignum validation: STRICT decodes valid non-minimal bignums while CORE_DETERMINISTIC rejects them,
+            // and both reject nested tags inside Tag 2/3.
             val leadingZeroBignum = "c249000102030405060708".hexToByteArray()
-            val bignumParser = feedChunked(leadingZeroBignum, chunkSize = 2, config = CborDecoderConfig.STRICT)
-            assertEquals(CborTokenType.TAG, bignumParser.nextToken())
-            assertEquals(2uL, bignumParser.tagValue)
+            val strictBignumParser = feedChunked(leadingZeroBignum, chunkSize = 2, config = CborDecoderConfig.STRICT)
+            assertEquals(CborTokenType.TAG, strictBignumParser.nextToken())
+            assertEquals(2uL, strictBignumParser.tagValue)
+            assertEquals(CborTokenType.BYTE_STRING, strictBignumParser.nextToken())
+            assertContentEquals("000102030405060708".hexToByteArray(), strictBignumParser.readBytes())
+            assertNull(strictBignumParser.nextToken())
+
+            for (strictIndefHex in listOf("c24105", "c25f4101480000000000000000ff")) {
+                val item = feedChunked(strictIndefHex.hexToByteArray(), chunkSize = 2, config = CborDecoderConfig.STRICT).readDataItem()
+                assertTrue(CborBignum.isBignum(item))
+            }
+
+            val detBignumParser = feedChunked(leadingZeroBignum, chunkSize = 2, config = CborDecoderConfig.CORE_DETERMINISTIC)
+            assertEquals(CborTokenType.TAG, detBignumParser.nextToken())
+            assertEquals(2uL, detBignumParser.tagValue)
             assertFailsWith<CborException> {
-                bignumParser.nextToken()
+                detBignumParser.nextToken()
+            }
+
+            for (nestedHex in listOf("c2d9d9f700", "c2c060", "c3c249010000000000000000")) {
+                for (cfg in listOf(CborDecoderConfig.STRICT, CborDecoderConfig.CORE_DETERMINISTIC)) {
+                    val p = feedChunked(nestedHex.hexToByteArray(), chunkSize = 1, config = cfg)
+                    assertEquals(CborTokenType.TAG, p.nextToken())
+                    assertFailsWith<CborException> { p.nextToken() }
+                }
             }
 
             // 4. maxNestingDepth enforced across chunks
@@ -1055,6 +1076,73 @@ class CborStreamingPipeAndTokenTest {
                 assertEquals(3L, parser.longValue)
                 assertEquals(CborTokenType.END_MAP, parser.nextTokenBlocking())
                 assertNull(parser.nextTokenBlocking())
+            }
+
+            // 1b) Rejected non-preferred bignum map key skips payload without corrupting canonical key baseline
+            // { 2(h'05'): 1, "b": 2 } -> a2 c24105 01 6162 02
+            val rejectedFirstBignumKeyMap = "a2c2410501616202".hexToByteArray()
+            CborParser.fromBytes(rejectedFirstBignumKeyMap, CborDecoderConfig.CORE_DETERMINISTIC).use { parser ->
+                assertEquals(CborTokenType.START_MAP, parser.nextTokenBlocking())
+                assertEquals(CborTokenType.TAG, parser.nextTokenBlocking())
+                assertEquals(2uL, parser.tagValue)
+                assertFailsWith<CborException> { parser.nextTokenBlocking() }
+                assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextTokenBlocking())
+                assertEquals(1L, parser.longValue)
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextTokenBlocking())
+                assertEquals("b", parser.readTextBlocking())
+                assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextTokenBlocking())
+                assertEquals(2L, parser.longValue)
+                assertEquals(CborTokenType.END_MAP, parser.nextTokenBlocking())
+                assertNull(parser.nextTokenBlocking())
+            }
+            val pipe1 = CborBytePipe(capacity = 8L)
+            CoroutineScopeLoop.feedAsync(this, pipe1, rejectedFirstBignumKeyMap, chunkSize = 1)
+            CborParser(pipe1, CborDecoderConfig.CORE_DETERMINISTIC).use { parser ->
+                assertEquals(CborTokenType.START_MAP, parser.nextToken())
+                assertEquals(CborTokenType.TAG, parser.nextToken())
+                assertEquals(2uL, parser.tagValue)
+                assertFailsWith<CborException> { parser.nextToken() }
+                assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextToken())
+                assertEquals(1L, parser.longValue)
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextToken())
+                assertEquals("b", parser.readText())
+                assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextToken())
+                assertEquals(2L, parser.longValue)
+                assertEquals(CborTokenType.END_MAP, parser.nextToken())
+                assertNull(parser.nextToken())
+            }
+
+            // Prior valid key baseline ("b") remains intact when a middle bignum key is rejected:
+            // { "b": 0, 2(h'00010000000000000000'): 1, "c": 2, "a": 3 }
+            val middleRejectedBignumKeyMap = ("a4" + "616200" + "c24a0001000000000000000001" + "616302" + "616103").hexToByteArray()
+            val pipe2 = CborBytePipe(capacity = 8L)
+            CoroutineScopeLoop.feedAsync(this, pipe2, middleRejectedBignumKeyMap, chunkSize = 2)
+            CborParser(pipe2, CborDecoderConfig.CORE_DETERMINISTIC).use { parser ->
+                assertEquals(CborTokenType.START_MAP, parser.nextToken())
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextToken())
+                assertEquals("b", parser.readText())
+                assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextToken())
+                assertEquals(0L, parser.longValue)
+
+                // Rejected leading-zero bignum key leaves prior valid baseline "b" unchanged
+                assertEquals(CborTokenType.TAG, parser.nextToken())
+                assertFailsWith<CborException> { parser.nextToken() }
+                assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextToken())
+                assertEquals(1L, parser.longValue)
+
+                // "c" > "b" succeeds without false canonical order error
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextToken())
+                assertEquals("c", parser.readText())
+                assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextToken())
+                assertEquals(2L, parser.longValue)
+
+                // "a" < "c" still fails canonical order validation
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextToken())
+                assertFailsWith<CborException> { parser.readText() }
+                assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextToken())
+                assertEquals(3L, parser.longValue)
+                assertEquals(CborTokenType.END_MAP, parser.nextToken())
+                assertNull(parser.nextToken())
             }
 
             // 2) STRICT duplicate-key recovery (when mapOrderValidation == null): {"a": 1, "a": 2, "cc": 3}
