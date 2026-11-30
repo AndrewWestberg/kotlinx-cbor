@@ -544,6 +544,32 @@ class PublishingAndJavaApiTest {
                             throw new AssertionError("Expected CborCodec.createGenerator with canonicalizeNegativeZero=true to emit +0.0");
                         }
                     }
+                    CborEncoderConfig javaCoreCopied = CborEncoderConfig.DEFAULT.copy(CanonicalMode.CORE_DETERMINISTIC);
+                    if (!javaCoreCopied.equals(CborEncoderConfig.CORE_DETERMINISTIC) ||
+                        !javaCoreCopied.getNarrowFloats() ||
+                        !javaCoreCopied.getDefiniteLengthsOnly() ||
+                        !javaCoreCopied.getNormalizeBignums() ||
+                        javaCoreCopied.getRetainParsedSlices()) {
+                        throw new AssertionError("Java 1-arg CborEncoderConfig.DEFAULT.copy(CORE_DETERMINISTIC) failed derived defaults");
+                    }
+                    CborEncoderConfig javaNarrowCopied = CborEncoderConfig.DEFAULT.copy(CanonicalMode.NONE, true);
+                    if (javaNarrowCopied.getRetainParsedSlices()) {
+                        throw new AssertionError("Java 2-arg CborEncoderConfig.DEFAULT.copy(NONE, true) must disable retainParsedSlices");
+                    }
+                    CborDecoderConfig javaPrefDecoder = CborDecoderConfig.DEFAULT.copy(DuplicateMapKeyPolicy.REJECT, false, true);
+                    if (!javaPrefDecoder.getRequireCanonicalNaN()) {
+                        throw new AssertionError("Java 3-arg CborDecoderConfig.DEFAULT.copy(..., requirePreferredSerialization=true) must enable requireCanonicalNaN");
+                    }
+                    CborDecoderConfig javaOrderDecoder =
+                        CborDecoderConfig.DEFAULT.copy(DuplicateMapKeyPolicy.REJECT, true, false, CanonicalSortOrder.LENGTH_FIRST);
+                    if (!javaOrderDecoder.getRequireCanonicalNaN()) {
+                        throw new AssertionError("Java 4-arg CborDecoderConfig.DEFAULT.copy(..., mapOrderValidation=LENGTH_FIRST) must enable requireCanonicalNaN");
+                    }
+                    CborDataItem lockedOverlongTwo = Cbor.lockRawSlice(Cbor.decodeFull(new byte[] {0x19, 0x00, 0x02}));
+                    lenCanonical.put(lockedOverlongTwo, iLong);
+                    if (!lenCanonical.containsKey(lockedOverlongTwo) || !Cbor.isRawSliceLocked(lenCanonical.lastKey())) {
+                        throw new AssertionError("Java CanonicalMap failed to preserve raw-slice-locked key");
+                    }
                     LinkedHashMap<CborDataItem, CborDataItem> collidingBignumMap = new LinkedHashMap<>();
                     collidingBignumMap.put(new CborInteger(1L), new CborTextString("basic"));
                     collidingBignumMap.put(CborBignum.encode(BigInteger.ONE, null, false), new CborTextString("bignum"));

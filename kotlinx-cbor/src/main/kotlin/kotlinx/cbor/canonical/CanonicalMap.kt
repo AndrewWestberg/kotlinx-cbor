@@ -1,5 +1,6 @@
 package kotlinx.cbor.canonical
 
+import kotlinx.cbor.CanonicalMode
 import kotlinx.cbor.CanonicalSortOrder
 import kotlinx.cbor.CborEncoderConfig
 import kotlinx.cbor.CborException
@@ -20,7 +21,7 @@ import kotlinx.cbor.model.CborTag
 import kotlinx.cbor.model.CborTextString
 import kotlinx.cbor.model.isRawSliceLocked
 import kotlinx.cbor.model.previewCborItem
-import kotlinx.cbor.shortestFloatByteWidth
+import kotlinx.cbor.selectShortestFloat
 import java.util.AbstractSet
 import java.util.SortedMap
 import java.util.TreeMap
@@ -406,83 +407,91 @@ internal fun normalizeCanonicalItem(
     var completed: CborDataItem
 
     while (true) {
-        if (!currentItem.isRawSliceLocked && currentItem.tag != null) {
-            CborBignum.validateNormalizableTagChain(currentItem)
-        }
-        when (val item = currentItem) {
-            is CborArray -> {
-                item.semanticItems()
-                val elems = item.rawItems
-                val normTag = normalizeTagChain(item.tag)
-                if (elems.isEmpty()) {
-                    completed =
-                        if (!item.chunked && !item.hasRawWire && normTag === item.tag) {
-                            item
-                        } else {
-                            CborArray(items = ArrayList(0), tag = normTag, chunked = false)
-                        }
-                } else {
-                    val frame =
-                        CanonicalNormFrame.ArrayFrame(
-                            elements = elems,
-                            normalizedTag = normTag,
-                            inMapKey = currentInMapKey,
-                            output = ArrayList(elems.size),
-                            index = 1,
-                        )
-                    stack.addLast(frame)
-                    currentItem = elems[0]
-                    continue
-                }
+        val item = currentItem
+        if (item.isRawSliceLocked) {
+            completed = item
+        } else {
+            if (item.tag != null) {
+                CborBignum.validateNormalizableTagChain(item)
             }
-            is CborMap -> {
-                val rawPairs = item.internalEntryPairs()
-                item.semanticItems()
-                val backing = item.rawItems
-                val normTag = normalizeTagChain(item.tag)
-                if (rawPairs == null &&
-                    backing is CanonicalMap &&
-                    backing.sortOrder == sortOrder &&
-                    !item.chunked &&
-                    !item.hasRawWire &&
-                    normTag === item.tag &&
-                    !currentInMapKey
-                ) {
-                    completed = item
-                } else if (rawPairs == null && backing.isEmpty()) {
-                    completed = CborMap(items = CanonicalMap(sortOrder), tag = normTag, chunked = false)
-                } else {
-                    val iter =
-                        if (rawPairs != null) {
-                            rawPairs.iterator()
-                        } else {
-                            backing.entries.asSequence().map { it.key to it.value }.iterator()
-                        }
-                    if (!iter.hasNext()) {
-                        completed = CborMap(items = CanonicalMap(sortOrder), tag = normTag, chunked = false)
+            when (item) {
+                is CborArray -> {
+                    item.semanticItems()
+                    val elems = item.rawItems
+                    val normTag = normalizeTagChain(item.tag)
+                    if (elems.isEmpty()) {
+                        completed =
+                            if (!item.chunked && !item.hasRawWire && normTag === item.tag) {
+                                item
+                            } else {
+                                CborArray(items = ArrayList(0), tag = normTag, chunked = false)
+                            }
                     } else {
-                        val first = iter.next()
                         val frame =
-                            CanonicalNormFrame.MapFrame(
-                                entries = iter,
+                            CanonicalNormFrame.ArrayFrame(
+                                elements = elems,
                                 normalizedTag = normTag,
-                                sortOrder = sortOrder,
-                                parentInMapKey = currentInMapKey,
-                                target = CanonicalMap(sortOrder),
-                                rejectCollisions =
-                                    rawPairs != null || backing !is CanonicalMap || backing.sortOrder != sortOrder || currentInMapKey,
-                                pendingEntry = first,
-                                awaitingKey = true,
+                                inMapKey = currentInMapKey,
+                                output = ArrayList(elems.size),
+                                index = 1,
                             )
                         stack.addLast(frame)
-                        currentItem = first.first
-                        currentInMapKey = true
+                        currentItem = elems[0]
                         continue
                     }
                 }
-            }
-            else -> {
-                completed = normalizeScalarItem(item, currentInMapKey)
+                is CborMap -> {
+                    val rawPairs = item.internalEntryPairs()
+                    item.semanticItems()
+                    val backing = item.rawItems
+                    val normTag = normalizeTagChain(item.tag)
+                    if (rawPairs == null &&
+                        backing is CanonicalMap &&
+                        backing.sortOrder == sortOrder &&
+                        !item.chunked &&
+                        !item.hasRawWire &&
+                        normTag === item.tag &&
+                        !currentInMapKey
+                    ) {
+                        completed = item
+                    } else if (rawPairs == null && backing.isEmpty()) {
+                        completed = CborMap(items = CanonicalMap(sortOrder), tag = normTag, chunked = false)
+                    } else {
+                        val iter =
+                            if (rawPairs != null) {
+                                rawPairs.iterator()
+                            } else {
+                                backing.entries.asSequence().map { it.key to it.value }.iterator()
+                            }
+                        if (!iter.hasNext()) {
+                            completed = CborMap(items = CanonicalMap(sortOrder), tag = normTag, chunked = false)
+                        } else {
+                            val first = iter.next()
+                            val frame =
+                                CanonicalNormFrame.MapFrame(
+                                    entries = iter,
+                                    normalizedTag = normTag,
+                                    sortOrder = sortOrder,
+                                    parentInMapKey = currentInMapKey,
+                                    target = CanonicalMap(sortOrder),
+                                    rejectCollisions =
+                                        rawPairs != null ||
+                                            backing !is CanonicalMap ||
+                                            backing.sortOrder != sortOrder ||
+                                            currentInMapKey,
+                                    pendingEntry = first,
+                                    awaitingKey = true,
+                                )
+                            stack.addLast(frame)
+                            currentItem = first.first
+                            currentInMapKey = true
+                            continue
+                        }
+                    }
+                }
+                else -> {
+                    completed = normalizeScalarItem(item, sortOrder, currentInMapKey)
+                }
             }
         }
 
@@ -536,6 +545,7 @@ internal fun normalizeCanonicalItem(
 
 private fun normalizeScalarItem(
     item: CborDataItem,
+    sortOrder: CanonicalSortOrder,
     inMapKey: Boolean,
 ): CborDataItem =
     when (item) {
@@ -635,12 +645,21 @@ private fun normalizeScalarItem(
                 } else {
                     item.value
                 }
-            val targetType =
-                when (shortestFloatByteWidth(effectiveValue, canonicalizeNaN = false)) {
-                    2 -> CborOtherType.IEEE_754_HALF_PRECISION_FLOAT
-                    4 -> CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT
-                    else -> CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT
+            val canonicalMode =
+                if (sortOrder == CanonicalSortOrder.CORE_DETERMINISTIC) {
+                    CanonicalMode.CORE_DETERMINISTIC
+                } else {
+                    CanonicalMode.LENGTH_FIRST
                 }
+            val targetType =
+                selectShortestFloat(
+                    value = effectiveValue,
+                    canonicalizeNaN = false,
+                    canonicalMode = canonicalMode,
+                    onHalf = { CborOtherType.IEEE_754_HALF_PRECISION_FLOAT },
+                    onSingle = { CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT },
+                    onDouble = { CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT },
+                )
             val normTag = normalizeTagChain(item.tag)
             if (!item.hasRawWire &&
                 item.type == targetType &&
