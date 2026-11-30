@@ -1,6 +1,7 @@
 package kotlinx.cbor
 
 import kotlinx.cbor.buffer.LongByteBuffer
+import kotlinx.cbor.canonical.CanonicalKeyCompare
 import kotlinx.cbor.ktx.readByte
 import kotlinx.cbor.model.*
 import kotlinx.coroutines.flow.Flow
@@ -2524,6 +2525,20 @@ public class CborGenerator private constructor(
     ): Boolean {
         val keyBit = if (inMapKey) CURSOR_IN_MAP_KEY_BIT else 0
         if (config.canonicalMode != CanonicalMode.NONE) {
+            if (item.internalEntryPairs() == null) {
+                val entries = item.readOnlyItems()
+                if (CanonicalKeyCompare.canStreamCanonicalMapDirectly(item, entries, config)) {
+                    if (entries.isEmpty()) {
+                        if (pos == bufferLimit) flushBufferSync()
+                        putByte(0xa0)
+                        return false
+                    }
+                    ensureHeaderSpaceSync()
+                    putHeaderBits(5, entries.size.toLong())
+                    cursor.push(entries.entries.iterator(), 0, CURSOR_KIND_MAP_ITER or keyBit)
+                    return true
+                }
+            }
             val encodedEntries = buildCanonicalMapEntries(item)
             ensureHeaderSpaceSync()
             putHeaderBits(5, encodedEntries.size.toLong())
@@ -3135,12 +3150,7 @@ public class CborGenerator private constructor(
     ) {
         val keyBit = if (inMapKey) CURSOR_IN_MAP_KEY_BIT else 0
         if (config.canonicalMode != CanonicalMode.NONE) {
-            val encodedEntries = buildCanonicalMapEntries(item)
-            if (bufferLimit - pos < 9) flushBufferSuspend()
-            putHeaderBits(5, encodedEntries.size.toLong())
-            if (encodedEntries.isNotEmpty()) {
-                cursor.push(encodedEntries, 0, CURSOR_KIND_CANONICAL_MAP or keyBit)
-            }
+            pushCanonicalMapContainerSuspend(cursor, item, keyBit)
             return
         }
         if (!config.definiteLengthsOnly) {
@@ -3337,6 +3347,30 @@ public class CborGenerator private constructor(
             if (bufferLimit - pos < 9) flushBufferSuspend()
             putHeaderBits(2, minLen.toLong())
             writeRawBytesSuspend(rawMag, firstNonZero, minLen)
+        }
+    }
+
+    private suspend fun pushCanonicalMapContainerSuspend(
+        cursor: TreeCursor,
+        item: CborMap,
+        keyBit: Int,
+    ) {
+        if (item.internalEntryPairs() == null) {
+            val entries = item.readOnlyItems()
+            if (CanonicalKeyCompare.canStreamCanonicalMapDirectly(item, entries, config)) {
+                if (bufferLimit - pos < 9) flushBufferSuspend()
+                putHeaderBits(5, entries.size.toLong())
+                if (entries.isNotEmpty()) {
+                    cursor.push(entries.entries.iterator(), 0, CURSOR_KIND_MAP_ITER or keyBit)
+                }
+                return
+            }
+        }
+        val encodedEntries = buildCanonicalMapEntries(item)
+        if (bufferLimit - pos < 9) flushBufferSuspend()
+        putHeaderBits(5, encodedEntries.size.toLong())
+        if (encodedEntries.isNotEmpty()) {
+            cursor.push(encodedEntries, 0, CURSOR_KIND_CANONICAL_MAP or keyBit)
         }
     }
 
