@@ -21,7 +21,7 @@ public class CborTextString
         private val chunkWriterFlow: Flow<CborTextString>,
         @get:JvmSynthetic
         internal val chunks: MutableList<CborTextString>,
-        trustedSlice: Boolean,
+        private val trustedSlice: Boolean,
     ) : CborDataItem(CborMajorType.TEXT_STRING, tag, rawSlice) {
         @JvmOverloads
         public constructor(
@@ -108,7 +108,11 @@ public class CborTextString
         public val value: String
             get() =
                 if (chunked) {
-                    buildString { for (chunk in semanticChunks()) append(chunk.value) }
+                    if (trustedSlice) {
+                        cachedValue ?: buildString { for (chunk in semanticChunks()) append(chunk.value) }.also { cachedValue = it }
+                    } else {
+                        buildString { for (chunk in semanticChunks()) append(chunk.value) }
+                    }
                 } else {
                     cachedValue ?: try {
                         longByteBuffer.contentSlice().toArray(ValueLayout.JAVA_BYTE)

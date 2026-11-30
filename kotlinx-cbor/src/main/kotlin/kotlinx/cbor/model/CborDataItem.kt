@@ -66,7 +66,17 @@ public sealed class CborDataItem protected constructor(
     @set:JvmSynthetic
     internal var rawSliceLocked: Boolean = false
 
+    @get:JvmSynthetic
+    @set:JvmSynthetic
+    internal var cachedHash: Int = 0
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
+    internal var hasCachedHash: Boolean = false
+
     private var cachedParents: Any? = null
+
+    private var sharedPeers: ArrayList<CborDataItem>? = null
 
     /**
      * Encodes the data item to a CBOR byte array. If a buffer is provided, the data item will be encoded into
@@ -132,6 +142,13 @@ public sealed class CborDataItem protected constructor(
         this is CborArray || (this is CborMap && !this.isUnmodifiable) || (this is CborByteString && rawChunks != null)
 
     @JvmSynthetic
+    internal fun canPropagateInvalidation(): Boolean =
+        this is CborArray || this is CborMap || (this is CborByteString && rawChunks != null)
+
+    private fun hasLocalOrParentState(): Boolean =
+        hasRawWire || hasCachedHash || rawSliceLocked || cachedParents != null
+
+    @JvmSynthetic
     internal fun addCachedParent(parent: CborDataItem): Boolean =
         when (val existing = cachedParents) {
             null -> {
@@ -172,11 +189,31 @@ public sealed class CborDataItem protected constructor(
     @JvmSynthetic
     internal fun registerSharedSlicePeer(peer: CborDataItem) {
         if (this === peer) return
-        if (hasRawWire || cachedParents != null) {
-            peer.addCachedParent(this)
-        }
-        if (peer.hasRawWire || peer.cachedParents != null) {
-            addCachedParent(peer)
+        val myGroup = sharedPeers
+        val peerGroup = peer.sharedPeers
+        when {
+            myGroup == null && peerGroup == null -> {
+                val group = ArrayList<CborDataItem>(2)
+                group.add(this)
+                group.add(peer)
+                sharedPeers = group
+                peer.sharedPeers = group
+            }
+            myGroup != null && peerGroup == null -> {
+                myGroup.add(peer)
+                peer.sharedPeers = myGroup
+            }
+            myGroup == null && peerGroup != null -> {
+                peerGroup.add(this)
+                sharedPeers = peerGroup
+            }
+            myGroup !== peerGroup -> {
+                for (i in 0 until peerGroup!!.size) {
+                    val member = peerGroup[i]
+                    myGroup!!.add(member)
+                    member.sharedPeers = myGroup
+                }
+            }
         }
     }
 
@@ -184,106 +221,128 @@ public sealed class CborDataItem protected constructor(
     internal fun registerCachedSubtree() {
         val root = this
         var pending: ArrayDeque<CborDataItem>? = null
-
-        fun inspectChild(child: CborDataItem) {
-            if (child.isMutableContainer() && child.addCachedParent(root) && !child.hasRawWire) {
-                val queue = pending ?: ArrayDeque<CborDataItem>().also { pending = it }
-                queue.addLast(child)
-            }
-        }
-
-        fun inspectChildrenOf(container: CborDataItem) {
-            when (container) {
+        var current: CborDataItem = root
+        while (true) {
+            when (current) {
                 is CborArray -> {
-                    val children = container.rawItems
+                    val children = current.rawItems
                     for (i in 0 until children.size) {
-                        inspectChild(children[i])
+                        pending = inspectSubtreeChild(root, children[i], pending)
                     }
                 }
                 is CborMap -> {
-                    val pairs = container.internalEntryPairs()
+                    val pairs = current.internalEntryPairs()
                     if (pairs != null) {
                         for (i in 0 until pairs.size) {
                             val (key, value) = pairs[i]
-                            inspectChild(key)
-                            inspectChild(value)
+                            pending = inspectSubtreeChild(root, key, pending)
+                            pending = inspectSubtreeChild(root, value, pending)
                         }
-                    } else {
-                        for ((key, value) in container.rawItems) {
-                            inspectChild(key)
-                            inspectChild(value)
+                    } else if (current.rawItems.isNotEmpty()) {
+                        for ((key, value) in current.rawItems) {
+                            pending = inspectSubtreeChild(root, key, pending)
+                            pending = inspectSubtreeChild(root, value, pending)
                         }
                     }
                 }
                 is CborByteString -> {
-                    val children = container.rawChunks
+                    val children = current.rawChunks
                     if (children != null) {
                         for (i in 0 until children.size) {
-                            inspectChild(children[i])
+                            pending = inspectSubtreeChild(root, children[i], pending)
                         }
                     }
                 }
                 else -> {}
             }
+            val queue = pending
+            if (queue == null || queue.isEmpty()) break
+            current = queue.removeFirst()
         }
+    }
 
-        inspectChildrenOf(root)
-        val queue = pending ?: return
-        while (queue.isNotEmpty()) {
-            inspectChildrenOf(queue.removeFirst())
+    private fun inspectSubtreeChild(
+        root: CborDataItem,
+        child: CborDataItem,
+        pending: ArrayDeque<CborDataItem>?,
+    ): ArrayDeque<CborDataItem>? {
+        if (child.canPropagateInvalidation() && child.addCachedParent(root) && !child.hasRawWire) {
+            val queue = pending ?: ArrayDeque()
+            queue.addLast(child)
+            return queue
         }
+        return pending
     }
 
     @JvmSynthetic
     internal fun invalidateCbor() {
-        rawSliceLocked = false
-        if (!hasRawWire && cachedParents == null) return
-        rawWire = null
-        val firstParents = cachedParents ?: return
-        cachedParents = null
-        if (firstParents is CborDataItem) {
-            if (!firstParents.hasRawWire && firstParents.cachedParents == null && !firstParents.rawSliceLocked) return
-            val queue = ArrayDeque<CborDataItem>()
-            queue.addLast(firstParents)
-            drainInvalidationQueue(queue)
-            return
-        }
-        @Suppress("UNCHECKED_CAST")
-        val initialList = firstParents as ArrayList<CborDataItem>
-        val queue = ArrayDeque<CborDataItem>(initialList.size)
-        for (i in 0 until initialList.size) {
-            val parent = initialList[i]
-            if (parent.hasRawWire || parent.cachedParents != null || parent.rawSliceLocked) {
-                queue.addLast(parent)
+        val peers = sharedPeers
+        if (!hasLocalOrParentState() && peers == null) return
+        var queue: ArrayDeque<CborDataItem>? = null
+        queue = clearNodeAndCollect(this, queue)
+        if (peers != null) {
+            for (i in 0 until peers.size) {
+                val peer = peers[i]
+                if (peer !== this && peer.hasLocalOrParentState()) {
+                    queue = clearNodeAndCollect(peer, queue)
+                }
             }
         }
-        if (queue.isNotEmpty()) {
+        if (queue != null) {
             drainInvalidationQueue(queue)
         }
     }
 
-    private fun drainInvalidationQueue(queue: ArrayDeque<CborDataItem>) {
-        while (queue.isNotEmpty()) {
-            val current = queue.removeFirst()
-            val parents = current.cachedParents
-            current.rawSliceLocked = false
-            current.rawWire = null
-            current.cachedParents = null
-            when (parents) {
-                null -> {}
-                is CborDataItem -> {
-                    if (parents.hasRawWire || parents.cachedParents != null || parents.rawSliceLocked) {
-                        queue.addLast(parents)
+    private fun clearNodeAndCollect(
+        node: CborDataItem,
+        queue: ArrayDeque<CborDataItem>?,
+    ): ArrayDeque<CborDataItem>? {
+        val parents = node.cachedParents
+        node.rawSliceLocked = false
+        node.rawWire = null
+        node.hasCachedHash = false
+        node.cachedHash = 0
+        node.cachedParents = null
+        if (node is CborMap) {
+            node.verifiedImmutablePlainKeys = false
+        }
+        var q = queue
+        when (parents) {
+            null -> {}
+            is CborDataItem -> {
+                if (parents.hasLocalOrParentState() || parents.sharedPeers != null) {
+                    val targetQueue = q ?: ArrayDeque<CborDataItem>(4).also { q = it }
+                    targetQueue.addLast(parents)
+                }
+            }
+            is ArrayList<*> -> {
+                @Suppress("UNCHECKED_CAST")
+                val list = parents as ArrayList<CborDataItem>
+                for (i in 0 until list.size) {
+                    val parent = list[i]
+                    if (parent.hasLocalOrParentState() || parent.sharedPeers != null) {
+                        val targetQueue = q ?: ArrayDeque<CborDataItem>(list.size).also { q = it }
+                        targetQueue.addLast(parent)
                     }
                 }
-                is ArrayList<*> -> {
-                    @Suppress("UNCHECKED_CAST")
-                    val list = parents as ArrayList<CborDataItem>
-                    for (i in 0 until list.size) {
-                        val parent = list[i]
-                        if (parent.hasRawWire || parent.cachedParents != null || parent.rawSliceLocked) {
-                            queue.addLast(parent)
-                        }
+            }
+        }
+        return q
+    }
+
+    private fun drainInvalidationQueue(queue: ArrayDeque<CborDataItem>) {
+        var q: ArrayDeque<CborDataItem>? = queue
+        while (q != null && q.isNotEmpty()) {
+            val current = q.removeFirst()
+            if (current.hasLocalOrParentState()) {
+                q = clearNodeAndCollect(current, q)
+            }
+            val peers = current.sharedPeers
+            if (peers != null) {
+                for (i in 0 until peers.size) {
+                    val peer = peers[i]
+                    if (peer.hasLocalOrParentState()) {
+                        q = clearNodeAndCollect(peer, q)
                     }
                 }
             }
