@@ -1,10 +1,8 @@
 package kotlinx.cbor.model
 
-import kotlinx.cbor.ktx.readByte
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
 import java.math.BigDecimal
-import java.math.BigInteger
 import java.util.Collections
 import java.util.IdentityHashMap
 
@@ -26,13 +24,19 @@ internal fun formatCborDiagnostic(
             val item = current
             current = null
 
-            if (interpretBignums && item is CborByteString) {
-                val innerTag = item.tag
-                if (innerTag != null && (innerTag.ulongValue == 2uL || innerTag.ulongValue == 3uL)) {
+            if (interpretBignums && item is CborByteString && !item.chunked && CborBignum.isBignum(item)) {
+                val innerTag = item.tag!!
+                val slice = item.longByteBuffer.contentSlice()
+                val byteLen = slice.byteSize()
+                val hasWidthIndicator =
+                    includeEncodingIndicators &&
+                        (
+                            nonPreferredWidthSuffix(innerTag, innerTag.ulongValue) != null ||
+                                nonPreferredWidthSuffix(item, byteLen.toULong()) != null
+                        )
+                if (!hasWidthIndicator && byteLen > 8L && slice.get(ValueLayout.JAVA_BYTE, 0L) != 0.toByte()) {
                     val outerTagCount = appendTagChainPrefix(sb, innerTag.tag, includeEncodingIndicators)
-                    val bytes = CborBignum.extractByteStringBytes(item)
-                    val unsigned = if (bytes.isEmpty()) BigInteger.ZERO else BigInteger(1, bytes)
-                    val value = if (innerTag.ulongValue == 3uL) unsigned.not() else unsigned
+                    val value = CborBignum.decode(item, requireMinimal = true, allowBasicInteger = false, ignoreOuterTags = true)
                     sb.append(value)
                     repeat(outerTagCount) { sb.append(')') }
                     current = advanceStack(stack, activeContainers, sb)
@@ -88,13 +92,15 @@ internal fun formatCborDiagnostic(
                         sb.append("{...}")
                         repeat(outerTagCount) { sb.append(')') }
                     } else {
-                        val entries = item.semanticItems()
+                        val rawPairs = item.materializeStreamingPairsForEncoding()
+                        val entries = if (rawPairs == null) item.semanticItems() else null
+                        val totalEntryCount = rawPairs?.size ?: entries!!.size
                         if (item.chunked) {
                             sb.append("{_ ")
                         } else {
                             val ind =
                                 if (includeEncodingIndicators) {
-                                    nonPreferredWidthSuffix(item, entries.size.toULong())
+                                    nonPreferredWidthSuffix(item, totalEntryCount.toULong())
                                 } else {
                                     null
                                 }
@@ -104,12 +110,17 @@ internal fun formatCborDiagnostic(
                                 sb.append('{')
                             }
                         }
-                        if (entries.isEmpty()) {
+                        if (totalEntryCount == 0) {
                             sb.append('}')
                             repeat(outerTagCount) { sb.append(')') }
                             active.remove(item)
                         } else {
-                            val frame = DiagnosticFrame.forMap(item, outerTagCount, entries.entries.iterator())
+                            val frame =
+                                if (rawPairs != null) {
+                                    DiagnosticFrame.forMapPairs(item, outerTagCount, rawPairs)
+                                } else {
+                                    DiagnosticFrame.forMap(item, outerTagCount, entries!!.entries.iterator())
+                                }
                             current = frame.nextChild(sb)
                             stack.addLast(frame)
                             continue
@@ -160,22 +171,33 @@ private class DiagnosticFrame private constructor(
     val outerTagCount: Int,
     private val arrayElements: List<CborDataItem>?,
     private val mapEntries: Iterator<Map.Entry<CborDataItem, CborDataItem>>?,
+    private val mapPairs: List<Pair<CborDataItem, CborDataItem>>?,
 ) {
-    private var arrayIndex: Int = 0
-    private var currentEntry: Map.Entry<CborDataItem, CborDataItem>? = null
+    private var itemIndex: Int = 0
+    private var currentValue: CborDataItem? = null
     private var expectingValue: Boolean = false
     private var firstEntry: Boolean = true
 
     fun nextChild(sb: StringBuilder): CborDataItem? {
         if (arrayElements != null) {
-            if (arrayIndex >= arrayElements.size) return null
-            if (arrayIndex > 0) sb.append(", ")
-            return arrayElements[arrayIndex++]
+            if (itemIndex >= arrayElements.size) return null
+            if (itemIndex > 0) sb.append(", ")
+            return arrayElements[itemIndex++]
         }
         if (expectingValue) {
             expectingValue = false
             sb.append(": ")
-            return currentEntry!!.value
+            val value = currentValue!!
+            currentValue = null
+            return value
+        }
+        if (mapPairs != null) {
+            if (itemIndex >= mapPairs.size) return null
+            if (itemIndex > 0) sb.append(", ")
+            val pair = mapPairs[itemIndex++]
+            currentValue = pair.second
+            expectingValue = true
+            return pair.first
         }
         val entries = mapEntries!!
         if (!entries.hasNext()) return null
@@ -185,7 +207,7 @@ private class DiagnosticFrame private constructor(
             sb.append(", ")
         }
         val entry = entries.next()
-        currentEntry = entry
+        currentValue = entry.value
         expectingValue = true
         return entry.key
     }
@@ -202,6 +224,7 @@ private class DiagnosticFrame private constructor(
                 outerTagCount = outerTagCount,
                 arrayElements = elements,
                 mapEntries = null,
+                mapPairs = null,
             )
 
         fun forMap(
@@ -215,6 +238,21 @@ private class DiagnosticFrame private constructor(
                 outerTagCount = outerTagCount,
                 arrayElements = null,
                 mapEntries = entries,
+                mapPairs = null,
+            )
+
+        fun forMapPairs(
+            container: CborMap,
+            outerTagCount: Int,
+            pairs: List<Pair<CborDataItem, CborDataItem>>,
+        ): DiagnosticFrame =
+            DiagnosticFrame(
+                container = container,
+                closingChar = '}',
+                outerTagCount = outerTagCount,
+                arrayElements = null,
+                mapEntries = null,
+                mapPairs = pairs,
             )
     }
 }
