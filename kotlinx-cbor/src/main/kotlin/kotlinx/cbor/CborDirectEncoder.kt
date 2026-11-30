@@ -2,6 +2,7 @@ package kotlinx.cbor
 
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
+import kotlinx.cbor.canonical.CanonicalKeyCompare
 import kotlinx.cbor.model.CborArray
 import kotlinx.cbor.model.CborBignum
 import kotlinx.cbor.model.CborByteString
@@ -1226,6 +1227,15 @@ internal object CborDirectEncoder {
             return writeByteArray(ctx, singleVal, curInMapKey, dst, pAfterKey, depth + 1)
         }
 
+        if (entriesMap != null && CanonicalKeyCompare.canStreamCanonicalMapDirectly(cur, entriesMap, ctx.config)) {
+            var p = writeHeaderByteArray(dst, pos, 5, count.toULong())
+            for ((k, v) in entriesMap) {
+                p = writeByteArray(ctx, k, true, dst, p, depth + 1)
+                p = writeByteArray(ctx, v, curInMapKey, dst, p, depth + 1)
+            }
+            return p
+        }
+
         val scratch = ctx.acquireScratch()
         val baseByte = scratch.byteWatermark
         val baseSlot = scratch.slotWatermark
@@ -1714,6 +1724,15 @@ internal object CborDirectEncoder {
             return writeSegment(ctx, singleVal, curInMapKey, dst, pAfterKey, depth + 1)
         }
 
+        if (entriesMap != null && CanonicalKeyCompare.canStreamCanonicalMapDirectly(cur, entriesMap, config)) {
+            var p = writeHeaderSegment(dst, pos, 5, count.toULong())
+            for ((k, v) in entriesMap) {
+                p = writeSegment(ctx, k, true, dst, p, depth + 1)
+                p = writeSegment(ctx, v, curInMapKey, dst, p, depth + 1)
+            }
+            return p
+        }
+
         val scratch = ctx.acquireScratch()
         val baseByte = scratch.byteWatermark
         val baseSlot = scratch.slotWatermark
@@ -1962,6 +1981,11 @@ internal object CborDirectEncoder {
                                 stack.addLast(IterativeWriteFrame.Item(entry.value, inMapKey))
                                 stack.addLast(IterativeWriteFrame.Item(entry.key, true))
                             }
+                        } else if (entriesMap != null &&
+                            CanonicalKeyCompare.canStreamCanonicalMapDirectly(container, entriesMap, config)
+                        ) {
+                            emitHeader(5, count.toULong())
+                            stack.addLast(IterativeWriteFrame.PlainMapIter(entriesMap.entries.iterator(), inMapKey))
                         } else {
                             var totalKeysBytes = 0L
                             if (rawPairs != null) {
