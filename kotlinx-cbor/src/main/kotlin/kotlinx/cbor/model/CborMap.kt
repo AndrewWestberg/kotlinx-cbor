@@ -203,6 +203,7 @@ public class CborMap
                     unmodifiable = true,
                 ).also { copy ->
                     copy.flowCollected = flowCollected
+                    registerSharedSlicePeer(copy)
                 }
             }
             return CborMap(
@@ -1078,8 +1079,9 @@ public class CborMap
 @JvmSynthetic
 internal val EMPTY_DATA_ITEM_ARRAY: Array<CborDataItem> = emptyArray()
 
-private class SmallUnmodifiableCborMap(
-    private val kvs: Array<CborDataItem>,
+internal class SmallUnmodifiableCborMap(
+    @get:JvmSynthetic
+    internal val kvs: Array<CborDataItem>,
 ) : java.util.AbstractMap<CborDataItem, CborDataItem>() {
     override val size: Int
         get() = kvs.size ushr 1

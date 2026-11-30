@@ -284,4 +284,199 @@ class CborModelSemanticsTest {
             assertEquals(depth + 1, reencodedDeep.size)
             assertEquals(0x01.toByte(), reencodedDeep.last())
         }
+
+    @Test
+    fun cachedContainerHashesInvalidateAcrossMutationsMultiParentDagsAndUntagPeers(): Unit =
+        runBlocking {
+            // 1. Repeated in-memory and wire-backed mutations on CborArray, CborMap, and chunked CborByteString
+            val chunkedBytes =
+                CborByteString(
+                    chunked = true,
+                    chunks =
+                        mutableListOf(
+                            CborByteString(byteArrayOf(0x01)),
+                            CborByteString(byteArrayOf(0x02)),
+                        ),
+                )
+            val innerArray = CborArray(mutableListOf(CborInteger(10), chunkedBytes))
+            val rootMap = CborMap(linkedMapOf(CborTextString("arr") to innerArray, CborTextString("n") to CborInteger(1)))
+
+            val h0 = rootMap.hashCode()
+            assertEquals(h0, rootMap.hashCode())
+
+            // Mutate chunked CborByteString twice in sequence, re-caching in between
+            chunkedBytes.chunks!!.add(CborByteString(byteArrayOf(0x03)))
+            val expectedAfterChunk1 =
+                CborMap(
+                    linkedMapOf(
+                        CborTextString("arr") to
+                            CborArray(
+                                mutableListOf(
+                                    CborInteger(10),
+                                    CborByteString(byteArrayOf(0x01, 0x02, 0x03)),
+                                ),
+                            ),
+                        CborTextString("n") to CborInteger(1),
+                    ),
+                )
+            val h1 = rootMap.hashCode()
+            assertNotEquals(h0, h1)
+            assertEquals(expectedAfterChunk1.hashCode(), h1)
+            assertEquals(expectedAfterChunk1, rootMap)
+
+            chunkedBytes.chunks.removeAt(0)
+            val expectedAfterChunk2 =
+                CborMap(
+                    linkedMapOf(
+                        CborTextString("arr") to
+                            CborArray(
+                                mutableListOf(
+                                    CborInteger(10),
+                                    CborByteString(byteArrayOf(0x02, 0x03)),
+                                ),
+                            ),
+                        CborTextString("n") to CborInteger(1),
+                    ),
+                )
+            val h2 = rootMap.hashCode()
+            assertNotEquals(h1, h2)
+            assertEquals(expectedAfterChunk2.hashCode(), h2)
+            assertEquals(expectedAfterChunk2, rootMap)
+
+            // Array set/add/clear and Map put/remove/clear invalidate cached hashes
+            innerArray[0] = CborInteger(99)
+            assertEquals(
+                CborMap(
+                    linkedMapOf(
+                        CborTextString("arr") to CborArray(mutableListOf(CborInteger(99), CborByteString(byteArrayOf(0x02, 0x03)))),
+                        CborTextString("n") to CborInteger(1),
+                    ),
+                ).hashCode(),
+                rootMap.hashCode(),
+            )
+            rootMap.remove(CborTextString("n"))
+            assertEquals(
+                CborMap(
+                    linkedMapOf(
+                        CborTextString("arr") to CborArray(mutableListOf(CborInteger(99), CborByteString(byteArrayOf(0x02, 0x03)))),
+                    ),
+                ),
+                rootMap,
+            )
+
+            // 2. Shared child already cached via parentA still registers parentB and invalidates both across multiple edits
+            val sharedChild = CborMap(linkedMapOf(CborTextString("x") to CborInteger(1)))
+            val parentA = CborArray(mutableListOf(sharedChild))
+            val parentAPrimed = parentA.hashCode() // caches sharedChild.cachedHash first!
+            val parentB = CborMap(linkedMapOf(CborInteger(7) to sharedChild))
+            val parentBPrimed = parentB.hashCode() // visits sharedChild when hasCachedHash == true
+
+            sharedChild[CborTextString("x")] = CborInteger(2)
+            assertNotEquals(parentAPrimed, parentA.hashCode())
+            assertNotEquals(parentBPrimed, parentB.hashCode())
+            assertEquals(CborArray(mutableListOf(CborMap(linkedMapOf(CborTextString("x") to CborInteger(2))))).hashCode(), parentA.hashCode())
+            assertEquals(
+                CborMap(linkedMapOf(CborInteger(7) to CborMap(linkedMapOf(CborTextString("x") to CborInteger(2))))).hashCode(),
+                parentB.hashCode(),
+            )
+
+            // Mutate sharedChild a second time after re-priming both parents
+            sharedChild[CborTextString("y")] = CborInteger(3)
+            assertEquals(
+                CborArray(
+                    mutableListOf(
+                        CborMap(linkedMapOf(CborTextString("x") to CborInteger(2), CborTextString("y") to CborInteger(3))),
+                    ),
+                ),
+                parentA,
+            )
+            assertEquals(
+                CborMap(
+                    linkedMapOf(
+                        CborInteger(7) to
+                            CborMap(linkedMapOf(CborTextString("x") to CborInteger(2), CborTextString("y") to CborInteger(3))),
+                    ),
+                ),
+                parentB,
+            )
+
+            // 3. Unmodifiable CborMap (both SmallUnmodifiableCborMap and general unmodifiable map) wrapping mutable CborArray
+            for (entryCount in listOf(2, 6)) {
+                val wireBytes =
+                    CborGenerator.toByteArray {
+                        writeStartMapBlocking(entryCount.toLong())
+                        for (i in 0 until entryCount) {
+                            writeTextStringBlocking("k$i")
+                            writeStartArrayBlocking(1L)
+                            writeIntBlocking(i)
+                            writeEndArrayBlocking()
+                        }
+                        writeEndMapBlocking()
+                    }
+                val unmodMap =
+                    CborParser.fromBytes(wireBytes).use { p ->
+                        assertEquals(CborTokenType.START_MAP, p.nextTokenBlocking())
+                        p.readCurrentDetachedUnmodifiableDataItemBlocking() as CborMap
+                    }
+                val outerWrapper = CborArray(mutableListOf(unmodMap))
+                val beforeOuterHash = outerWrapper.hashCode()
+                val beforeMapHash = unmodMap.hashCode()
+
+                val nestedMutableArr = unmodMap.getArray("k0")
+                nestedMutableArr.add(CborInteger(555))
+
+                assertNotEquals(beforeMapHash, unmodMap.hashCode())
+                assertNotEquals(beforeOuterHash, outerWrapper.hashCode())
+            }
+
+            // 4. Persistent peer invalidation across untag, untagAll, and copyDataItemWithTag on pure in-memory items
+            val inMemTagged = CborArray(mutableListOf(CborInteger(1)), tag = CborTag(10uL, CborTag(20uL)))
+            val untaggedOnce = CborTags.untag(inMemTagged) as CborArray
+            val untaggedAll = CborTags.untagAll(inMemTagged) as CborArray
+            val retaggedPeer = CborTags.copyDataItemWithTag(untaggedAll, CborTag(99uL)) as CborArray
+            val enclosingMap = CborMap(linkedMapOf(CborTextString("t") to inMemTagged))
+
+            // Prime hashes on all peers and enclosing parent
+            val initEnclosingHash = enclosingMap.hashCode()
+            val initTaggedHash = inMemTagged.hashCode()
+            val initOnceHash = untaggedOnce.hashCode()
+            val initAllHash = untaggedAll.hashCode()
+            val initRetaggedHash = retaggedPeer.hashCode()
+
+            // First mutation through untaggedAll invalidates every peer and enclosingMap
+            untaggedAll.add(CborInteger(2))
+            assertNotEquals(initEnclosingHash, enclosingMap.hashCode())
+            assertNotEquals(initTaggedHash, inMemTagged.hashCode())
+            assertNotEquals(initOnceHash, untaggedOnce.hashCode())
+            assertNotEquals(initAllHash, untaggedAll.hashCode())
+            assertNotEquals(initRetaggedHash, retaggedPeer.hashCode())
+            assertEquals(CborArray(mutableListOf(CborInteger(1), CborInteger(2)), tag = CborTag(10uL, CborTag(20uL))), inMemTagged)
+            assertEquals(CborArray(mutableListOf(CborInteger(1), CborInteger(2)), tag = CborTag(99uL)), retaggedPeer)
+
+            // Second mutation through retaggedPeer after re-priming confirms peer group persists across invalidations
+            val secondEnclosingHash = enclosingMap.hashCode()
+            val secondTaggedHash = inMemTagged.hashCode()
+            val secondOnceHash = untaggedOnce.hashCode()
+            val secondAllHash = untaggedAll.hashCode()
+            val secondRetaggedHash = retaggedPeer.hashCode()
+
+            retaggedPeer.add(CborInteger(3))
+            assertNotEquals(secondEnclosingHash, enclosingMap.hashCode())
+            assertNotEquals(secondTaggedHash, inMemTagged.hashCode())
+            assertNotEquals(secondOnceHash, untaggedOnce.hashCode())
+            assertNotEquals(secondAllHash, untaggedAll.hashCode())
+            assertNotEquals(secondRetaggedHash, retaggedPeer.hashCode())
+            assertEquals(
+                CborMap(
+                    linkedMapOf(
+                        CborTextString("t") to
+                            CborArray(
+                                mutableListOf(CborInteger(1), CborInteger(2), CborInteger(3)),
+                                tag = CborTag(10uL, CborTag(20uL)),
+                            ),
+                    ),
+                ),
+                enclosingMap,
+            )
+        }
 }
