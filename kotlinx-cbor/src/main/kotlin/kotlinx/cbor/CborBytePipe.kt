@@ -38,6 +38,16 @@ public class CborBytePipe
         internal var readEpoch = 0L
             private set
 
+        @Volatile
+        @get:JvmSynthetic
+        internal var clearedBytesTotal = 0L
+            private set
+
+        @Volatile
+        @get:JvmSynthetic
+        internal var clearEpoch = 0L
+            private set
+
         // Lightweight continuation slots under `lock` (zero StateFlow/AbortFlowException overhead)
         private var singleWaiter: CancellableContinuation<Unit>? = null
         private var extraWaiters: ArrayList<CancellableContinuation<Unit>>? = null
@@ -512,6 +522,8 @@ public class CborBytePipe
                 ring.clear()
                 pendingEmptyChunks = 0
                 bytesReadTotal += discarded
+                clearedBytesTotal += discarded
+                clearEpoch++
                 readEpoch++
                 wakeSingle = singleWaiter
                 singleWaiter = null
@@ -535,6 +547,8 @@ public class CborBytePipe
                 abortCause = null
                 bytesWrittenTotal = 0L
                 bytesReadTotal = 0L
+                clearedBytesTotal = 0L
+                clearEpoch = 0L
                 readEpoch++
                 wakeSingle = singleWaiter
                 singleWaiter = null

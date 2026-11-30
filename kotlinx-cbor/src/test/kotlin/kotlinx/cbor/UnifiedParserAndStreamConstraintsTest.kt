@@ -936,4 +936,348 @@ class UnifiedParserAndStreamConstraintsTest {
             assertEquals(dupWireHex, Cbor.rawBytesOrNull(keepAllMap)!!.toHexString())
         }
     }
+
+    @Test
+    fun `cumulative tag and container depth and empty container limits hold across all decoders`() {
+        // 500 interleaved tag+array wrappers = 1000 combined nesting depth (succeeds at default 1000)
+        val ok500Wrappers = ("c081".repeat(500) + "00").hexToByteArray()
+        assertNotNull(Cbor.decodeFull(ok500Wrappers))
+
+        // 501 wrappers (depth 1002) and 9,010 wrappers must fail with CborException across slice, pull, and channel
+        val bad501Wrappers = ("c081".repeat(501) + "00").hexToByteArray()
+        val bad9010Wrappers = ("c081".repeat(9_010) + "00").hexToByteArray()
+        for (payload in listOf(bad501Wrappers, bad9010Wrappers)) {
+            assertFailsWith<CborException> { Cbor.decodeFull(payload) }
+            assertFailsWith<CborException> {
+                CborParser.fromBytes(payload).use { parser ->
+                    while (parser.nextTokenBlocking() != null) {
+                        // exhaust tokens
+                    }
+                }
+            }
+            runBlocking {
+                val ch = CborChannel(4096)
+                coroutineScope {
+                    val writer =
+                        launch {
+                            try {
+                                ch.write(LongByteBuffer.wrap(payload))
+                                ch.close()
+                            } catch (_: CborException) {
+                                // aborted by reader
+                            }
+                        }
+                    assertFailsWith<CborException> { ch.readFull() }
+                    writer.join()
+                }
+            }
+        }
+
+        // CborParser.nestingDepth continues to report container depth rather than tag count
+        CborParser.fromBytes("c08107".hexToByteArray()).use { parser ->
+            assertEquals(CborTokenType.TAG, parser.nextTokenBlocking())
+            assertEquals(0, parser.nestingDepth)
+            assertEquals(CborTokenType.START_ARRAY, parser.nextTokenBlocking())
+            assertEquals(1, parser.nestingDepth)
+            assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextTokenBlocking())
+            assertEquals(1, parser.nestingDepth)
+            assertEquals(CborTokenType.END_ARRAY, parser.nextTokenBlocking())
+            assertEquals(0, parser.nestingDepth)
+        }
+
+        // Empty containers (arg == 0) and tagged containers enforce maxNestingDepth
+        val depth1Cfg = CborDecoderConfig(streamConstraints = CborStreamConstraints(maxNestingDepth = 1))
+        val depth2Cfg = CborDecoderConfig(streamConstraints = CborStreamConstraints(maxNestingDepth = 2))
+        for (validAtDepth1 in listOf("80", "a0", "c001")) {
+            assertNotNull(Cbor.decodeFull(validAtDepth1.hexToByteArray(), depth1Cfg))
+        }
+        for (invalidAtDepth1 in listOf("8180", "a101a0", "c080", "c0a0", "c05f4101ff")) {
+            val bytes = invalidAtDepth1.hexToByteArray()
+            assertFailsWith<CborException>("Expected $invalidAtDepth1 to fail at maxNestingDepth=1") {
+                Cbor.decodeFull(bytes, depth1Cfg)
+            }
+            assertFailsWith<CborException>("Expected pull parser on $invalidAtDepth1 to fail at maxNestingDepth=1") {
+                CborParser.fromBytes(bytes, depth1Cfg).use { p ->
+                    while (p.nextTokenBlocking() != null) {
+                        // exhaust
+                    }
+                }
+            }
+            assertNotNull(Cbor.decodeFull(bytes, depth2Cfg))
+        }
+
+        // Enclosing tags on open containers propagate into parsedDepth for nested Tag 24 embedded CBOR
+        // 0([ 24(h'8180') ]): tag 0 (1) + outer array (2) + tag 24 (3) + inner array (4) + empty inner array (5)
+        val embeddedEmptyNested = "c081d818428180".hexToByteArray()
+        val depth4Cfg = CborDecoderConfig(streamConstraints = CborStreamConstraints(maxNestingDepth = 4))
+        val depth5Cfg = CborDecoderConfig(streamConstraints = CborStreamConstraints(maxNestingDepth = 5))
+
+        val outer4 = Cbor.decodeFull(embeddedEmptyNested, depth4Cfg) as CborArray
+        assertFailsWith<CborException> {
+            outer4[0].decodeEmbeddedCbor(config = depth4Cfg)
+        }
+        val outer5 = Cbor.decodeFull(embeddedEmptyNested, depth5Cfg) as CborArray
+        assertEquals(CborArray(mutableListOf(CborArray())), outer5[0].decodeEmbeddedCbor(config = depth5Cfg))
+
+        runBlocking {
+            val ch = CborChannel(64, decoderConfig = depth4Cfg)
+            ch.write(LongByteBuffer.wrap(embeddedEmptyNested))
+            ch.close()
+            val streamedOuter = ch.readFull() as CborArray
+            assertFailsWith<CborException> {
+                CborEmbedded.decode(streamedOuter[0], depth4Cfg)
+            }
+
+            // CborChannel.read(tag) accounts for synthetic outer tag depth
+            val taggedCh = CborChannel(64, decoderConfig = depth1Cfg)
+            taggedCh.write(LongByteBuffer.wrap("80".hexToByteArray()))
+            taggedCh.close()
+            assertFailsWith<CborException> {
+                taggedCh.read(tag = CborTag(42uL))
+            }
+        }
+    }
+
+    @Test
+    fun `unpaired UTF-16 surrogates throw CborException across CborGenerator and Cbor encoders`() {
+        val badStrings = listOf("\uD800", "\uDC00", "prefix\uD83D", "a\uD800b", "\uDC00suffix")
+        for (bad in badStrings) {
+            assertFailsWith<CborException> {
+                Cbor.encodeToByteArray(CborTextString(bad))
+            }
+            assertFailsWith<CborException> {
+                Cbor.encode(CborTextString(bad))
+            }
+            assertFailsWith<CborException> {
+                writeConfiguredItem(ByteArrayOutputStream(), CborTextString(bad), CborEncoderConfig.DEFAULT)
+            }
+            assertFailsWith<CborException> {
+                CborGenerator.forByteArray(initialCapacity = 16, chunkSize = 16).use { gen ->
+                    gen.writeTextStringBlocking(bad)
+                }
+            }
+            assertFailsWith<CborException> {
+                CborGenerator.forByteArray(initialCapacity = 16, chunkSize = 16).use { gen ->
+                    gen.writeStartMapBlocking(1L)
+                    gen.writeFieldNameBlocking(bad)
+                }
+            }
+            assertFailsWith<CborException> {
+                CborGenerator.forByteArray(initialCapacity = 16, chunkSize = 16).use { gen ->
+                    gen.writeDataItemBlocking(CborTextString(bad))
+                }
+            }
+            assertFailsWith<CborException> {
+                CborGenerator.toOutputStream(ByteArrayOutputStream(), chunkSize = 16).use { gen ->
+                    gen.writeTextStringBlocking("0123456789abcdef$bad")
+                }
+            }
+            runBlocking {
+                val pipe = CborBytePipe(64L)
+                assertFailsWith<CborException> {
+                    CborGenerator(pipe, chunkSize = 16, closePipeOnClose = true).use { gen ->
+                        gen.writeTextString("0123456789abcdef$bad")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `readCurrentDataItem preserves cached text and bytes and retains wire slices across slice and pipe`() {
+        // Non-canonical tagged text: 256("hello"_1) = d9 0100 78 05 68656c6c6f
+        val taggedTextHex = "d90100780568656c6c6f"
+        // Non-canonical tagged bytes: 42(h'deadbeef'_1) = d8 2a 58 04 deadbeef
+        val taggedBytesHex = "d82a5804deadbeef"
+        val combined = (taggedTextHex + taggedBytesHex + "182a").hexToByteArray()
+
+        CborParser.fromBytes(combined).use { parser ->
+            assertEquals(CborTokenType.TAG, parser.nextTokenBlocking())
+            assertEquals(CborTokenType.TEXT_STRING, parser.nextTokenBlocking())
+            assertEquals("hello", parser.readTextBlocking())
+            assertTrue(parser.hasCachedText())
+
+            val sliceItem = parser.readCurrentDataItemBlocking() as CborTextString
+            assertTrue(parser.hasCachedText())
+            assertEquals("hello", parser.readTextBlocking())
+            assertEquals(taggedTextHex, Cbor.rawBytesOrNull(sliceItem)?.toHexString())
+
+            val detachedItem = parser.readCurrentDetachedDataItemBlocking() as CborTextString
+            assertTrue(parser.hasCachedText())
+            assertEquals("hello", parser.readTextBlocking())
+            assertEquals(taggedTextHex, Cbor.rawBytesOrNull(detachedItem)?.toHexString())
+
+            assertEquals(CborTokenType.TAG, parser.nextTokenBlocking())
+            assertEquals(CborTokenType.BYTE_STRING, parser.nextTokenBlocking())
+            assertContentEquals("deadbeef".hexToByteArray(), parser.readBytesBlocking())
+            assertTrue(parser.hasCachedBytes())
+
+            val byteSliceItem = parser.readCurrentDataItemBlocking() as CborByteString
+            assertTrue(parser.hasCachedBytes())
+            assertContentEquals("deadbeef".hexToByteArray(), parser.readBytesBlocking())
+            assertEquals(taggedBytesHex, Cbor.rawBytesOrNull(byteSliceItem)?.toHexString())
+
+            val byteDetachedItem = parser.readCurrentDetachedDataItemBlocking() as CborByteString
+            assertTrue(parser.hasCachedBytes())
+            assertContentEquals("deadbeef".hexToByteArray(), parser.readBytesBlocking())
+            assertEquals(taggedBytesHex, Cbor.rawBytesOrNull(byteDetachedItem)?.toHexString())
+
+            // Repeated readCurrentDataItem on scalar token also retains wire slice
+            assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextTokenBlocking())
+            val firstScalar = parser.readCurrentDataItemBlocking()
+            val secondScalar = parser.readCurrentDataItemBlocking()
+            assertEquals("182a", Cbor.rawBytesOrNull(firstScalar)?.toHexString())
+            assertEquals("182a", Cbor.rawBytesOrNull(secondScalar)?.toHexString())
+            assertNull(parser.nextTokenBlocking())
+        }
+
+        // Reverse order on slice: readCurrentDataItem() followed by readText() / readBytes()
+        CborParser.fromBytes((taggedTextHex + taggedBytesHex).hexToByteArray()).use { parser ->
+            assertEquals(CborTokenType.TAG, parser.nextTokenBlocking())
+            assertEquals(CborTokenType.TEXT_STRING, parser.nextTokenBlocking())
+            val itemFirst = parser.readCurrentDataItemBlocking()
+            assertEquals(taggedTextHex, Cbor.rawBytesOrNull(itemFirst)?.toHexString())
+            assertEquals("hello", parser.readTextBlocking())
+
+            assertEquals(CborTokenType.TAG, parser.nextTokenBlocking())
+            assertEquals(CborTokenType.BYTE_STRING, parser.nextTokenBlocking())
+            val bytesFirst = parser.readCurrentDataItemBlocking()
+            assertEquals(taggedBytesHex, Cbor.rawBytesOrNull(bytesFirst)?.toHexString())
+            assertContentEquals("deadbeef".hexToByteArray(), parser.readBytesBlocking())
+        }
+
+        // Multi-chunk pipe: payload spans multiple refills of a small 32-byte CborBytePipe
+        val longText = "abcdefghij".repeat(10) // 100 ASCII bytes
+        val longBytes = ByteArray(96) { (it * 7 + 3).toByte() }
+        // d9 0200 (tag 512) + 79 0064 (2-byte text len 100) + payload
+        val multiChunkTextWire = "d90200790064".hexToByteArray() + longText.encodeToByteArray()
+        // d9 0201 (tag 513) + 59 0060 (2-byte byte len 96) + payload
+        val multiChunkBytesWire = "d90201590060".hexToByteArray() + longBytes
+        val fullPipePayload = multiChunkTextWire + multiChunkBytesWire
+
+        runBlocking {
+            val pipe = CborBytePipe(32L)
+            coroutineScope {
+                val writer =
+                    launch {
+                        var off = 0
+                        while (off < fullPipePayload.size) {
+                            val step = minOf(19, fullPipePayload.size - off)
+                            pipe.write(fullPipePayload, off, step)
+                            off += step
+                        }
+                        pipe.close()
+                    }
+                CborParser(pipe).use { parser ->
+                    assertEquals(CborTokenType.TAG, parser.nextToken())
+                    assertEquals(CborTokenType.TEXT_STRING, parser.nextToken())
+                    assertEquals(longText, parser.readText())
+                    assertTrue(parser.hasCachedText())
+                    val pipeTextItem = parser.readCurrentDataItem() as CborTextString
+                    assertTrue(parser.hasCachedText())
+                    assertEquals(longText, parser.readText())
+                    assertContentEquals(multiChunkTextWire, Cbor.rawBytesOrNull(pipeTextItem))
+
+                    assertEquals(CborTokenType.TAG, parser.nextToken())
+                    assertEquals(CborTokenType.BYTE_STRING, parser.nextToken())
+                    assertContentEquals(longBytes, parser.readBytes())
+                    assertTrue(parser.hasCachedBytes())
+                    val pipeBytesItem = parser.readCurrentDetachedDataItem() as CborByteString
+                    assertTrue(parser.hasCachedBytes())
+                    assertContentEquals(longBytes, parser.readBytes())
+                    assertContentEquals(multiChunkBytesWire, Cbor.rawBytesOrNull(pipeBytesItem))
+
+                    assertNull(parser.nextToken())
+                }
+                writer.join()
+            }
+        }
+    }
+
+    @Test
+    fun `maxDocumentBytes rebases across CborBytePipe clear and CborChannel clear with monotonic offsets`() {
+        val docCfg = CborDecoderConfig(streamConstraints = CborStreamConstraints(maxDocumentBytes = 4L))
+
+        runBlocking {
+            val pipe = CborBytePipe(64L)
+            val parser = CborParser(pipe, docCfg)
+
+            // Discard 20 unread bytes via pipe.clear(); next 4-byte document must succeed
+            pipe.write(ByteArray(20) { 0x01 })
+            pipe.clear()
+            assertEquals(20L, pipe.totalBytesRead)
+
+            pipe.write("83010203".hexToByteArray())
+            assertEquals(CborArray(mutableListOf(CborInteger(1), CborInteger(2), CborInteger(3))), parser.readDataItem())
+            assertEquals(24L, parser.streamOffset)
+
+            // Clear with zero unread bytes in pipe after consuming a 4-byte document; next 4-byte document still succeeds
+            pipe.clear()
+            pipe.write("83040506".hexToByteArray())
+            assertEquals(CborArray(mutableListOf(CborInteger(4), CborInteger(5), CborInteger(6))), parser.readDataItem())
+            assertEquals(28L, parser.streamOffset)
+
+            // A 5-byte document after clear must still fail maxDocumentBytes = 4L with monotonic offset >= 28L
+            pipe.clear()
+            pipe.write("8401020304".hexToByteArray())
+            val ex = assertFailsWith<CborException> { parser.readDataItem() }
+            assertNotNull(ex.offset)
+            assertTrue(ex.offset >= 28L)
+
+            // CborChannel.clear() also rebases maxDocumentBytes cleanly
+            val channel = CborChannel(64, decoderConfig = docCfg)
+            channel.write(LongByteBuffer.wrap(ByteArray(16) { 0x02 }))
+            channel.clear()
+            channel.write(LongByteBuffer.wrap("83070809".hexToByteArray()))
+            assertEquals(CborArray(mutableListOf(CborInteger(7), CborInteger(8), CborInteger(9))), channel.read())
+            channel.clear()
+            channel.write(LongByteBuffer.wrap("8401020304".hexToByteArray()))
+            assertFailsWith<CborException> { channel.read() }
+        }
+    }
+
+    @Test
+    fun `big-endian multi-byte integer and tag headers decode accurately across slice detached and pipe paths`() {
+        // [ 4660(4660), 305419896(305419896), 1311768467463790320(1311768467463790320) ]
+        val wireHex =
+            "83" +
+                "d91234191234" +
+                "da123456781a12345678" +
+                "db123456789abcdef01b123456789abcdef0"
+        val wire = wireHex.hexToByteArray()
+
+        val decodedSlice = Cbor.decodeFull(wire) as CborArray
+        assertEquals(3, decodedSlice.size)
+        assertEquals(0x1234uL, decodedSlice[0].tag?.ulongValue)
+        assertEquals(0x1234L, (decodedSlice[0] as CborInteger).longValueExact())
+        assertEquals(0x12345678uL, decodedSlice[1].tag?.ulongValue)
+        assertEquals(0x12345678L, (decodedSlice[1] as CborInteger).longValueExact())
+        assertEquals(0x123456789abcdef0uL, decodedSlice[2].tag?.ulongValue)
+        assertEquals(0x123456789abcdef0L, (decodedSlice[2] as CborInteger).longValueExact())
+
+        CborParser.fromBytes(wire).use { parser ->
+            assertEquals(CborTokenType.START_ARRAY, parser.nextTokenBlocking())
+            for ((expectedTag, expectedVal) in listOf(
+                0x1234uL to 0x1234L,
+                0x12345678uL to 0x12345678L,
+                0x123456789abcdef0uL to 0x123456789abcdef0L,
+            )) {
+                assertEquals(CborTokenType.TAG, parser.nextTokenBlocking())
+                assertEquals(expectedTag, parser.tagValue)
+                val detached = parser.readCurrentDetachedDataItemBlocking() as CborInteger
+                assertEquals(expectedTag, detached.tag?.ulongValue)
+                assertEquals(expectedVal, detached.longValueExact())
+            }
+            assertEquals(CborTokenType.END_ARRAY, parser.nextTokenBlocking())
+        }
+
+        runBlocking {
+            val pipe = CborBytePipe(64L)
+            pipe.write(wire)
+            pipe.close()
+            val streamed = CborParser(pipe).readDataItemFull() as CborArray
+            assertEquals(decodedSlice, streamed)
+            assertEquals(wireHex, Cbor.rawBytesOrNull(streamed)?.toHexString())
+        }
+    }
 }
