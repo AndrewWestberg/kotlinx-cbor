@@ -706,7 +706,7 @@ public class CborGenerator private constructor(
             }
             return
         }
-        val effectiveItem = resolveDeferredBignumForDataItemSuspend(item)
+        val effectiveItem = resolveDeferredBignumForDataItem(item)
         val parent = currentFrameOrNull()
         if (parent != null && parent.bignumIndefTag != 0) {
             appendDataItemToIndefiniteBignumSpool(parent, effectiveItem)
@@ -783,11 +783,8 @@ public class CborGenerator private constructor(
             }
         }
 
-        if (config.normalizeBignums && item is CborByteString) {
-            val innerTag = item.tag
-            if (innerTag != null && (innerTag.ulongValue == 2uL || innerTag.ulongValue == 3uL)) {
-                return false
-            }
+        if (config.normalizeBignums && item.tag != null) {
+            return false
         }
 
         val singleTag = item.tag
@@ -1183,10 +1180,9 @@ public class CborGenerator private constructor(
     public fun writeTagBlocking(unsignedBits: Long) {
         prepareTagWrite()
         if (deferredBignumTag != 0) {
-            val outerTag = deferredBignumTag.toLong()
-            deferredBignumTag = 0
-            ensureHeaderSpaceSync()
-            putHeaderBits(6, outerTag)
+            abortDeferredBignumTag(
+                "Bignum tag $deferredBignumTag requires a byte string payload, got nested tag ${unsignedBits.toULong()}",
+            )
         }
         if (config.normalizeBignums && (unsignedBits == 2L || unsignedBits == 3L)) {
             deferredBignumTag = unsignedBits.toInt()
@@ -1308,7 +1304,7 @@ public class CborGenerator private constructor(
             writeDataItemBlockingOnAsyncTarget(item)
             return
         }
-        val effectiveItem = resolveDeferredBignumForDataItemSync(item)
+        val effectiveItem = resolveDeferredBignumForDataItem(item)
         val parent = currentFrameOrNull()
         if (parent != null && parent.bignumIndefTag != 0) {
             appendDataItemToIndefiniteBignumSpool(parent, effectiveItem)
@@ -1568,10 +1564,9 @@ public class CborGenerator private constructor(
     private suspend fun writeTagBitsSuspend(unsignedBits: Long) {
         prepareTagWrite()
         if (deferredBignumTag != 0) {
-            val outerTag = deferredBignumTag.toLong()
-            deferredBignumTag = 0
-            if (bufferLimit - pos < 9) flushBufferSuspend()
-            putHeaderBits(6, outerTag)
+            abortDeferredBignumTag(
+                "Bignum tag $deferredBignumTag requires a byte string payload, got nested tag ${unsignedBits.toULong()}",
+            )
         }
         if (config.normalizeBignums && (unsignedBits == 2L || unsignedBits == 3L)) {
             deferredBignumTag = unsignedBits.toInt()
@@ -2385,11 +2380,12 @@ public class CborGenerator private constructor(
         retainSlices: Boolean,
     ): Boolean {
         val innerTag = item.tag!!
-        if (config.normalizeBignums && item is CborByteString &&
-            (innerTag.ulongValue == 2uL || innerTag.ulongValue == 3uL)
-        ) {
-            emitNormalizedBignumItemSync(item, innerTag)
-            return false
+        if (config.normalizeBignums && !item.isRawSliceLocked) {
+            CborBignum.validateNormalizableTagChain(item)
+            if (item is CborByteString && (innerTag.ulongValue == 2uL || innerTag.ulongValue == 3uL)) {
+                emitNormalizedBignumItemSync(item, innerTag)
+                return false
+            }
         }
         writeTagChainSync(innerTag, retainSlices)
         val rawBody = item.rawWireOrNull()
@@ -2755,6 +2751,9 @@ public class CborGenerator private constructor(
         key: CborDataItem,
     ) {
         if (seenFlowKeys == null) return
+        if (!key.isRawSliceLocked && config.normalizeBignums && key.tag != null) {
+            CborBignum.validateNormalizableTagChain(key)
+        }
         val checkKey =
             if (!key.isRawSliceLocked && config.normalizeBignums && key is CborByteString &&
                 key.tag != null && (key.tag.ulongValue == 2uL || key.tag.ulongValue == 3uL)
@@ -2883,11 +2882,12 @@ public class CborGenerator private constructor(
             }
         }
         val innerTag = item.tag
-        if (config.normalizeBignums && item is CborByteString && innerTag != null &&
-            (innerTag.ulongValue == 2uL || innerTag.ulongValue == 3uL)
-        ) {
-            emitNormalizedBignumItemSuspend(item, innerTag)
-            return
+        if (innerTag != null && config.normalizeBignums && !item.isRawSliceLocked) {
+            CborBignum.validateNormalizableTagChain(item)
+            if (item is CborByteString && (innerTag.ulongValue == 2uL || innerTag.ulongValue == 3uL)) {
+                emitNormalizedBignumItemSuspend(item, innerTag)
+                return
+            }
         }
         if (innerTag != null) {
             writeTagChainSuspend(innerTag, retainSlices)
@@ -3416,41 +3416,37 @@ public class CborGenerator private constructor(
         return chain
     }
 
-    private fun resolveDeferredBignumForDataItemSync(item: CborDataItem): CborDataItem {
+    private fun resolveDeferredBignumForDataItem(item: CborDataItem): CborDataItem {
         if (deferredBignumTag == 0) return item
+        checkNotClosed()
+        check(remainingRawPayloadBytes == 0L) {
+            "Cannot write new CBOR item while $remainingRawPayloadBytes raw payload bytes remain"
+        }
         val bTag = deferredBignumTag
         if (item.tag != null) {
-            deferredBignumTag = 0
-            ensureHeaderSpaceSync()
-            putHeaderBits(6, bTag.toLong())
-            return item
+            abortDeferredBignumTag("Bignum tag $bTag requires an untagged byte string payload, got tagged ${item.majorType}")
         }
-        return wrapDeferredBignumDataItem(bTag, item)
-    }
-
-    private suspend fun resolveDeferredBignumForDataItemSuspend(item: CborDataItem): CborDataItem {
-        if (deferredBignumTag == 0) return item
-        val bTag = deferredBignumTag
-        if (item.tag != null) {
-            deferredBignumTag = 0
-            if (bufferLimit - pos < 9) flushBufferSuspend()
-            putHeaderBits(6, bTag.toLong())
-            return item
-        }
-        return wrapDeferredBignumDataItem(bTag, item)
-    }
-
-    private fun wrapDeferredBignumDataItem(
-        bTag: Int,
-        item: CborDataItem,
-    ): CborDataItem {
         if (item !is CborByteString) {
-            deferredBignumTag = 0
-            throw CborException("Bignum tag $bTag requires a byte string payload, got ${item.majorType}")
+            abortDeferredBignumTag("Bignum tag $bTag requires a byte string payload, got ${item.majorType}")
         }
         deferredBignumTag = 0
         pendingTagCount--
         return CborTags.copyDataItemWithTag(item, CborTag(bTag.toULong()))
+    }
+
+    private fun abortDeferredBignumTag(reason: String): Nothing {
+        val onlyDeferredTag = pendingTagCount <= 1
+        deferredBignumTag = 0
+        pendingTagCount = 0
+        if (onlyDeferredTag) {
+            val parent = currentFrameOrNull()
+            if (parent != null && parent.capturingComplexKey) {
+                parent.capturingComplexKey = false
+                parent.complexKeySpool?.reset()
+                if (activeComplexKeyCaptures > 0) activeComplexKeyCaptures--
+            }
+        }
+        throw CborException(reason)
     }
 
     private fun appendDataItemToIndefiniteBignumSpool(
@@ -3666,7 +3662,9 @@ public class CborGenerator private constructor(
             "Cannot write field name while $remainingRawPayloadBytes raw payload bytes remain"
         }
         if (pendingTagCount > 0 || deferredBignumTag != 0) {
-            throw CborException("Cannot call writeFieldName immediately after an unattached CBOR tag")
+            val msg = "Cannot call writeFieldName immediately after an unattached CBOR tag"
+            if (deferredBignumTag != 0) abortDeferredBignumTag(msg)
+            throw CborException(msg)
         }
         val top = currentFrameOrNull()
         if (top == null || top.major != 5) {
@@ -3696,7 +3694,9 @@ public class CborGenerator private constructor(
             "Cannot write field ID while $remainingRawPayloadBytes raw payload bytes remain"
         }
         if (pendingTagCount > 0 || deferredBignumTag != 0) {
-            throw CborException("Cannot call writeFieldId immediately after an unattached CBOR tag")
+            val msg = "Cannot call writeFieldId immediately after an unattached CBOR tag"
+            if (deferredBignumTag != 0) abortDeferredBignumTag(msg)
+            throw CborException(msg)
         }
         val top = currentFrameOrNull()
         if (top == null || top.major != 5) {
@@ -3753,9 +3753,7 @@ public class CborGenerator private constructor(
             "Cannot write new CBOR item while $remainingRawPayloadBytes raw payload bytes remain"
         }
         if (deferredBignumTag != 0) {
-            val badTag = deferredBignumTag
-            deferredBignumTag = 0
-            throw CborException("Bignum tag $badTag requires a byte string payload")
+            abortDeferredBignumTag("Bignum tag $deferredBignumTag requires a byte string payload")
         }
         val parent = currentFrameOrNull()
         if (parent != null) {
@@ -3802,6 +3800,9 @@ public class CborGenerator private constructor(
                 is CborMap -> item.chunked && (retainsRaw || (!config.definiteLengthsOnly && config.canonicalMode == CanonicalMode.NONE))
                 else -> false
             }
+        if (!item.isRawSliceLocked && config.normalizeBignums && item.tag != null) {
+            CborBignum.validateNormalizableTagChain(item)
+        }
         val normalizedKeyItem =
             if (!item.isRawSliceLocked && pendingTagCount == 0 && config.normalizeBignums && item is CborByteString &&
                 item.tag != null && (item.tag.ulongValue == 2uL || item.tag.ulongValue == 3uL)
@@ -3954,7 +3955,9 @@ public class CborGenerator private constructor(
 
     private fun ensureIndefiniteAllowed(kind: String) {
         if (config.definiteLengthsOnly) {
-            throw CborException("Indefinite-length encoding is disabled for $kind by CborEncoderConfig.definiteLengthsOnly")
+            val msg = "Indefinite-length encoding is disabled for $kind by CborEncoderConfig.definiteLengthsOnly"
+            if (deferredBignumTag != 0) abortDeferredBignumTag(msg)
+            throw CborException(msg)
         }
     }
 

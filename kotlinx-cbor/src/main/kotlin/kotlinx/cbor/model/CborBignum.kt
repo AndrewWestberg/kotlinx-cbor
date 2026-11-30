@@ -75,11 +75,14 @@ public object CborBignum {
         return CborByteString(tag = bignumTag, chunked = true, chunks = chunks)
     }
 
-    /** Returns `true` if [item] is a [CborByteString] whose innermost tag is `2` or `3`. */
+    /** Returns `true` if [item] is a [CborByteString] whose innermost tag is `2` or `3` without enclosing bignum tags. */
     @JvmStatic
     public fun isBignum(item: CborDataItem): Boolean {
-        val tagValue = item.tag?.ulongValue ?: return false
-        return item is CborByteString && (tagValue == UNSIGNED_TAG_ULONG || tagValue == NEGATIVE_TAG_ULONG)
+        val innerTag = item.tag ?: return false
+        val tagValue = innerTag.ulongValue
+        return item is CborByteString &&
+            (tagValue == UNSIGNED_TAG_ULONG || tagValue == NEGATIVE_TAG_ULONG) &&
+            !hasBignumTag(innerTag.tag)
     }
 
     /**
@@ -88,7 +91,7 @@ public object CborBignum {
      *
      * When [requireMinimal] is `true`, rejects indefinite-length bignum byte strings, leading `0x00` bytes,
      * and bignum payloads that fit within the basic `-2^64 .. 2^64 - 1` CBOR integer range.
-     * When [ignoreOuterTags] is `true`, enclosing outer tags (such as `Tag 55799`) are ignored.
+     * When [ignoreOuterTags] is `true`, enclosing non-bignum outer tags (such as `Tag 55799`) are ignored.
      */
     @JvmStatic
     @JvmOverloads
@@ -101,7 +104,10 @@ public object CborBignum {
     ): BigInteger {
         if (item is CborInteger) {
             val intTag = item.tag
-            if (intTag == null || (ignoreOuterTags && intTag.ulongValue != UNSIGNED_TAG_ULONG && intTag.ulongValue != NEGATIVE_TAG_ULONG)) {
+            if (hasBignumTag(intTag)) {
+                throw CborException("Bignum tag 2 or 3 requires a byte string payload, got ${item.majorType}")
+            }
+            if (intTag == null || ignoreOuterTags) {
                 if (!allowBasicInteger) {
                     throw CborException("Expected Tag 2 or Tag 3 bignum, got CborInteger")
                 }
@@ -115,6 +121,9 @@ public object CborBignum {
         val tagValue = innerTag.ulongValue
         if (tagValue != UNSIGNED_TAG_ULONG && tagValue != NEGATIVE_TAG_ULONG) {
             throw CborException("Expected bignum tag 2 or 3, got tag $tagValue on ${item.majorType}")
+        }
+        if (hasBignumTag(innerTag.tag)) {
+            throw CborException("Unexpected outer bignum tag enclosing bignum tag $tagValue")
         }
         if (!ignoreOuterTags && innerTag.tag != null) {
             throw CborException("Unexpected outer tag ${innerTag.tag.ulongValue} enclosing bignum tag $tagValue")
@@ -154,7 +163,7 @@ public object CborBignum {
 
     /**
      * Returns the [BigInteger] value of [item] if it is an untagged [CborInteger] or an unenclosed
-     * `Tag 2` / `Tag 3` [CborByteString] (ignoring outer tags when [ignoreOuterTags] is `true`), or `null` otherwise.
+     * `Tag 2` / `Tag 3` [CborByteString] (ignoring non-bignum outer tags when [ignoreOuterTags] is `true`), or `null` otherwise.
      */
     @JvmStatic
     @JvmOverloads
@@ -164,12 +173,14 @@ public object CborBignum {
     ): BigInteger? {
         if (item is CborInteger) {
             val intTag = item.tag
-            if (intTag == null || (ignoreOuterTags && intTag.ulongValue != UNSIGNED_TAG_ULONG && intTag.ulongValue != NEGATIVE_TAG_ULONG)) {
+            if (hasBignumTag(intTag)) return null
+            if (intTag == null || ignoreOuterTags) {
                 return item.value
             }
             return null
         }
         val innerTag = item.tag ?: return null
+        if (hasBignumTag(innerTag.tag)) return null
         if (!ignoreOuterTags && innerTag.tag != null) return null
         val tagValue = innerTag.ulongValue
         if ((tagValue != UNSIGNED_TAG_ULONG && tagValue != NEGATIVE_TAG_ULONG) || item !is CborByteString) {
@@ -183,6 +194,34 @@ public object CborBignum {
             }
         val unsigned = if (magnitude.isEmpty()) BigInteger.ZERO else BigInteger(1, magnitude)
         return if (tagValue == NEGATIVE_TAG_ULONG) unsigned.not() else unsigned
+    }
+
+    @JvmSynthetic
+    internal fun hasBignumTag(tag: CborTag?): Boolean {
+        var cur = tag
+        while (cur != null) {
+            val v = cur.ulongValue
+            if (v == UNSIGNED_TAG_ULONG || v == NEGATIVE_TAG_ULONG) return true
+            cur = cur.tag
+        }
+        return false
+    }
+
+    @JvmSynthetic
+    internal fun validateNormalizableTagChain(item: CborDataItem) {
+        val innerTag = item.tag ?: return
+        if (item is CborByteString) {
+            val v = innerTag.ulongValue
+            if (v == UNSIGNED_TAG_ULONG || v == NEGATIVE_TAG_ULONG) {
+                if (hasBignumTag(innerTag.tag)) {
+                    throw CborException("Nested bignum tag enclosing bignum tag $v")
+                }
+            } else if (hasBignumTag(innerTag.tag)) {
+                throw CborException("Bignum tag 2 or 3 cannot enclose tag $v")
+            }
+        } else if (hasBignumTag(innerTag)) {
+            throw CborException("Bignum tag 2 or 3 requires a byte string payload, got ${item.majorType}")
+        }
     }
 
     @JvmSynthetic

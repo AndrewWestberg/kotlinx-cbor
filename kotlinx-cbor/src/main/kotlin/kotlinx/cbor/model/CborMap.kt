@@ -1159,7 +1159,12 @@ internal fun extractStrictBigInteger(
     location: String,
 ): BigInteger =
     when {
-        item is CborInteger -> item.value
+        item is CborInteger ->
+            if (CborBignum.hasBignumTag(item.tag)) {
+                throw CborException("Bignum tag 2 or 3 requires a byte string payload at $location, got $item")
+            } else {
+                item.value
+            }
         CborBignum.isBignum(item) -> CborBignum.decode(item, ignoreOuterTags = true)
         else -> throw CborException("Expected CBOR integer or Tag 2/3 bignum at $location, got ${item.majorType} ($item)")
     }
@@ -1167,13 +1172,8 @@ internal fun extractStrictBigInteger(
 @JvmSynthetic
 internal fun extractNullableBigInteger(item: CborDataItem): BigInteger? =
     when {
-        item is CborInteger -> item.value
-        CborBignum.isBignum(item) ->
-            try {
-                CborBignum.decode(item, ignoreOuterTags = true)
-            } catch (_: CborException) {
-                null
-            }
+        item is CborInteger -> if (CborBignum.hasBignumTag(item.tag)) null else item.value
+        CborBignum.isBignum(item) -> CborBignum.decodeOrNull(item, ignoreOuterTags = true)
         else -> null
     }
 

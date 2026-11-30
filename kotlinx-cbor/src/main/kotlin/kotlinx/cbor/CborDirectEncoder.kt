@@ -3,6 +3,7 @@ package kotlinx.cbor
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import kotlinx.cbor.model.CborArray
+import kotlinx.cbor.model.CborBignum
 import kotlinx.cbor.model.CborByteString
 import kotlinx.cbor.model.CborDataItem
 import kotlinx.cbor.model.CborFloat
@@ -497,10 +498,10 @@ internal object CborDirectEncoder {
             return rawCompleteSliceLength(cur)
         }
 
-        if (config.normalizeBignums && cur is CborByteString) {
-            val innerTag = cur.tag
-            if (innerTag != null && (innerTag.ulongValue == 2uL || innerTag.ulongValue == 3uL)) {
-                return computeNormalizedBignumLength(cur, innerTag, retainSlices)
+        if (config.normalizeBignums && cur.tag != null) {
+            CborBignum.validateNormalizableTagChain(cur)
+            if (cur is CborByteString && (cur.tag.ulongValue == 2uL || cur.tag.ulongValue == 3uL)) {
+                return computeNormalizedBignumLength(cur, cur.tag, retainSlices)
             }
         }
 
@@ -683,10 +684,10 @@ internal object CborDirectEncoder {
                         total = addExactSize(total, rawCompleteSliceLength(cur))
                         continue
                     }
-                    if (config.normalizeBignums && cur is CborByteString) {
-                        val innerTag = cur.tag
-                        if (innerTag != null && (innerTag.ulongValue == 2uL || innerTag.ulongValue == 3uL)) {
-                            total = addExactSize(total, computeNormalizedBignumLength(cur, innerTag, retainSlices))
+                    if (config.normalizeBignums && cur.tag != null) {
+                        CborBignum.validateNormalizableTagChain(cur)
+                        if (cur is CborByteString && (cur.tag.ulongValue == 2uL || cur.tag.ulongValue == 3uL)) {
+                            total = addExactSize(total, computeNormalizedBignumLength(cur, cur.tag, retainSlices))
                             continue
                         }
                     }
@@ -1046,10 +1047,10 @@ internal object CborDirectEncoder {
             return writeCompleteRawSliceToByteArray(cur, dst, pos)
         }
 
-        if (config.normalizeBignums && cur is CborByteString) {
-            val innerTag = cur.tag
-            if (innerTag != null && (innerTag.ulongValue == 2uL || innerTag.ulongValue == 3uL)) {
-                return writeNormalizedBignumByteArray(ctx, cur, innerTag, retainSlices, dst, pos)
+        if (config.normalizeBignums && cur.tag != null) {
+            CborBignum.validateNormalizableTagChain(cur)
+            if (cur is CborByteString && (cur.tag.ulongValue == 2uL || cur.tag.ulongValue == 3uL)) {
+                return writeNormalizedBignumByteArray(ctx, cur, cur.tag, retainSlices, dst, pos)
             }
         }
 
@@ -1538,10 +1539,10 @@ internal object CborDirectEncoder {
             return writeCompleteRawSliceToSegment(cur, dst, pos)
         }
 
-        if (config.normalizeBignums && cur is CborByteString) {
-            val innerTag = cur.tag
-            if (innerTag != null && (innerTag.ulongValue == 2uL || innerTag.ulongValue == 3uL)) {
-                return writeNormalizedBignumSegment(ctx, cur, innerTag, retainSlices, dst, pos)
+        if (config.normalizeBignums && cur.tag != null) {
+            CborBignum.validateNormalizableTagChain(cur)
+            if (cur is CborByteString && (cur.tag.ulongValue == 2uL || cur.tag.ulongValue == 3uL)) {
+                return writeNormalizedBignumSegment(ctx, cur, cur.tag, retainSlices, dst, pos)
             }
         }
 
@@ -2093,14 +2094,14 @@ internal object CborDirectEncoder {
                         }
                         continue
                     }
-                    if (config.normalizeBignums && cur is CborByteString) {
-                        val innerTag = cur.tag
-                        if (innerTag != null && (innerTag.ulongValue == 2uL || innerTag.ulongValue == 3uL)) {
+                    if (config.normalizeBignums && cur.tag != null) {
+                        CborBignum.validateNormalizableTagChain(cur)
+                        if (cur is CborByteString && (cur.tag.ulongValue == 2uL || cur.tag.ulongValue == 3uL)) {
                             val arr = curArray
                             if (arr != null) {
-                                curArrayPos = writeNormalizedBignumByteArray(ctx, cur, innerTag, retainSlices, arr, curArrayPos)
+                                curArrayPos = writeNormalizedBignumByteArray(ctx, cur, cur.tag, retainSlices, arr, curArrayPos)
                             } else {
-                                curSegPos = writeNormalizedBignumSegment(ctx, cur, innerTag, retainSlices, curSeg!!, curSegPos)
+                                curSegPos = writeNormalizedBignumSegment(ctx, cur, cur.tag, retainSlices, curSeg!!, curSegPos)
                             }
                             continue
                         }
