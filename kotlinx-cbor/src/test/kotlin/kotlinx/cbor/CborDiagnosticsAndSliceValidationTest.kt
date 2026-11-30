@@ -139,7 +139,7 @@ class CborDiagnosticsAndSliceValidationTest {
         }
 
     @Test
-    fun `invalid UTF-8 in CborReader reports exact byte offset unsigned offendingByte and containerPath`() =
+    fun `invalid UTF-8 in decoder reports exact byte offset unsigned offendingByte and containerPath`(): Unit =
         runBlocking {
             // 1. Invalid leading byte 0xff inside {"msg": ["ok", <bad>]}
             // a1 (0) 636d7367 (1..4) 82 (5) 626f6b (6..8) 61 (9) ff (10)

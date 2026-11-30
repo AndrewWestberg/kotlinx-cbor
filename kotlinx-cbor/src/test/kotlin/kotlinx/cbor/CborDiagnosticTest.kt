@@ -256,110 +256,88 @@ class CborDiagnosticTest {
 
     @Test
     fun `all 81 RFC 8949 Appendix A diagnostic vectors parse and canonicalize identically`() {
-        val appendixAVectors =
-            listOf(
-                "00" to "0",
-                "01" to "1",
-                "0a" to "10",
-                "17" to "23",
-                "1818" to "24",
-                "1819" to "25",
-                "1864" to "100",
-                "1903e8" to "1000",
-                "1a000f4240" to "1000000",
-                "1b000000e8d4a51000" to "1000000000000",
-                "1bffffffffffffffff" to "18446744073709551615",
-                "c249010000000000000000" to "18446744073709551616",
-                "3bffffffffffffffff" to "-18446744073709551616",
-                "c349010000000000000000" to "-18446744073709551617",
-                "20" to "-1",
-                "29" to "-10",
-                "3863" to "-100",
-                "3903e7" to "-1000",
-                "f90000" to "0.0",
-                "f98000" to "-0.0",
-                "f93c00" to "1.0",
-                "fb3ff199999999999a" to "1.1",
-                "f93e00" to "1.5",
-                "f97bff" to "65504.0",
-                "fa47c35000" to "100000.0",
-                "fa7f7fffff" to "3.4028234663852886e+38",
-                "fb7e37e43c8800759c" to "1.0e+300",
-                "f90001" to "5.960464477539063e-8",
-                "f90400" to "0.00006103515625",
-                "f9c400" to "-4.0",
-                "fbc010666666666666" to "-4.1",
-                "f97c00" to "Infinity",
-                "f97e00" to "NaN",
-                "f9fc00" to "-Infinity",
-                "f97c00" to "Infinity",
-                "f97e00" to "NaN",
-                "f9fc00" to "-Infinity",
-                "f97c00" to "Infinity",
-                "f97e00" to "NaN",
-                "f9fc00" to "-Infinity",
-                "f4" to "false",
-                "f5" to "true",
-                "f6" to "null",
-                "f7" to "undefined",
-                "f0" to "simple(16)",
-                "f8ff" to "simple(255)",
-                "c074323031332d30332d32315432303a30343a30305a" to "0(\"2013-03-21T20:04:00Z\")",
-                "c11a514b67b0" to "1(1363896240)",
-                "c1fb41d452d9ec200000" to "1(1363896240.5)",
-                "d74401020304" to "23(h'01020304')",
-                "d818456449455446" to "24(h'6449455446')",
-                "d82076687474703a2f2f7777772e6578616d706c652e636f6d" to "32(\"http://www.example.com\")",
-                "40" to "h''",
-                "4401020304" to "h'01020304'",
-                "60" to "\"\"",
-                "6161" to "\"a\"",
-                "6449455446" to "\"IETF\"",
-                "62225c" to "\"\\\"\\\\\"",
-                "62c3bc" to "\"\u00fc\"",
-                "63e6b0b4" to "\"\u6c34\"",
-                "64f0908591" to "\"\ud800\udd51\"",
-                "80" to "[]",
-                "83010203" to "[1, 2, 3]",
-                "8301820203820405" to "[1, [2, 3], [4, 5]]",
-                "98190102030405060708090a0b0c0d0e0f101112131415161718181819" to
-                    "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]",
-                "a0" to "{}",
-                "a201020304" to "{1: 2, 3: 4}",
-                "a26161016162820203" to "{\"a\": 1, \"b\": [2, 3]}",
-                "826161a161626163" to "[\"a\", {\"b\": \"c\"}]",
-                "a56161614161626142616361436164614461656145" to "{\"a\": \"A\", \"b\": \"B\", \"c\": \"C\", \"d\": \"D\", \"e\": \"E\"}",
-                "450102030405" to "(_ h'0102', h'030405')",
-                "6973747265616d696e67" to "(_ \"strea\", \"ming\")",
-                "80" to "[_ ]",
-                "8301820203820405" to "[_ 1, [2, 3], [_ 4, 5]]",
-                "8301820203820405" to "[_ 1, [2, 3], [4, 5]]",
-                "8301820203820405" to "[1, [2, 3], [_ 4, 5]]",
-                "8301820203820405" to "[1, [_ 2, 3], [4, 5]]",
-                "98190102030405060708090a0b0c0d0e0f101112131415161718181819" to
-                    "[_ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]",
-                "a26161016162820203" to "{_ \"a\": 1, \"b\": [_ 2, 3]}",
-                "826161a161626163" to "[\"a\", {_ \"b\": \"c\"}]",
-                "a263416d74216346756ef5" to "{_ \"Fun\": true, \"Amt\": -2}",
+        assertEquals(81, Rfc8949TestVectors.APPENDIX_A.size)
+        for (vector in Rfc8949TestVectors.APPENDIX_A) {
+            val wireDecoded = decode(vector.hex)
+            assertEquals(
+                vector.diagnostic,
+                wireDecoded.toDiagnosticNotation(),
+                "Wire toDiagnosticNotation() mismatch for ${vector.hex}",
+            )
+            val withIndicators = wireDecoded.toDiagnosticNotation(encodingIndicators = true)
+            assertEquals(
+                vector.hex,
+                CborDiagnosticNotation.parseToByteArray(withIndicators).toHexString(),
+                "Indicator round-trip wire mismatch for ${vector.hex} ($withIndicators)",
             )
 
-        assertEquals(81, appendixAVectors.size)
-        for ((deterministicHex, diagnostic) in appendixAVectors) {
-            val parsed = CborDiagnosticNotation.parse(diagnostic)
+            val parsed = CborDiagnosticNotation.parse(vector.diagnostic)
             assertEquals(
-                deterministicHex,
+                vector.deterministicHex,
                 Cbor.CORE_DETERMINISTIC.encodeToByteArray(parsed).toHexString(),
-                "CORE_DETERMINISTIC hex mismatch for diagnostic: $diagnostic",
+                "CORE_DETERMINISTIC hex mismatch for diagnostic: ${vector.diagnostic}",
             )
             assertEquals(
-                diagnostic,
+                vector.diagnostic,
                 parsed.toDiagnosticNotation(),
-                "toDiagnosticNotation() round-trip mismatch for diagnostic: $diagnostic",
+                "toDiagnosticNotation() round-trip mismatch for diagnostic: ${vector.diagnostic}",
             )
             assertEquals(
-                deterministicHex,
-                CborDiagnosticNotation.parseToByteArray(diagnostic, CborEncoderConfig.CORE_DETERMINISTIC).toHexString(),
+                vector.deterministicHex,
+                CborDiagnosticNotation.parseToByteArray(vector.diagnostic, CborEncoderConfig.CORE_DETERMINISTIC).toHexString(),
             )
+        }
+    }
+
+    @Test
+    fun `RFC 8949 Section 8 simple value diagnostic notation maps simple 20 through 23 and rejects reserved values`() {
+        for (v in 0..19) {
+            val expectedHex = (0xe0 + v).toByte().toHexString()
+            val parsed = CborDiagnosticNotation.parse("simple($v)")
+            assertEquals(CborSimpleValue.ofUnsigned(v), parsed)
+            assertEquals("simple($v)", parsed.toDiagnosticNotation())
+            assertEquals(expectedHex, Cbor.encodeToByteArray(parsed).toHexString())
+        }
+
+        // RFC 8949 §8: simple(20)..simple(23) denote false, true, null, undefined
+        val namedSimpleVectors =
+            listOf(
+                Triple(20, CborSimpleValue.FALSE, "false" to "f4"),
+                Triple(21, CborSimpleValue.TRUE, "true" to "f5"),
+                Triple(22, CborSimpleValue.NULL, "null" to "f6"),
+                Triple(23, CborSimpleValue.UNDEFINED, "undefined" to "f7"),
+            )
+        for ((code, expectedItem, nameAndHex) in namedSimpleVectors) {
+            val (canonicalDiag, expectedHex) = nameAndHex
+            val parsed = CborDiagnosticNotation.parse("simple($code)")
+            assertEquals(expectedItem, parsed)
+            assertEquals(canonicalDiag, parsed.toDiagnosticNotation())
+            assertEquals(canonicalDiag, parsed.toDiagnosticNotation(encodingIndicators = true))
+            assertEquals(expectedHex, Cbor.encodeToByteArray(parsed).toHexString())
+            assertEquals(expectedHex, CborDiagnosticNotation.parseToByteArray("simple( / comment / $code )").toHexString())
+
+            val tagged = CborDiagnosticNotation.parse("1234(simple($code))")
+            assertEquals("1234($canonicalDiag)", tagged.toDiagnosticNotation())
+            assertEquals("d904d2$expectedHex", Cbor.encodeToByteArray(tagged).toHexString())
+        }
+
+        for (v in 32..255) {
+            val expectedHex = "f8" + v.toByte().toHexString()
+            val parsed = CborDiagnosticNotation.parse("simple($v)")
+            assertEquals(CborSimpleValue.ofUnsigned(v), parsed)
+            assertEquals("simple($v)", parsed.toDiagnosticNotation())
+            assertEquals(expectedHex, Cbor.encodeToByteArray(parsed).toHexString())
+        }
+
+        for (reserved in 24..31) {
+            assertFailsWith<CborException>("Expected reserved simple($reserved) to fail") {
+                CborDiagnosticNotation.parse("simple($reserved)")
+            }
+        }
+        for (badSimple in listOf("simple(-1)", "simple(01)", "simple(256)", "simple(16)_0", "simple(20)_0")) {
+            assertFailsWith<CborException>("Expected invalid '$badSimple' to fail") {
+                CborDiagnosticNotation.parse(badSimple)
+            }
         }
     }
 

@@ -12,193 +12,110 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class LongByteBufferTest {
+    private fun assertCursor(
+        buffer: LongByteBuffer,
+        position: Long,
+        limit: Long,
+        capacity: Long,
+        mark: Long = -1L,
+    ) {
+        assertEquals(position, buffer.position)
+        assertEquals(limit, buffer.limit)
+        assertEquals(capacity, buffer.capacity)
+        assertEquals(mark, buffer.mark)
+        assertEquals(limit - position, buffer.remaining())
+    }
+
+    private fun <T> assertPutAndGetTriple(
+        byteWidth: Long,
+        first: T,
+        second: T,
+        third: T,
+        writeValue: LongByteBuffer.(T) -> Unit,
+        readValue: LongByteBuffer.() -> T,
+    ) {
+        val total = byteWidth * 3L
+        val buffer = LongByteBuffer.allocate(total)
+        buffer.writeValue(first)
+        buffer.writeValue(second)
+        buffer.writeValue(third)
+        assertCursor(buffer, position = total, limit = total, capacity = total)
+        buffer.flip()
+        assertCursor(buffer, position = 0L, limit = total, capacity = total)
+        assertEquals(first, buffer.readValue())
+        assertEquals(second, buffer.readValue())
+        assertEquals(third, buffer.readValue())
+        assertCursor(buffer, position = total, limit = total, capacity = total)
+    }
+
+    private fun assertMixedEndianReadWrite(
+        target: LongByteBuffer,
+        expectedBytes: ByteArray,
+    ) {
+        target.put(0xaa.toByte())
+        target.putShort(0x80ff.toShort())
+        target.putInt(0x80ff0102.toInt())
+        target.putLong(0x80ff010203040506uL.toLong())
+        target.flip()
+        assertContentEquals(expectedBytes, target.toByteArray())
+        assertEquals(0xaa.toByte(), target.get())
+        assertEquals(1L, target.position)
+        assertEquals(0x80ff.toShort(), target.getShort())
+        assertEquals(3L, target.position)
+        assertEquals(0x80ff0102.toInt(), target.getInt())
+        assertEquals(7L, target.position)
+        assertEquals(0x80ff010203040506uL.toLong(), target.getLong())
+        assertEquals(15L, target.position)
+    }
+
     @Test
     fun testPutAndGet() {
-        val buffer = LongByteBuffer.allocate(3)
-        buffer.put(1)
-        buffer.put(-2)
-        buffer.put(3)
-        assertEquals(3L, buffer.position)
-        assertEquals(3L, buffer.limit)
-        assertEquals(3L, buffer.capacity)
-        assertEquals(-1L, buffer.mark)
-        assertEquals(0L, buffer.remaining())
-        buffer.flip()
-        assertEquals(0L, buffer.position)
-        assertEquals(3L, buffer.limit)
-        assertEquals(3L, buffer.capacity)
-        assertEquals(-1L, buffer.mark)
-        assertEquals(3L, buffer.remaining())
-        assertEquals(1, buffer.get())
-        assertEquals(-2, buffer.get())
-        assertEquals(3, buffer.get())
-        assertEquals(3L, buffer.position)
-        assertEquals(3L, buffer.limit)
-        assertEquals(3L, buffer.capacity)
-        assertEquals(-1L, buffer.mark)
-        assertEquals(0L, buffer.remaining())
+        assertPutAndGetTriple(1L, 1.toByte(), (-2).toByte(), 3.toByte(), LongByteBuffer::put, LongByteBuffer::get)
     }
 
     @Test
     fun testPutAndGetShort() {
-        val buffer = LongByteBuffer.allocate(6)
-        buffer.putShort(1.toShort())
-        buffer.putShort((-2).toShort())
-        buffer.putShort(3.toShort())
-        assertEquals(6L, buffer.position)
-        assertEquals(6L, buffer.limit)
-        assertEquals(6L, buffer.capacity)
-        assertEquals(-1L, buffer.mark)
-        assertEquals(0L, buffer.remaining())
-        buffer.flip()
-        assertEquals(0L, buffer.position)
-        assertEquals(6L, buffer.limit)
-        assertEquals(6L, buffer.capacity)
-        assertEquals(-1L, buffer.mark)
-        assertEquals(6L, buffer.remaining())
-        assertEquals(1.toShort(), buffer.getShort())
-        assertEquals((-2).toShort(), buffer.getShort())
-        assertEquals(3.toShort(), buffer.getShort())
-        assertEquals(6L, buffer.position)
-        assertEquals(6L, buffer.limit)
-        assertEquals(6L, buffer.capacity)
-        assertEquals(-1L, buffer.mark)
-        assertEquals(0L, buffer.remaining())
+        assertPutAndGetTriple(2L, 1.toShort(), (-2).toShort(), 3.toShort(), LongByteBuffer::putShort, LongByteBuffer::getShort)
     }
 
     @Test
     fun testPutAndGetInt() {
-        val buffer = LongByteBuffer.allocate(12)
-        buffer.putInt(1)
-        buffer.putInt(-2)
-        buffer.putInt(3)
-        assertEquals(12L, buffer.position)
-        assertEquals(12L, buffer.limit)
-        assertEquals(12L, buffer.capacity)
-        assertEquals(-1L, buffer.mark)
-        assertEquals(0L, buffer.remaining())
-        buffer.flip()
-        assertEquals(0L, buffer.position)
-        assertEquals(12L, buffer.limit)
-        assertEquals(12L, buffer.capacity)
-        assertEquals(-1L, buffer.mark)
-        assertEquals(12L, buffer.remaining())
-        assertEquals(1, buffer.getInt())
-        assertEquals(-2, buffer.getInt())
-        assertEquals(3, buffer.getInt())
-        assertEquals(12L, buffer.position)
-        assertEquals(12L, buffer.limit)
-        assertEquals(12L, buffer.capacity)
-        assertEquals(-1L, buffer.mark)
-        assertEquals(0L, buffer.remaining())
+        assertPutAndGetTriple(4L, 1, -2, 3, LongByteBuffer::putInt, LongByteBuffer::getInt)
     }
 
     @Test
     fun testPutAndGetLong() {
-        val buffer = LongByteBuffer.allocate(24)
-        buffer.putLong(1)
-        buffer.putLong(-2)
-        buffer.putLong(3)
-        assertEquals(24L, buffer.position)
-        assertEquals(24L, buffer.limit)
-        assertEquals(24L, buffer.capacity)
-        assertEquals(-1L, buffer.mark)
-        assertEquals(0L, buffer.remaining())
-        buffer.flip()
-        assertEquals(0L, buffer.position)
-        assertEquals(24L, buffer.limit)
-        assertEquals(24L, buffer.capacity)
-        assertEquals(-1L, buffer.mark)
-        assertEquals(24L, buffer.remaining())
-        assertEquals(1, buffer.getLong())
-        assertEquals(-2, buffer.getLong())
-        assertEquals(3, buffer.getLong())
-        assertEquals(24L, buffer.position)
-        assertEquals(24L, buffer.limit)
-        assertEquals(24L, buffer.capacity)
-        assertEquals(-1L, buffer.mark)
-        assertEquals(0L, buffer.remaining())
+        assertPutAndGetTriple(8L, 1L, -2L, 3L, LongByteBuffer::putLong, LongByteBuffer::getLong)
     }
 
     @Test
     fun testPutLongByteBuffer() {
         val buffer = LongByteBuffer.allocate(6)
-        buffer.put(1)
-        buffer.put(-2)
-        buffer.put(3)
+        buffer.put(1).put(-2).put(3)
         val buffer2 = LongByteBuffer.allocate(6)
-        buffer2.put(4)
-        buffer2.put(-5)
-        buffer2.put(6)
+        buffer2.put(4).put(-5).put(6)
         buffer.put(buffer2.flip())
-        assertEquals(6L, buffer.position)
-        assertEquals(6L, buffer.limit)
-        assertEquals(6L, buffer.capacity)
-        assertEquals(-1L, buffer.mark)
-        assertEquals(0L, buffer.remaining())
+        assertCursor(buffer, position = 6L, limit = 6L, capacity = 6L)
         buffer.flip()
-        assertEquals(0L, buffer.position)
-        assertEquals(6L, buffer.limit)
-        assertEquals(6L, buffer.capacity)
-        assertEquals(-1L, buffer.mark)
-        assertEquals(6L, buffer.remaining())
-        assertEquals(1, buffer.get())
-        assertEquals(-2, buffer.get())
-        assertEquals(3, buffer.get())
-        assertEquals(4, buffer.get())
-        assertEquals(-5, buffer.get())
-        assertEquals(6, buffer.get())
+        assertCursor(buffer, position = 0L, limit = 6L, capacity = 6L)
+        for (expected in byteArrayOf(1, -2, 3, 4, -5, 6)) {
+            assertEquals(expected, buffer.get())
+        }
     }
 
     @Test
     fun testEquality() {
-        val buffer = LongByteBuffer.allocate(3)
-        buffer.put(1)
-        buffer.put(-2)
-        buffer.put(3)
-        val buffer2 = LongByteBuffer.allocate(3)
-        buffer2.put(1)
-        buffer2.put(-2)
-        buffer2.put(3)
+        val buffer = LongByteBuffer.allocate(3).put(1).put(-2).put(3)
+        val buffer2 = LongByteBuffer.allocate(3).put(1).put(-2).put(3)
         assertEquals(buffer, buffer2, "Buffers should be equal")
     }
 
     @Test
     fun testOddOffsetBigEndianHeapAndNativeSegments() {
         val expectedBytes = "aa80ff80ff010280ff010203040506".hexToByteArray()
-
-        val heap = LongByteBuffer.allocate(15)
-        heap.put(0xaa.toByte())
-        heap.putShort(0x80ff.toShort())
-        heap.putInt(0x80ff0102.toInt())
-        heap.putLong(0x80ff010203040506uL.toLong())
-        heap.flip()
-        assertContentEquals(expectedBytes, heap.toByteArray())
-        assertEquals(0xaa.toByte(), heap.get())
-        assertEquals(1L, heap.position)
-        assertEquals(0x80ff.toShort(), heap.getShort())
-        assertEquals(3L, heap.position)
-        assertEquals(0x80ff0102.toInt(), heap.getInt())
-        assertEquals(7L, heap.position)
-        assertEquals(0x80ff010203040506uL.toLong(), heap.getLong())
-        assertEquals(15L, heap.position)
-
+        assertMixedEndianReadWrite(LongByteBuffer.allocate(15), expectedBytes)
         Arena.ofConfined().use { arena ->
-            val native = arena.allocate(15).asLongByteBuffer()
-            native.put(0xaa.toByte())
-            native.putShort(0x80ff.toShort())
-            native.putInt(0x80ff0102.toInt())
-            native.putLong(0x80ff010203040506uL.toLong())
-            native.flip()
-            assertContentEquals(expectedBytes, native.toByteArray())
-            assertEquals(0xaa.toByte(), native.get())
-            assertEquals(1L, native.position)
-            assertEquals(0x80ff.toShort(), native.getShort())
-            assertEquals(3L, native.position)
-            assertEquals(0x80ff0102.toInt(), native.getInt())
-            assertEquals(7L, native.position)
-            assertEquals(0x80ff010203040506uL.toLong(), native.getLong())
-            assertEquals(15L, native.position)
+            assertMixedEndianReadWrite(arena.allocate(15).asLongByteBuffer(), expectedBytes)
         }
     }
 
