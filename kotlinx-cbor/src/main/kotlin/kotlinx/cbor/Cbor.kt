@@ -9,6 +9,7 @@ import java.io.OutputStream
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
 import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
 
 /**
  * Result of [Cbor.decodeFirst] over a byte array slice, pairing the decoded [item] with [bytesConsumed].
@@ -995,7 +996,11 @@ internal fun writeConfiguredItem(
     config: CborEncoderConfig,
     inMapKey: Boolean = false,
 ) {
-    CborGenerator.encodeItemToOutputStream(out, root, config, inMapKey)
+    try {
+        CborGenerator.encodeItemToOutputStream(out, root, config, inMapKey)
+    } catch (e: CharacterCodingException) {
+        throw CborException("Invalid UTF-8 string", e)
+    }
 }
 
 @JvmSynthetic

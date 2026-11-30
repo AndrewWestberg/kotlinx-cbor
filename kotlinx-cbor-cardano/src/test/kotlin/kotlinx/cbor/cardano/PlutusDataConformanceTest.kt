@@ -622,11 +622,12 @@ class PlutusDataConformanceTest {
     @Test
     fun `Iterative traversals handle Constr List and Map trees at depth 5000 without StackOverflowError`() {
         val depth = 5_000
+        // Each PlutusData.Constr level encodes as a CBOR tag + 1 (or 2 for Tag 102) CBOR arrays
         val deepDecoderConfig =
             CborDecoderConfig(
                 duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_ALL,
                 validateBignumTags = false,
-                streamConstraints = CborStreamConstraints(maxNestingDepth = depth + 100),
+                streamConstraints = CborStreamConstraints(maxNestingDepth = depth * 2 + 200),
             )
 
         fun buildDeepConstr(leafValue: Long): PlutusData {
