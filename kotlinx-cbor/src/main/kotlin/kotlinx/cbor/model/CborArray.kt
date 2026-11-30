@@ -131,7 +131,7 @@ public class CborArray
 
         @JvmSynthetic
         internal fun readOnlyItems(): List<CborDataItem> {
-            if (chunked && cbor == null && rawItems.isEmpty() && !flowCollected) {
+            if (chunked && !hasRawWire && rawItems.isEmpty() && !flowCollected) {
                 if (chunkWriterFlow !== emptyFlow<CborDataItem>()) {
                     runBlocking { chunkWriterFlow.collect { rawItems.add(it) } }
                 }
