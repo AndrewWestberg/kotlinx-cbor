@@ -16,7 +16,6 @@ import java.io.ByteArrayOutputStream
 import java.lang.foreign.MemorySegment
 import java.math.BigInteger
 import java.nio.charset.CharacterCodingException
-import java.util.Base64
 
 @JvmSynthetic
 internal fun parseCborDiagnostic(
@@ -72,6 +71,18 @@ private sealed interface DiagFrame {
         var totalBytes: Long = 0L
     }
 
+    class ConcatString(
+        val parenthesized: Boolean,
+        val tag: CborTag?,
+        val openOffset: Int,
+        var lastPartOffset: Int,
+    ) : DiagFrame {
+        var byteOut: ByteArrayOutputStream? = null
+        var textOut: StringBuilder? = null
+        var partCount: Long = 0L
+        var totalBytes: Long = 0L
+    }
+
     class EmbeddedCbor(
         val tag: CborTag?,
         val openOffset: Int,
@@ -87,6 +98,7 @@ private class CborDiagnosticParser(
 ) {
     private val len: Int = input.length
     private var pos: Int = 0
+    private val cursor = IntArray(1)
     private val stack = ArrayDeque<DiagFrame>()
     private var activeDepth: Long = 0L
 
@@ -121,6 +133,10 @@ private class CborDiagnosticParser(
         while (true) {
             if (input[pos] == ',') {
                 fail("Unexpected leading or duplicate ',' in CBOR diagnostic sequence", pos)
+            }
+            val itemOffset = pos
+            if (results.size.toLong() + 1L > maxCollectionLength) {
+                fail("CBOR diagnostic sequence length exceeds maxCollectionLength ($maxCollectionLength)", itemOffset)
             }
             val item = parseNextRootItem()
             validateWithDecoderConfigIfNeeded(item)
@@ -161,6 +177,7 @@ private class CborDiagnosticParser(
     private fun parseNextRootItem(): CborDataItem {
         var pendingTag: CborTag? = null
         var completed: CborDataItem? = null
+        var completedOffset: Int = pos
 
         while (true) {
             if (completed == null) {
@@ -186,13 +203,13 @@ private class CborDiagnosticParser(
                             if (pos < len && input[pos] in '0'..'3') {
                                 widthInd = input[pos] - '0'
                                 pos++
-                                requireContainerHeaderDelimiter(openOffset, ']', "array")
+                                requireContainerHeaderDelimiter(openOffset, "array")
                             } else {
                                 if (!config.allowIndefiniteLength) {
                                     fail("Indefinite-length arrays are disabled by CborDecoderConfig", openOffset)
                                 }
                                 chunked = true
-                                requireContainerHeaderDelimiter(openOffset, ']', "array")
+                                requireContainerHeaderDelimiter(openOffset, "array")
                             }
                         }
                         skipWhitespaceAndComments()
@@ -201,6 +218,7 @@ private class CborDiagnosticParser(
                             rejectTrailingIndicator(pos, "']'")
                             activeDepth--
                             completed = buildArrayItem(ArrayList(0), itemTag, chunked, widthInd, openOffset)
+                            completedOffset = openOffset
                         } else {
                             stack.addLast(DiagFrame.ArrayContainer(itemTag, chunked, widthInd, openOffset))
                         }
@@ -219,13 +237,13 @@ private class CborDiagnosticParser(
                             if (pos < len && input[pos] in '0'..'3') {
                                 widthInd = input[pos] - '0'
                                 pos++
-                                requireContainerHeaderDelimiter(openOffset, '}', "map")
+                                requireContainerHeaderDelimiter(openOffset, "map")
                             } else {
                                 if (!config.allowIndefiniteLength) {
                                     fail("Indefinite-length maps are disabled by CborDecoderConfig", openOffset)
                                 }
                                 chunked = true
-                                requireContainerHeaderDelimiter(openOffset, '}', "map")
+                                requireContainerHeaderDelimiter(openOffset, "map")
                             }
                         }
                         skipWhitespaceAndComments()
@@ -234,6 +252,7 @@ private class CborDiagnosticParser(
                             rejectTrailingIndicator(pos, "'}'")
                             activeDepth--
                             completed = buildEmptyMapItem(itemTag, chunked, widthInd, openOffset)
+                            completedOffset = openOffset
                         } else {
                             val mapFrame =
                                 DiagFrame.MapContainer(
@@ -263,6 +282,7 @@ private class CborDiagnosticParser(
                             activeDepth--
                             val widthInd = parseOptionalWidthIndicator(allowBareIndefinite = false)
                             completed = buildDefiniteByteString(ByteArray(0), itemTag, widthInd, openOffset)
+                            completedOffset = openOffset
                         } else {
                             stack.addLast(DiagFrame.EmbeddedCbor(itemTag, openOffset))
                         }
@@ -270,51 +290,88 @@ private class CborDiagnosticParser(
 
                     '(' -> {
                         val openOffset = pos
-                        if (pos + 1 >= len || input[pos + 1] != '_') {
-                            fail("Unexpected '('; expected '(_' for indefinite-length chunked string", openOffset)
+                        if (pos + 1 < len && input[pos + 1] == '_') {
+                            if (!config.allowIndefiniteLength) {
+                                fail("Indefinite-length strings are disabled by CborDecoderConfig", openOffset)
+                            }
+                            pos += 2 // "(_"
+                            requireContainerHeaderDelimiter(openOffset, "indefinite string")
+                            skipWhitespaceAndComments()
+                            if (pos < len && input[pos] == ')') {
+                                fail("Empty indefinite chunked string '(_ )' is invalid; use ''_ or \"\"_", openOffset)
+                            }
+                            val itemTag = pendingTag
+                            pendingTag = null
+                            enterNesting(openOffset, "indefinite string")
+                            stack.addLast(DiagFrame.ChunkedString(itemTag, openOffset, pos))
+                        } else {
+                            val itemTag = pendingTag
+                            pendingTag = null
+                            enterNesting(openOffset, "concatenated string")
+                            pos++ // '('
+                            skipWhitespaceAndComments()
+                            if (pos >= len) {
+                                fail("Unclosed parenthesized string concatenation starting at offset $openOffset", pos)
+                            }
+                            if (input[pos] == ')') {
+                                fail("Empty parenthesized string concatenation '()' is invalid", openOffset)
+                            }
+                            stack.addLast(
+                                DiagFrame.ConcatString(
+                                    parenthesized = true,
+                                    tag = itemTag,
+                                    openOffset = openOffset,
+                                    lastPartOffset = pos,
+                                ),
+                            )
                         }
-                        if (!config.allowIndefiniteLength) {
-                            fail("Indefinite-length strings are disabled by CborDecoderConfig", openOffset)
-                        }
-                        pos += 2 // "(_"
-                        requireContainerHeaderDelimiter(openOffset, ')', "indefinite string")
-                        skipWhitespaceAndComments()
-                        if (pos < len && input[pos] == ')') {
-                            fail("Empty indefinite chunked string '(_ )' is invalid; use ''_ or \"\"_", openOffset)
-                        }
-                        val itemTag = pendingTag
-                        pendingTag = null
-                        enterNesting(openOffset, "indefinite string")
-                        stack.addLast(DiagFrame.ChunkedString(itemTag, openOffset, pos))
                     }
 
                     '"' -> {
+                        val startOffset = pos
                         val itemTag = pendingTag
                         pendingTag = null
                         completed = parseTextString(itemTag)
+                        completedOffset = startOffset
                     }
 
                     '\'' -> {
+                        val startOffset = pos
                         val itemTag = pendingTag
                         pendingTag = null
                         completed = parseSingleQuotedByteString(itemTag)
+                        completedOffset = startOffset
                     }
 
                     'h', 'H' -> {
+                        val startOffset = pos
                         if (pos + 1 < len && input[pos + 1] == '\'') {
                             val itemTag = pendingTag
                             pendingTag = null
                             completed = parseHexByteString(itemTag)
+                            completedOffset = startOffset
+                        } else if (pos + 3 < len && input[pos + 1] == '3' && input[pos + 2] == '2' && input[pos + 3] == '\'') {
+                            val itemTag = pendingTag
+                            pendingTag = null
+                            completed = parseBase32ByteString(itemTag, extendedHex = true)
+                            completedOffset = startOffset
                         } else {
                             fail("Unexpected token starting with '$ch'", pos)
                         }
                     }
 
                     'b', 'B' -> {
+                        val startOffset = pos
                         if (pos + 3 < len && input[pos + 1] == '6' && input[pos + 2] == '4' && input[pos + 3] == '\'') {
                             val itemTag = pendingTag
                             pendingTag = null
                             completed = parseBase64ByteString(itemTag)
+                            completedOffset = startOffset
+                        } else if (pos + 3 < len && input[pos + 1] == '3' && input[pos + 2] == '2' && input[pos + 3] == '\'') {
+                            val itemTag = pendingTag
+                            pendingTag = null
+                            completed = parseBase32ByteString(itemTag, extendedHex = false)
+                            completedOffset = startOffset
                         } else {
                             fail("Unexpected token starting with '$ch'", pos)
                         }
@@ -334,6 +391,7 @@ private class CborDiagnosticParser(
                             if (keywordOrFloat != null) {
                                 pendingTag = null
                                 completed = keywordOrFloat
+                                completedOffset = tokenOffset
                             } else {
                                 val parsedNum = scanNumberToken(tokenOffset)
                                 if (!parsedNum.negative && !parsedNum.isFloat && pos < len && input[pos] == '(') {
@@ -346,6 +404,7 @@ private class CborDiagnosticParser(
                                     val itemTag = pendingTag
                                     pendingTag = null
                                     completed = buildNumberDataItem(parsedNum, itemTag, tokenOffset)
+                                    completedOffset = tokenOffset
                                 }
                             }
                         } else {
@@ -356,13 +415,20 @@ private class CborDiagnosticParser(
                 continue
             }
 
-            // AFTER_VALUE: unwind any enclosing TagClose frames first, then deliver item to parent frame.
+            // AFTER_VALUE: handle adjacent string concatenation, unwind enclosing TagClose frames, then deliver item.
             var item: CborDataItem = completed
+            var itemOffset: Int = completedOffset
+            var closedTag = false
             completed = null
 
             while (true) {
+                if (!closedTag && stack.lastOrNull() !is DiagFrame.ConcatString && canContinueAdjacentConcat(item)) {
+                    pushAdjacentConcatFrame(item, itemOffset)
+                    break
+                }
+
                 while (stack.lastOrNull() is DiagFrame.TagClose) {
-                    stack.removeLast()
+                    val tagFrame = stack.removeLast() as DiagFrame.TagClose
                     skipWhitespaceAndComments()
                     if (pos >= len || input[pos] != ')') {
                         fail("Expected ')' to close CBOR tag", pos)
@@ -370,6 +436,8 @@ private class CborDiagnosticParser(
                     pos++ // ')'
                     rejectTrailingIndicator(pos, "')'")
                     activeDepth--
+                    itemOffset = tagFrame.openOffset
+                    closedTag = true
                 }
 
                 if (stack.isEmpty()) {
@@ -378,6 +446,41 @@ private class CborDiagnosticParser(
 
                 when (val top = stack.last()) {
                     is DiagFrame.TagClose -> error("Unreachable: TagClose frames already unwound")
+
+                    is DiagFrame.ConcatString -> {
+                        attachConcatFragment(top, item)
+                        if (top.parenthesized) {
+                            skipWhitespaceAndComments()
+                            if (pos >= len) {
+                                fail("Unclosed parenthesized string concatenation starting at offset ${top.openOffset}", pos)
+                            }
+                            if (input[pos] == ',') {
+                                fail(
+                                    "Unexpected ',' in parenthesized string concatenation; separate fragments with whitespace",
+                                    pos,
+                                )
+                            }
+                            if (input[pos] == ')') {
+                                pos++
+                                stack.removeLast()
+                                activeDepth--
+                                val widthInd = parseOptionalWidthIndicator(allowBareIndefinite = false)
+                                item = buildConcatStringItem(top, widthInd)
+                                itemOffset = top.openOffset
+                            } else {
+                                top.lastPartOffset = pos
+                                break
+                            }
+                        } else {
+                            if (canContinueAdjacentConcatForFrame(top)) {
+                                top.lastPartOffset = pos
+                                break
+                            }
+                            stack.removeLast()
+                            item = buildConcatStringItem(top, widthIndicator = -1)
+                            itemOffset = top.openOffset
+                        }
+                    }
 
                     is DiagFrame.ArrayContainer -> {
                         if (top.items.size.toLong() + 1L > maxCollectionLength) {
@@ -402,6 +505,7 @@ private class CborDiagnosticParser(
                             stack.removeLast()
                             activeDepth--
                             item = buildArrayItem(top.items, top.tag, top.chunked, top.widthIndicator, top.openOffset)
+                            itemOffset = top.openOffset
                         } else {
                             fail("Expected ',' or ']' in array", pos)
                         }
@@ -446,6 +550,7 @@ private class CborDiagnosticParser(
                                 stack.removeLast()
                                 activeDepth--
                                 item = buildMapItem(top)
+                                itemOffset = top.openOffset
                             } else {
                                 fail("Expected ',' or '}' in map", pos)
                             }
@@ -473,12 +578,16 @@ private class CborDiagnosticParser(
                             stack.removeLast()
                             activeDepth--
                             item = buildChunkedStringItem(top)
+                            itemOffset = top.openOffset
                         } else {
                             fail("Expected ',' or ')' in indefinite string", pos)
                         }
                     }
 
                     is DiagFrame.EmbeddedCbor -> {
+                        if (top.itemCount + 1L > maxCollectionLength) {
+                            fail("Embedded CBOR item count exceeds maxCollectionLength ($maxCollectionLength)", top.openOffset)
+                        }
                         val encCfg =
                             if (config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.KEEP_ALL) {
                                 CborEncoderConfig.DEFAULT.copy(allowDuplicateMapKeys = true)
@@ -508,6 +617,7 @@ private class CborDiagnosticParser(
                             activeDepth--
                             val widthInd = parseOptionalWidthIndicator(allowBareIndefinite = false)
                             item = buildDefiniteByteString(top.encodedBytes.toByteArray(), top.tag, widthInd, top.openOffset)
+                            itemOffset = top.openOffset
                         } else {
                             fail("Expected ',' or '>>' in embedded CBOR byte string", pos)
                         }
@@ -529,14 +639,13 @@ private class CborDiagnosticParser(
 
     private fun requireContainerHeaderDelimiter(
         openOffset: Int,
-        closingChar: Char,
         containerKind: String,
     ) {
         if (pos >= len) {
             fail("Unclosed $containerKind starting at offset $openOffset", pos)
         }
         val next = input[pos]
-        if (next != closingChar && !isWhitespaceChar(next) && next != '/' && next != '#') {
+        if (isAsciiAlnum(next) || next == '_') {
             fail("Invalid encoding indicator in $containerKind header near '${previewChar(next)}'", pos)
         }
     }
@@ -946,16 +1055,14 @@ private class CborDiagnosticParser(
     ): CborDataItem {
         if (num.isFloat) {
             val token = input.substring(num.tokenStart, num.tokenEnd)
-            val parsed =
-                try {
-                    java.lang.Double.parseDouble(token)
-                } catch (e: NumberFormatException) {
-                    fail("Invalid floating-point literal '$token'", offset, e)
-                }
-            if (parsed.isInfinite() || parsed.isNaN()) {
-                fail("Floating-point literal '$token' overflows IEEE 754 binary64 range", offset)
-            }
-            return buildFloatItem(parsed, num.widthIndicator, tag)
+            return CborDiagnosticLiterals.parseFiniteFloat(
+                token = token,
+                radix = num.radix,
+                widthIndicator = num.widthIndicator,
+                tag = tag,
+                offset = offset,
+                fail = ::fail,
+            )
         }
 
         // Fast path for <= 18-digit decimal integers (zero BigInteger allocation)
@@ -1081,7 +1188,9 @@ private class CborDiagnosticParser(
 
     private fun parseTextString(tag: CborTag?): CborTextString {
         val startOffset = pos
-        val text = parseQuotedUtf8Text(quoteChar = '"')
+        cursor[0] = pos
+        val text = CborDiagnosticLiterals.parseQuotedUtf8Text(input, '"', cursor, ::fail)
+        pos = cursor[0]
         val isEmpty = text.isEmpty()
         val indicator = parseOptionalWidthIndicator(allowBareIndefinite = isEmpty)
         if (indicator == BARE_INDEFINITE_INDICATOR) {
@@ -1104,7 +1213,9 @@ private class CborDiagnosticParser(
 
     private fun parseSingleQuotedByteString(tag: CborTag?): CborByteString {
         val startOffset = pos
-        val text = parseQuotedUtf8Text(quoteChar = '\'')
+        cursor[0] = pos
+        val text = CborDiagnosticLiterals.parseQuotedUtf8Text(input, '\'', cursor, ::fail)
+        pos = cursor[0]
         val isEmpty = text.isEmpty()
         val indicator = parseOptionalWidthIndicator(allowBareIndefinite = isEmpty)
         if (indicator == BARE_INDEFINITE_INDICATOR) {
@@ -1115,96 +1226,6 @@ private class CborDiagnosticParser(
         }
         val utf8Bytes = encodeStrictUtf8(text, startOffset)
         return buildDefiniteByteString(utf8Bytes, tag, indicator, startOffset)
-    }
-
-    private fun parseQuotedUtf8Text(quoteChar: Char): String {
-        val startOffset = pos
-        pos++ // opening quote
-        val sb = StringBuilder()
-        while (pos < len) {
-            val ch = input[pos++]
-            if (ch == quoteChar) {
-                return sb.toString()
-            }
-            if (ch == '\\') {
-                if (pos >= len) {
-                    fail("Unclosed string literal starting at offset $startOffset", startOffset)
-                }
-                when (val esc = input[pos++]) {
-                    '"' ->
-                        if (quoteChar == '"') {
-                            sb.append('"')
-                        } else {
-                            sb.append('"')
-                        }
-                    '\'' ->
-                        if (quoteChar == '\'') {
-                            sb.append('\'')
-                        } else {
-                            fail("Invalid escape sequence \\' in double-quoted text string", pos - 2)
-                        }
-                    '\\' -> sb.append('\\')
-                    '/' -> sb.append('/')
-                    'b' -> sb.append('\b')
-                    'f' -> sb.append('\u000c')
-                    'n' -> sb.append('\n')
-                    'r' -> sb.append('\r')
-                    't' -> sb.append('\t')
-                    'u' -> {
-                        val escOffset = pos - 2
-                        val codeUnit = readFourHexDigits(escOffset)
-                        if (codeUnit in 0xDC00..0xDFFF) {
-                            fail("Lone UTF-16 low surrogate \\u${codeUnit.toString(16).padStart(4, '0')} in string", escOffset)
-                        }
-                        if (codeUnit in 0xD800..0xDBFF) {
-                            if (pos + 2 > len || input[pos] != '\\' || input[pos + 1] != 'u') {
-                                fail("Unpaired UTF-16 high surrogate \\u${codeUnit.toString(16).padStart(4, '0')} in string", escOffset)
-                            }
-                            pos += 2 // "\u"
-                            val lowUnit = readFourHexDigits(pos - 2)
-                            if (lowUnit !in 0xDC00..0xDFFF) {
-                                fail(
-                                    "Expected UTF-16 low surrogate after \\u${codeUnit.toString(16).padStart(4, '0')}, " +
-                                        "got \\u${lowUnit.toString(16).padStart(4, '0')}",
-                                    pos - 6,
-                                )
-                            }
-                            sb.append(codeUnit.toChar()).append(lowUnit.toChar())
-                        } else {
-                            sb.append(codeUnit.toChar())
-                        }
-                    }
-                    else -> fail("Invalid string escape sequence '\\${previewChar(esc)}'", pos - 2)
-                }
-            } else if (ch.code < 0x20) {
-                fail("Unescaped control character (0x${ch.code.toString(16).padStart(2, '0')}) in string literal", pos - 1)
-            } else if (ch.isHighSurrogate()) {
-                if (pos >= len || !input[pos].isLowSurrogate()) {
-                    fail("Unpaired UTF-16 high surrogate in string literal", pos - 1)
-                }
-                sb.append(ch).append(input[pos++])
-            } else if (ch.isLowSurrogate()) {
-                fail("Unpaired UTF-16 low surrogate in string literal", pos - 1)
-            } else {
-                sb.append(ch)
-            }
-        }
-        fail("Unclosed string literal starting at offset $startOffset", startOffset)
-    }
-
-    private fun readFourHexDigits(escapeOffset: Int): Int {
-        if (pos + 4 > len) {
-            fail("Truncated \\uXXXX escape in string literal", escapeOffset)
-        }
-        var value = 0
-        repeat(4) {
-            val d = hexDigitValue(input[pos++])
-            if (d < 0) {
-                fail("Invalid hex digit in \\uXXXX escape", pos - 1)
-            }
-            value = (value shl 4) or d
-        }
-        return value
     }
 
     private fun encodeStrictUtf8(
@@ -1219,126 +1240,183 @@ private class CborDiagnosticParser(
 
     private fun parseHexByteString(tag: CborTag?): CborByteString {
         val startOffset = pos
-        pos += 2 // h'
-        val out = ByteArrayOutputStream()
-        var highNibble = -1
-        var closed = false
-
-        while (pos < len) {
-            val ch = input[pos]
-            if (ch == '\'') {
-                pos++
-                closed = true
-                break
-            }
-            if (isWhitespaceChar(ch) || ch == '/' || ch == '#') {
-                skipWhitespaceAndComments()
-                continue
-            }
-            val nibble = hexDigitValue(ch)
-            if (nibble < 0) {
-                fail("Invalid hexadecimal character '${previewChar(ch)}' in h'...' byte string", pos)
-            }
-            pos++
-            if (highNibble < 0) {
-                highNibble = nibble
-            } else {
-                if (out.size().toLong() + 1L > maxStringBytes) {
-                    fail("Hex byte string exceeds maxStringBytes ($maxStringBytes)", startOffset)
-                }
-                out.write((highNibble shl 4) or nibble)
-                highNibble = -1
-            }
-        }
-
-        if (!closed) {
-            fail("Unclosed h'...' byte string literal starting at offset $startOffset", startOffset)
-        }
-        if (highNibble >= 0) {
-            fail("Odd number of hexadecimal digits in h'...' byte string", startOffset)
-        }
+        cursor[0] = pos
+        val decoded = CborDiagnosticLiterals.decodeHexByteString(input, cursor, maxStringBytes, ::fail)
+        pos = cursor[0]
         val widthInd = parseOptionalWidthIndicator(allowBareIndefinite = false)
-        return buildDefiniteByteString(out.toByteArray(), tag, widthInd, startOffset)
+        return buildDefiniteByteString(decoded, tag, widthInd, startOffset)
     }
 
     private fun parseBase64ByteString(tag: CborTag?): CborByteString {
         val startOffset = pos
-        pos += 4 // b64'
-        val cleaned = StringBuilder()
-        var closed = false
-
-        while (pos < len) {
-            val ch = input[pos]
-            if (ch == '\'') {
-                pos++
-                closed = true
-                break
-            }
-            if (isWhitespaceChar(ch) || (ch == '/' && isSlashCommentInBase64())) {
-                skipWhitespaceAndComments()
-                continue
-            }
-            if (ch == '#') {
-                skipWhitespaceAndComments()
-                continue
-            }
-            when {
-                ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '+' || ch == '/' || ch == '=' -> cleaned.append(ch)
-                ch == '-' -> cleaned.append('+')
-                ch == '_' -> cleaned.append('/')
-                else -> fail("Invalid Base64 character '${previewChar(ch)}' in b64'...' byte string", pos)
-            }
-            pos++
-        }
-
-        if (!closed) {
-            fail("Unclosed b64'...' byte string literal starting at offset $startOffset", startOffset)
-        }
-
+        cursor[0] = pos
+        val decoded = CborDiagnosticLiterals.decodeBase64ByteString(input, cursor, maxStringBytes, ::fail)
+        pos = cursor[0]
         val widthInd = parseOptionalWidthIndicator(allowBareIndefinite = false)
-        if (cleaned.isEmpty()) {
-            return buildDefiniteByteString(ByteArray(0), tag, widthInd, startOffset)
-        }
-
-        val firstEq = cleaned.indexOf("=")
-        if (firstEq >= 0) {
-            if (cleaned.length % 4 != 0 || firstEq < cleaned.length - 2) {
-                fail("Invalid '=' padding in b64'...' byte string", startOffset)
-            }
-            for (i in firstEq until cleaned.length) {
-                if (cleaned[i] != '=') {
-                    fail("Invalid character after '=' padding in b64'...' byte string", startOffset)
-                }
-            }
-        } else {
-            if (cleaned.length % 4 == 1) {
-                fail("Invalid Base64 length (${cleaned.length}) in b64'...' byte string", startOffset)
-            }
-            while (cleaned.length % 4 != 0) {
-                cleaned.append('=')
-            }
-        }
-
-        val decoded =
-            try {
-                Base64.getDecoder().decode(cleaned.toString())
-            } catch (e: IllegalArgumentException) {
-                fail("Invalid Base64 payload in b64'...' byte string", startOffset, e)
-            }
         return buildDefiniteByteString(decoded, tag, widthInd, startOffset)
     }
 
-    /**
-     * Distinguishes RFC 4648 standard Base64 `'/'` data characters (index 63) from EDN `/ ... /`
-     * inline comments inside `b64'...'` literals by treating `'/'` followed by whitespace and a
-     * matching closing `'/'` before `'` as an inline comment.
-     */
-    private fun isSlashCommentInBase64(): Boolean {
-        if (pos + 1 >= len) return false
-        if (!isWhitespaceChar(input[pos + 1])) return false
-        val closeSlash = input.indexOf('/', pos + 2)
-        val closeQuote = input.indexOf('\'', pos + 2)
-        return closeSlash > 0 && (closeQuote < 0 || closeSlash < closeQuote)
+    private fun parseBase32ByteString(
+        tag: CborTag?,
+        extendedHex: Boolean,
+    ): CborByteString {
+        val startOffset = pos
+        cursor[0] = pos
+        val decoded = CborDiagnosticLiterals.decodeBase32ByteString(input, cursor, extendedHex, maxStringBytes, ::fail)
+        pos = cursor[0]
+        val widthInd = parseOptionalWidthIndicator(allowBareIndefinite = false)
+        return buildDefiniteByteString(decoded, tag, widthInd, startOffset)
+    }
+
+    private fun canContinueAdjacentConcat(item: CborDataItem): Boolean {
+        if ((item !is CborTextString || item.chunked) && (item !is CborByteString || item.chunked)) {
+            return false
+        }
+        skipWhitespaceAndComments()
+        if (pos >= len) return false
+        return if (item is CborTextString) {
+            startsDefiniteTextFragmentAtPos()
+        } else {
+            startsDefiniteByteFragmentAtPos()
+        }
+    }
+
+    private fun canContinueAdjacentConcatForFrame(frame: DiagFrame.ConcatString): Boolean {
+        skipWhitespaceAndComments()
+        if (pos >= len) return false
+        return if (frame.textOut != null) {
+            startsDefiniteTextFragmentAtPos()
+        } else {
+            startsDefiniteByteFragmentAtPos()
+        }
+    }
+
+    private fun startsDefiniteTextFragmentAtPos(): Boolean {
+        val ch = input[pos]
+        if (ch == '"') {
+            return !(
+                pos + 2 < len &&
+                    input[pos + 1] == '"' &&
+                    input[pos + 2] == '_' &&
+                    (pos + 3 >= len || input[pos + 3] !in '0'..'3')
+            )
+        }
+        return ch == '(' && (pos + 1 >= len || input[pos + 1] != '_')
+    }
+
+    private fun startsDefiniteByteFragmentAtPos(): Boolean {
+        return when (input[pos]) {
+            '\'' ->
+                !(
+                    pos + 2 < len &&
+                        input[pos + 1] == '\'' &&
+                        input[pos + 2] == '_' &&
+                        (pos + 3 >= len || input[pos + 3] !in '0'..'3')
+                )
+            'h', 'H' ->
+                (pos + 1 < len && input[pos + 1] == '\'') ||
+                    (pos + 3 < len && input[pos + 1] == '3' && input[pos + 2] == '2' && input[pos + 3] == '\'')
+            'b', 'B' ->
+                pos + 3 < len &&
+                    ((input[pos + 1] == '6' && input[pos + 2] == '4') || (input[pos + 1] == '3' && input[pos + 2] == '2')) &&
+                    input[pos + 3] == '\''
+            '<' -> pos + 1 < len && input[pos + 1] == '<'
+            '(' -> pos + 1 >= len || input[pos + 1] != '_'
+            else -> false
+        }
+    }
+
+    private fun pushAdjacentConcatFrame(
+        firstItem: CborDataItem,
+        firstOffset: Int,
+    ) {
+        val frame =
+            DiagFrame.ConcatString(
+                parenthesized = false,
+                tag = firstItem.tag,
+                openOffset = firstOffset,
+                lastPartOffset = firstOffset,
+            )
+        attachConcatFragment(frame, firstItem, allowInitialTag = true)
+        frame.lastPartOffset = pos
+        stack.addLast(frame)
+    }
+
+    private fun attachConcatFragment(
+        frame: DiagFrame.ConcatString,
+        item: CborDataItem,
+        allowInitialTag: Boolean = false,
+    ) {
+        if (!allowInitialTag && item.tag != null) {
+            fail("Concatenated string fragments must be untagged", frame.lastPartOffset)
+        }
+        if (item.hasRawWire) {
+            fail("Encoding width indicator is not permitted on concatenated string fragment", frame.lastPartOffset)
+        }
+        if (frame.partCount + 1L > maxChunks) {
+            fail("Concatenated string fragment count exceeds maxChunks ($maxChunks)", frame.lastPartOffset)
+        }
+        frame.partCount++
+        when (item) {
+            is CborByteString -> {
+                if (item.chunked) {
+                    fail("Indefinite-length byte string is not allowed in definite string concatenation", frame.lastPartOffset)
+                }
+                if (frame.textOut != null) {
+                    fail("Mixed string types in string concatenation: expected text string, got byte string", frame.lastPartOffset)
+                }
+                val bytes = item.toByteArray()
+                if (bytes.size.toLong() > maxStringBytes - frame.totalBytes) {
+                    fail("Concatenated byte string total length exceeds maxStringBytes ($maxStringBytes)", frame.lastPartOffset)
+                }
+                frame.totalBytes += bytes.size.toLong()
+                val out = frame.byteOut ?: ByteArrayOutputStream(bytes.size.coerceAtLeast(16)).also { frame.byteOut = it }
+                out.write(bytes)
+            }
+            is CborTextString -> {
+                if (item.chunked) {
+                    fail("Indefinite-length text string is not allowed in definite string concatenation", frame.lastPartOffset)
+                }
+                if (frame.byteOut != null) {
+                    fail("Mixed string types in string concatenation: expected byte string, got text string", frame.lastPartOffset)
+                }
+                val utf8Len = item.longByteBuffer.limit
+                if (utf8Len > maxStringBytes - frame.totalBytes) {
+                    fail("Concatenated text string UTF-8 length exceeds maxStringBytes ($maxStringBytes)", frame.lastPartOffset)
+                }
+                frame.totalBytes += utf8Len
+                val sb = frame.textOut ?: StringBuilder(item.value.length.coerceAtLeast(16)).also { frame.textOut = it }
+                sb.append(item.value)
+            }
+            else ->
+                fail(
+                    "Concatenated string fragments must be definite byte or text strings, got ${item.majorType}",
+                    frame.lastPartOffset,
+                )
+        }
+    }
+
+    private fun buildConcatStringItem(
+        frame: DiagFrame.ConcatString,
+        widthIndicator: Int,
+    ): CborDataItem {
+        val byteOut = frame.byteOut
+        if (byteOut != null) {
+            return buildDefiniteByteString(byteOut.toByteArray(), frame.tag, widthIndicator, frame.openOffset)
+        }
+        val text = frame.textOut!!.toString()
+        if (widthIndicator < 0) {
+            return CborTextString(text, tag = frame.tag)
+        }
+        val utf8Bytes = encodeStrictUtf8(text, frame.openOffset)
+        validateWidthFitsArgument(
+            utf8Bytes.size.toULong(),
+            widthIndicator,
+            "text string UTF-8 length ${utf8Bytes.size}",
+            frame.openOffset,
+        )
+        val slice = encodePayloadSlice(CborMajorType.TEXT_STRING.value, widthIndicator, utf8Bytes)
+        return CborTextString.trusted(tag = frame.tag, cbor = slice, value = text)
     }
 
     private fun parseOptionalWidthIndicator(allowBareIndefinite: Boolean): Int {
@@ -1552,17 +1630,20 @@ private class CborDiagnosticParser(
             } else {
                 null
             }
-        if (frame.chunked || frame.widthIndicator < 0) {
-            if (keepAllPairs != null) {
-                return CborMap.fromEntries(keepAllPairs, tag = frame.tag, chunked = frame.chunked)
-            }
+        if (frame.widthIndicator < 0 && keepAllPairs == null) {
             return CborMap(frame.entries, tag = frame.tag, chunked = frame.chunked)
         }
 
         val entryCount = (keepAllPairs?.size ?: frame.entries.size).toULong()
-        validateWidthFitsArgument(entryCount, frame.widthIndicator, "CBOR map length $entryCount", frame.openOffset)
         val out = ByteArrayOutputStream()
-        writeHeaderWithIndicator(out, CborMajorType.MAP.value, frame.widthIndicator, entryCount)
+        if (frame.chunked) {
+            out.write(0xbf)
+        } else if (frame.widthIndicator >= 0) {
+            validateWidthFitsArgument(entryCount, frame.widthIndicator, "CBOR map length $entryCount", frame.openOffset)
+            writeHeaderWithIndicator(out, CborMajorType.MAP.value, frame.widthIndicator, entryCount)
+        } else {
+            writePreferredHeader(out, CborMajorType.MAP.value, entryCount)
+        }
         val encCfg =
             if (config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.KEEP_ALL) {
                 CborEncoderConfig.DEFAULT.copy(allowDuplicateMapKeys = true)
@@ -1580,11 +1661,14 @@ private class CborDiagnosticParser(
                 writeConfiguredItem(out, v, encCfg, inMapKey = false)
             }
         }
+        if (frame.chunked) {
+            out.write(0xff)
+        }
         return CborMap.trusted(
             items = frame.entries,
             tag = frame.tag,
             cbor = MemorySegment.ofArray(out.toByteArray()),
-            chunked = false,
+            chunked = frame.chunked,
             rawEntryPairs = keepAllPairs,
         )
     }
@@ -1645,6 +1729,20 @@ private class CborDiagnosticParser(
         out.write((major shl 5) or (24 + widthIndicator))
         for (shift in (argBytes - 1) * 8 downTo 0 step 8) {
             out.write(((arg shr shift) and 0xffuL).toInt())
+        }
+    }
+
+    private fun writePreferredHeader(
+        out: ByteArrayOutputStream,
+        major: Int,
+        arg: ULong,
+    ) {
+        when {
+            arg < 24uL -> out.write((major shl 5) or arg.toInt())
+            arg <= 0xffuL -> writeHeaderWithIndicator(out, major, 0, arg)
+            arg <= 0xffffuL -> writeHeaderWithIndicator(out, major, 1, arg)
+            arg <= 0xffffffffuL -> writeHeaderWithIndicator(out, major, 2, arg)
+            else -> writeHeaderWithIndicator(out, major, 3, arg)
         }
     }
 
@@ -1728,6 +1826,7 @@ private class CborDiagnosticParser(
                 }
             }
             is DiagFrame.ChunkedString -> sb.append("[chunk ").append(frame.chunkCount).append(']')
+            is DiagFrame.ConcatString -> sb.append("[concat ").append(frame.partCount).append(']')
             is DiagFrame.EmbeddedCbor -> sb.append("[embedded ").append(frame.itemCount).append(']')
             is DiagFrame.TagClose -> {}
         }
@@ -1736,19 +1835,9 @@ private class CborDiagnosticParser(
     companion object {
         private const val BARE_INDEFINITE_INDICATOR = -2
 
-        private fun isWhitespaceChar(ch: Char): Boolean = ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n'
-
         private fun isAsciiAlnum(ch: Char): Boolean = ch in '0'..'9' || ch in 'a'..'z' || ch in 'A'..'Z'
 
         private fun isHexDigit(ch: Char): Boolean = ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F'
-
-        private fun hexDigitValue(ch: Char): Int =
-            when (ch) {
-                in '0'..'9' -> ch - '0'
-                in 'a'..'f' -> ch - 'a' + 10
-                in 'A'..'F' -> ch - 'A' + 10
-                else -> -1
-            }
 
         private fun previewChar(ch: Char): String =
             if (ch.code in 0x20..0x7e) {

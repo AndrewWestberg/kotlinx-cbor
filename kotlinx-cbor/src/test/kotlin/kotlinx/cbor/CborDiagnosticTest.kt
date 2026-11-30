@@ -373,8 +373,12 @@ class CborDiagnosticTest {
                 { / map start /
                     "hex": h'dead / inner hex comment / beef # hex eol comment
                         0102',
-                    "b64": b64'AQID / inner b64 comment / BA==',
+                    "b64": b64'AQID # inner b64 eol comment
+                        BA==',
                     "b64Slashes": b64'////',
+                    "b32": b32'CI2F / inner b32 comment / M6A',
+                    "h32": h32'28p1 # inner h32 comment
+                        a5u0',
                     "arr": [1 / c1 /, 2 # c2
                         , 3]
                 }
@@ -387,6 +391,8 @@ class CborDiagnosticTest {
         assertContentEquals("deadbeef0102".hexToByteArray(), (innerMap[CborTextString("hex")] as CborByteString).toByteArray())
         assertContentEquals(byteArrayOf(1, 2, 3, 4), (innerMap[CborTextString("b64")] as CborByteString).toByteArray())
         assertContentEquals("ffffff".hexToByteArray(), (innerMap[CborTextString("b64Slashes")] as CborByteString).toByteArray())
+        assertContentEquals("12345678".hexToByteArray(), (innerMap[CborTextString("b32")] as CborByteString).toByteArray())
+        assertContentEquals("12321517c0".hexToByteArray(), (innerMap[CborTextString("h32")] as CborByteString).toByteArray())
         assertEquals(CborArray(mutableListOf(CborInteger(1), CborInteger(2), CborInteger(3))), innerMap[CborTextString("arr")])
 
         // Single-quoted UTF-8 byte strings, escapes, surrogate pairs, width indicators, and ''_
@@ -396,14 +402,48 @@ class CborDiagnosticTest {
         assertEquals("580568656c6c6f", CborDiagnosticNotation.parseToByteArray("'hello'_0").toHexString())
         assertEquals("5fff", CborDiagnosticNotation.parseToByteArray("''_").toHexString())
 
-        // Base64 and Base64url byte strings (padded, unpadded, empty, width indicator)
+        // Base64 and Base64url byte strings (slashes as sextet 63, # comments, padded, unpadded, empty, width indicator)
         assertContentEquals(byteArrayOf(1, 2, 3, 4), (CborDiagnosticNotation.parse("b64'AQIDBA=='") as CborByteString).toByteArray())
         assertContentEquals(byteArrayOf(1, 2, 3, 4), (CborDiagnosticNotation.parse("b64'AQIDBA'") as CborByteString).toByteArray())
         assertContentEquals("fbff".hexToByteArray(), (CborDiagnosticNotation.parse("b64'-_8'") as CborByteString).toByteArray())
         assertContentEquals(byteArrayOf(), (CborDiagnosticNotation.parse("b64''") as CborByteString).toByteArray())
         assertEquals("580101", CborDiagnosticNotation.parseToByteArray("b64'AQ=='_0").toHexString())
+        assertEquals("43ffffff", CborDiagnosticNotation.parseToByteArray("b64'/ / / /'").toHexString())
+        assertEquals("43ffffff", CborDiagnosticNotation.parseToByteArray("b64'// //'").toHexString())
+        assertEquals("47010fdc9a7b7f04", CborDiagnosticNotation.parseToByteArray("b64'AQ/cmnt/BA=='").toHexString())
+        assertEquals("4401020304", CborDiagnosticNotation.parseToByteArray("b64'AQID # c\n BA=='").toHexString())
+        assertFailsWith<CborException> { CborDiagnosticNotation.parse("b64'+_=='") }
 
-        // Hex, octal, and binary integers + width indicators + >64-bit bignums + tagged bignums
+        // Base32 (b32'...') and Extended Hex Base32 (h32'...') byte strings
+        assertEquals("4412345678", CborDiagnosticNotation.parseToByteArray("b32'CI2FM6A'").toHexString())
+        assertEquals("4412345678", CborDiagnosticNotation.parseToByteArray("b32'ci2fm6a='").toHexString())
+        assertEquals("4512321517c0", CborDiagnosticNotation.parseToByteArray("h32'28p1a5u0'").toHexString())
+        assertEquals("46666f6f626172", CborDiagnosticNotation.parseToByteArray("b32'MZXW6YTBOI======'").toHexString())
+        assertEquals("46666f6f626172", CborDiagnosticNotation.parseToByteArray("h32'CPNMUOJ1E8======'").toHexString())
+        assertEquals("40", CborDiagnosticNotation.parseToByteArray("b32''").toHexString())
+        assertEquals("580166", CborDiagnosticNotation.parseToByteArray("h32'CO'_0").toHexString())
+
+        // Parenthesized and whitespace-adjacent definite string concatenation (RFC 8610 Appendix G.4)
+        assertEquals(CborTextString("helloworld"), CborDiagnosticNotation.parse("(\"hello\" \"world\")"))
+        assertEquals(CborTextString("hello world!"), CborDiagnosticNotation.parse("\"hello \" (\"world\" \"!\")"))
+        assertEquals("780a68656c6c6f776f726c64", CborDiagnosticNotation.parseToByteArray("(\"hello\" \"world\")_0").toHexString())
+        assertEquals(
+            CborByteString("hello!".encodeToByteArray()),
+            CborDiagnosticNotation.parse("('hel' / c / h'6c6f' b64'IQ==')"),
+        )
+        assertEquals(
+            CborTextString("http://example.com/foo", tag = CborTag(32uL)),
+            CborDiagnosticNotation.parse("32(\"http://example.com/\" \"foo\")"),
+        )
+
+        // Spaceless non-alphanumeric delimiters after container indicators (RFC 8949 Section 8.1)
+        assertEquals("9f6161ff", CborDiagnosticNotation.parseToByteArray("[_\"a\"]").toHexString())
+        assertEquals("7f6161ff", CborDiagnosticNotation.parseToByteArray("(_\"a\")").toHexString())
+        assertEquals("bf616101ff", CborDiagnosticNotation.parseToByteArray("{_\"a\": 1}").toHexString())
+        assertEquals("98016161", CborDiagnosticNotation.parseToByteArray("[_0\"a\"]").toHexString())
+        assertEquals("b801616101", CborDiagnosticNotation.parseToByteArray("{_0\"a\": 1}").toHexString())
+
+        // Hex, octal, and binary integers + width indicators + >64-bit bignums + non-minimal bignum round-trips
         assertEquals(CborInteger(255), CborDiagnosticNotation.parse("0xff"))
         assertEquals(CborInteger(-16), CborDiagnosticNotation.parse("-0x10"))
         assertEquals("1b00000000deadbeef", CborDiagnosticNotation.parseToByteArray("0xdeadbeef_3").toHexString())
@@ -427,12 +467,54 @@ class CborDiagnosticTest {
         assertEquals("55799(18446744073709551616)", taggedBignum.toDiagnosticNotation())
         assertEquals("55799(2(h'010000000000000000'))", taggedBignum.toDiagnosticNotation(interpretBignums = false))
 
-        // Hex floats and +Infinity
+        val nonMinimalBignumHexes =
+            listOf(
+                "c240" to "2(h'')",
+                "c340" to "3(h'')",
+                "c24101" to "2(h'01')",
+                "d9d9f7c240" to "55799(2(h''))",
+                "c24a00010000000000000000" to "2(h'00010000000000000000')",
+                "c25f49010000000000000000ff" to "2((_ h'010000000000000000'))",
+            )
+        for ((hex, expectedDiag) in nonMinimalBignumHexes) {
+            val decodedBignum = decode(hex)
+            val formatted = CborDiagnosticNotation.format(decodedBignum)
+            assertEquals(expectedDiag, formatted, "Non-minimal bignum diagnostic mismatch for $hex")
+            val reparsed = CborDiagnosticNotation.parse(formatted)
+            assertEquals(hex, Cbor.encodeToByteArray(reparsed).toHexString(), "Non-minimal bignum wire round-trip mismatch for $hex")
+        }
+
+        val widthIndicatedBignumHexes =
+            listOf(
+                "d80249010000000000000000" to "2_0(h'010000000000000000')",
+                "c25809010000000000000000" to "2(h'010000000000000000'_0)",
+            )
+        for ((hex, expectedDiag) in widthIndicatedBignumHexes) {
+            val decodedBignum = decode(hex)
+            val formatted = CborDiagnosticNotation.format(decodedBignum, encodingIndicators = true)
+            assertEquals(expectedDiag, formatted, "Width-indicated bignum diagnostic mismatch for $hex")
+            val reparsed = CborDiagnosticNotation.parse(formatted)
+            assertEquals(hex, Cbor.encodeToByteArray(reparsed).toHexString(), "Width-indicated bignum wire round-trip mismatch for $hex")
+        }
+
+        // Single-step narrow float rounding, finite overflow rejection, hex floats, and explicit infinities
         assertEquals("f93e00", CborDiagnosticNotation.parseToByteArray("0x1.8p0").toHexString())
         assertEquals("f9b400", CborDiagnosticNotation.parseToByteArray("-0x1.0p-2").toHexString())
         assertEquals("fb3ff8000000000000", CborDiagnosticNotation.parseToByteArray("0x1.8p0_3").toHexString())
+        assertEquals("f93c01", CborDiagnosticNotation.parseToByteArray("1.00146484374999997_1").toHexString())
+        assertEquals("f9bc01", CborDiagnosticNotation.parseToByteArray("-1.00146484374999997_1").toHexString())
+        assertEquals("f93c02", CborDiagnosticNotation.parseToByteArray("1.00146484375_1").toHexString())
+        assertEquals("f93c01", CborDiagnosticNotation.parseToByteArray("1.00048828125000001_1").toHexString())
+        assertEquals("f97bff", CborDiagnosticNotation.parseToByteArray("65519.99999999999999_1").toHexString())
+        assertEquals("f93c01", CborDiagnosticNotation.parseToByteArray("0x1.005ffffffffff8p0_1").toHexString())
         assertEquals("f97c00", CborDiagnosticNotation.parseToByteArray("+Infinity").toHexString())
+        assertEquals("f97c00", CborDiagnosticNotation.parseToByteArray("Infinity_1").toHexString())
         assertEquals("fa7f800000", CborDiagnosticNotation.parseToByteArray("+Infinity_2").toHexString())
+        assertEquals("fa7f800000", CborDiagnosticNotation.parseToByteArray("Infinity_2").toHexString())
+        assertFailsWith<CborException> { CborDiagnosticNotation.parse("100000.0_1") }
+        assertFailsWith<CborException> { CborDiagnosticNotation.parse("65520.0_1") }
+        assertFailsWith<CborException> { CborDiagnosticNotation.parse("1e99999999_1") }
+        assertFailsWith<CborException> { CborDiagnosticNotation.parse("1e40_2") }
 
         // Embedded CBOR << ... >>
         assertEquals("40", CborDiagnosticNotation.parseToByteArray("<< >>").toHexString())
@@ -459,8 +541,16 @@ class CborDiagnosticTest {
             listOf(CborInteger(1), CborTextString("two"), CborMap(mutableMapOf(CborInteger(3) to CborSimpleValue.NULL))),
             CborDiagnosticNotation.parseSequence("1 \"two\"\n{3: null}"),
         )
+        assertEquals(
+            listOf(CborTextString("Hello world")),
+            CborDiagnosticNotation.parseSequence("\"Hello \" \"world\""),
+        )
+        assertEquals(
+            listOf(CborTextString("Hello "), CborTextString("world")),
+            CborDiagnosticNotation.parseSequence("\"Hello \", \"world\""),
+        )
 
-        // Duplicate map key policies
+        // Duplicate map key policies: formatting, width indicators, and Cbor.DEFAULT.encodeToByteArray
         assertFailsWith<CborException> {
             CborDiagnosticNotation.parse("{\"a\": 1, \"a\": 2}", duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT)
         }
@@ -478,6 +568,33 @@ class CborDiagnosticTest {
             ) as CborMap
         assertEquals(2, overwriteLast.getInt("a"))
 
+        val keepAllConfig = CborDecoderConfig(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_ALL)
+        val decodedDup = decode("a2616101616102", keepAllConfig)
+        assertEquals("{\"a\": 1, \"a\": 2}", CborDiagnosticNotation.format(decodedDup))
+        assertEquals("{\"a\": 1, \"a\": 2}", CborDiagnosticNotation.format(decodedDup, encodingIndicators = true))
+
+        val dup24Hex = "b818" + (0 until 24).joinToString("") { "6161" + it.toByte().toHexString() }
+        val decodedDup24 = decode(dup24Hex, keepAllConfig)
+        val expectedDup24Diag = "{" + (0 until 24).joinToString(", ") { "\"a\": $it" } + "}"
+        assertEquals(expectedDup24Diag, CborDiagnosticNotation.format(decodedDup24, encodingIndicators = true))
+        assertEquals(expectedDup24Diag, decodedDup24.toString())
+
+        val keepAllForms =
+            listOf(
+                "{\"a\": 1, \"a\": 2}" to "a2616101616102",
+                "{_ \"a\": 1, \"a\": 2}" to "bf616101616102ff",
+                "55799({\"a\": 1, \"a\": 2})" to "d9d9f7a2616101616102",
+                "{_0 \"a\": 1, \"a\": 2}" to "b802616101616102",
+            )
+        for ((diag, expectedHex) in keepAllForms) {
+            val parsedDup = CborDiagnosticNotation.parse(diag, duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_ALL)
+            assertEquals(expectedHex, Cbor.DEFAULT.encodeToByteArray(parsedDup).toHexString(), "Cbor.DEFAULT encode mismatch for $diag")
+            assertEquals(
+                expectedHex,
+                CborDiagnosticNotation.parseToByteArray(diag, duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_ALL).toHexString(),
+            )
+        }
+
         val keepAll =
             CborDiagnosticNotation.parse(
                 "{\"a\": 1, \"a\": 2}",
@@ -486,12 +603,6 @@ class CborDiagnosticTest {
         assertEquals(
             listOf(CborTextString("a") to CborInteger(1), CborTextString("a") to CborInteger(2)),
             keepAll.entryPairs,
-        )
-        assertEquals(
-            "a2616101616102",
-            CborDiagnosticNotation
-                .parseToByteArray("{\"a\": 1, \"a\": 2}", duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_ALL)
-                .toHexString(),
         )
 
         // Cbor & CborCodec diagnostic entry points and decoder config enforcement
@@ -530,11 +641,34 @@ class CborDiagnosticTest {
         val parsedTag = CborDiagnosticNotation.parse(deepTagDiag, maxNestingDepth = Int.MAX_VALUE)
         assertEquals(deepTagDiag, parsedTag.toString())
 
+        val deepConcatDiag = "(".repeat(depth) + "\"a\"" + ")".repeat(depth)
+        assertFailsWith<CborException> { CborDiagnosticNotation.parse(deepConcatDiag) }
+        val parsedConcat = CborDiagnosticNotation.parse(deepConcatDiag, maxNestingDepth = Int.MAX_VALUE)
+        assertEquals(CborTextString("a"), parsedConcat)
+
         val embeddedDepth = 4_000
         val deepEmbeddedDiag = "<< ".repeat(embeddedDepth) + "0" + " >>".repeat(embeddedDepth)
         assertFailsWith<CborException> { CborDiagnosticNotation.parse(deepEmbeddedDiag) }
         val parsedEmbedded = CborDiagnosticNotation.parse(deepEmbeddedDiag, maxNestingDepth = Int.MAX_VALUE)
         assertTrue(parsedEmbedded is CborByteString && parsedEmbedded.byteLength > embeddedDepth)
+
+        // Stream constraints on Base32, Base64, string concatenation, and sequences
+        val tightBytesCfg = CborDecoderConfig(streamConstraints = CborStreamConstraints(maxStringBytes = 3))
+        assertFailsWith<CborException> { Cbor.parseDiagnostic("b32'CI2FM6A'", tightBytesCfg) }
+        assertFailsWith<CborException> { Cbor.parseDiagnostic("h32'28p1a5u0'", tightBytesCfg) }
+        assertFailsWith<CborException> { Cbor.parseDiagnostic("b64'AQIDBA=='", tightBytesCfg) }
+        assertFailsWith<CborException> { Cbor.parseDiagnostic("(\"ab\" \"cd\")", tightBytesCfg) }
+        assertFailsWith<CborException> { Cbor.parseDiagnostic("'ab' 'cd'", tightBytesCfg) }
+
+        val tightChunksCfg = CborDecoderConfig(streamConstraints = CborStreamConstraints(maxChunks = 2))
+        assertEquals(CborTextString("ab"), Cbor.parseDiagnostic("\"a\" \"b\"", tightChunksCfg))
+        assertFailsWith<CborException> { Cbor.parseDiagnostic("\"a\" \"b\" \"c\"", tightChunksCfg) }
+        assertFailsWith<CborException> { Cbor.parseDiagnostic("(\"a\" \"b\" \"c\")", tightChunksCfg) }
+
+        val tightCollectionCfg = CborDecoderConfig(streamConstraints = CborStreamConstraints(maxCollectionLength = 2))
+        assertEquals(listOf(CborInteger(1), CborInteger(2)), Cbor.parseDiagnosticSequence("1, 2", tightCollectionCfg))
+        assertFailsWith<CborException> { Cbor.parseDiagnosticSequence("1, 2, 3", tightCollectionCfg) }
+        assertFailsWith<CborException> { Cbor.parseDiagnostic("<< 1, 2, 3 >>", tightCollectionCfg) }
     }
 
     @Test
@@ -557,6 +691,10 @@ class CborDiagnosticTest {
                 "1e+",
                 "0x1.5",
                 "1e400",
+                "100000.0_1",
+                "65520.0_1",
+                "1e99999999_1",
+                "1e40_2",
                 "\"unclosed",
                 "'unclosed",
                 "\"bad\\escape\"",
@@ -574,8 +712,26 @@ class CborDiagnosticTest {
                 "b64'abcde'",
                 "b64'A=== '",
                 "b64'AQ=A'",
+                "b64'AQ='",
+                "b64'===='",
+                "b64'+_=='",
+                "b64'-/'",
                 "b64'***'",
                 "b64'AQID",
+                "b32'1890'",
+                "b32'A'",
+                "b32'AAA'",
+                "b32'AAAAAA'",
+                "b32'MY=='",
+                "b32'========'",
+                "b32'MY======A'",
+                "b32'CI2F",
+                "h32'wxyz'",
+                "h32'0'",
+                "h32'000'",
+                "h32'000000'",
+                "h32'CO=='",
+                "h32'28p1",
                 "/ unclosed comment",
                 "simple()",
                 "simple(-1)",
@@ -602,6 +758,9 @@ class CborDiagnosticTest {
                 "[1 2]",
                 "[1, 2",
                 "[_01, 2]",
+                "[_true]",
+                "[__]",
+                "[_0_]",
                 "{1: 2, }",
                 "{1 2}",
                 "{1: }",
@@ -613,6 +772,16 @@ class CborDiagnosticTest {
                 "(_ \"\"_)",
                 "(_ 1(\"a\"))",
                 "(_ 123)",
+                "()",
+                "(\"a\", \"b\")",
+                "(\"a\" h'01')",
+                "(h'01' \"a\")",
+                "(\"a\" \"\"_)",
+                "(h'01' ''_)",
+                "(1(\"a\"))",
+                "(123)",
+                "(\"a\"",
+                "\"a\"_0 \"b\"",
                 "<< 1, >>",
                 "<< 1",
                 "< 1 >",
