@@ -14,7 +14,6 @@ object Versions {
     const val FASTUTIL = "8.5.19"
     const val JSON = "20260814"
 
-    const val KOTEST = "6.2.7"
     const val JUNIT = "6.1.3"
     const val TRUTH = "1.4.5"
 }

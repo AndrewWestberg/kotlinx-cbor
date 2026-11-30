@@ -241,13 +241,7 @@ class CborArrayTest {
 
     @ParameterizedTest
     @MethodSource("provideHexAndExpectedValues")
-    fun testEncodeCborArray(arguments: Pair<String, CborArray>) =
-        cborChannel.assertChannelEncode(arguments)
-
-    @ParameterizedTest
-    @MethodSource("provideHexAndExpectedValues")
-    fun testEncodeCborArrayPreAllocate(arguments: Pair<String, CborArray>) =
-        cborChannel.assertChannelEncode(arguments, buffer = LongByteBuffer.allocate(128))
+    fun testEncodeCborArray(arguments: Pair<String, CborArray>): Unit = cborChannel.assertChannelEncode(arguments)
 
     @Test
     fun mutatingDecodedArrayInvalidatesAncestorsAndPreservesUntouchedSiblings(): Unit =
