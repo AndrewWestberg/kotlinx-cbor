@@ -14,6 +14,8 @@ import kotlinx.cbor.model.CborSimpleValue
 import kotlinx.cbor.model.CborTag
 import kotlinx.cbor.model.CborTextString
 import kotlinx.cbor.model.lockRawSlice
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import java.io.ByteArrayOutputStream
 import java.lang.foreign.Arena
@@ -389,4 +391,122 @@ class DirectSegmentEncodingTest {
                 Cbor.CORE_DETERMINISTIC.encodeToByteArray(seqItems[2])
         assertContentEquals(expectedInner, embedded.longByteBuffer.toByteArray())
     }
+
+    @Test
+    fun `CborDataItem and CborTag encodeCbor preserve custom caller LongByteBuffer limit on overflow and stream Flows lazily`(): Unit =
+        runBlocking {
+            val nestedTree =
+                CborMap(
+                    items =
+                        linkedMapOf<CborDataItem, CborDataItem>(
+                            CborTextString("id") to CborInteger(123456L),
+                            CborTextString("bytes") to CborByteString(byteArrayOf(1, 2, 3, 4, 5)),
+                            CborTextString("nested") to
+                                CborArray(
+                                    mutableListOf<CborDataItem>(
+                                        CborSimpleValue.TRUE,
+                                        CborFloat(2.5),
+                                        CborTextString("café-🚀"),
+                                    ),
+                                    tag = CborTag(55799uL),
+                                ),
+                        ),
+                    tag = CborTag(24uL, CborTag(55799uL)),
+                )
+
+            val itemsToVerify =
+                listOf<CborDataItem>(
+                    CborInteger(65536L, tag = CborTag(2uL)),
+                    CborSimpleValue(32u),
+                    CborFloat(1.5, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT),
+                    CborByteString(byteArrayOf(0x0a, 0x0b, 0x0c, 0x0d)),
+                    CborTextString("hello-λ-日本語"),
+                    CborArray(mutableListOf<CborDataItem>(CborInteger(1L), CborTextString("two"))),
+                    nestedTree,
+                )
+
+            for (item in itemsToVerify) {
+                val expected = item.encodeCbor(null).toByteArray()
+                val backing = ByteArray(expected.size + 32) { 0x5A }
+                val window = LongByteBuffer.wrap(backing)
+                val startOffset = 5L
+                val exactLimit = startOffset + expected.size.toLong()
+                window.position = startOffset
+                window.limit = exactLimit
+
+                val encoded = item.encodeCbor(window)
+                assertEquals(0L, encoded.position)
+                assertEquals(exactLimit, encoded.limit)
+                for (i in 0 until startOffset.toInt()) {
+                    assertEquals(0x5A.toByte(), backing[i])
+                }
+                assertContentEquals(expected, backing.copyOfRange(startOffset.toInt(), exactLimit.toInt()))
+                for (i in exactLimit.toInt() until backing.size) {
+                    assertEquals(0x5A.toByte(), backing[i], "Bytes past custom caller limit must remain untouched")
+                }
+
+                // Overflow when limit < startOffset + encodedSize() MUST throw CborException WITHOUT resetting limit to capacity!
+                val tightBacking = ByteArray(expected.size + 64)
+                val tightBuf = LongByteBuffer.wrap(tightBacking)
+                val customLimit = startOffset + expected.size.toLong() - 1L
+                tightBuf.position = startOffset
+                tightBuf.limit = customLimit
+                assertFailsWith<CborException> {
+                    item.encodeCbor(tightBuf)
+                }
+                assertEquals(
+                    customLimit,
+                    tightBuf.limit,
+                    "encodeCbor overflow for ${item.javaClass.simpleName} must preserve caller limit ($customLimit) instead of resetting to capacity (${tightBuf.capacity})",
+                )
+            }
+
+            // Verify CborTag.encodeCbor custom limit preservation on both exact fit and overflow
+            val multiTag = CborTag(24uL, CborTag(55799uL))
+            val tagExpected = multiTag.encodeCbor(null).toByteArray()
+            val tagBuf = LongByteBuffer.allocate(64L)
+            tagBuf.position = 3L
+            tagBuf.limit = 3L + tagExpected.size.toLong() - 1L
+            val savedTagLimit = tagBuf.limit
+            assertFailsWith<CborException> {
+                multiTag.encodeCbor(tagBuf)
+            }
+            assertEquals(savedTagLimit, tagBuf.limit)
+
+            // Verify Flow-backed container encodeCbor streams lazily into bounded window and preserves caller limit on overflow
+            val flowMap =
+                CborMap(
+                    chunked = true,
+                    chunkWriterFlow =
+                        flow {
+                            emit(Pair<CborDataItem, CborDataItem>(CborTextString("a"), CborInteger(1L)))
+                            emit(Pair<CborDataItem, CborDataItem>(CborTextString("b"), CborTextString("overflow-payload")))
+                        },
+                )
+            val overflowFlowBuf = LongByteBuffer.allocate(128L)
+            overflowFlowBuf.limit = 8L
+            assertFailsWith<CborException> {
+                flowMap.encodeCbor(overflowFlowBuf)
+            }
+            assertEquals(8L, overflowFlowBuf.limit, "Flow-backed encodeCbor must preserve caller limit on overflow")
+
+            // Flow remains uncollected/unmaterialized on the container and succeeds when given a sufficient window
+            assertEquals(0, flowMap.size)
+            val validFlowBuf = LongByteBuffer.allocate(128L)
+            validFlowBuf.limit = 48L
+            val encodedFlow = flowMap.encodeCbor(validFlowBuf)
+            assertEquals(0L, encodedFlow.position)
+            assertTrue(encodedFlow.limit in 1L..48L)
+
+            // 20,000-deep plain CborMap via CborDataItem.encodeCbor directly (O(1) call stack, zero per-child continuations)
+            val depth = 20_000
+            var deepPlainMap: CborDataItem = CborInteger(7L)
+            repeat(depth) {
+                deepPlainMap = CborMap(linkedMapOf<CborDataItem, CborDataItem>(CborInteger(1L) to deepPlainMap))
+            }
+            val deepPrealloc = LongByteBuffer.allocate((depth * 2 + 16).toLong())
+            deepPrealloc.limit = (depth * 2 + 1).toLong()
+            val deepEncoded = deepPlainMap.encodeCbor(deepPrealloc)
+            assertEquals((depth * 2 + 1).toLong(), deepEncoded.limit)
+        }
 }

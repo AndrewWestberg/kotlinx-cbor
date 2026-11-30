@@ -123,8 +123,21 @@ public class CborTextString
                     }
                 }
 
+        private fun definitePayloadLength(): ULong {
+            cachedBuffer?.let { return it.limit.toULong() }
+            cbor?.let { encoded ->
+                val offset =
+                    AdditionalInfo.ofByte(encoded.readByte(0))
+                        .definiteHeaderSize("Invalid text string header")
+                        .toLong()
+                return (encoded.byteSize() - offset).toULong()
+            }
+            val text = requireNotNull(cachedValue) { "value or cbor must be non-null" }
+            return CborModelBufferEncoder.utf8ByteLengthForTextString(text).toULong()
+        }
+
         override val additionalInfo: AdditionalInfo
-            get() = if (chunked) AdditionalInfo.INDEFINITE else AdditionalInfo.ofLength(longByteBuffer.limit.toULong())
+            get() = if (chunked) AdditionalInfo.INDEFINITE else AdditionalInfo.ofLength(definitePayloadLength())
 
         @JvmSynthetic
         override fun encodedSize(): ULong =
@@ -132,29 +145,14 @@ public class CborTextString
                 if (chunked) {
                     2uL + semanticChunks().sumOf { it.encodedSize() }
                 } else {
-                    additionalInfo.headerSize() + longByteBuffer.limit.toULong()
+                    val payloadLen = definitePayloadLength()
+                    AdditionalInfo.ofLength(payloadLen).headerSize() + payloadLen
                 }
             }
 
         @Throws(CborException::class)
         override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer =
-            encodeItem(buffer) { buf ->
-                if (chunked) {
-                    writeIndefinite(buf) {
-                        suspend fun writeChunk(chunk: CborTextString) {
-                            require(!chunk.chunked && chunk.tag == null) { "Text string chunks must be untagged and definite" }
-                            encodeChild(buf, chunk)
-                        }
-                        if (chunks.isNotEmpty() || flowCollected) {
-                            for (chunk in chunks) writeChunk(chunk)
-                        } else {
-                            chunkWriterFlow.collect { writeChunk(it) }
-                        }
-                    }
-                } else {
-                    writeDefiniteBytes(buf, longByteBuffer)
-                }
-            }
+            CborModelBufferEncoder.encodeDataItem(this, buffer)
 
         @JvmSynthetic
         internal fun copyWithTag(newTag: CborTag?): CborTextString {

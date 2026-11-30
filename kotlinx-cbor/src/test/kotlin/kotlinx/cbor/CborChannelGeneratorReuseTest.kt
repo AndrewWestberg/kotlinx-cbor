@@ -31,6 +31,10 @@ import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.lang.management.ManagementFactory
 import java.nio.ByteBuffer
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
+import kotlin.coroutines.intrinsics.startCoroutineUninterceptedOrReturn
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -480,6 +484,174 @@ class CborChannelGeneratorReuseTest {
                 val expectedWrapped = ByteArray(6) { 0x01 } + wrapBytes
                 assertContentEquals(expectedWrapped, wrappedChunk.toByteArray())
                 assertNull(pipe.readChunk(maxBytes = 64))
+            }
+        }
+
+    @Test
+    fun `uncached containers complete synchronously when fitting hand off mid-tree cursor on overflow and roll back pos and bytesWritten`(): Unit =
+        runBlocking {
+            withTimeout(15_000L) {
+                val nonSuspendingCont =
+                    object : Continuation<Unit> {
+                        override val context = EmptyCoroutineContext
+
+                        override fun resumeWith(result: Result<Unit>) {
+                            result.getOrThrow()
+                        }
+                    }
+
+                // 1. Uncached CborMap + CborArray fitting in staging buffer completes synchronously without suspending
+                val uncachedContainer =
+                    CborMap(
+                        linkedMapOf<CborDataItem, CborDataItem>(
+                            CborTextString("title") to CborTextString("uncached-café-🚀"),
+                            CborTextString("nums") to
+                                CborArray(
+                                    mutableListOf<CborDataItem>(
+                                        CborInteger(1L),
+                                        CborInteger(-42L),
+                                        CborByteString(byteArrayOf(9, 8, 7, 6)),
+                                    ),
+                                ),
+                        ),
+                    )
+                val expectedSmall = Cbor.encodeToByteArray(uncachedContainer)
+
+                val syncChannel = CborChannel(bufferSize = 16_384L)
+                val syncWriteBlock: suspend () -> Unit = { syncChannel.write(uncachedContainer) }
+                assertTrue(
+                    syncWriteBlock.startCoroutineUninterceptedOrReturn(nonSuspendingCont) !== COROUTINE_SUSPENDED,
+                    "Small uncached container must complete CborChannel.write synchronously without suspending",
+                )
+                assertEquals<CborDataItem?>(uncachedContainer, syncChannel.read())
+
+                // 2. Pre-flush failure of an uncached container restores BOTH bufferedBytes (pos) and bytesWritten
+                // Case 2a: posBefore == 0 while bytesWrittenBefore > 0 (prior item already flushed to pipe)
+                val genField =
+                    CborChannel::class.java.getDeclaredField("channelGenerator").apply {
+                        isAccessible = true
+                    }
+                val internalGen = genField.get(syncChannel) as CborGenerator
+                assertEquals(0, internalGen.bufferedBytes)
+                assertEquals(expectedSmall.size.toLong(), internalGen.bytesWritten)
+
+                val invalidUncachedMap =
+                    CborMap(
+                        linkedMapOf<CborDataItem, CborDataItem>(
+                            CborTextString("ok1") to CborInteger(100L),
+                            CborTextString("ok2") to CborByteString(ByteArray(32) { it.toByte() }),
+                            CborTextString("badUtf8") to CborTextString("\uD83D"),
+                        ),
+                    )
+                assertFailsWith<CborException> {
+                    syncChannel.write(invalidUncachedMap)
+                }
+                assertEquals(0, internalGen.bufferedBytes, "Failed pre-flush container must roll back pos to 0")
+                assertEquals(
+                    expectedSmall.size.toLong(),
+                    internalGen.bytesWritten,
+                    "Failed pre-flush container must restore prior bytesWritten instead of leaving partial bytes or resetting to 0",
+                )
+
+                // Case 2b: posBefore > 0 while bytes are staged ahead of a queued ByteSubscriber
+                val stagedChannel = CborChannel(bufferSize = 16_384L)
+                val subChunks = ArrayList<ByteArray>()
+                val subReady = CompletableDeferred<Unit>()
+                val releaseSub = CompletableDeferred<Unit>()
+                val subJob =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        var first = true
+                        stagedChannel.asByteBufferFlow().collect { buf ->
+                            subChunks.add(buf.toByteArray())
+                            if (first) {
+                                first = false
+                                subReady.complete(Unit)
+                                releaseSub.await()
+                            }
+                        }
+                    }
+                // First write wakes subscriber; second write queues a chunk in subscriber so 3rd write stays staged in buffer!
+                stagedChannel.write(CborInteger(1L))
+                subReady.await()
+                stagedChannel.write(CborInteger(2L))
+                stagedChannel.write(uncachedContainer)
+                val stagedGen = genField.get(stagedChannel) as CborGenerator
+                val posBeforeFailure = stagedGen.bufferedBytes
+                val bytesBeforeFailure = stagedGen.bytesWritten
+                assertTrue(posBeforeFailure > 0, "Expected staged bytes in generator buffer before failure")
+
+                assertFailsWith<CborException> {
+                    stagedChannel.write(invalidUncachedMap)
+                }
+                assertEquals(posBeforeFailure, stagedGen.bufferedBytes)
+                assertEquals(bytesBeforeFailure, stagedGen.bytesWritten)
+
+                // Active-Flow container that fails before first flush in writeOwnedLockSlow also restores pos & bytesWritten
+                val failingFlowArray =
+                    CborArray(
+                        chunked = true,
+                        chunkWriterFlow =
+                            flow {
+                                emit(CborInteger(77L))
+                                throw CborException("Flow failed before flush")
+                            },
+                    )
+                assertFailsWith<CborException> {
+                    stagedChannel.write(failingFlowArray)
+                }
+                assertEquals(posBeforeFailure, stagedGen.bufferedBytes)
+                assertEquals(bytesBeforeFailure, stagedGen.bytesWritten)
+
+                // Subsequent valid write succeeds with zero corruption
+                stagedChannel.write(CborInteger(3L))
+                releaseSub.complete(Unit)
+                stagedChannel.close()
+                subJob.await()
+
+                val combinedStaged = ByteArrayOutputStream()
+                for (c in subChunks) combinedStaged.write(c)
+                val expectedCombined =
+                    Cbor.encodeToByteArray(CborInteger(1L)) +
+                        Cbor.encodeToByteArray(CborInteger(2L)) +
+                        expectedSmall +
+                        Cbor.encodeToByteArray(CborInteger(3L))
+                assertContentEquals(expectedCombined, combinedStaged.toByteArray())
+
+                // 3. Large uncached container overflowing staging buffer hands off mid-tree TreeCursor cleanly
+                val largeItems =
+                    MutableList<CborDataItem>(300) { idx ->
+                        CborMap(
+                            linkedMapOf<CborDataItem, CborDataItem>(
+                                CborInteger(0L) to CborInteger(idx.toLong()),
+                                CborInteger(1L) to CborTextString("entry-$idx-café-λ-日本語"),
+                                CborInteger(2L) to CborByteString(ByteArray(64) { (idx + it).toByte() }),
+                            ),
+                        )
+                    }
+                val largeRoot = CborArray(largeItems, tag = CborTag(55799uL, CborTag(24uL)))
+                val expectedLarge = Cbor.encodeToByteArray(largeRoot)
+
+                val handoffChannel = CborChannel(bufferSize = 128L)
+                val readerJob =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        val out = ByteArrayOutputStream(expectedLarge.size)
+                        handoffChannel.asByteBufferFlow().collect { chunk ->
+                            out.write(chunk.toByteArray())
+                        }
+                        out.toByteArray()
+                    }
+                handoffChannel.write(largeRoot)
+                handoffChannel.close()
+                assertContentEquals(expectedLarge, readerJob.await())
+
+                val pipeHandoffChannel = CborChannel(bufferSize = 128L)
+                val pipeReaderJob =
+                    async {
+                        pipeHandoffChannel.read()
+                    }
+                pipeHandoffChannel.write(largeRoot)
+                pipeHandoffChannel.close()
+                assertEquals(largeRoot.size, (pipeReaderJob.await() as CborArray).size)
             }
         }
 

@@ -109,6 +109,14 @@ public class CborByteString
         internal fun previewChunks(): List<CborByteString> = semanticChunks()
 
         @JvmSynthetic
+        internal fun materializedChunksOrNull(): List<CborByteString>? =
+            if (rawChunks != null && (rawChunks.isNotEmpty() || collectedChunks != null || chunkWriterFlow == null)) {
+                rawChunks
+            } else {
+                collectedChunks
+            }
+
+        @JvmSynthetic
         internal fun previewSegments(): Sequence<MemorySegment> =
             if (chunked) {
                 semanticChunks().asSequence().map { it.longByteBuffer.contentSlice() }
@@ -126,8 +134,18 @@ public class CborByteString
                 listOf(longByteBuffer.contentSlice())
             }
 
+        private fun definitePayloadLength(): ULong {
+            cachedBuffer?.let { return it.limit.toULong() }
+            val encoded = requireNotNull(cbor) { "buffer or cbor must be non-null" }
+            val offset =
+                AdditionalInfo.ofByte(encoded.readByte(0))
+                    .definiteHeaderSize("Invalid byte string header")
+                    .toLong()
+            return (encoded.byteSize() - offset).toULong()
+        }
+
         override val additionalInfo: AdditionalInfo
-            get() = if (chunked) AdditionalInfo.INDEFINITE else AdditionalInfo.ofLength(longByteBuffer.limit.toULong())
+            get() = if (chunked) AdditionalInfo.INDEFINITE else AdditionalInfo.ofLength(definitePayloadLength())
 
         @JvmSynthetic
         override fun encodedSize(): ULong =
@@ -135,30 +153,14 @@ public class CborByteString
                 if (chunked) {
                     2uL + semanticChunks().sumOf { it.encodedSize() }
                 } else {
-                    additionalInfo.headerSize() + longByteBuffer.limit.toULong()
+                    val payloadLen = definitePayloadLength()
+                    AdditionalInfo.ofLength(payloadLen).headerSize() + payloadLen
                 }
             }
 
         @Throws(CborException::class)
         override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer =
-            encodeItem(buffer) { buf ->
-                if (chunked) {
-                    writeIndefinite(buf) {
-                        suspend fun writeChunk(chunk: CborByteString) {
-                            require(!chunk.chunked && chunk.tag == null) { "Byte string chunks must be untagged and definite" }
-                            encodeChild(buf, chunk)
-                        }
-                        val knownChunks = rawChunks ?: collectedChunks
-                        if (knownChunks != null && (knownChunks.isNotEmpty() || collectedChunks != null || chunkWriterFlow == null)) {
-                            for (chunk in knownChunks) writeChunk(chunk)
-                        } else {
-                            chunkWriterFlow?.collect { writeChunk(it) }
-                        }
-                    }
-                } else {
-                    writeDefiniteBytes(buf, longByteBuffer)
-                }
-            }
+            CborModelBufferEncoder.encodeDataItem(this, buffer)
 
         /** Total byte length of this byte string across definite or chunked segments. */
         @get:Throws(CborException::class)

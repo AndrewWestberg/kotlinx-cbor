@@ -2,7 +2,6 @@ package kotlinx.cbor.model
 
 import kotlinx.cbor.CborException
 import kotlinx.cbor.buffer.LongByteBuffer
-import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import kotlinx.cbor.ktx.readByte
 import java.lang.foreign.MemorySegment
 
@@ -129,55 +128,8 @@ public class CborTag private constructor(
     }
 
     @Throws(CborException::class)
-    public suspend fun encodeCbor(buffer: LongByteBuffer? = null): LongByteBuffer {
-        val buf = buffer ?: LongByteBuffer.allocate(encodedSize().toLong())
-        val tags = ArrayList<CborTag>()
-        var current: CborTag? = this
-        while (current != null) {
-            tags.add(current)
-            current = current.tag
-        }
-        for (i in tags.lastIndex downTo 0) {
-            val item = tags[i]
-            val encoded = item.cbor
-            if (encoded != null) {
-                buf.put(encoded.asLongByteBuffer())
-            } else {
-                writeTagDefiniteHeader(buf, item.ulongValue, item.additionalInfo)
-            }
-        }
-        return buf.flip()
-    }
-
-    private fun writeTagDefiniteHeader(
-        buf: LongByteBuffer,
-        argument: ULong,
-        info: AdditionalInfo,
-    ) {
-        val majorBits = CborMajorType.TAG.value shl 5
-        when (info) {
-            AdditionalInfo.DIRECT -> buf.put((majorBits or (argument.toInt() and 0x1f)).toByte())
-            AdditionalInfo.ONE_BYTE -> {
-                buf.put((majorBits or AdditionalInfo.ONE_BYTE.value).toByte())
-                buf.put(argument.toByte())
-            }
-            AdditionalInfo.TWO_BYTES -> {
-                buf.put((majorBits or AdditionalInfo.TWO_BYTES.value).toByte())
-                buf.putShort(argument.toShort())
-            }
-            AdditionalInfo.FOUR_BYTES -> {
-                buf.put((majorBits or AdditionalInfo.FOUR_BYTES.value).toByte())
-                buf.putInt(argument.toInt())
-            }
-            AdditionalInfo.EIGHT_BYTES -> {
-                buf.put((majorBits or AdditionalInfo.EIGHT_BYTES.value).toByte())
-                buf.putLong(argument.toLong())
-            }
-            AdditionalInfo.INDEFINITE,
-            AdditionalInfo.RESERVED,
-            -> throw CborException("Invalid additional info for CborTag")
-        }
-    }
+    public suspend fun encodeCbor(buffer: LongByteBuffer? = null): LongByteBuffer =
+        CborModelBufferEncoder.encodeTag(this, buffer)
 
     /**
      * Formats this tag chain in RFC 8949 Section 8 diagnostic notation with an empty body (`outer(inner())`).

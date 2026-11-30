@@ -2,7 +2,6 @@ package kotlinx.cbor.model
 
 import kotlinx.cbor.CborException
 import kotlinx.cbor.buffer.LongByteBuffer
-import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import kotlinx.cbor.ktx.readByte
 import java.lang.foreign.MemorySegment
 
@@ -363,28 +362,31 @@ public sealed class CborDataItem protected constructor(
     }
 
     @JvmSynthetic
-    internal suspend inline fun encodeItem(
-        buffer: LongByteBuffer?,
-        encodeBody: (LongByteBuffer) -> Unit,
-    ): LongByteBuffer {
-        val buf = buffer ?: LongByteBuffer.allocate(encodedSize().toLong())
-        tag?.encodeCbor(buf)?.let { advanceWriteCursor(buf) }
-        val snapshot = cborSnapshot()
-        if (snapshot != null) {
-            buf.put(snapshot.asLongByteBuffer())
-        } else {
-            encodeBody(buf)
-        }
-        return buf.flip()
-    }
-
-    @JvmSynthetic
     internal fun writeDefiniteHeader(
         buf: LongByteBuffer,
         argument: ULong,
         info: AdditionalInfo = additionalInfo,
     ) {
         val majorBits = majorType.value shl 5
+        val needed =
+            when (info) {
+                AdditionalInfo.DIRECT -> 1L
+                AdditionalInfo.ONE_BYTE -> 2L
+                AdditionalInfo.TWO_BYTES -> 3L
+                AdditionalInfo.FOUR_BYTES -> 5L
+                AdditionalInfo.EIGHT_BYTES -> 9L
+                AdditionalInfo.INDEFINITE,
+                AdditionalInfo.RESERVED,
+                -> {
+                    val typeName = javaClass.simpleName.ifEmpty { javaClass.superclass?.simpleName ?: "CborDataItem" }
+                    throw CborException("Invalid additional info for $typeName")
+                }
+            }
+        if (buf.position < 0L || buf.remaining() < needed || buf.limit > buf.internalSegment().byteSize()) {
+            throw CborException(
+                "LongByteBuffer overflow: attempted to write $needed byte(s) with ${buf.remaining()} byte(s) remaining (position=${buf.position}, limit=${buf.limit})",
+            )
+        }
         when (info) {
             AdditionalInfo.DIRECT -> buf.put((majorBits or (argument.toInt() and 0x1f)).toByte())
             AdditionalInfo.ONE_BYTE -> {
@@ -404,55 +406,9 @@ public sealed class CborDataItem protected constructor(
                 buf.putLong(argument.toLong())
             }
             AdditionalInfo.INDEFINITE,
-            AdditionalInfo.RESERVED -> {
-                val typeName = javaClass.simpleName.ifEmpty { javaClass.superclass?.simpleName ?: "CborDataItem" }
-                throw CborException("Invalid additional info for $typeName")
-            }
+            AdditionalInfo.RESERVED,
+            -> error("Unreachable")
         }
-    }
-
-    @JvmSynthetic
-    internal fun writeDefiniteBytes(
-        buf: LongByteBuffer,
-        payload: LongByteBuffer,
-    ) {
-        writeDefiniteHeader(buf, payload.limit.toULong())
-        buf.put(payload.contentSlice().asLongByteBuffer())
-    }
-
-    @JvmSynthetic
-    internal fun advanceWriteCursor(buf: LongByteBuffer) {
-        buf.position = buf.limit
-        buf.limit = buf.capacity
-    }
-
-    @JvmSynthetic
-    internal suspend fun encodeChild(
-        buf: LongByteBuffer,
-        child: CborDataItem,
-    ) {
-        child.encodeCbor(buf)
-        advanceWriteCursor(buf)
-    }
-
-    @JvmSynthetic
-    internal fun writeIndefiniteStart(buf: LongByteBuffer) {
-        buf.put(((majorType.value shl 5) or AdditionalInfo.INDEFINITE.value).toByte())
-    }
-
-    @JvmSynthetic
-    internal fun writeBreak(buf: LongByteBuffer) {
-        buf.put(((CborMajorType.OTHER.value shl 5) or AdditionalInfo.INDEFINITE.value).toByte())
-    }
-
-    @JvmSynthetic
-    internal inline fun writeIndefinite(
-        buf: LongByteBuffer,
-        writeItems: () -> Unit,
-    ) {
-        writeIndefiniteStart(buf)
-        writeItems()
-        writeBreak(buf)
     }
 
     override fun equals(other: Any?): Boolean = this === other || (other is CborDataItem && headerEquals(other))

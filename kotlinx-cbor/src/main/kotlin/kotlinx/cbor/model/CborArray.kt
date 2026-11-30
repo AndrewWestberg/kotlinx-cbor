@@ -81,22 +81,7 @@ public class CborArray
 
         @Throws(CborException::class)
         override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer =
-            encodeItem(buffer) { buf ->
-                if (chunked) {
-                    writeIndefinite(buf) {
-                        if (rawItems.isEmpty() && !flowCollected) {
-                            chunkWriterFlow.collect { cborDataItem -> encodeChild(buf, cborDataItem) }
-                        } else {
-                            for (cborDataItem in rawItems) {
-                                encodeChild(buf, cborDataItem)
-                            }
-                        }
-                    }
-                } else {
-                    writeDefiniteHeader(buf, rawItems.size.toULong())
-                    rawItems.forEach { encodeChild(buf, it) }
-                }
-            }
+            CborModelBufferEncoder.encodeDataItem(this, buffer)
 
         private var flowCollected = false
 

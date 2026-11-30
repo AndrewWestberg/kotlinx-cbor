@@ -129,45 +129,7 @@ public class CborMap
 
         @Throws(CborException::class)
         override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer =
-            encodeItem(buffer) { buf ->
-                val pairs = rawEntryPairs
-                if (chunked) {
-                    writeIndefinite(buf) {
-                        when {
-                            pairs != null -> {
-                                for ((key, value) in pairs) {
-                                    encodeChild(buf, key)
-                                    encodeChild(buf, value)
-                                }
-                            }
-                            rawItems.isEmpty() && !flowCollected -> {
-                                chunkWriterFlow.collect { (cborDataItemKey, cborDataItemValue) ->
-                                    encodeChild(buf, cborDataItemKey)
-                                    encodeChild(buf, cborDataItemValue)
-                                }
-                            }
-                            else -> {
-                                for ((cborDataItemKey, cborDataItemValue) in rawItems) {
-                                    encodeChild(buf, cborDataItemKey)
-                                    encodeChild(buf, cborDataItemValue)
-                                }
-                            }
-                        }
-                    }
-                } else if (pairs != null) {
-                    writeDefiniteHeader(buf, pairs.size.toULong())
-                    for ((key, value) in pairs) {
-                        encodeChild(buf, key)
-                        encodeChild(buf, value)
-                    }
-                } else {
-                    writeDefiniteHeader(buf, rawItems.size.toULong())
-                    rawItems.forEach { (key, value) ->
-                        encodeChild(buf, key)
-                        encodeChild(buf, value)
-                    }
-                }
-            }
+            CborModelBufferEncoder.encodeDataItem(this, buffer)
 
         private var flowCollected = false
 

@@ -30,6 +30,7 @@ public class CborGenerator private constructor(
     private val byteArrayTarget: SegmentedByteSink? = null,
     private val closeTargetAction: (() -> Unit)? = null,
     private val pipeProvider: (() -> CborBytePipe?)? = null,
+    private val channelOwner: CborChannel? = null,
     deferBufferAllocation: Boolean = false,
 ) : Closeable {
     /**
@@ -128,9 +129,7 @@ public class CborGenerator private constructor(
         } else {
             ByteArray(initialBufferSize)
         }
-    private var defaultBufferSegment: Any? = null
     private var buffer: ByteArray = defaultBuffer ?: EMPTY_BYTES
-    private var rawBufferSegment: Any = EMPTY_SEGMENT
     private var bufferLimit: Int = buffer.size
     private var pos = 0
     private var closed = false
@@ -154,6 +153,8 @@ public class CborGenerator private constructor(
 
     private var primaryTreeCursor: TreeCursor? = null
     private var primaryTreeCursorInUse = false
+    private var pendingChannelCursor: TreeCursor? = null
+    private var pendingChannelStatus: Int = DRAIN_DONE
     private var activeNegZeroBypass: java.util.IdentityHashMap<CborDataItem, Boolean>? = null
 
     public var bytesWritten: Long = 0L
@@ -194,20 +195,11 @@ public class CborGenerator private constructor(
         if (callerArray != null && callerLimit >= MIN_CHUNK_SIZE) {
             if (buffer !== callerArray) {
                 buffer = callerArray
-                rawBufferSegment = MemorySegment.ofArray(callerArray)
             }
             bufferLimit = minOf(callerLimit, callerArray.size)
         } else {
-            var def = defaultBuffer
-            var defSeg = defaultBufferSegment
-            if (def == null || defSeg == null) {
-                def = def ?: ByteArray(maxChunkSize)
-                defSeg = MemorySegment.ofArray(def)
-                defaultBuffer = def
-                defaultBufferSegment = defSeg
-            }
+            val def = defaultBuffer ?: ByteArray(maxChunkSize).also { defaultBuffer = it }
             buffer = def
-            rawBufferSegment = defSeg
             bufferLimit = def.size
         }
     }
@@ -215,24 +207,54 @@ public class CborGenerator private constructor(
     @JvmSynthetic
     internal fun detachCallerStagingBuffer() {
         val def = defaultBuffer
-        val defSeg = defaultBufferSegment
-        if (def != null && defSeg != null) {
+        if (def != null) {
             buffer = def
-            rawBufferSegment = defSeg
             bufferLimit = def.size
         } else {
             buffer = EMPTY_BYTES
-            rawBufferSegment = EMPTY_SEGMENT
             bufferLimit = 0
         }
     }
 
     @JvmSynthetic
-    internal fun resetStateForChannelReuse(keepStagedPos: Int = 0) {
+    internal fun tryFlushToPipeNoSuspend(pipe: CborBytePipe): Boolean {
+        val count = pos
+        if (count <= 0) return true
+        val written = pipe.tryWriteAvailable(buffer, 0, count)
+        if (written >= count) {
+            pos = 0
+            return true
+        }
+        if (written > 0) {
+            System.arraycopy(buffer, written, buffer, 0, count - written)
+            pos = count - written
+        }
+        return false
+    }
+
+    @JvmSynthetic
+    internal fun peekStagingBuffer(): ByteArray = buffer
+
+    @JvmSynthetic
+    internal fun clearBufferedPosAfterExternalSend() {
+        pos = 0
+    }
+
+    @JvmSynthetic
+    internal fun resetStateForChannelReuse(
+        keepStagedPos: Int = 0,
+        keepBytesWritten: Long = if (keepStagedPos == 0) 0L else maxOf(0L, bytesWritten - (pos - keepStagedPos).toLong()),
+    ) {
         pos = keepStagedPos
-        if (keepStagedPos == 0) {
-            bytesWritten = 0L
+        bytesWritten = keepBytesWritten
+        if (keepStagedPos == 0 && keepBytesWritten == 0L) {
             byteArrayTarget?.reset()
+        }
+        val pending = pendingChannelCursor
+        if (pending != null) {
+            pendingChannelCursor = null
+            pendingChannelStatus = DRAIN_DONE
+            restoreAndReleaseTreeCursor(pending)
         }
         closed = false
         val pool = framePool
@@ -285,45 +307,54 @@ public class CborGenerator private constructor(
     @JvmSynthetic
     @Throws(CborException::class)
     public suspend fun writeUnsignedInteger(value: ULong) {
-        writeIntTokenSuspend(0, value.toLong())
+        val bits = value.toLong()
+        if (tryWriteIntTokenFast(0, bits)) return
+        return writeIntTokenSuspend(0, bits)
     }
 
     /** Writes an unsigned 64-bit integer from raw unsigned `long` bits (convenient for Java callers). */
     @Throws(CborException::class)
     public suspend fun writeUnsignedLong(unsignedBits: Long) {
-        writeIntTokenSuspend(0, unsignedBits)
+        if (tryWriteIntTokenFast(0, unsignedBits)) return
+        return writeIntTokenSuspend(0, unsignedBits)
     }
 
     /** Writes a Major Type 1 negative integer with wire argument [unsignedArg] representing `-1 - unsignedArg`. */
     @JvmSynthetic
     @Throws(CborException::class)
     public suspend fun writeNegativeInteger(unsignedArg: ULong) {
-        writeIntTokenSuspend(1, unsignedArg.toLong())
+        val bits = unsignedArg.toLong()
+        if (tryWriteIntTokenFast(1, bits)) return
+        return writeIntTokenSuspend(1, bits)
     }
 
     @Throws(CborException::class)
     public suspend fun writeLong(value: Long) {
-        if (value >= 0L) {
-            writeIntTokenSuspend(0, value)
-        } else {
-            writeIntTokenSuspend(1, value.inv())
-        }
+        val major = if (value >= 0L) 0 else 1
+        val uBits = if (value >= 0L) value else value.inv()
+        if (tryWriteIntTokenFast(major, uBits)) return
+        return writeIntTokenSuspend(major, uBits)
     }
 
     @Throws(CborException::class)
-    public suspend fun writeInt(value: Int): Unit = writeLong(value.toLong())
+    public suspend fun writeInt(value: Int) {
+        val v = value.toLong()
+        val major = if (v >= 0L) 0 else 1
+        val uBits = if (v >= 0L) v else v.inv()
+        if (tryWriteIntTokenFast(major, uBits)) return
+        return writeIntTokenSuspend(major, uBits)
+    }
 
     @Throws(CborException::class)
     public suspend fun writeBigInteger(value: BigInteger) {
         if (value.bitLength() <= 64) {
-            if (value.signum() >= 0) {
-                writeIntTokenSuspend(0, value.toLong())
-            } else {
-                writeIntTokenSuspend(1, value.toLong().inv())
-            }
-            return
+            val major = if (value.signum() >= 0) 0 else 1
+            val uBits = if (value.signum() >= 0) value.toLong() else value.toLong().inv()
+            if (tryWriteIntTokenFast(major, uBits)) return
+            return writeIntTokenSuspend(major, uBits)
         }
-        writeLargeBigIntegerSuspend(value)
+        if (tryWriteLargeBigIntegerFast(value)) return
+        return writeLargeBigIntegerSuspend(value)
     }
 
     /**
@@ -333,8 +364,9 @@ public class CborGenerator private constructor(
     @Throws(CborException::class)
     public suspend fun writeFieldName(name: String) {
         prepareExplicitFieldName(name)
-        writeUtf8WithHeaderSuspend(name)
-        completeValueWriteSuspend()
+        val utf8Len = utf8ByteLength(name)
+        if (tryFinishTextAfterPrepareFast(name, utf8Len)) return
+        return finishTextAfterPrepareSlowSuspend(name, utf8Len)
     }
 
     /**
@@ -345,10 +377,13 @@ public class CborGenerator private constructor(
     public suspend fun writeFieldId(id: Long) {
         val major = if (id >= 0L) 0 else 1
         val uBits = if (id >= 0L) id else id.inv()
-        prepareExplicitFieldId(id, major, uBits)
-        if (bufferLimit - pos < 9) flushBufferSuspend()
-        putHeaderBits(major, uBits)
-        completeValueWriteSuspend()
+        if (bufferLimit - pos >= 9 && canCompleteValueSync()) {
+            prepareExplicitFieldId(id, major, uBits)
+            putHeaderBits(major, uBits)
+            completeValueWriteSync()
+            return
+        }
+        return writeFieldIdSlowSuspend(id, major, uBits)
     }
 
     @JvmOverloads
@@ -359,15 +394,20 @@ public class CborGenerator private constructor(
         length: Int = bytes.size - offset,
     ) {
         validateByteArraySlice(bytes, offset, length)
-        if (deferredBignumTag != 0 || isParentIndefiniteBignum()) {
-            writeByteStringBignumColdSuspend(bytes, offset, length)
+        if (deferredBignumTag == 0 && !isParentIndefiniteBignum() &&
+            length <= bufferLimit - pos - 9 && canCompleteValueSync()
+        ) {
+            prepareSimpleValueWrite(2, indefinite = false)
+            putHeaderBits(2, length.toLong())
+            if (length > 0) {
+                System.arraycopy(bytes, offset, buffer, pos, length)
+                pos += length
+                bytesWritten += length.toLong()
+            }
+            completeValueWriteSync()
             return
         }
-        prepareSimpleValueWrite(2, indefinite = false)
-        if (bufferLimit - pos < 9) flushBufferSuspend()
-        putHeaderBits(2, length.toLong())
-        writeRawBytesSuspend(bytes, offset, length)
-        completeValueWriteSuspend()
+        return writeByteStringSlowSuspend(bytes, offset, length)
     }
 
     /**
@@ -376,18 +416,19 @@ public class CborGenerator private constructor(
     @Throws(CborException::class)
     public suspend fun writeByteStringHeader(length: Long) {
         require(length >= 0L) { "Byte string length must be non-negative, got $length" }
-        if (deferredBignumTag != 0 || isParentIndefiniteBignum()) {
-            writeByteStringHeaderBignumColdSuspend(length)
+        if (deferredBignumTag == 0 && !isParentIndefiniteBignum() &&
+            bufferLimit - pos >= 9 && (length > 0L || canCompleteValueSync())
+        ) {
+            prepareSimpleValueWrite(2, indefinite = false)
+            putHeaderBits(2, length)
+            if (length == 0L) {
+                completeValueWriteSync()
+            } else {
+                remainingRawPayloadBytes = length
+            }
             return
         }
-        prepareSimpleValueWrite(2, indefinite = false)
-        if (bufferLimit - pos < 9) flushBufferSuspend()
-        putHeaderBits(2, length)
-        if (length == 0L) {
-            completeValueWriteSuspend()
-        } else {
-            remainingRawPayloadBytes = length
-        }
+        return writeByteStringHeaderSlowSuspend(length)
     }
 
     /**
@@ -402,15 +443,19 @@ public class CborGenerator private constructor(
     ) {
         validateRawPayloadSlice(bytes, offset, length)
         if (length == 0) return
-        if (activeBignumPayloadTag != 0 || isParentIndefiniteBignum()) {
-            writeRawPayloadBignumColdSuspend(bytes, offset, length)
+        if (activeBignumPayloadTag == 0 && !isParentIndefiniteBignum() &&
+            length <= bufferLimit - pos && (remainingRawPayloadBytes > length.toLong() || canCompleteValueSync())
+        ) {
+            System.arraycopy(bytes, offset, buffer, pos, length)
+            pos += length
+            bytesWritten += length.toLong()
+            remainingRawPayloadBytes -= length.toLong()
+            if (remainingRawPayloadBytes == 0L) {
+                completeValueWriteSync()
+            }
             return
         }
-        writeRawBytesSuspend(bytes, offset, length)
-        remainingRawPayloadBytes -= length
-        if (remainingRawPayloadBytes == 0L) {
-            completeValueWriteSuspend()
-        }
+        return writeRawPayloadSlowSuspend(bytes, offset, length)
     }
 
     @Throws(CborException::class)
@@ -420,221 +465,212 @@ public class CborGenerator private constructor(
             startIndefiniteBignumSpool()
             return
         }
-        prepareSimpleValueWrite(2, indefinite = true)
-        if (pos == bufferLimit) flushBufferSuspend()
-        putByte(0x5f)
-        pushFrame(major = 2, indefinite = true, size = -1L, useCanonicalSpool = false)
+        if (pos < bufferLimit) {
+            prepareSimpleValueWrite(2, indefinite = true)
+            putByte(0x5f)
+            pushFrame(major = 2, indefinite = true, size = -1L, useCanonicalSpool = false)
+            return
+        }
+        return writeStartIndefiniteByteStringSlowSuspend()
     }
 
     @Throws(CborException::class)
     public suspend fun writeEndIndefiniteByteString() {
         val top = validateAndPopIndefiniteStringFrame(2, "end of indefinite byte string", "writeEndIndefiniteByteString")
-        if (top.bignumIndefTag != 0) {
-            finishIndefiniteBignumSuspend(top)
+        if (top.bignumIndefTag == 0 && pos < bufferLimit && canCompleteValueSync()) {
+            putByte(0xff)
+            completeValueWriteSync()
             return
         }
-        if (pos == bufferLimit) flushBufferSuspend()
-        putByte(0xff)
-        completeValueWriteSuspend()
+        return finishEndIndefiniteByteStringSlowSuspend(top)
     }
 
     @Throws(CborException::class)
     public suspend fun writeTextString(text: String) {
         prepareStringValueWrite(text)
-        writeUtf8WithHeaderSuspend(text)
-        completeValueWriteSuspend()
+        val utf8Len = utf8ByteLength(text)
+        if (tryFinishTextAfterPrepareFast(text, utf8Len)) return
+        return finishTextAfterPrepareSlowSuspend(text, utf8Len)
     }
 
     @Throws(CborException::class)
     public suspend fun writeStartIndefiniteTextString() {
         ensureIndefiniteAllowed("text string")
-        prepareSimpleValueWrite(3, indefinite = true)
-        if (pos == bufferLimit) flushBufferSuspend()
-        putByte(0x7f)
-        pushFrame(major = 3, indefinite = true, size = -1L, useCanonicalSpool = false)
+        if (pos < bufferLimit) {
+            prepareSimpleValueWrite(3, indefinite = true)
+            putByte(0x7f)
+            pushFrame(major = 3, indefinite = true, size = -1L, useCanonicalSpool = false)
+            return
+        }
+        return writeStartIndefiniteTextStringSlowSuspend()
     }
 
     @Throws(CborException::class)
     public suspend fun writeEndIndefiniteTextString() {
         validateAndPopIndefiniteStringFrame(3, "end of indefinite text string", "writeEndIndefiniteTextString")
-        if (pos == bufferLimit) flushBufferSuspend()
-        putByte(0xff)
-        completeValueWriteSuspend()
+        if (pos < bufferLimit && canCompleteValueSync()) {
+            putByte(0xff)
+            completeValueWriteSync()
+            return
+        }
+        return finishEndIndefiniteTextStringSlowSuspend()
     }
 
     @Throws(CborException::class)
     public suspend fun writeStartArray(size: Long) {
         require(size >= 0L) { "Array size must be non-negative, got $size" }
-        prepareSimpleValueWrite(4, indefinite = false)
-        if (bufferLimit - pos < 9) flushBufferSuspend()
-        putHeaderBits(4, size)
-        pushFrame(major = 4, indefinite = false, size = size, useCanonicalSpool = false)
+        if (bufferLimit - pos >= 9) {
+            prepareSimpleValueWrite(4, indefinite = false)
+            putHeaderBits(4, size)
+            pushFrame(major = 4, indefinite = false, size = size, useCanonicalSpool = false)
+            return
+        }
+        return writeStartArraySlowSuspend(size)
     }
 
     @Throws(CborException::class)
     public suspend fun writeStartIndefiniteArray() {
         ensureIndefiniteAllowed("array")
-        prepareSimpleValueWrite(4, indefinite = true)
-        if (pos == bufferLimit) flushBufferSuspend()
-        putByte(0x9f)
-        pushFrame(major = 4, indefinite = true, size = -1L, useCanonicalSpool = false)
+        if (pos < bufferLimit) {
+            prepareSimpleValueWrite(4, indefinite = true)
+            putByte(0x9f)
+            pushFrame(major = 4, indefinite = true, size = -1L, useCanonicalSpool = false)
+            return
+        }
+        return writeStartIndefiniteArraySlowSuspend()
     }
 
     @Throws(CborException::class)
     public suspend fun writeEndArray() {
         val wasIndefinite = validateAndPopArrayFrame()
-        if (wasIndefinite) {
-            if (pos == bufferLimit) flushBufferSuspend()
-            putByte(0xff)
+        if ((!wasIndefinite || pos < bufferLimit) && canCompleteValueSync()) {
+            if (wasIndefinite) putByte(0xff)
+            completeValueWriteSync()
+            return
         }
-        completeValueWriteSuspend()
+        return finishEndArraySlowSuspend(wasIndefinite)
     }
 
     @Throws(CborException::class)
     public suspend fun writeStartMap(size: Long) {
         require(size >= 0L) { "Map size must be non-negative, got $size" }
-        prepareSimpleValueWrite(5, indefinite = false)
-        if (bufferLimit - pos < 9) flushBufferSuspend()
-        putHeaderBits(5, size)
         val useCanonical = config.canonicalMode != CanonicalMode.NONE && size > 0L
-        if (useCanonical) {
-            flushBufferSuspend()
+        if (!useCanonical && bufferLimit - pos >= 9) {
+            prepareSimpleValueWrite(5, indefinite = false)
+            putHeaderBits(5, size)
+            pushFrame(major = 5, indefinite = false, size = size, useCanonicalSpool = false)
+            return
         }
-        pushFrame(major = 5, indefinite = false, size = size, useCanonicalSpool = useCanonical)
-        if (useCanonical) {
-            refreshActiveSpoolBuffer()
-        }
+        return writeStartMapSlowSuspend(size, useCanonical)
     }
 
     @Throws(CborException::class)
     public suspend fun writeStartIndefiniteMap() {
         ensureIndefiniteAllowed("map")
-        if (config.canonicalMode != CanonicalMode.NONE) {
-            prepareSimpleValueWrite(5, indefinite = false)
-            flushBufferSuspend()
-            pushFrame(major = 5, indefinite = true, size = -1L, useCanonicalSpool = true)
-            refreshActiveSpoolBuffer()
-        } else {
+        if (config.canonicalMode == CanonicalMode.NONE && pos < bufferLimit) {
             prepareSimpleValueWrite(5, indefinite = true)
-            if (pos == bufferLimit) flushBufferSuspend()
             putByte(0xbf)
             pushFrame(major = 5, indefinite = true, size = -1L, useCanonicalSpool = false)
+            return
         }
+        return writeStartIndefiniteMapSlowSuspend()
     }
 
     @Throws(CborException::class)
     public suspend fun writeEndMap() {
         val top = validateAndPopMapFrame()
         val wasCanonical = config.canonicalMode != CanonicalMode.NONE && (top.indefinite || top.declaredLength > 0L)
-        if (wasCanonical) {
-            finishCanonicalEndMapSuspend(top)
-        } else if (top.indefinite) {
-            if (pos == bufferLimit) flushBufferSuspend()
-            putByte(0xff)
+        if (!wasCanonical && (!top.indefinite || pos < bufferLimit) && canCompleteValueSync()) {
+            if (top.indefinite) putByte(0xff)
+            completeValueWriteSync()
+            return
         }
-        completeValueWriteSuspend()
+        return finishEndMapSlowSuspend(top, wasCanonical)
     }
 
     @JvmSynthetic
     @Throws(CborException::class)
     public suspend fun writeTag(tag: ULong) {
-        writeTagBitsSuspend(tag.toLong())
+        val bits = tag.toLong()
+        if (tryWriteTagBitsFast(bits)) return
+        return writeTagBitsSuspend(bits)
     }
 
     /** Writes a 64-bit unsigned tag from raw unsigned `long` bits (convenient for Java callers). */
     @Throws(CborException::class)
     public suspend fun writeTagLong(unsignedBits: Long) {
-        writeTagBitsSuspend(unsignedBits)
+        if (tryWriteTagBitsFast(unsignedBits)) return
+        return writeTagBitsSuspend(unsignedBits)
     }
 
     @Throws(CborException::class)
     public suspend fun writeBoolean(value: Boolean) {
-        writeSingleByteMajor7Suspend(if (value) 0xf5 else 0xf4)
+        val b = if (value) 0xf5 else 0xf4
+        if (tryWriteSingleByteMajor7Fast(b)) return
+        return writeSingleByteMajor7Suspend(b)
     }
 
     @Throws(CborException::class)
     public suspend fun writeNull() {
-        writeSingleByteMajor7Suspend(0xf6)
+        if (tryWriteSingleByteMajor7Fast(0xf6)) return
+        return writeSingleByteMajor7Suspend(0xf6)
     }
 
     @Throws(CborException::class)
     public suspend fun writeUndefined() {
-        writeSingleByteMajor7Suspend(0xf7)
+        if (tryWriteSingleByteMajor7Fast(0xf7)) return
+        return writeSingleByteMajor7Suspend(0xf7)
     }
 
     @JvmSynthetic
     @Throws(CborException::class)
     public suspend fun writeSimpleValue(value: UByte) {
         val u = value.toInt()
-        require(u !in 24..31) { "Simple values 24 through 31 are reserved" }
-        prepareSimpleValueWrite(7, indefinite = false)
-        if (bufferLimit - pos < 9) flushBufferSuspend()
-        putSimpleValueBody(u)
-        completeValueWriteSuspend()
+        if (tryWriteSimpleValueFast(u)) return
+        return writeSimpleValueSlowSuspend(u)
     }
 
     @Throws(CborException::class)
-    public suspend fun writeSimpleByte(value: Byte): Unit = writeSimpleValue(value.toUByte())
+    public suspend fun writeSimpleByte(value: Byte) {
+        val u = value.toInt() and 0xff
+        if (tryWriteSimpleValueFast(u)) return
+        return writeSimpleValueSlowSuspend(u)
+    }
 
     @Throws(CborException::class)
     public suspend fun writeFloat16(value: Double) {
-        val bits = prepareFloat16OrNarrow(value)
-        if (bits == NARROW_SENTINEL) {
-            writeNarrowedFloatSuspend(value)
+        if (bufferLimit - pos >= 9 && canCompleteValueSync()) {
+            writeFloat16Blocking(value)
             return
         }
-        if (bufferLimit - pos < 9) flushBufferSuspend()
-        putFixedWidth(0xf9, bits, 2)
-        completeValueWriteSuspend()
+        return writeFloat16SlowSuspend(value)
     }
 
     @Throws(CborException::class)
     public suspend fun writeFloat32(value: Float) {
-        if (value.isNaN() && config.canonicalizeNaN) {
-            writeCanonicalNaNSuspend()
+        if (bufferLimit - pos >= 9 && canCompleteValueSync()) {
+            writeFloat32Blocking(value)
             return
         }
-        val effectiveBits = normalizeFloat32ZeroIfConfigured(value)
-        if (config.narrowFloats) {
-            writeNarrowedFloatSuspend(singleBitsToDoublePreservingNaN(effectiveBits))
-            return
-        }
-        if (config.canonicalMode != CanonicalMode.NONE && value.isNaN()) {
-            throwNonCanonicalNaNError()
-        }
-        prepareSimpleValueWrite(7, indefinite = false)
-        if (bufferLimit - pos < 9) flushBufferSuspend()
-        putFixedWidth(0xfa, effectiveBits.toLong() and 0xffffffffL, 4)
-        completeValueWriteSuspend()
+        return writeFloat32SlowSuspend(value)
     }
 
     @Throws(CborException::class)
     public suspend fun writeFloat64(value: Double) {
-        if (value.isNaN() && config.canonicalizeNaN) {
-            writeCanonicalNaNSuspend()
+        if (bufferLimit - pos >= 9 && canCompleteValueSync()) {
+            writeFloat64Blocking(value)
             return
         }
-        val effectiveValue = normalizeDoubleZeroIfConfigured(value)
-        if (config.narrowFloats) {
-            writeNarrowedFloatSuspend(effectiveValue)
-            return
-        }
-        if (config.canonicalMode != CanonicalMode.NONE && value.isNaN()) {
-            throwNonCanonicalNaNError()
-        }
-        prepareSimpleValueWrite(7, indefinite = false)
-        if (bufferLimit - pos < 9) flushBufferSuspend()
-        putFixedWidth(0xfb, effectiveValue.toRawBits(), 8)
-        completeValueWriteSuspend()
+        return writeFloat64SlowSuspend(value)
     }
 
     @Throws(CborException::class)
     public suspend fun writeFloat(value: Double) {
-        if (config.narrowFloats) {
-            writeNarrowedFloatSuspend(value)
-        } else {
-            writeFloat64(value)
+        if (bufferLimit - pos >= 9 && canCompleteValueSync()) {
+            writeFloatBlocking(value)
+            return
         }
+        return writeFloatSlowSuspend(value)
     }
 
     /**
@@ -643,13 +679,13 @@ public class CborGenerator private constructor(
     @Throws(CborException::class)
     public suspend fun copyCurrentEvent(parser: CborParser) {
         val tok = parser.currentToken ?: throw CborException("Parser has no current token to copy")
-        when (tok) {
+        return when (tok) {
             CborTokenType.UNSIGNED_INTEGER -> writeUnsignedLong(parser.ulongValue.toLong())
             CborTokenType.NEGATIVE_INTEGER -> writeNegativeInteger(parser.ulongValue)
             CborTokenType.BYTE_STRING -> copyByteStringEventSuspend(parser)
             CborTokenType.START_INDEFINITE_BYTE_STRING -> {
                 if (config.definiteLengthsOnly) {
-                    writeByteString(parser.readBytes())
+                    copyIndefiniteByteStringAsDefiniteSuspend(parser)
                 } else {
                     writeStartIndefiniteByteString()
                 }
@@ -658,7 +694,7 @@ public class CborGenerator private constructor(
             CborTokenType.TEXT_STRING -> copyTextStringEventSuspend(parser)
             CborTokenType.START_INDEFINITE_TEXT_STRING -> {
                 if (config.definiteLengthsOnly) {
-                    writeTextString(parser.readText())
+                    copyIndefiniteTextStringAsDefiniteSuspend(parser)
                 } else {
                     writeStartIndefiniteTextString()
                 }
@@ -669,9 +705,19 @@ public class CborGenerator private constructor(
             CborTokenType.START_MAP -> copyStartMapEventSuspend(parser)
             CborTokenType.END_MAP -> writeEndMap()
             CborTokenType.TAG -> writeTag(parser.tagValue)
-            CborTokenType.SIMPLE_VALUE -> writeSimpleValue(parser.simpleValue)
+            CborTokenType.SIMPLE_VALUE -> writeSimpleByte(parser.simpleByteValue)
             CborTokenType.FLOAT -> copyFloatEventSuspend(parser)
         }
+    }
+
+    private suspend fun copyIndefiniteByteStringAsDefiniteSuspend(parser: CborParser) {
+        val bytes = parser.readBytes()
+        writeByteString(bytes)
+    }
+
+    private suspend fun copyIndefiniteTextStringAsDefiniteSuspend(parser: CborParser) {
+        val text = parser.readText()
+        writeTextString(text)
     }
 
     /**
@@ -710,10 +756,10 @@ public class CborGenerator private constructor(
     @Throws(CborException::class)
     public suspend fun writeDataItem(item: CborDataItem) {
         if (!closed && depth == 0 && pendingTagCount == 0 && deferredBignumTag == 0 && remainingRawPayloadBytes == 0L) {
-            if (!tryWriteChannelRootItemNoFlush(item)) {
-                writeDataItemTreeSuspend(item, false)
+            if (tryWriteChannelRootItemNoFlush(item)) {
+                return
             }
-            return
+            return resumeChannelRootItemSlowSuspend()
         }
         val effectiveItem = resolveDeferredBignumForDataItem(item)
         val parent = currentFrameOrNull()
@@ -722,182 +768,364 @@ public class CborGenerator private constructor(
             return
         }
         prepareValueWriteForItem(effectiveItem)
-        writeDataItemTreeSuspend(effectiveItem)
-        completeValueWriteSuspend()
+        if (canCompleteValueSync() && tryWritePreparedSubtreeNoFlush(effectiveItem)) {
+            completeValueWriteSync()
+            return
+        }
+        return writePreparedSubtreeSlowSuspend(effectiveItem)
     }
 
     @JvmSynthetic
     @Throws(CborException::class)
     internal suspend fun writeChannelRootItem(item: CborDataItem) {
-        if (!tryWriteChannelRootItemNoFlush(item)) {
-            writeDataItemTreeSuspend(item, false)
+        if (pendingChannelCursor != null) {
+            return resumeChannelRootItemSlowSuspend()
         }
+        if (tryWriteChannelRootItemNoFlush(item)) {
+            return
+        }
+        return resumeChannelRootItemSlowSuspend()
+    }
+
+    private suspend fun resumeChannelRootItemSlowSuspend() {
+        val cursor = checkNotNull(pendingChannelCursor) { "Missing pendingChannelCursor on slow handoff" }
+        val status = pendingChannelStatus
+        pendingChannelCursor = null
+        pendingChannelStatus = DRAIN_DONE
+        return finishTreeCursorSlowSuspend(cursor, status, completeValueAfter = false)
+    }
+
+    private fun tryWritePreparedSubtreeNoFlush(item: CborDataItem): Boolean {
+        val cursor = initTreeCursorForRoot(item)
+        var handedOff = false
+        try {
+            val status = drainTreeCursorUntilSuspend(cursor, item, isInsideMapKey(), cursor.savedRetainSlices)
+            if (status == DRAIN_DONE) {
+                return true
+            }
+            pendingChannelCursor = cursor
+            pendingChannelStatus = status
+            handedOff = true
+            return false
+        } finally {
+            if (!handedOff) {
+                restoreAndReleaseTreeCursor(cursor)
+            }
+        }
+    }
+
+    private suspend fun writePreparedSubtreeSlowSuspend(item: CborDataItem) {
+        val existing = pendingChannelCursor
+        if (existing != null) {
+            val status = pendingChannelStatus
+            pendingChannelCursor = null
+            pendingChannelStatus = DRAIN_DONE
+            return finishTreeCursorSlowSuspend(existing, status, completeValueAfter = true)
+        }
+        val cursor = initTreeCursorForRoot(item)
+        var handedOff = false
+        val status: Int
+        try {
+            status = drainTreeCursorUntilSuspend(cursor, item, isInsideMapKey(), cursor.savedRetainSlices)
+            if (status == DRAIN_DONE) {
+                restoreAndReleaseTreeCursor(cursor)
+                handedOff = true
+                return completeValueWriteSuspend()
+            }
+            handedOff = true
+        } finally {
+            if (!handedOff) {
+                restoreAndReleaseTreeCursor(cursor)
+            }
+        }
+        return finishTreeCursorSlowSuspend(cursor, status, completeValueAfter = true)
     }
 
     @JvmSynthetic
     @Throws(CborException::class)
     internal fun tryWriteChannelRootItemNoFlush(item: CborDataItem): Boolean {
+        val stale = pendingChannelCursor
+        if (stale != null) {
+            pendingChannelCursor = null
+            pendingChannelStatus = DRAIN_DONE
+            restoreAndReleaseTreeCursor(stale)
+        }
+        if (tryWriteScalarOrRawRootNoFlush(item)) {
+            return true
+        }
+        val cursor = initTreeCursorForRoot(item)
+        var handedOff = false
+        try {
+            val status = drainTreeCursorUntilSuspend(cursor, item, initialInMapKey = false, retainSlices = cursor.savedRetainSlices)
+            if (status == DRAIN_DONE) {
+                return true
+            }
+            pendingChannelCursor = cursor
+            pendingChannelStatus = status
+            handedOff = true
+            return false
+        } finally {
+            if (!handedOff) {
+                restoreAndReleaseTreeCursor(cursor)
+            }
+        }
+    }
+
+    private fun tryWriteScalarOrRawRootNoFlush(item: CborDataItem): Boolean {
         val avail = bufferLimit - pos
         if (avail <= 0) return false
 
-        val dstSeg =
-            (rawBufferSegment as MemorySegment).let { existing ->
-                if (existing === EMPTY_SEGMENT && buffer.isNotEmpty()) {
-                    MemorySegment.ofArray(buffer).also { rawBufferSegment = it }
-                } else {
-                    existing
-                }
-            }
+        val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
         val rawWire = item.rawWireOrNull()
-        if (rawWire != null) {
-            val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
-            val bypassForFloat =
-                (
-                    config.canonicalizeNegativeZero &&
-                        when (item) {
-                            is CborFloat -> item.value.toRawBits() == Long.MIN_VALUE
-                            is CborArray, is CborMap -> true
-                            else -> false
-                        }
-                ) ||
-                    (
-                        config.canonicalizeNaN &&
-                            when (item) {
-                                is CborFloat -> item.value.isNaN()
-                                is CborArray, is CborMap -> true
-                                else -> false
-                            }
-                    )
-            val canUseRaw =
-                if (item.isRawSliceLocked) {
-                    hasCompleteRawChain(item)
-                } else {
-                    retainSlices && hasCompleteRawChain(item) && !bypassForFloat
-                }
-            if (canUseRaw) {
-                val outerTag = item.tag
-                if (outerTag == null) {
-                    val bodyLen = item.rawByteSizeOrNull()!!
-                    if (bodyLen > avail.toLong()) return false
-                    if (bodyLen > 0L) {
-                        copyRawWireNoFlush(rawWire, dstSeg)
-                        bytesWritten += bodyLen
-                    }
-                    return true
-                } else if (outerTag.tag == null) {
-                    val tagWire = outerTag.rawWireOrNull() ?: return false
-                    val tagLen = outerTag.rawByteSizeOrNull()!!
-                    val bodyLen = item.rawByteSizeOrNull()!!
-                    if (tagLen > avail.toLong() || bodyLen > avail.toLong() - tagLen) return false
-                    if (tagLen > 0L) {
-                        copyRawWireNoFlush(tagWire, dstSeg)
-                    }
-                    if (bodyLen > 0L) {
-                        copyRawWireNoFlush(rawWire, dstSeg)
-                    }
-                    bytesWritten += tagLen + bodyLen
-                    return true
-                }
-                return false
-            }
+        if (rawWire != null && tryWriteRawRootSliceNoFlush(item, rawWire, avail, retainSlices)) {
+            return true
         }
 
         if (config.normalizeBignums && item.tag != null) {
             return false
         }
-
         val singleTag = item.tag
         if (singleTag != null && singleTag.tag != null) {
             return false
         }
         val tagReserve = if (singleTag != null) 9 else 0
-        val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
 
-        when (item) {
+        return when (item) {
             is CborInteger -> {
                 if (avail < tagReserve + 9) return false
-                if (singleTag != null) writeSingleTagNoFlush(singleTag, retainSlices, dstSeg)
+                if (singleTag != null) writeSingleTagNoFlush(singleTag, retainSlices)
                 putHeaderBits(item.majorType.value, item.ulongValue.toLong())
-                return true
+                true
             }
             is CborSimpleValue -> {
-                if (avail < tagReserve + 2) return false
                 val u = validateSimpleValueItem(item)
-                if (singleTag != null) writeSingleTagNoFlush(singleTag, retainSlices, dstSeg)
+                if (avail < tagReserve + 2) return false
+                if (singleTag != null) writeSingleTagNoFlush(singleTag, retainSlices)
                 putSimpleValueBody(u)
-                return true
+                true
             }
             is CborFloat -> {
                 if (avail < tagReserve + 9) return false
-                if (singleTag != null) writeSingleTagNoFlush(singleTag, retainSlices, dstSeg)
+                if (singleTag != null) writeSingleTagNoFlush(singleTag, retainSlices)
                 putFloatItemBody(item, false)
-                return true
+                true
             }
-            is CborByteString -> {
-                if (item.chunked) return false
-                val seg = item.longByteBuffer.contentSlice()
-                val bodyLen = seg.byteSize()
-                if (bodyLen > (avail - tagReserve - 9).toLong()) return false
-                if (singleTag != null) writeSingleTagNoFlush(singleTag, retainSlices, dstSeg)
-                putHeaderBits(2, bodyLen)
-                if (bodyLen > 0L) {
-                    MemorySegment.copy(seg, 0L, dstSeg, pos.toLong(), bodyLen)
-                    pos += bodyLen.toInt()
-                    bytesWritten += bodyLen
-                }
-                return true
-            }
-            is CborTextString -> {
-                if (item.chunked) return false
-                val seg = item.longByteBuffer.contentSlice()
-                val bodyLen = seg.byteSize()
-                if (bodyLen > (avail - tagReserve - 9).toLong()) return false
-                if (singleTag != null) writeSingleTagNoFlush(singleTag, retainSlices, dstSeg)
-                putHeaderBits(3, bodyLen)
-                if (bodyLen > 0L) {
-                    MemorySegment.copy(seg, 0L, dstSeg, pos.toLong(), bodyLen)
-                    pos += bodyLen.toInt()
-                    bytesWritten += bodyLen
-                }
-                return true
-            }
-            else -> return false
+            is CborByteString -> tryWriteDefiniteByteStringRootNoFlush(item, singleTag, retainSlices, avail - tagReserve - 9)
+            is CborTextString -> tryWriteDefiniteTextStringRootNoFlush(item, singleTag, retainSlices, avail - tagReserve - 9)
+            else -> false
         }
     }
 
-    private fun copyRawWireNoFlush(
+    private fun tryWriteRawRootSliceNoFlush(
+        item: CborDataItem,
         rawWire: Any,
-        dstSeg: MemorySegment,
-    ) {
+        avail: Int,
+        retainSlices: Boolean,
+    ): Boolean {
+        val bypassForFloat =
+            (
+                config.canonicalizeNegativeZero &&
+                    when (item) {
+                        is CborFloat -> item.value.toRawBits() == Long.MIN_VALUE
+                        is CborArray, is CborMap -> true
+                        else -> false
+                    }
+            ) ||
+                (
+                    config.canonicalizeNaN &&
+                        when (item) {
+                            is CborFloat -> item.value.isNaN()
+                            is CborArray, is CborMap -> true
+                            else -> false
+                        }
+                )
+        val canUseRaw =
+            if (item.isRawSliceLocked) {
+                hasCompleteRawChain(item)
+            } else {
+                retainSlices && hasCompleteRawChain(item) && !bypassForFloat
+            }
+        if (!canUseRaw) return false
+        val outerTag = item.tag
+        if (outerTag == null) {
+            val bodyLen = item.rawByteSizeOrNull()!!
+            if (bodyLen > avail.toLong()) return false
+            if (bodyLen > 0L) {
+                copyRawWireNoFlush(rawWire)
+                bytesWritten += bodyLen
+            }
+            return true
+        }
+        if (outerTag.tag == null) {
+            val tagWire = outerTag.rawWireOrNull() ?: return false
+            val tagLen = outerTag.rawByteSizeOrNull()!!
+            val bodyLen = item.rawByteSizeOrNull()!!
+            if (tagLen > avail.toLong() || bodyLen > avail.toLong() - tagLen) return false
+            if (tagLen > 0L) copyRawWireNoFlush(tagWire)
+            if (bodyLen > 0L) copyRawWireNoFlush(rawWire)
+            bytesWritten += tagLen + bodyLen
+            return true
+        }
+        return false
+    }
+
+    private fun tryWriteDefiniteByteStringRootNoFlush(
+        item: CborByteString,
+        singleTag: CborTag?,
+        retainSlices: Boolean,
+        maxPayload: Int,
+    ): Boolean {
+        if (item.chunked || maxPayload < 0) return false
+        val maxPayloadLong = maxPayload.toLong()
+        val cached = item.cachedBufferOrNull()
+        if (cached != null) {
+            val bodyLen = cached.limit
+            if (bodyLen > maxPayloadLong) return false
+            if (singleTag != null) writeSingleTagNoFlush(singleTag, retainSlices)
+            putHeaderBits(2, bodyLen)
+            if (bodyLen > 0L) {
+                copySegmentToBufferNoFlush(cached.rawMemorySegment(), 0L, bodyLen.toInt())
+                bytesWritten += bodyLen
+            }
+            return true
+        }
+        val encoded = item.cbor
+        if (encoded != null) {
+            val hdr =
+                AdditionalInfo
+                    .ofByte(encoded.readByte(0))
+                    .definiteHeaderSize("Invalid byte string header")
+                    .toLong()
+            val bodyLen = encoded.byteSize() - hdr
+            if (bodyLen > maxPayloadLong) return false
+            if (singleTag != null) writeSingleTagNoFlush(singleTag, retainSlices)
+            putHeaderBits(2, bodyLen)
+            if (bodyLen > 0L) {
+                copySegmentToBufferNoFlush(encoded, hdr, bodyLen.toInt())
+                bytesWritten += bodyLen
+            }
+            return true
+        }
+        val buf = item.longByteBuffer
+        val bodyLen = buf.limit
+        if (bodyLen > maxPayloadLong) return false
+        if (singleTag != null) writeSingleTagNoFlush(singleTag, retainSlices)
+        putHeaderBits(2, bodyLen)
+        if (bodyLen > 0L) {
+            copySegmentToBufferNoFlush(buf.rawMemorySegment(), 0L, bodyLen.toInt())
+            bytesWritten += bodyLen
+        }
+        return true
+    }
+
+    private fun tryWriteDefiniteTextStringRootNoFlush(
+        item: CborTextString,
+        singleTag: CborTag?,
+        retainSlices: Boolean,
+        maxPayload: Int,
+    ): Boolean {
+        if (item.chunked || maxPayload < 0) return false
+        val maxPayloadLong = maxPayload.toLong()
+        val cached = item.cachedBufferOrNull()
+        if (cached != null) {
+            val bodyLen = cached.limit
+            if (bodyLen > maxPayloadLong) return false
+            if (singleTag != null) writeSingleTagNoFlush(singleTag, retainSlices)
+            putHeaderBits(3, bodyLen)
+            if (bodyLen > 0L) {
+                copySegmentToBufferNoFlush(cached.rawMemorySegment(), 0L, bodyLen.toInt())
+                bytesWritten += bodyLen
+            }
+            return true
+        }
+        val encoded = item.cbor
+        if (encoded != null) {
+            val hdr =
+                AdditionalInfo
+                    .ofByte(encoded.readByte(0))
+                    .definiteHeaderSize("Invalid text string header")
+                    .toLong()
+            val bodyLen = encoded.byteSize() - hdr
+            if (bodyLen > maxPayloadLong) return false
+            if (singleTag != null) writeSingleTagNoFlush(singleTag, retainSlices)
+            putHeaderBits(3, bodyLen)
+            if (bodyLen > 0L) {
+                copySegmentToBufferNoFlush(encoded, hdr, bodyLen.toInt())
+                bytesWritten += bodyLen
+            }
+            return true
+        }
+        val text = item.cachedValueOrNull()
+        if (text != null) {
+            val utf8Len = utf8ByteLength(text)
+            if (utf8Len > maxPayloadLong) return false
+            if (singleTag != null) writeSingleTagNoFlush(singleTag, retainSlices)
+            putHeaderBits(3, utf8Len)
+            putUtf8KnownFit(text, utf8Len)
+            return true
+        }
+        val buf = item.longByteBuffer
+        val bodyLen = buf.limit
+        if (bodyLen > maxPayloadLong) return false
+        if (singleTag != null) writeSingleTagNoFlush(singleTag, retainSlices)
+        putHeaderBits(3, bodyLen)
+        if (bodyLen > 0L) {
+            copySegmentToBufferNoFlush(buf.rawMemorySegment(), 0L, bodyLen.toInt())
+            bytesWritten += bodyLen
+        }
+        return true
+    }
+
+    private fun copyRawWireNoFlush(rawWire: Any) {
         when (rawWire) {
             is MemorySegment -> {
-                val len = rawWire.byteSize()
-                if (len > 0L) {
-                    MemorySegment.copy(rawWire, 0L, dstSeg, pos.toLong(), len)
-                    pos += len.toInt()
+                val len = rawWire.byteSize().toInt()
+                if (len > 0) {
+                    copySegmentToBufferNoFlush(rawWire, 0L, len)
                 }
             }
             is MultiSlabSlice -> {
                 for (seg in rawWire.segments) {
-                    val len = seg.byteSize()
-                    if (len > 0L) {
-                        MemorySegment.copy(seg, 0L, dstSeg, pos.toLong(), len)
-                        pos += len.toInt()
+                    val len = seg.byteSize().toInt()
+                    if (len > 0) {
+                        copySegmentToBufferNoFlush(seg, 0L, len)
                     }
                 }
             }
         }
     }
 
+    private fun copySegmentToBufferNoFlush(
+        seg: MemorySegment,
+        srcOffset: Long,
+        copyLen: Int,
+    ) {
+        val buf = buffer
+        val p = pos
+        when (copyLen) {
+            1 -> buf[p] = seg.get(ValueLayout.JAVA_BYTE, srcOffset)
+            2 -> {
+                buf[p] = seg.get(ValueLayout.JAVA_BYTE, srcOffset)
+                buf[p + 1] = seg.get(ValueLayout.JAVA_BYTE, srcOffset + 1L)
+            }
+            3 -> {
+                buf[p] = seg.get(ValueLayout.JAVA_BYTE, srcOffset)
+                buf[p + 1] = seg.get(ValueLayout.JAVA_BYTE, srcOffset + 1L)
+                buf[p + 2] = seg.get(ValueLayout.JAVA_BYTE, srcOffset + 2L)
+            }
+            else -> MemorySegment.copy(seg, ValueLayout.JAVA_BYTE, srcOffset, buf, p, copyLen)
+        }
+        pos = p + copyLen
+    }
+
     private fun writeSingleTagNoFlush(
         tag: CborTag,
         retainSlices: Boolean,
-        dstSeg: MemorySegment,
     ) {
         val tagWire = tag.rawWireOrNull()
         val tagLen = tag.rawByteSizeOrNull()
         if (retainSlices && tagWire != null && tagLen != null && tagLen <= 9L) {
-            copyRawWireNoFlush(tagWire, dstSeg)
+            copyRawWireNoFlush(tagWire)
             bytesWritten += tagLen
         } else {
             putHeaderBits(6, tag.ulongValue.toLong())
@@ -908,7 +1136,7 @@ public class CborGenerator private constructor(
     @Throws(CborException::class)
     public suspend fun flush() {
         checkNotClosed()
-        flushBufferSuspend()
+        return flushBufferSuspend()
     }
 
     /**
@@ -1577,7 +1805,354 @@ public class CborGenerator private constructor(
         }
     }
 
-    // --- Shared non-inline suspend token helpers ---
+    // --- Shared non-inline suspend token helpers & synchronous fast-path helpers ---
+
+    private fun canCompleteValueSync(): Boolean {
+        if (depth == 0) return true
+        val parent = framePool!![depth - 1]
+        return !(parent.major == 5 && config.canonicalMode != CanonicalMode.NONE && (parent.indefinite || parent.declaredLength > 0L))
+    }
+
+    private fun tryWriteIntTokenFast(
+        major: Int,
+        unsignedBits: Long,
+    ): Boolean {
+        if (bufferLimit - pos < 9 || !canCompleteValueSync()) return false
+        prepareIntValueWrite(major, unsignedBits)
+        putHeaderBits(major, unsignedBits)
+        completeValueWriteSync()
+        return true
+    }
+
+    private fun tryWriteLargeBigIntegerFast(value: BigInteger): Boolean {
+        if (deferredBignumTag != 0 || isParentIndefiniteBignum() || !canCompleteValueSync()) return false
+        val negative = value.signum() < 0
+        val magnitudeItem = if (negative) value.not() else value
+        val rawMag = magnitudeItem.toByteArray()
+        val firstNonZero = skipLeadingZeros(rawMag, 0, rawMag.size)
+        val magLen = rawMag.size - firstNonZero
+        if (magLen > bufferLimit - pos - 10) return false
+        writeTagBlocking(if (negative) 3L else 2L)
+        writeByteStringBlocking(rawMag, firstNonZero, magLen)
+        return true
+    }
+
+    private fun tryFinishTextAfterPrepareFast(
+        text: String,
+        utf8Len: Long,
+    ): Boolean {
+        val availAfterHeader = bufferLimit - pos - 9
+        if (availAfterHeader < 0 || utf8Len > availAfterHeader.toLong() || !canCompleteValueSync()) {
+            return false
+        }
+        putHeaderBits(3, utf8Len)
+        putUtf8KnownFit(text, utf8Len)
+        completeValueWriteSync()
+        return true
+    }
+
+    private fun putUtf8KnownFit(
+        text: String,
+        utf8Len: Long,
+    ) {
+        val charLen = text.length
+        val buf = buffer
+        var p = pos
+        var i = 0
+        while (i < charLen) {
+            val code = text[i].code
+            if (code >= 0x80) break
+            buf[p++] = code.toByte()
+            i++
+        }
+        while (i < charLen) {
+            val code = text[i++].code
+            when {
+                code < 0x80 -> buf[p++] = code.toByte()
+                code < 0x800 -> {
+                    buf[p++] = (0xc0 or (code ushr 6)).toByte()
+                    buf[p++] = (0x80 or (code and 0x3f)).toByte()
+                }
+                code < 0xd800 || code > 0xdfff -> {
+                    buf[p++] = (0xe0 or (code ushr 12)).toByte()
+                    buf[p++] = (0x80 or ((code ushr 6) and 0x3f)).toByte()
+                    buf[p++] = (0x80 or (code and 0x3f)).toByte()
+                }
+                else -> {
+                    val low = text[i++].code
+                    val cp = 0x10000 + ((code - 0xd800) shl 10) + (low - 0xdc00)
+                    buf[p++] = (0xf0 or (cp ushr 18)).toByte()
+                    buf[p++] = (0x80 or ((cp ushr 12) and 0x3f)).toByte()
+                    buf[p++] = (0x80 or ((cp ushr 6) and 0x3f)).toByte()
+                    buf[p++] = (0x80 or (cp and 0x3f)).toByte()
+                }
+            }
+        }
+        pos = p
+        bytesWritten += utf8Len
+    }
+
+    private suspend fun finishTextAfterPrepareSlowSuspend(
+        text: String,
+        utf8Len: Long,
+    ) {
+        if (bufferLimit - pos < 9) flushBufferSuspend()
+        putHeaderBits(3, utf8Len)
+        if (utf8Len <= (bufferLimit - pos).toLong()) {
+            putUtf8KnownFit(text, utf8Len)
+        } else {
+            writeUtf8ChunkedSuspend(text)
+        }
+        completeValueWriteSuspend()
+    }
+
+    private suspend fun writeFieldIdSlowSuspend(
+        id: Long,
+        major: Int,
+        uBits: Long,
+    ) {
+        prepareExplicitFieldId(id, major, uBits)
+        if (bufferLimit - pos < 9) flushBufferSuspend()
+        putHeaderBits(major, uBits)
+        completeValueWriteSuspend()
+    }
+
+    private suspend fun writeByteStringSlowSuspend(
+        bytes: ByteArray,
+        offset: Int,
+        length: Int,
+    ) {
+        if (deferredBignumTag != 0 || isParentIndefiniteBignum()) {
+            writeByteStringBignumColdSuspend(bytes, offset, length)
+            return
+        }
+        prepareSimpleValueWrite(2, indefinite = false)
+        if (bufferLimit - pos < 9) flushBufferSuspend()
+        putHeaderBits(2, length.toLong())
+        writeRawBytesSuspend(bytes, offset, length)
+        completeValueWriteSuspend()
+    }
+
+    private suspend fun writeByteStringHeaderSlowSuspend(length: Long) {
+        if (deferredBignumTag != 0 || isParentIndefiniteBignum()) {
+            writeByteStringHeaderBignumColdSuspend(length)
+            return
+        }
+        prepareSimpleValueWrite(2, indefinite = false)
+        if (bufferLimit - pos < 9) flushBufferSuspend()
+        putHeaderBits(2, length)
+        if (length == 0L) {
+            completeValueWriteSuspend()
+        } else {
+            remainingRawPayloadBytes = length
+        }
+    }
+
+    private suspend fun writeRawPayloadSlowSuspend(
+        bytes: ByteArray,
+        offset: Int,
+        length: Int,
+    ) {
+        if (activeBignumPayloadTag != 0 || isParentIndefiniteBignum()) {
+            writeRawPayloadBignumColdSuspend(bytes, offset, length)
+            return
+        }
+        writeRawBytesSuspend(bytes, offset, length)
+        remainingRawPayloadBytes -= length
+        if (remainingRawPayloadBytes == 0L) {
+            completeValueWriteSuspend()
+        }
+    }
+
+    private suspend fun writeStartIndefiniteByteStringSlowSuspend() {
+        prepareSimpleValueWrite(2, indefinite = true)
+        if (pos == bufferLimit) flushBufferSuspend()
+        putByte(0x5f)
+        pushFrame(major = 2, indefinite = true, size = -1L, useCanonicalSpool = false)
+    }
+
+    private suspend fun finishEndIndefiniteByteStringSlowSuspend(top: CborWriteContext) {
+        if (top.bignumIndefTag != 0) {
+            finishIndefiniteBignumSuspend(top)
+            return
+        }
+        if (pos == bufferLimit) flushBufferSuspend()
+        putByte(0xff)
+        completeValueWriteSuspend()
+    }
+
+    private suspend fun writeStartIndefiniteTextStringSlowSuspend() {
+        prepareSimpleValueWrite(3, indefinite = true)
+        if (pos == bufferLimit) flushBufferSuspend()
+        putByte(0x7f)
+        pushFrame(major = 3, indefinite = true, size = -1L, useCanonicalSpool = false)
+    }
+
+    private suspend fun finishEndIndefiniteTextStringSlowSuspend() {
+        if (pos == bufferLimit) flushBufferSuspend()
+        putByte(0xff)
+        completeValueWriteSuspend()
+    }
+
+    private suspend fun writeStartArraySlowSuspend(size: Long) {
+        prepareSimpleValueWrite(4, indefinite = false)
+        if (bufferLimit - pos < 9) flushBufferSuspend()
+        putHeaderBits(4, size)
+        pushFrame(major = 4, indefinite = false, size = size, useCanonicalSpool = false)
+    }
+
+    private suspend fun writeStartIndefiniteArraySlowSuspend() {
+        prepareSimpleValueWrite(4, indefinite = true)
+        if (pos == bufferLimit) flushBufferSuspend()
+        putByte(0x9f)
+        pushFrame(major = 4, indefinite = true, size = -1L, useCanonicalSpool = false)
+    }
+
+    private suspend fun finishEndArraySlowSuspend(wasIndefinite: Boolean) {
+        if (wasIndefinite) {
+            if (pos == bufferLimit) flushBufferSuspend()
+            putByte(0xff)
+        }
+        completeValueWriteSuspend()
+    }
+
+    private suspend fun writeStartMapSlowSuspend(
+        size: Long,
+        useCanonical: Boolean,
+    ) {
+        prepareSimpleValueWrite(5, indefinite = false)
+        if (bufferLimit - pos < 9) flushBufferSuspend()
+        putHeaderBits(5, size)
+        if (useCanonical) {
+            flushBufferSuspend()
+        }
+        pushFrame(major = 5, indefinite = false, size = size, useCanonicalSpool = useCanonical)
+        if (useCanonical) {
+            refreshActiveSpoolBuffer()
+        }
+    }
+
+    private suspend fun writeStartIndefiniteMapSlowSuspend() {
+        if (config.canonicalMode != CanonicalMode.NONE) {
+            prepareSimpleValueWrite(5, indefinite = false)
+            flushBufferSuspend()
+            pushFrame(major = 5, indefinite = true, size = -1L, useCanonicalSpool = true)
+            refreshActiveSpoolBuffer()
+        } else {
+            prepareSimpleValueWrite(5, indefinite = true)
+            if (pos == bufferLimit) flushBufferSuspend()
+            putByte(0xbf)
+            pushFrame(major = 5, indefinite = true, size = -1L, useCanonicalSpool = false)
+        }
+    }
+
+    private suspend fun finishEndMapSlowSuspend(
+        top: CborWriteContext,
+        wasCanonical: Boolean,
+    ) {
+        if (wasCanonical) {
+            finishCanonicalEndMapSuspend(top)
+        } else if (top.indefinite) {
+            if (pos == bufferLimit) flushBufferSuspend()
+            putByte(0xff)
+        }
+        completeValueWriteSuspend()
+    }
+
+    private fun tryWriteTagBitsFast(unsignedBits: Long): Boolean {
+        if (deferredBignumTag != 0) return false
+        val deferBignum = config.normalizeBignums && (unsignedBits == 2L || unsignedBits == 3L)
+        if (!deferBignum && bufferLimit - pos < 9) return false
+        prepareTagWrite()
+        if (deferBignum) {
+            deferredBignumTag = unsignedBits.toInt()
+        } else {
+            putHeaderBits(6, unsignedBits)
+        }
+        pendingTagCount++
+        return true
+    }
+
+    private fun tryWriteSingleByteMajor7Fast(initialByte: Int): Boolean {
+        if (pos == bufferLimit || !canCompleteValueSync()) return false
+        prepareSimpleValueWrite(7, indefinite = false)
+        putByte(initialByte)
+        completeValueWriteSync()
+        return true
+    }
+
+    private fun tryWriteSimpleValueFast(u: Int): Boolean {
+        require(u !in 24..31) { "Simple values 24 through 31 are reserved" }
+        if (bufferLimit - pos < 2 || !canCompleteValueSync()) return false
+        prepareSimpleValueWrite(7, indefinite = false)
+        putSimpleValueBody(u)
+        completeValueWriteSync()
+        return true
+    }
+
+    private suspend fun writeSimpleValueSlowSuspend(u: Int) {
+        prepareSimpleValueWrite(7, indefinite = false)
+        if (bufferLimit - pos < 9) flushBufferSuspend()
+        putSimpleValueBody(u)
+        completeValueWriteSuspend()
+    }
+
+    private suspend fun writeFloat16SlowSuspend(value: Double) {
+        val bits = prepareFloat16OrNarrow(value)
+        if (bits == NARROW_SENTINEL) {
+            writeNarrowedFloatSuspend(value)
+            return
+        }
+        if (bufferLimit - pos < 9) flushBufferSuspend()
+        putFixedWidth(0xf9, bits, 2)
+        completeValueWriteSuspend()
+    }
+
+    private suspend fun writeFloat32SlowSuspend(value: Float) {
+        if (value.isNaN() && config.canonicalizeNaN) {
+            writeCanonicalNaNSuspend()
+            return
+        }
+        val effectiveBits = normalizeFloat32ZeroIfConfigured(value)
+        if (config.narrowFloats) {
+            writeNarrowedFloatSuspend(singleBitsToDoublePreservingNaN(effectiveBits))
+            return
+        }
+        if (config.canonicalMode != CanonicalMode.NONE && value.isNaN()) {
+            throwNonCanonicalNaNError()
+        }
+        prepareSimpleValueWrite(7, indefinite = false)
+        if (bufferLimit - pos < 9) flushBufferSuspend()
+        putFixedWidth(0xfa, effectiveBits.toLong() and 0xffffffffL, 4)
+        completeValueWriteSuspend()
+    }
+
+    private suspend fun writeFloat64SlowSuspend(value: Double) {
+        if (value.isNaN() && config.canonicalizeNaN) {
+            writeCanonicalNaNSuspend()
+            return
+        }
+        val effectiveValue = normalizeDoubleZeroIfConfigured(value)
+        if (config.narrowFloats) {
+            writeNarrowedFloatSuspend(effectiveValue)
+            return
+        }
+        if (config.canonicalMode != CanonicalMode.NONE && value.isNaN()) {
+            throwNonCanonicalNaNError()
+        }
+        prepareSimpleValueWrite(7, indefinite = false)
+        if (bufferLimit - pos < 9) flushBufferSuspend()
+        putFixedWidth(0xfb, effectiveValue.toRawBits(), 8)
+        completeValueWriteSuspend()
+    }
+
+    private suspend fun writeFloatSlowSuspend(value: Double) {
+        if (config.narrowFloats) {
+            writeNarrowedFloatSuspend(value)
+        } else {
+            writeFloat64SlowSuspend(value)
+        }
+    }
 
     private suspend fun writeIntTokenSuspend(
         major: Int,
@@ -2167,6 +2742,16 @@ public class CborGenerator private constructor(
         var flags: ByteArray = ByteArray(16)
         var top: Int = 0
 
+        var payloadKind: Int = PAYLOAD_NONE
+        var payloadRef: Any? = null
+        var payloadOffset: Long = 0L
+        var payloadEnd: Long = 0L
+        var payloadIndex: Int = 0
+
+        var savedRetainSlices: Boolean = false
+        var savedPrevNegZero: java.util.IdentityHashMap<CborDataItem, Boolean>? = null
+        var hasSavedPrevNegZero: Boolean = false
+
         fun push(
             container: Any,
             index: Int,
@@ -2174,14 +2759,32 @@ public class CborGenerator private constructor(
         ) {
             val t = top
             if (t == containers.size) {
-                val newCap = t shl 1
-                containers = containers.copyOf(newCap)
-                indices = indices.copyOf(newCap)
-                flags = flags.copyOf(newCap)
+                grow()
             }
             containers[t] = container
             indices[t] = index
             flags[t] = flag.toByte()
+            top = t + 1
+        }
+
+        fun insertAt(
+            slotIndex: Int,
+            container: Any,
+            index: Int,
+            flag: Int,
+        ) {
+            val t = top
+            if (t == containers.size) {
+                grow()
+            }
+            for (i in t downTo slotIndex + 1) {
+                containers[i] = containers[i - 1]
+                indices[i] = indices[i - 1]
+                flags[i] = flags[i - 1]
+            }
+            containers[slotIndex] = container
+            indices[slotIndex] = index
+            flags[slotIndex] = flag.toByte()
             top = t + 1
         }
 
@@ -2190,11 +2793,30 @@ public class CborGenerator private constructor(
             top = slot
         }
 
+        fun clearPayload() {
+            payloadKind = PAYLOAD_NONE
+            payloadRef = null
+            payloadOffset = 0L
+            payloadEnd = 0L
+            payloadIndex = 0
+        }
+
         fun reset() {
             for (i in 0 until top) {
                 containers[i] = null
             }
             top = 0
+            clearPayload()
+            savedRetainSlices = false
+            savedPrevNegZero = null
+            hasSavedPrevNegZero = false
+        }
+
+        private fun grow() {
+            val newCap = containers.size shl 1
+            containers = containers.copyOf(newCap)
+            indices = indices.copyOf(newCap)
+            flags = flags.copyOf(newCap)
         }
     }
 
@@ -2661,13 +3283,55 @@ public class CborGenerator private constructor(
             if (pos == bufferLimit) flushBufferSync()
             putByte(0xff)
         } else {
-            val segs = item.previewSegments().toList()
+            val chunks = item.previewChunks()
             var total = 0L
-            for (seg in segs) total += seg.byteSize()
+            for (i in 0 until chunks.size) {
+                total += definiteByteStringPayloadLength(chunks[i])
+            }
             ensureHeaderSpaceSync()
             putHeaderBits(2, total)
-            for (seg in segs) writeSegmentSync(seg, 0L, seg.byteSize())
+            for (i in 0 until chunks.size) {
+                writeDefiniteByteStringPayloadSync(chunks[i])
+            }
         }
+    }
+
+    private fun definiteByteStringPayloadLength(chunk: CborByteString): Long {
+        if (chunk.chunked || chunk.tag != null) {
+            throw CborException("Byte string chunks must be untagged and definite")
+        }
+        val cached = chunk.cachedBufferOrNull()
+        if (cached != null) return cached.limit
+        val encoded = chunk.cbor
+        if (encoded != null) {
+            val hdr =
+                AdditionalInfo
+                    .ofByte(encoded.readByte(0))
+                    .definiteHeaderSize("Invalid byte string header")
+                    .toLong()
+            return encoded.byteSize() - hdr
+        }
+        return chunk.longByteBuffer.limit
+    }
+
+    private fun writeDefiniteByteStringPayloadSync(chunk: CborByteString) {
+        val cached = chunk.cachedBufferOrNull()
+        if (cached != null) {
+            writeSegmentSync(cached.rawMemorySegment(), 0L, cached.limit)
+            return
+        }
+        val encoded = chunk.cbor
+        if (encoded != null) {
+            val hdr =
+                AdditionalInfo
+                    .ofByte(encoded.readByte(0))
+                    .definiteHeaderSize("Invalid byte string header")
+                    .toLong()
+            writeSegmentSync(encoded, hdr, encoded.byteSize() - hdr)
+            return
+        }
+        val buf = chunk.longByteBuffer
+        writeSegmentSync(buf.rawMemorySegment(), 0L, buf.limit)
     }
 
     private fun emitByteStringChunkSync(
@@ -2845,12 +3509,9 @@ public class CborGenerator private constructor(
         }
     }
 
-    // --- Compact suspend tree traversal (shares TreeCursor, < 1,500 bytes per method) ---
+    // --- Resumable synchronous chunk cursor & suspend slow-path handoff (< 1,500 B per method) ---
 
-    private suspend fun writeDataItemTreeSuspend(
-        root: CborDataItem,
-        initialInMapKey: Boolean = isInsideMapKey(),
-    ) {
+    private fun initTreeCursorForRoot(root: CborDataItem): TreeCursor {
         val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
         val prevNegZero = activeNegZeroBypass
         if (retainSlices &&
@@ -2866,179 +3527,154 @@ public class CborGenerator private constructor(
                 )
         }
         val cursor = acquireTreeCursor()
+        cursor.savedRetainSlices = retainSlices
+        cursor.savedPrevNegZero = prevNegZero
+        cursor.hasSavedPrevNegZero = true
+        return cursor
+    }
+
+    private fun restoreAndReleaseTreeCursor(cursor: TreeCursor) {
+        if (cursor.hasSavedPrevNegZero) {
+            activeNegZeroBypass = cursor.savedPrevNegZero
+        }
+        releaseTreeCursor(cursor)
+    }
+
+    private suspend fun writeDataItemTreeSuspend(
+        root: CborDataItem,
+        initialInMapKey: Boolean = isInsideMapKey(),
+    ) {
+        val cursor = initTreeCursorForRoot(root)
+        var handedOff = false
+        val status: Int
         try {
-            emitOrPushTreeItemSuspend(cursor, root, initialInMapKey, retainSlices)
-            while (cursor.top > 0) {
-                stepTreeCursorSuspend(cursor, retainSlices)
+            status = drainTreeCursorUntilSuspend(cursor, root, initialInMapKey, cursor.savedRetainSlices)
+            if (status == DRAIN_DONE) {
+                return
+            }
+            handedOff = true
+        } finally {
+            if (!handedOff) {
+                restoreAndReleaseTreeCursor(cursor)
+            }
+        }
+        finishTreeCursorSlowSuspend(cursor, status, completeValueAfter = false)
+    }
+
+    private suspend fun finishTreeCursorSlowSuspend(
+        cursor: TreeCursor,
+        initialStatus: Int,
+        completeValueAfter: Boolean,
+    ) {
+        try {
+            val retainSlices = cursor.savedRetainSlices
+            var status = initialStatus
+            while (status != DRAIN_DONE) {
+                if (status == DRAIN_NEED_FLUSH) {
+                    flushBufferSuspend()
+                    if (cursor.payloadKind == PAYLOAD_NONE && cursor.top > 0) {
+                        handleOversizedPendingTagChainSuspend(cursor, retainSlices)
+                    }
+                    status = drainTreeCursorUntilSuspend(cursor, null, false, retainSlices)
+                } else {
+                    emitPendingActiveFlowItemSuspend(cursor, retainSlices)
+                    status = drainTreeCursorUntilSuspend(cursor, null, false, retainSlices)
+                }
             }
         } finally {
-            activeNegZeroBypass = prevNegZero
-            releaseTreeCursor(cursor)
+            restoreAndReleaseTreeCursor(cursor)
+        }
+        if (completeValueAfter) {
+            completeValueWriteSuspend()
         }
     }
 
-    private suspend fun stepTreeCursorSuspend(
+    private suspend fun handleOversizedPendingTagChainSuspend(
         cursor: TreeCursor,
         retainSlices: Boolean,
     ) {
         val slot = cursor.top - 1
         val flag = cursor.flags[slot].toInt() and 0xff
-        val kind = flag and CURSOR_KIND_MASK
-        val inMapKey = (flag and CURSOR_IN_MAP_KEY_BIT) != 0
-        when (kind) {
-            CURSOR_KIND_ARRAY -> {
-                @Suppress("UNCHECKED_CAST")
-                val list = cursor.containers[slot] as List<CborDataItem>
-                val idx = cursor.indices[slot]
-                if (idx < list.size) {
-                    cursor.indices[slot] = idx + 1
-                    emitOrPushTreeItemSuspend(cursor, list[idx], inMapKey, retainSlices)
-                } else {
-                    popCursorContainerSuspend(cursor, slot, flag)
-                }
-            }
-            CURSOR_KIND_MAP_ITER -> {
-                @Suppress("UNCHECKED_CAST")
-                val iter = cursor.containers[slot] as Iterator<Map.Entry<CborDataItem, CborDataItem>>
-                if (iter.hasNext()) {
-                    val entry = iter.next()
-                    val valFlag = CURSOR_KIND_PENDING_ITEM or (if (inMapKey) CURSOR_IN_MAP_KEY_BIT else 0)
-                    cursor.push(entry.value, 0, valFlag)
-                    emitOrPushTreeItemSuspend(cursor, entry.key, true, retainSlices)
-                } else {
-                    popCursorContainerSuspend(cursor, slot, flag)
-                }
-            }
-            CURSOR_KIND_MAP_PAIRS -> {
-                @Suppress("UNCHECKED_CAST")
-                val pairs = cursor.containers[slot] as List<Pair<CborDataItem, CborDataItem>>
-                val idx = cursor.indices[slot]
-                if (idx < pairs.size) {
-                    cursor.indices[slot] = idx + 1
-                    val (k, v) = pairs[idx]
-                    val valFlag = CURSOR_KIND_PENDING_ITEM or (if (inMapKey) CURSOR_IN_MAP_KEY_BIT else 0)
-                    cursor.push(v, 0, valFlag)
-                    emitOrPushTreeItemSuspend(cursor, k, true, retainSlices)
-                } else {
-                    popCursorContainerSuspend(cursor, slot, flag)
-                }
-            }
-            CURSOR_KIND_CANONICAL_MAP -> {
-                @Suppress("UNCHECKED_CAST")
-                val sorted = cursor.containers[slot] as List<Pair<ByteArray, CborDataItem>>
-                val idx = cursor.indices[slot]
-                if (idx < sorted.size) {
-                    cursor.indices[slot] = idx + 1
-                    val (keyBytes, valueItem) = sorted[idx]
-                    writeRawBytesSuspend(keyBytes, 0, keyBytes.size)
-                    emitOrPushTreeItemSuspend(cursor, valueItem, inMapKey, retainSlices)
-                } else {
-                    popCursorContainerSuspend(cursor, slot, flag)
-                }
-            }
-            else -> {
-                val item = cursor.containers[slot] as CborDataItem
+        if ((flag and CURSOR_PENDING_BREAK_BIT) != 0) return
+        if ((flag and CURSOR_KIND_MASK) != CURSOR_KIND_PENDING_ITEM) return
+        if ((flag and CURSOR_TAG_DONE_BIT) != 0) return
+        val item = cursor.containers[slot] as CborDataItem
+        val tag = item.tag ?: return
+        if (canWriteTagChainNoFlush(tag, retainSlices, bufferLimit - pos - 9)) return
+        if (config.normalizeBignums && !item.isRawSliceLocked) {
+            CborBignum.validateNormalizableTagChain(item)
+            if (item is CborByteString && (tag.ulongValue == 2uL || tag.ulongValue == 3uL)) {
                 cursor.pop(slot)
-                emitOrPushTreeItemSuspend(cursor, item, inMapKey, retainSlices)
+                emitNormalizedBignumItemSuspend(item, tag)
+                return
             }
         }
+        writeTagChainSuspend(tag, retainSlices)
+        cursor.flags[slot] = (flag or CURSOR_TAG_DONE_BIT).toByte()
     }
 
-    private suspend fun popCursorContainerSuspend(
-        cursor: TreeCursor,
-        slot: Int,
-        flag: Int,
-    ) {
-        cursor.pop(slot)
-        if ((flag and CURSOR_WRITE_BREAK_BIT) != 0) {
-            if (pos == bufferLimit) flushBufferSuspend()
-            putByte(0xff)
+    private fun hasPendingFlowAtTop(cursor: TreeCursor): Boolean {
+        val slot = cursor.top - 1
+        val flag = cursor.flags[slot].toInt() and 0xff
+        if ((flag and CURSOR_PENDING_BREAK_BIT) != 0) return false
+        if ((flag and CURSOR_KIND_MASK) != CURSOR_KIND_PENDING_ITEM) return false
+        val item = cursor.containers[slot] as CborDataItem
+        return hasActiveStreamingFlow(item)
+    }
+
+    private fun hasActiveStreamingFlow(item: CborDataItem): Boolean =
+        when (item) {
+            is CborArray -> (!config.definiteLengthsOnly || item.preserveIndefiniteFraming) && item.streamingFlowOrNull() != null
+            is CborMap -> config.canonicalMode == CanonicalMode.NONE && !config.definiteLengthsOnly && item.streamingFlowOrNull() != null
+            is CborByteString -> !config.definiteLengthsOnly && item.streamingFlowOrNull() != null
+            is CborTextString -> !config.definiteLengthsOnly && item.streamingFlowOrNull() != null
+            else -> false
         }
-    }
 
-    private suspend fun emitOrPushTreeItemSuspend(
+    private suspend fun emitPendingActiveFlowItemSuspend(
         cursor: TreeCursor,
-        item: CborDataItem,
-        curInMapKey: Boolean,
         retainSlices: Boolean,
     ) {
-        val rawBody = item.rawWireOrNull()
-        if (rawBody != null && (retainSlices || item.isRawSliceLocked)) {
-            if (tryWriteFullRawSliceSuspend(item, curInMapKey, retainSlices)) {
-                return
+        val slot = cursor.top - 1
+        val flag = cursor.flags[slot].toInt() and 0xff
+        val inMapKey = (flag and CURSOR_IN_MAP_KEY_BIT) != 0
+        val tagsDone = (flag and CURSOR_TAG_DONE_BIT) != 0
+        val item = cursor.containers[slot] as CborDataItem
+        cursor.pop(slot)
+        if (!tagsDone && item.tag != null) {
+            if (config.normalizeBignums && !item.isRawSliceLocked) {
+                CborBignum.validateNormalizableTagChain(item)
             }
-        }
-        val innerTag = item.tag
-        if (innerTag != null && config.normalizeBignums && !item.isRawSliceLocked) {
-            CborBignum.validateNormalizableTagChain(item)
-            if (item is CborByteString && (innerTag.ulongValue == 2uL || innerTag.ulongValue == 3uL)) {
-                emitNormalizedBignumItemSuspend(item, innerTag)
-                return
-            }
-        }
-        if (innerTag != null) {
-            writeTagChainSuspend(innerTag, retainSlices)
-            if (retainSlices && rawBody != null && !shouldBypassRetainedSliceForZero(item, curInMapKey)) {
-                writeRawWireSuspend(rawBody)
-                return
-            }
+            writeTagChainSuspend(item.tag, retainSlices)
         }
         when (item) {
-            is CborInteger -> {
-                if (bufferLimit - pos < 9) flushBufferSuspend()
-                putHeaderBits(item.majorType.value, item.ulongValue.toLong())
+            is CborArray -> {
+                if (pos == bufferLimit) flushBufferSuspend()
+                putByte(0x9f)
+                item.streamingFlowOrNull()!!.collect { child -> writeDataItemTreeSuspend(child, inMapKey) }
+                if (pos == bufferLimit) flushBufferSuspend()
+                putByte(0xff)
             }
-            is CborByteString -> emitByteStringTreeSuspend(item, retainSlices)
-            is CborTextString -> emitTextStringTreeSuspend(item, retainSlices)
-            is CborArray -> pushArrayContainerSuspend(cursor, item, curInMapKey)
-            is CborMap -> pushMapContainerSuspend(cursor, item, curInMapKey)
-            is CborSimpleValue -> {
-                val u = validateSimpleValueItem(item)
-                if (bufferLimit - pos < 9) flushBufferSuspend()
-                putSimpleValueBody(u)
+            is CborMap -> emitStreamingMapSuspend(item.streamingFlowOrNull()!!, inMapKey)
+            is CborByteString -> {
+                if (pos == bufferLimit) flushBufferSuspend()
+                putByte(0x5f)
+                item.streamingFlowOrNull()!!.collect { chunk -> emitByteStringChunkFlowSuspend(chunk, retainSlices) }
+                if (pos == bufferLimit) flushBufferSuspend()
+                putByte(0xff)
             }
-            is CborFloat -> {
-                if (bufferLimit - pos < 9) flushBufferSuspend()
-                putFloatItemBody(item, curInMapKey)
+            is CborTextString -> {
+                if (pos == bufferLimit) flushBufferSuspend()
+                putByte(0x7f)
+                item.streamingFlowOrNull()!!.collect { chunk -> emitTextStringChunkFlowSuspend(chunk, retainSlices) }
+                if (pos == bufferLimit) flushBufferSuspend()
+                putByte(0xff)
             }
+            else -> error("Unexpected Flow item: $item")
         }
     }
 
-    private suspend fun emitByteStringTreeSuspend(
-        item: CborByteString,
-        retainSlices: Boolean,
-    ) {
-        if (!item.chunked) {
-            val seg = item.longByteBuffer.contentSlice()
-            if (bufferLimit - pos < 9) flushBufferSuspend()
-            putHeaderBits(2, seg.byteSize())
-            writeSegmentSuspend(seg, 0L, seg.byteSize())
-            return
-        }
-        if (!config.definiteLengthsOnly) {
-            if (pos == bufferLimit) flushBufferSuspend()
-            putByte(0x5f)
-            val streamingFlow = item.streamingFlowOrNull()
-            if (streamingFlow != null) {
-                streamingFlow.collect { chunk -> emitByteStringChunkSuspend(chunk, retainSlices) }
-            } else {
-                for (chunk in item.previewChunks()) {
-                    emitByteStringChunkSuspend(chunk, retainSlices)
-                }
-            }
-            if (pos == bufferLimit) flushBufferSuspend()
-            putByte(0xff)
-        } else {
-            val segs = item.previewSegments().toList()
-            var total = 0L
-            for (seg in segs) total += seg.byteSize()
-            if (bufferLimit - pos < 9) flushBufferSuspend()
-            putHeaderBits(2, total)
-            for (seg in segs) writeSegmentSuspend(seg, 0L, seg.byteSize())
-        }
-    }
-
-    private suspend fun emitByteStringChunkSuspend(
+    private suspend fun emitByteStringChunkFlowSuspend(
         chunk: CborByteString,
         retainSlices: Boolean,
     ) {
@@ -3048,49 +3684,36 @@ public class CborGenerator private constructor(
         val chunkWire = chunk.rawWireOrNull()
         if (retainSlices && chunkWire != null) {
             writeRawWireSuspend(chunkWire)
-        } else {
-            val seg = chunk.longByteBuffer.contentSlice()
-            if (bufferLimit - pos < 9) flushBufferSuspend()
-            putHeaderBits(2, seg.byteSize())
-            writeSegmentSuspend(seg, 0L, seg.byteSize())
-        }
-    }
-
-    private suspend fun emitTextStringTreeSuspend(
-        item: CborTextString,
-        retainSlices: Boolean,
-    ) {
-        if (!item.chunked) {
-            val cachedStr = item.cachedValueOrNull()
-            if (cachedStr != null && item.cachedBufferOrNull() == null && !item.hasRawWire) {
-                writeUtf8WithHeaderSuspend(cachedStr)
-                return
-            }
-            val seg = item.longByteBuffer.contentSlice()
-            if (bufferLimit - pos < 9) flushBufferSuspend()
-            putHeaderBits(3, seg.byteSize())
-            writeSegmentSuspend(seg, 0L, seg.byteSize())
             return
         }
-        if (!config.definiteLengthsOnly) {
-            if (pos == bufferLimit) flushBufferSuspend()
-            putByte(0x7f)
-            val streamingFlow = item.streamingFlowOrNull()
-            if (streamingFlow != null) {
-                streamingFlow.collect { chunk -> emitTextStringChunkSuspend(chunk, retainSlices) }
-            } else {
-                for (chunk in item.previewChunks()) {
-                    emitTextStringChunkSuspend(chunk, retainSlices)
-                }
-            }
-            if (pos == bufferLimit) flushBufferSuspend()
-            putByte(0xff)
-        } else {
-            writeUtf8WithHeaderSuspend(item.value)
+        val cached = chunk.cachedBufferOrNull()
+        if (cached != null) {
+            val len = cached.limit
+            if (bufferLimit - pos < 9) flushBufferSuspend()
+            putHeaderBits(2, len)
+            writeSegmentSuspend(cached.rawMemorySegment(), 0L, len)
+            return
         }
+        val encoded = chunk.cbor
+        if (encoded != null) {
+            val hdr =
+                AdditionalInfo
+                    .ofByte(encoded.readByte(0))
+                    .definiteHeaderSize("Invalid byte string header")
+                    .toLong()
+            val len = encoded.byteSize() - hdr
+            if (bufferLimit - pos < 9) flushBufferSuspend()
+            putHeaderBits(2, len)
+            writeSegmentSuspend(encoded, hdr, len)
+            return
+        }
+        val buf = chunk.longByteBuffer
+        if (bufferLimit - pos < 9) flushBufferSuspend()
+        putHeaderBits(2, buf.limit)
+        writeSegmentSuspend(buf.rawMemorySegment(), 0L, buf.limit)
     }
 
-    private suspend fun emitTextStringChunkSuspend(
+    private suspend fun emitTextStringChunkFlowSuspend(
         chunk: CborTextString,
         retainSlices: Boolean,
     ) {
@@ -3100,108 +3723,1128 @@ public class CborGenerator private constructor(
         val chunkWire = chunk.rawWireOrNull()
         if (retainSlices && chunkWire != null) {
             writeRawWireSuspend(chunkWire)
-        } else {
-            val seg = chunk.longByteBuffer.contentSlice()
+            return
+        }
+        val cached = chunk.cachedBufferOrNull()
+        if (cached != null) {
+            val len = cached.limit
             if (bufferLimit - pos < 9) flushBufferSuspend()
-            putHeaderBits(3, seg.byteSize())
-            writeSegmentSuspend(seg, 0L, seg.byteSize())
+            putHeaderBits(3, len)
+            writeSegmentSuspend(cached.rawMemorySegment(), 0L, len)
+            return
+        }
+        val encoded = chunk.cbor
+        if (encoded != null) {
+            val hdr =
+                AdditionalInfo
+                    .ofByte(encoded.readByte(0))
+                    .definiteHeaderSize("Invalid text string header")
+                    .toLong()
+            val len = encoded.byteSize() - hdr
+            if (bufferLimit - pos < 9) flushBufferSuspend()
+            putHeaderBits(3, len)
+            writeSegmentSuspend(encoded, hdr, len)
+            return
+        }
+        val text = chunk.cachedValueOrNull()
+        if (text != null) {
+            val utf8Len = utf8ByteLength(text)
+            if (bufferLimit - pos < 9) flushBufferSuspend()
+            putHeaderBits(3, utf8Len)
+            if (utf8Len <= (bufferLimit - pos).toLong()) {
+                putUtf8KnownFit(text, utf8Len)
+            } else {
+                writeUtf8ChunkedSuspend(text)
+            }
+            return
+        }
+        val buf = chunk.longByteBuffer
+        if (bufferLimit - pos < 9) flushBufferSuspend()
+        putHeaderBits(3, buf.limit)
+        writeSegmentSuspend(buf.rawMemorySegment(), 0L, buf.limit)
+    }
+
+    private fun drainTreeCursorUntilSuspend(
+        cursor: TreeCursor,
+        initialRoot: CborDataItem?,
+        initialInMapKey: Boolean,
+        retainSlices: Boolean,
+    ): Int {
+        if (cursor.payloadKind != PAYLOAD_NONE) {
+            if (!drainResumablePayload(cursor)) {
+                return DRAIN_NEED_FLUSH
+            }
+        }
+        if (initialRoot != null) {
+            when (emitOrPushTreeItemDrain(cursor, initialRoot, initialInMapKey, retainSlices, tagsAlreadyDone = false)) {
+                EMIT_DONE_LEAF -> return DRAIN_DONE
+                EMIT_DESCENDED -> {}
+                EMIT_NEED_FLUSH -> return DRAIN_NEED_FLUSH
+                else -> return DRAIN_ACTIVE_FLOW
+            }
+        }
+        while (cursor.top > 0) {
+            val slot = cursor.top - 1
+            val flag = cursor.flags[slot].toInt() and 0xff
+            if ((flag and CURSOR_PENDING_BREAK_BIT) != 0) {
+                if (pos == bufferLimit) return DRAIN_NEED_FLUSH
+                cursor.pop(slot)
+                putByte(0xff)
+                continue
+            }
+            val kind = flag and CURSOR_KIND_MASK
+            val inMapKey = (flag and CURSOR_IN_MAP_KEY_BIT) != 0
+            when (kind) {
+                CURSOR_KIND_ARRAY -> {
+                    val step = stepArrayCursorDrain(cursor, slot, flag, inMapKey, retainSlices)
+                    if (step != DRAIN_DONE) return step
+                }
+                CURSOR_KIND_MAP_ITER -> {
+                    val step = stepMapIterCursorDrain(cursor, slot, flag, inMapKey, retainSlices)
+                    if (step != DRAIN_DONE) return step
+                }
+                CURSOR_KIND_MAP_PAIRS -> {
+                    val step = stepMapPairsCursorDrain(cursor, slot, flag, inMapKey, retainSlices)
+                    if (step != DRAIN_DONE) return step
+                }
+                CURSOR_KIND_CANONICAL_MAP -> {
+                    val step = stepCanonicalMapCursorDrain(cursor, slot, flag, inMapKey, retainSlices)
+                    if (step != DRAIN_DONE) return step
+                }
+                CURSOR_KIND_BYTE_CHUNKS -> {
+                    val step = stepByteChunksCursorDrain(cursor, slot, flag, retainSlices)
+                    if (step != DRAIN_DONE) return step
+                }
+                CURSOR_KIND_TEXT_CHUNKS -> {
+                    val step = stepTextChunksCursorDrain(cursor, slot, flag, retainSlices)
+                    if (step != DRAIN_DONE) return step
+                }
+                CURSOR_KIND_DEF_BYTE_CHUNKS -> {
+                    val step = stepDefiniteByteChunksCursorDrain(cursor, slot, flag)
+                    if (step != DRAIN_DONE) return step
+                }
+                else -> {
+                    val item = cursor.containers[slot] as CborDataItem
+                    val tagsDone = (flag and CURSOR_TAG_DONE_BIT) != 0
+                    cursor.pop(slot)
+                    val res = emitOrPushTreeItemDrain(cursor, item, inMapKey, retainSlices, tagsAlreadyDone = tagsDone)
+                    if (res == EMIT_NEED_FLUSH) return DRAIN_NEED_FLUSH
+                    if (res == EMIT_ACTIVE_FLOW) return DRAIN_ACTIVE_FLOW
+                }
+            }
+        }
+        return DRAIN_DONE
+    }
+
+    private fun popCursorContainerDrain(
+        cursor: TreeCursor,
+        slot: Int,
+        flag: Int,
+    ): Int {
+        if ((flag and CURSOR_WRITE_BREAK_BIT) != 0) {
+            if (pos == bufferLimit) {
+                cursor.flags[slot] = CURSOR_PENDING_BREAK_BIT.toByte()
+                return DRAIN_NEED_FLUSH
+            }
+            cursor.pop(slot)
+            putByte(0xff)
+            return DRAIN_DONE
+        }
+        cursor.pop(slot)
+        return DRAIN_DONE
+    }
+
+    private fun stepArrayCursorDrain(
+        cursor: TreeCursor,
+        slot: Int,
+        flag: Int,
+        inMapKey: Boolean,
+        retainSlices: Boolean,
+    ): Int {
+        @Suppress("UNCHECKED_CAST")
+        val list = cursor.containers[slot] as List<CborDataItem>
+        var idx = cursor.indices[slot]
+        val size = list.size
+        while (idx < size) {
+            val child = list[idx++]
+            val res = emitOrPushTreeItemDrain(cursor, child, inMapKey, retainSlices, tagsAlreadyDone = false)
+            if (res != EMIT_DONE_LEAF) {
+                cursor.indices[slot] = idx
+                return when (res) {
+                    EMIT_DESCENDED -> DRAIN_DONE
+                    EMIT_NEED_FLUSH -> DRAIN_NEED_FLUSH
+                    else -> DRAIN_ACTIVE_FLOW
+                }
+            }
+        }
+        return popCursorContainerDrain(cursor, slot, flag)
+    }
+
+    private fun stepMapIterCursorDrain(
+        cursor: TreeCursor,
+        slot: Int,
+        flag: Int,
+        inMapKey: Boolean,
+        retainSlices: Boolean,
+    ): Int {
+        @Suppress("UNCHECKED_CAST")
+        val iter = cursor.containers[slot] as Iterator<Map.Entry<CborDataItem, CborDataItem>>
+        val valFlag = CURSOR_KIND_PENDING_ITEM or (if (inMapKey) CURSOR_IN_MAP_KEY_BIT else 0)
+        while (iter.hasNext()) {
+            val entry = iter.next()
+            val key = entry.key
+            val value = entry.value
+            val keyRes = emitOrPushTreeItemDrain(cursor, key, true, retainSlices, tagsAlreadyDone = false)
+            if (keyRes != EMIT_DONE_LEAF) {
+                cursor.insertAt(slot + 1, value, 0, valFlag)
+                return when (keyRes) {
+                    EMIT_DESCENDED -> DRAIN_DONE
+                    EMIT_NEED_FLUSH -> DRAIN_NEED_FLUSH
+                    else -> DRAIN_ACTIVE_FLOW
+                }
+            }
+            val valRes = emitOrPushTreeItemDrain(cursor, value, inMapKey, retainSlices, tagsAlreadyDone = false)
+            if (valRes != EMIT_DONE_LEAF) {
+                return when (valRes) {
+                    EMIT_DESCENDED -> DRAIN_DONE
+                    EMIT_NEED_FLUSH -> DRAIN_NEED_FLUSH
+                    else -> DRAIN_ACTIVE_FLOW
+                }
+            }
+        }
+        return popCursorContainerDrain(cursor, slot, flag)
+    }
+
+    private fun stepMapPairsCursorDrain(
+        cursor: TreeCursor,
+        slot: Int,
+        flag: Int,
+        inMapKey: Boolean,
+        retainSlices: Boolean,
+    ): Int {
+        @Suppress("UNCHECKED_CAST")
+        val pairs = cursor.containers[slot] as List<Pair<CborDataItem, CborDataItem>>
+        var idx = cursor.indices[slot]
+        val size = pairs.size
+        val valFlag = CURSOR_KIND_PENDING_ITEM or (if (inMapKey) CURSOR_IN_MAP_KEY_BIT else 0)
+        while (idx < size) {
+            val (key, value) = pairs[idx++]
+            val keyRes = emitOrPushTreeItemDrain(cursor, key, true, retainSlices, tagsAlreadyDone = false)
+            if (keyRes != EMIT_DONE_LEAF) {
+                cursor.indices[slot] = idx
+                cursor.insertAt(slot + 1, value, 0, valFlag)
+                return when (keyRes) {
+                    EMIT_DESCENDED -> DRAIN_DONE
+                    EMIT_NEED_FLUSH -> DRAIN_NEED_FLUSH
+                    else -> DRAIN_ACTIVE_FLOW
+                }
+            }
+            val valRes = emitOrPushTreeItemDrain(cursor, value, inMapKey, retainSlices, tagsAlreadyDone = false)
+            if (valRes != EMIT_DONE_LEAF) {
+                cursor.indices[slot] = idx
+                return when (valRes) {
+                    EMIT_DESCENDED -> DRAIN_DONE
+                    EMIT_NEED_FLUSH -> DRAIN_NEED_FLUSH
+                    else -> DRAIN_ACTIVE_FLOW
+                }
+            }
+        }
+        return popCursorContainerDrain(cursor, slot, flag)
+    }
+
+    private fun stepCanonicalMapCursorDrain(
+        cursor: TreeCursor,
+        slot: Int,
+        flag: Int,
+        inMapKey: Boolean,
+        retainSlices: Boolean,
+    ): Int {
+        @Suppress("UNCHECKED_CAST")
+        val sorted = cursor.containers[slot] as List<Pair<ByteArray, CborDataItem>>
+        var idx = cursor.indices[slot]
+        val size = sorted.size
+        val valFlag = CURSOR_KIND_PENDING_ITEM or (if (inMapKey) CURSOR_IN_MAP_KEY_BIT else 0)
+        while (idx < size) {
+            val (keyBytes, valueItem) = sorted[idx++]
+            if (!tryDrainByteArrayPayload(cursor, keyBytes, 0, keyBytes.size)) {
+                cursor.indices[slot] = idx
+                cursor.insertAt(slot + 1, valueItem, 0, valFlag)
+                return DRAIN_NEED_FLUSH
+            }
+            val valRes = emitOrPushTreeItemDrain(cursor, valueItem, inMapKey, retainSlices, tagsAlreadyDone = false)
+            if (valRes != EMIT_DONE_LEAF) {
+                cursor.indices[slot] = idx
+                return when (valRes) {
+                    EMIT_DESCENDED -> DRAIN_DONE
+                    EMIT_NEED_FLUSH -> DRAIN_NEED_FLUSH
+                    else -> DRAIN_ACTIVE_FLOW
+                }
+            }
+        }
+        return popCursorContainerDrain(cursor, slot, flag)
+    }
+
+    private fun stepByteChunksCursorDrain(
+        cursor: TreeCursor,
+        slot: Int,
+        flag: Int,
+        retainSlices: Boolean,
+    ): Int {
+        @Suppress("UNCHECKED_CAST")
+        val chunks = cursor.containers[slot] as List<CborByteString>
+        var idx = cursor.indices[slot]
+        val size = chunks.size
+        while (idx < size) {
+            val chunk = chunks[idx]
+            if (chunk.chunked || chunk.tag != null) {
+                throw CborException("Byte string chunks must be untagged and definite")
+            }
+            val chunkWire = chunk.rawWireOrNull()
+            if (retainSlices && chunkWire != null) {
+                idx++
+                if (!tryDrainRawWirePayload(cursor, chunkWire)) {
+                    cursor.indices[slot] = idx
+                    return DRAIN_NEED_FLUSH
+                }
+            } else {
+                if (bufferLimit - pos < 9) {
+                    cursor.indices[slot] = idx
+                    return DRAIN_NEED_FLUSH
+                }
+                idx++
+                if (!emitDefiniteByteStringHeaderAndDrain(cursor, chunk)) {
+                    cursor.indices[slot] = idx
+                    return DRAIN_NEED_FLUSH
+                }
+            }
+        }
+        return popCursorContainerDrain(cursor, slot, flag)
+    }
+
+    private fun stepTextChunksCursorDrain(
+        cursor: TreeCursor,
+        slot: Int,
+        flag: Int,
+        retainSlices: Boolean,
+    ): Int {
+        @Suppress("UNCHECKED_CAST")
+        val chunks = cursor.containers[slot] as List<CborTextString>
+        var idx = cursor.indices[slot]
+        val size = chunks.size
+        while (idx < size) {
+            val chunk = chunks[idx]
+            if (chunk.chunked || chunk.tag != null) {
+                throw CborException("Text string chunks must be untagged and definite")
+            }
+            val chunkWire = chunk.rawWireOrNull()
+            if (retainSlices && chunkWire != null) {
+                idx++
+                if (!tryDrainRawWirePayload(cursor, chunkWire)) {
+                    cursor.indices[slot] = idx
+                    return DRAIN_NEED_FLUSH
+                }
+            } else {
+                if (bufferLimit - pos < 9) {
+                    cursor.indices[slot] = idx
+                    return DRAIN_NEED_FLUSH
+                }
+                idx++
+                if (!emitDefiniteTextStringHeaderAndDrain(cursor, chunk)) {
+                    cursor.indices[slot] = idx
+                    return DRAIN_NEED_FLUSH
+                }
+            }
+        }
+        return popCursorContainerDrain(cursor, slot, flag)
+    }
+
+    private fun stepDefiniteByteChunksCursorDrain(
+        cursor: TreeCursor,
+        slot: Int,
+        flag: Int,
+    ): Int {
+        @Suppress("UNCHECKED_CAST")
+        val chunks = cursor.containers[slot] as List<CborByteString>
+        var idx = cursor.indices[slot]
+        val size = chunks.size
+        while (idx < size) {
+            val chunk = chunks[idx++]
+            val cached = chunk.cachedBufferOrNull()
+            val ok =
+                if (cached != null) {
+                    tryDrainSegmentPayload(cursor, cached.rawMemorySegment(), 0L, cached.limit)
+                } else {
+                    val encoded = chunk.cbor
+                    if (encoded != null) {
+                        val hdr =
+                            AdditionalInfo
+                                .ofByte(encoded.readByte(0))
+                                .definiteHeaderSize("Invalid byte string header")
+                                .toLong()
+                        tryDrainSegmentPayload(cursor, encoded, hdr, encoded.byteSize() - hdr)
+                    } else {
+                        val buf = chunk.longByteBuffer
+                        tryDrainSegmentPayload(cursor, buf.rawMemorySegment(), 0L, buf.limit)
+                    }
+                }
+            if (!ok) {
+                cursor.indices[slot] = idx
+                return DRAIN_NEED_FLUSH
+            }
+        }
+        return popCursorContainerDrain(cursor, slot, flag)
+    }
+
+    private fun emitOrPushTreeItemDrain(
+        cursor: TreeCursor,
+        item: CborDataItem,
+        inMapKey: Boolean,
+        retainSlices: Boolean,
+        tagsAlreadyDone: Boolean,
+    ): Int {
+        val keyBit = if (inMapKey) CURSOR_IN_MAP_KEY_BIT else 0
+        if (!tagsAlreadyDone) {
+            val rawBody = item.rawWireOrNull()
+            if (rawBody != null && (retainSlices || item.isRawSliceLocked)) {
+                val canRaw =
+                    (item.isRawSliceLocked && hasCompleteRawChain(item)) ||
+                        (retainSlices && hasCompleteRawChain(item) && !shouldBypassRetainedSliceForZero(item, inMapKey))
+                if (canRaw) {
+                    val innerTag = item.tag
+                    if (innerTag != null) {
+                        if (!canWriteTagChainNoFlush(innerTag, retainSlices = true, maxBytes = bufferLimit - pos)) {
+                            cursor.push(item, 0, CURSOR_KIND_PENDING_ITEM or keyBit)
+                            return EMIT_NEED_FLUSH
+                        }
+                        writeTagChainNoFlush(innerTag, retainSlices = true)
+                    }
+                    return if (tryDrainRawWirePayload(cursor, rawBody)) EMIT_DONE_LEAF else EMIT_NEED_FLUSH
+                }
+            }
+            if (hasActiveStreamingFlow(item)) {
+                cursor.push(item, 0, CURSOR_KIND_PENDING_ITEM or keyBit)
+                return EMIT_ACTIVE_FLOW
+            }
+            val innerTag = item.tag
+            if (innerTag != null) {
+                if (config.normalizeBignums && !item.isRawSliceLocked) {
+                    CborBignum.validateNormalizableTagChain(item)
+                    if (item is CborByteString && (innerTag.ulongValue == 2uL || innerTag.ulongValue == 3uL)) {
+                        return emitNormalizedBignumItemDrain(cursor, item, innerTag, keyBit, retainSlices)
+                    }
+                }
+                if (!canWriteTagChainNoFlush(innerTag, retainSlices, bufferLimit - pos - 9)) {
+                    cursor.push(item, 0, CURSOR_KIND_PENDING_ITEM or keyBit)
+                    return EMIT_NEED_FLUSH
+                }
+                writeTagChainNoFlush(innerTag, retainSlices)
+                if (retainSlices && rawBody != null && !shouldBypassRetainedSliceForZero(item, inMapKey)) {
+                    return if (tryDrainRawWirePayload(cursor, rawBody)) EMIT_DONE_LEAF else EMIT_NEED_FLUSH
+                }
+                return emitUntaggedItemBodyDrain(cursor, item, inMapKey, retainSlices, CURSOR_TAG_DONE_BIT)
+            }
+        } else {
+            val rawBody = item.rawWireOrNull()
+            if (retainSlices && rawBody != null && !shouldBypassRetainedSliceForZero(item, inMapKey)) {
+                return if (tryDrainRawWirePayload(cursor, rawBody)) EMIT_DONE_LEAF else EMIT_NEED_FLUSH
+            }
+            if (hasActiveStreamingFlow(item)) {
+                cursor.push(item, 0, CURSOR_KIND_PENDING_ITEM or keyBit or CURSOR_TAG_DONE_BIT)
+                return EMIT_ACTIVE_FLOW
+            }
+        }
+        return emitUntaggedItemBodyDrain(cursor, item, inMapKey, retainSlices, if (tagsAlreadyDone) CURSOR_TAG_DONE_BIT else 0)
+    }
+
+    private fun emitUntaggedItemBodyDrain(
+        cursor: TreeCursor,
+        item: CborDataItem,
+        inMapKey: Boolean,
+        retainSlices: Boolean,
+        tagDoneBit: Int,
+    ): Int {
+        val keyBit = if (inMapKey) CURSOR_IN_MAP_KEY_BIT else 0
+        return when (item) {
+            is CborInteger -> {
+                if (bufferLimit - pos < 9) {
+                    cursor.push(item, 0, CURSOR_KIND_PENDING_ITEM or keyBit or tagDoneBit)
+                    return EMIT_NEED_FLUSH
+                }
+                putHeaderBits(item.majorType.value, item.ulongValue.toLong())
+                EMIT_DONE_LEAF
+            }
+            is CborSimpleValue -> {
+                val u = validateSimpleValueItem(item)
+                if (bufferLimit - pos < 2) {
+                    cursor.push(item, 0, CURSOR_KIND_PENDING_ITEM or keyBit or tagDoneBit)
+                    return EMIT_NEED_FLUSH
+                }
+                putSimpleValueBody(u)
+                EMIT_DONE_LEAF
+            }
+            is CborFloat -> {
+                if (bufferLimit - pos < 9) {
+                    cursor.push(item, 0, CURSOR_KIND_PENDING_ITEM or keyBit or tagDoneBit)
+                    return EMIT_NEED_FLUSH
+                }
+                putFloatItemBody(item, inMapKey)
+                EMIT_DONE_LEAF
+            }
+            is CborByteString -> emitByteStringBodyDrain(cursor, item, keyBit or tagDoneBit)
+            is CborTextString -> emitTextStringBodyDrain(cursor, item, keyBit or tagDoneBit)
+            is CborArray -> pushArrayContainerDrain(cursor, item, inMapKey, tagDoneBit)
+            is CborMap -> pushMapContainerDrain(cursor, item, inMapKey, tagDoneBit)
         }
     }
 
-    private suspend fun pushArrayContainerSuspend(
+    private fun emitByteStringBodyDrain(
+        cursor: TreeCursor,
+        item: CborByteString,
+        pendingFlags: Int,
+    ): Int {
+        if (!item.chunked) {
+            if (bufferLimit - pos < 9) {
+                cursor.push(item, 0, CURSOR_KIND_PENDING_ITEM or pendingFlags)
+                return EMIT_NEED_FLUSH
+            }
+            return if (emitDefiniteByteStringHeaderAndDrain(cursor, item)) EMIT_DONE_LEAF else EMIT_NEED_FLUSH
+        }
+        if (!config.definiteLengthsOnly) {
+            val chunks = item.previewChunks()
+            if (chunks.isEmpty()) {
+                if (bufferLimit - pos < 2) {
+                    cursor.push(item, 0, CURSOR_KIND_PENDING_ITEM or pendingFlags)
+                    return EMIT_NEED_FLUSH
+                }
+                putByte(0x5f)
+                putByte(0xff)
+                return EMIT_DONE_LEAF
+            }
+            if (pos == bufferLimit) {
+                cursor.push(item, 0, CURSOR_KIND_PENDING_ITEM or pendingFlags)
+                return EMIT_NEED_FLUSH
+            }
+            putByte(0x5f)
+            cursor.push(chunks, 0, CURSOR_KIND_BYTE_CHUNKS or CURSOR_WRITE_BREAK_BIT)
+            return EMIT_DESCENDED
+        }
+        val chunks = item.previewChunks()
+        var total = 0L
+        for (i in 0 until chunks.size) {
+            total += definiteByteStringPayloadLength(chunks[i])
+        }
+        if (bufferLimit - pos < 9) {
+            cursor.push(item, 0, CURSOR_KIND_PENDING_ITEM or pendingFlags)
+            return EMIT_NEED_FLUSH
+        }
+        putHeaderBits(2, total)
+        if (chunks.isEmpty()) return EMIT_DONE_LEAF
+        cursor.push(chunks, 0, CURSOR_KIND_DEF_BYTE_CHUNKS)
+        return EMIT_DESCENDED
+    }
+
+    private fun emitDefiniteByteStringHeaderAndDrain(
+        cursor: TreeCursor,
+        item: CborByteString,
+    ): Boolean {
+        val cached = item.cachedBufferOrNull()
+        if (cached != null) {
+            val len = cached.limit
+            putHeaderBits(2, len)
+            return tryDrainSegmentPayload(cursor, cached.rawMemorySegment(), 0L, len)
+        }
+        val encoded = item.cbor
+        if (encoded != null) {
+            val hdr =
+                AdditionalInfo
+                    .ofByte(encoded.readByte(0))
+                    .definiteHeaderSize("Invalid byte string header")
+                    .toLong()
+            val len = encoded.byteSize() - hdr
+            putHeaderBits(2, len)
+            return tryDrainSegmentPayload(cursor, encoded, hdr, len)
+        }
+        val buf = item.longByteBuffer
+        val len = buf.limit
+        putHeaderBits(2, len)
+        return tryDrainSegmentPayload(cursor, buf.rawMemorySegment(), 0L, len)
+    }
+
+    private fun emitTextStringBodyDrain(
+        cursor: TreeCursor,
+        item: CborTextString,
+        pendingFlags: Int,
+    ): Int {
+        if (!item.chunked) {
+            if (bufferLimit - pos < 9) {
+                cursor.push(item, 0, CURSOR_KIND_PENDING_ITEM or pendingFlags)
+                return EMIT_NEED_FLUSH
+            }
+            return if (emitDefiniteTextStringHeaderAndDrain(cursor, item)) EMIT_DONE_LEAF else EMIT_NEED_FLUSH
+        }
+        if (!config.definiteLengthsOnly) {
+            val chunks = item.previewChunks()
+            if (chunks.isEmpty()) {
+                if (bufferLimit - pos < 2) {
+                    cursor.push(item, 0, CURSOR_KIND_PENDING_ITEM or pendingFlags)
+                    return EMIT_NEED_FLUSH
+                }
+                putByte(0x7f)
+                putByte(0xff)
+                return EMIT_DONE_LEAF
+            }
+            if (pos == bufferLimit) {
+                cursor.push(item, 0, CURSOR_KIND_PENDING_ITEM or pendingFlags)
+                return EMIT_NEED_FLUSH
+            }
+            putByte(0x7f)
+            cursor.push(chunks, 0, CURSOR_KIND_TEXT_CHUNKS or CURSOR_WRITE_BREAK_BIT)
+            return EMIT_DESCENDED
+        }
+        val merged = item.value
+        val utf8Len = utf8ByteLength(merged)
+        if (bufferLimit - pos < 9) {
+            cursor.push(item, 0, CURSOR_KIND_PENDING_ITEM or pendingFlags)
+            return EMIT_NEED_FLUSH
+        }
+        putHeaderBits(3, utf8Len)
+        return if (tryDrainUtf8Payload(cursor, merged, utf8Len)) EMIT_DONE_LEAF else EMIT_NEED_FLUSH
+    }
+
+    private fun emitDefiniteTextStringHeaderAndDrain(
+        cursor: TreeCursor,
+        item: CborTextString,
+    ): Boolean {
+        val cached = item.cachedBufferOrNull()
+        if (cached != null) {
+            val len = cached.limit
+            putHeaderBits(3, len)
+            return tryDrainSegmentPayload(cursor, cached.rawMemorySegment(), 0L, len)
+        }
+        val encoded = item.cbor
+        if (encoded != null) {
+            val hdr =
+                AdditionalInfo
+                    .ofByte(encoded.readByte(0))
+                    .definiteHeaderSize("Invalid text string header")
+                    .toLong()
+            val len = encoded.byteSize() - hdr
+            putHeaderBits(3, len)
+            return tryDrainSegmentPayload(cursor, encoded, hdr, len)
+        }
+        val cachedStr = item.cachedValueOrNull()
+        if (cachedStr != null) {
+            val utf8Len = utf8ByteLength(cachedStr)
+            putHeaderBits(3, utf8Len)
+            return tryDrainUtf8Payload(cursor, cachedStr, utf8Len)
+        }
+        val buf = item.longByteBuffer
+        val len = buf.limit
+        putHeaderBits(3, len)
+        return tryDrainSegmentPayload(cursor, buf.rawMemorySegment(), 0L, len)
+    }
+
+    private fun pushArrayContainerDrain(
         cursor: TreeCursor,
         item: CborArray,
         inMapKey: Boolean,
-    ) {
+        tagDoneBit: Int,
+    ): Int {
         val allowIndefinite = !config.definiteLengthsOnly || item.preserveIndefiniteFraming
-        val streamingFlow = if (allowIndefinite) item.streamingFlowOrNull() else null
-        if (streamingFlow != null) {
-            if (pos == bufferLimit) flushBufferSuspend()
-            putByte(0x9f)
-            streamingFlow.collect { child -> writeDataItemTreeSuspend(child, inMapKey) }
-            if (pos == bufferLimit) flushBufferSuspend()
-            putByte(0xff)
-            return
-        }
         val elements = item.readOnlyItems()
         val keyBit = if (inMapKey) CURSOR_IN_MAP_KEY_BIT else 0
         if (item.chunked && allowIndefinite) {
-            if (pos == bufferLimit) flushBufferSuspend()
-            putByte(0x9f)
             if (elements.isEmpty()) {
-                if (pos == bufferLimit) flushBufferSuspend()
+                if (bufferLimit - pos < 2) {
+                    cursor.push(item, 0, CURSOR_KIND_PENDING_ITEM or keyBit or tagDoneBit)
+                    return EMIT_NEED_FLUSH
+                }
+                putByte(0x9f)
                 putByte(0xff)
-            } else {
-                cursor.push(elements, 0, CURSOR_KIND_ARRAY or keyBit or CURSOR_WRITE_BREAK_BIT)
+                return EMIT_DONE_LEAF
             }
-        } else {
-            if (bufferLimit - pos < 9) flushBufferSuspend()
-            putHeaderBits(4, elements.size.toLong())
-            if (elements.isNotEmpty()) {
-                cursor.push(elements, 0, CURSOR_KIND_ARRAY or keyBit)
+            if (pos == bufferLimit) {
+                cursor.push(item, 0, CURSOR_KIND_PENDING_ITEM or keyBit or tagDoneBit)
+                return EMIT_NEED_FLUSH
+            }
+            putByte(0x9f)
+            cursor.push(elements, 0, CURSOR_KIND_ARRAY or keyBit or CURSOR_WRITE_BREAK_BIT)
+            return EMIT_DESCENDED
+        }
+        if (elements.isEmpty()) {
+            if (pos == bufferLimit) {
+                cursor.push(item, 0, CURSOR_KIND_PENDING_ITEM or keyBit or tagDoneBit)
+                return EMIT_NEED_FLUSH
+            }
+            putByte(0x80)
+            return EMIT_DONE_LEAF
+        }
+        if (bufferLimit - pos < 9) {
+            cursor.push(item, 0, CURSOR_KIND_PENDING_ITEM or keyBit or tagDoneBit)
+            return EMIT_NEED_FLUSH
+        }
+        putHeaderBits(4, elements.size.toLong())
+        cursor.push(elements, 0, CURSOR_KIND_ARRAY or keyBit)
+        return EMIT_DESCENDED
+    }
+
+    private fun pushMapContainerDrain(
+        cursor: TreeCursor,
+        item: CborMap,
+        inMapKey: Boolean,
+        tagDoneBit: Int,
+    ): Int {
+        val keyBit = if (inMapKey) CURSOR_IN_MAP_KEY_BIT else 0
+        if (config.canonicalMode != CanonicalMode.NONE) {
+            return pushCanonicalMapContainerDrain(cursor, item, keyBit, tagDoneBit)
+        }
+        val rawPairs = item.internalEntryPairs()
+        if (rawPairs != null) {
+            val indef = item.chunked && !config.definiteLengthsOnly
+            val minNeeded =
+                when {
+                    indef && rawPairs.isEmpty() -> 2
+                    indef || rawPairs.isEmpty() -> 1
+                    else -> 9
+                }
+            if (bufferLimit - pos < minNeeded) {
+                cursor.push(item, 0, CURSOR_KIND_PENDING_ITEM or keyBit or tagDoneBit)
+                return EMIT_NEED_FLUSH
+            }
+            if (!config.allowDuplicateMapKeys) {
+                validatePlainMapPairUniqueKeys(rawPairs, config.normalizeBignums, config.canonicalizeNaN)
+            }
+            if (indef) {
+                putByte(0xbf)
+                if (rawPairs.isEmpty()) {
+                    putByte(0xff)
+                    return EMIT_DONE_LEAF
+                }
+                cursor.push(rawPairs, 0, CURSOR_KIND_MAP_PAIRS or keyBit or CURSOR_WRITE_BREAK_BIT)
+                return EMIT_DESCENDED
+            }
+            if (rawPairs.isEmpty()) {
+                putByte(0xa0)
+                return EMIT_DONE_LEAF
+            }
+            putHeaderBits(5, rawPairs.size.toLong())
+            cursor.push(rawPairs, 0, CURSOR_KIND_MAP_PAIRS or keyBit)
+            return EMIT_DESCENDED
+        }
+        val entries = item.readOnlyItems()
+        val indef = item.chunked && !config.definiteLengthsOnly
+        val minNeeded =
+            when {
+                indef && entries.isEmpty() -> 2
+                indef || entries.isEmpty() -> 1
+                else -> 9
+            }
+        if (bufferLimit - pos < minNeeded) {
+            cursor.push(item, 0, CURSOR_KIND_PENDING_ITEM or keyBit or tagDoneBit)
+            return EMIT_NEED_FLUSH
+        }
+        if (!config.allowDuplicateMapKeys) {
+            validatePlainCborMapUniqueKeys(item, entries, config.normalizeBignums, config.canonicalizeNaN)
+        }
+        if (indef) {
+            putByte(0xbf)
+            if (entries.isEmpty()) {
+                putByte(0xff)
+                return EMIT_DONE_LEAF
+            }
+            return drainMapIterInlineOrPush(
+                cursor = cursor,
+                entries = entries,
+                inMapKey = inMapKey,
+                retainSlices = cursor.savedRetainSlices,
+                mapFlags = CURSOR_KIND_MAP_ITER or keyBit or CURSOR_WRITE_BREAK_BIT,
+            )
+        }
+        if (entries.isEmpty()) {
+            putByte(0xa0)
+            return EMIT_DONE_LEAF
+        }
+        putHeaderBits(5, entries.size.toLong())
+        return drainMapIterInlineOrPush(
+            cursor = cursor,
+            entries = entries,
+            inMapKey = inMapKey,
+            retainSlices = cursor.savedRetainSlices,
+            mapFlags = CURSOR_KIND_MAP_ITER or keyBit,
+        )
+    }
+
+    private fun drainMapIterInlineOrPush(
+        cursor: TreeCursor,
+        entries: Map<CborDataItem, CborDataItem>,
+        inMapKey: Boolean,
+        retainSlices: Boolean,
+        mapFlags: Int,
+    ): Int {
+        val valFlag = CURSOR_KIND_PENDING_ITEM or (if (inMapKey) CURSOR_IN_MAP_KEY_BIT else 0)
+        val writeBreak = (mapFlags and CURSOR_WRITE_BREAK_BIT) != 0
+        val iter = entries.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next()
+            val key = entry.key
+            val value = entry.value
+            val prevTop = cursor.top
+            val keyRes = emitNonMapItemOrPushMapDrain(cursor, key, true, retainSlices)
+            if (keyRes != EMIT_DONE_LEAF) {
+                if (iter.hasNext() || writeBreak) {
+                    cursor.insertAt(prevTop, iter, 0, mapFlags)
+                    cursor.insertAt(prevTop + 1, value, 0, valFlag)
+                } else {
+                    cursor.insertAt(prevTop, value, 0, valFlag)
+                }
+                return keyRes
+            }
+            val valRes = emitNonMapItemOrPushMapDrain(cursor, value, inMapKey, retainSlices)
+            if (valRes != EMIT_DONE_LEAF) {
+                if (iter.hasNext() || writeBreak) {
+                    cursor.insertAt(prevTop, iter, 0, mapFlags)
+                }
+                return valRes
+            }
+        }
+        if (writeBreak) {
+            if (pos == bufferLimit) {
+                cursor.push(EMPTY_BYTES, 0, CURSOR_PENDING_BREAK_BIT)
+                return EMIT_NEED_FLUSH
+            }
+            putByte(0xff)
+        }
+        return EMIT_DONE_LEAF
+    }
+
+    private fun emitNonMapItemOrPushMapDrain(
+        cursor: TreeCursor,
+        item: CborDataItem,
+        inMapKey: Boolean,
+        retainSlices: Boolean,
+    ): Int {
+        if (item is CborMap) {
+            val rawBody = item.rawWireOrNull()
+            val canRaw =
+                rawBody != null &&
+                    (
+                        (item.isRawSliceLocked && hasCompleteRawChain(item)) ||
+                            (retainSlices && hasCompleteRawChain(item) && !shouldBypassRetainedSliceForZero(item, inMapKey))
+                    )
+            if (!canRaw) {
+                val keyBit = if (inMapKey) CURSOR_IN_MAP_KEY_BIT else 0
+                cursor.push(item, 0, CURSOR_KIND_PENDING_ITEM or keyBit)
+                return EMIT_DESCENDED
+            }
+        }
+        return emitOrPushTreeItemDrain(cursor, item, inMapKey, retainSlices, tagsAlreadyDone = false)
+    }
+
+    private fun pushCanonicalMapContainerDrain(
+        cursor: TreeCursor,
+        item: CborMap,
+        keyBit: Int,
+        tagDoneBit: Int,
+    ): Int {
+        if (item.internalEntryPairs() == null) {
+            val entries = item.readOnlyItems()
+            if (CanonicalKeyCompare.canStreamCanonicalMapDirectly(item, entries, config)) {
+                if (entries.isEmpty()) {
+                    if (pos == bufferLimit) {
+                        cursor.push(item, 0, CURSOR_KIND_PENDING_ITEM or keyBit or tagDoneBit)
+                        return EMIT_NEED_FLUSH
+                    }
+                    putByte(0xa0)
+                    return EMIT_DONE_LEAF
+                }
+                if (bufferLimit - pos < 9) {
+                    cursor.push(item, 0, CURSOR_KIND_PENDING_ITEM or keyBit or tagDoneBit)
+                    return EMIT_NEED_FLUSH
+                }
+                putHeaderBits(5, entries.size.toLong())
+                cursor.push(entries.entries.iterator(), 0, CURSOR_KIND_MAP_ITER or keyBit)
+                return EMIT_DESCENDED
+            }
+        }
+        if (bufferLimit - pos < 9) {
+            cursor.push(item, 0, CURSOR_KIND_PENDING_ITEM or keyBit or tagDoneBit)
+            return EMIT_NEED_FLUSH
+        }
+        val encodedEntries = buildCanonicalMapEntries(item)
+        putHeaderBits(5, encodedEntries.size.toLong())
+        if (encodedEntries.isEmpty()) return EMIT_DONE_LEAF
+        cursor.push(encodedEntries, 0, CURSOR_KIND_CANONICAL_MAP or keyBit)
+        return EMIT_DESCENDED
+    }
+
+    private fun emitNormalizedBignumItemDrain(
+        cursor: TreeCursor,
+        item: CborByteString,
+        innerTag: CborTag,
+        keyBit: Int,
+        retainSlices: Boolean,
+    ): Int {
+        if (!canWriteTagChainNoFlush(innerTag.tag, retainSlices, bufferLimit - pos - 18)) {
+            cursor.push(item, 0, CURSOR_KIND_PENDING_ITEM or keyBit)
+            return EMIT_NEED_FLUSH
+        }
+        val rawMag = CborBignum.extractByteStringBytes(item)
+        val firstNonZero = skipLeadingZeros(rawMag, 0, rawMag.size)
+        val minLen = rawMag.size - firstNonZero
+        val negative = innerTag.ulongValue == 3uL
+        if (innerTag.tag != null) writeTagChainNoFlush(innerTag.tag, retainSlices)
+        if (minLen <= 8) {
+            val uBits = packBigEndianToLong(rawMag, firstNonZero, rawMag.size)
+            putHeaderBits(if (negative) 1 else 0, uBits)
+            return EMIT_DONE_LEAF
+        }
+        putHeaderBits(6, innerTag.ulongValue.toLong())
+        putHeaderBits(2, minLen.toLong())
+        return if (tryDrainByteArrayPayload(cursor, rawMag, firstNonZero, minLen)) EMIT_DONE_LEAF else EMIT_NEED_FLUSH
+    }
+
+    private fun canWriteTagChainNoFlush(
+        tag: CborTag?,
+        retainSlices: Boolean,
+        maxBytes: Int,
+    ): Boolean {
+        if (tag == null) return maxBytes >= 0
+        if (maxBytes < 0) return false
+        var needed = 0L
+        var cur: CborTag? = tag
+        while (cur != null) {
+            val rawLen = if (retainSlices) cur.rawByteSizeOrNull() else null
+            needed += rawLen ?: 9L
+            if (needed > maxBytes.toLong()) return false
+            cur = cur.tag
+        }
+        return true
+    }
+
+    private fun writeTagChainNoFlush(
+        tag: CborTag,
+        retainSlices: Boolean,
+    ) {
+        if (tag.tag == null) {
+            val rawWire = if (retainSlices) tag.rawWireOrNull() else null
+            if (rawWire != null) {
+                val len = tag.rawByteSizeOrNull()!!
+                copyRawWireNoFlush(rawWire)
+                bytesWritten += len
+            } else {
+                putHeaderBits(6, tag.ulongValue.toLong())
+            }
+            return
+        }
+        val chain = collectTagChain(tag)
+        for (i in chain.lastIndex downTo 0) {
+            val t = chain[i]
+            val rawWire = if (retainSlices) t.rawWireOrNull() else null
+            if (rawWire != null) {
+                val len = t.rawByteSizeOrNull()!!
+                copyRawWireNoFlush(rawWire)
+                bytesWritten += len
+            } else {
+                putHeaderBits(6, t.ulongValue.toLong())
             }
         }
     }
 
-    private suspend fun pushMapContainerSuspend(
+    private fun tryDrainRawWirePayload(
         cursor: TreeCursor,
-        item: CborMap,
-        inMapKey: Boolean,
-    ) {
-        val keyBit = if (inMapKey) CURSOR_IN_MAP_KEY_BIT else 0
-        if (config.canonicalMode != CanonicalMode.NONE) {
-            pushCanonicalMapContainerSuspend(cursor, item, keyBit)
-            return
+        rawWire: Any,
+    ): Boolean =
+        when (rawWire) {
+            is MemorySegment -> tryDrainSegmentPayload(cursor, rawWire, 0L, rawWire.byteSize())
+            is MultiSlabSlice -> tryDrainMultiSlabPayload(cursor, rawWire, 0, 0L)
+            else -> error("Unsupported raw wire type: ${rawWire.javaClass.name}")
         }
-        if (!config.definiteLengthsOnly) {
-            val streamingFlow = item.streamingFlowOrNull()
-            if (streamingFlow != null) {
-                emitStreamingMapSuspend(streamingFlow, inMapKey)
-                return
+
+    private fun tryDrainSegmentPayload(
+        cursor: TreeCursor,
+        seg: MemorySegment,
+        srcOffset: Long,
+        length: Long,
+    ): Boolean {
+        if (length <= 0L) return true
+        val avail = bufferLimit - pos
+        if (length <= avail.toLong()) {
+            val copyLen = length.toInt()
+            val buf = buffer
+            val p = pos
+            when (copyLen) {
+                1 -> buf[p] = seg.get(ValueLayout.JAVA_BYTE, srcOffset)
+                2 -> {
+                    buf[p] = seg.get(ValueLayout.JAVA_BYTE, srcOffset)
+                    buf[p + 1] = seg.get(ValueLayout.JAVA_BYTE, srcOffset + 1L)
+                }
+                3 -> {
+                    buf[p] = seg.get(ValueLayout.JAVA_BYTE, srcOffset)
+                    buf[p + 1] = seg.get(ValueLayout.JAVA_BYTE, srcOffset + 1L)
+                    buf[p + 2] = seg.get(ValueLayout.JAVA_BYTE, srcOffset + 2L)
+                }
+                else -> MemorySegment.copy(seg, ValueLayout.JAVA_BYTE, srcOffset, buf, p, copyLen)
             }
+            pos = p + copyLen
+            bytesWritten += length
+            return true
         }
-        val rawPairs = item.internalEntryPairs()
-        if (rawPairs != null) {
-            if (!config.allowDuplicateMapKeys) {
-                validatePlainMapPairUniqueKeys(rawPairs, config.normalizeBignums, config.canonicalizeNaN)
-            }
-            if (item.chunked && !config.definiteLengthsOnly) {
-                if (pos == bufferLimit) flushBufferSuspend()
-                putByte(0xbf)
-                if (rawPairs.isEmpty()) {
-                    if (pos == bufferLimit) flushBufferSuspend()
-                    putByte(0xff)
+        if (avail > 0) {
+            MemorySegment.copy(seg, ValueLayout.JAVA_BYTE, srcOffset, buffer, pos, avail)
+            pos += avail
+            bytesWritten += avail.toLong()
+        }
+        cursor.payloadKind = PAYLOAD_SEGMENT
+        cursor.payloadRef = seg
+        cursor.payloadOffset = srcOffset + avail.toLong()
+        cursor.payloadEnd = srcOffset + length
+        return false
+    }
+
+    private fun tryDrainMultiSlabPayload(
+        cursor: TreeCursor,
+        multi: MultiSlabSlice,
+        startSlabIdx: Int,
+        startSlabOffset: Long,
+    ): Boolean {
+        val slabs = multi.segments
+        var idx = startSlabIdx
+        var off = startSlabOffset
+        while (idx < slabs.size) {
+            val seg = slabs[idx]
+            val rem = seg.byteSize() - off
+            if (rem > 0L) {
+                val avail = bufferLimit - pos
+                if (rem <= avail.toLong()) {
+                    val copyLen = rem.toInt()
+                    MemorySegment.copy(seg, ValueLayout.JAVA_BYTE, off, buffer, pos, copyLen)
+                    pos += copyLen
+                    bytesWritten += rem
                 } else {
-                    cursor.push(rawPairs, 0, CURSOR_KIND_MAP_PAIRS or keyBit or CURSOR_WRITE_BREAK_BIT)
-                }
-            } else {
-                if (bufferLimit - pos < 9) flushBufferSuspend()
-                putHeaderBits(5, rawPairs.size.toLong())
-                if (rawPairs.isNotEmpty()) {
-                    cursor.push(rawPairs, 0, CURSOR_KIND_MAP_PAIRS or keyBit)
-                }
-            }
-        } else {
-            val entries = item.readOnlyItems()
-            if (!config.allowDuplicateMapKeys) {
-                validatePlainMapUniqueKeys(entries, config.normalizeBignums, config.canonicalizeNaN)
-            }
-            if (item.chunked && !config.definiteLengthsOnly) {
-                if (pos == bufferLimit) flushBufferSuspend()
-                putByte(0xbf)
-                if (entries.isEmpty()) {
-                    if (pos == bufferLimit) flushBufferSuspend()
-                    putByte(0xff)
-                } else {
-                    cursor.push(entries.entries.iterator(), 0, CURSOR_KIND_MAP_ITER or keyBit or CURSOR_WRITE_BREAK_BIT)
-                }
-            } else {
-                if (bufferLimit - pos < 9) flushBufferSuspend()
-                putHeaderBits(5, entries.size.toLong())
-                if (entries.isNotEmpty()) {
-                    cursor.push(entries.entries.iterator(), 0, CURSOR_KIND_MAP_ITER or keyBit)
+                    if (avail > 0) {
+                        MemorySegment.copy(seg, ValueLayout.JAVA_BYTE, off, buffer, pos, avail)
+                        pos += avail
+                        bytesWritten += avail.toLong()
+                    }
+                    cursor.payloadKind = PAYLOAD_MULTI_SLAB
+                    cursor.payloadRef = multi
+                    cursor.payloadIndex = idx
+                    cursor.payloadOffset = off + avail.toLong()
+                    return false
                 }
             }
+            idx++
+            off = 0L
+        }
+        return true
+    }
+
+    private fun tryDrainUtf8Payload(
+        cursor: TreeCursor,
+        text: String,
+        utf8Len: Long,
+    ): Boolean {
+        if (utf8Len == 0L) return true
+        if (utf8Len <= (bufferLimit - pos).toLong()) {
+            putUtf8KnownFit(text, utf8Len)
+            return true
+        }
+        val charLen = text.length
+        return continueDrainUtf8Payload(cursor, text, 0, charLen, utf8Len == charLen.toLong())
+    }
+
+    private fun continueDrainUtf8Payload(
+        cursor: TreeCursor,
+        text: String,
+        startCharIdx: Int,
+        charLen: Int,
+        isAscii: Boolean,
+    ): Boolean {
+        if (isAscii) {
+            val rem = charLen - startCharIdx
+            val copyLen = minOf(rem, bufferLimit - pos)
+            if (copyLen > 0) {
+                val buf = buffer
+                val p = pos
+                for (j in 0 until copyLen) {
+                    buf[p + j] = text[startCharIdx + j].code.toByte()
+                }
+                pos = p + copyLen
+                bytesWritten += copyLen.toLong()
+            }
+            val nextIdx = startCharIdx + copyLen
+            if (nextIdx >= charLen) return true
+            cursor.payloadKind = PAYLOAD_UTF8
+            cursor.payloadRef = text
+            cursor.payloadOffset = nextIdx.toLong()
+            cursor.payloadEnd = charLen.toLong()
+            cursor.payloadIndex = 1
+            return false
+        }
+        var i = startCharIdx
+        while (i < charLen && bufferLimit - pos >= 4) {
+            i = putUtf8CodePoint(text, i, charLen)
+        }
+        while (i < charLen) {
+            val code = text[i].code
+            val width =
+                when {
+                    code < 0x80 -> 1
+                    code < 0x800 -> 2
+                    code in 0xD800..0xDBFF -> 4
+                    else -> 3
+                }
+            if (bufferLimit - pos < width) break
+            i = putUtf8CodePoint(text, i, charLen)
+        }
+        if (i >= charLen) return true
+        cursor.payloadKind = PAYLOAD_UTF8
+        cursor.payloadRef = text
+        cursor.payloadOffset = i.toLong()
+        cursor.payloadEnd = charLen.toLong()
+        cursor.payloadIndex = 0
+        return false
+    }
+
+    private fun tryDrainByteArrayPayload(
+        cursor: TreeCursor,
+        bytes: ByteArray,
+        offset: Int,
+        length: Int,
+    ): Boolean {
+        if (length <= 0) return true
+        val avail = bufferLimit - pos
+        if (length <= avail) {
+            System.arraycopy(bytes, offset, buffer, pos, length)
+            pos += length
+            bytesWritten += length.toLong()
+            return true
+        }
+        if (avail > 0) {
+            System.arraycopy(bytes, offset, buffer, pos, avail)
+            pos += avail
+            bytesWritten += avail.toLong()
+        }
+        cursor.payloadKind = PAYLOAD_BYTE_ARRAY
+        cursor.payloadRef = bytes
+        cursor.payloadOffset = (offset + avail).toLong()
+        cursor.payloadEnd = (offset + length).toLong()
+        return false
+    }
+
+    private fun drainResumablePayload(cursor: TreeCursor): Boolean {
+        val kind = cursor.payloadKind
+        val ref = cursor.payloadRef
+        val off = cursor.payloadOffset
+        val end = cursor.payloadEnd
+        val idx = cursor.payloadIndex
+        cursor.clearPayload()
+        return when (kind) {
+            PAYLOAD_SEGMENT -> tryDrainSegmentPayload(cursor, ref as MemorySegment, off, end - off)
+            PAYLOAD_MULTI_SLAB -> tryDrainMultiSlabPayload(cursor, ref as MultiSlabSlice, idx, off)
+            PAYLOAD_UTF8 -> continueDrainUtf8Payload(cursor, ref as String, off.toInt(), end.toInt(), idx != 0)
+            PAYLOAD_BYTE_ARRAY -> tryDrainByteArrayPayload(cursor, ref as ByteArray, off.toInt(), (end - off).toInt())
+            else -> true
         }
     }
 
@@ -3275,25 +4918,6 @@ public class CborGenerator private constructor(
         return false
     }
 
-    private suspend fun tryWriteFullRawSliceSuspend(
-        item: CborDataItem,
-        curInMapKey: Boolean,
-        retainSlices: Boolean,
-    ): Boolean {
-        val rawBody = item.rawWireOrNull() ?: return false
-        if (item.isRawSliceLocked && hasCompleteRawChain(item)) {
-            if (item.tag != null) writeTagChainSuspend(item.tag, retainSlices = true)
-            writeRawWireSuspend(rawBody)
-            return true
-        }
-        if (retainSlices && hasCompleteRawChain(item) && !shouldBypassRetainedSliceForZero(item, curInMapKey)) {
-            if (item.tag != null) writeTagChainSuspend(item.tag, retainSlices = true)
-            writeRawWireSuspend(rawBody)
-            return true
-        }
-        return false
-    }
-
     private fun hasCompleteRawChain(item: CborDataItem): Boolean {
         if (!item.hasRawWire) return false
         var cur = item.tag
@@ -3347,30 +4971,6 @@ public class CborGenerator private constructor(
             if (bufferLimit - pos < 9) flushBufferSuspend()
             putHeaderBits(2, minLen.toLong())
             writeRawBytesSuspend(rawMag, firstNonZero, minLen)
-        }
-    }
-
-    private suspend fun pushCanonicalMapContainerSuspend(
-        cursor: TreeCursor,
-        item: CborMap,
-        keyBit: Int,
-    ) {
-        if (item.internalEntryPairs() == null) {
-            val entries = item.readOnlyItems()
-            if (CanonicalKeyCompare.canStreamCanonicalMapDirectly(item, entries, config)) {
-                if (bufferLimit - pos < 9) flushBufferSuspend()
-                putHeaderBits(5, entries.size.toLong())
-                if (entries.isNotEmpty()) {
-                    cursor.push(entries.entries.iterator(), 0, CURSOR_KIND_MAP_ITER or keyBit)
-                }
-                return
-            }
-        }
-        val encodedEntries = buildCanonicalMapEntries(item)
-        if (bufferLimit - pos < 9) flushBufferSuspend()
-        putHeaderBits(5, encodedEntries.size.toLong())
-        if (encodedEntries.isNotEmpty()) {
-            cursor.push(encodedEntries, 0, CURSOR_KIND_CANONICAL_MAP or keyBit)
         }
     }
 
@@ -4391,39 +5991,14 @@ public class CborGenerator private constructor(
     }
 
     private fun writeUtf8WithHeaderSync(text: String) {
-        val charLen = text.length
         val utf8Len = utf8ByteLength(text)
         ensureHeaderSpaceSync()
         putHeaderBits(3, utf8Len)
-        if (utf8Len == charLen.toLong() && charLen <= bufferLimit - pos) {
-            val buf = buffer
-            var p = pos
-            for (i in 0 until charLen) {
-                buf[p + i] = text[i].code.toByte()
-            }
-            pos = p + charLen
-            bytesWritten += charLen.toLong()
+        if (utf8Len <= (bufferLimit - pos).toLong()) {
+            putUtf8KnownFit(text, utf8Len)
             return
         }
         writeUtf8ChunkedSync(text)
-    }
-
-    private suspend fun writeUtf8WithHeaderSuspend(text: String) {
-        val charLen = text.length
-        val utf8Len = utf8ByteLength(text)
-        if (bufferLimit - pos < 9) flushBufferSuspend()
-        putHeaderBits(3, utf8Len)
-        if (utf8Len == charLen.toLong() && charLen <= bufferLimit - pos) {
-            val buf = buffer
-            var p = pos
-            for (i in 0 until charLen) {
-                buf[p + i] = text[i].code.toByte()
-            }
-            pos = p + charLen
-            bytesWritten += charLen.toLong()
-            return
-        }
-        writeUtf8ChunkedSuspend(text)
     }
 
     private fun writeUtf8ChunkedSync(text: String) {
@@ -4543,7 +6118,21 @@ public class CborGenerator private constructor(
             bufTarget.put(buffer, 0, count)
             return
         }
-        sink!!.invoke(buffer, 0, count)
+        val pipe = pipeOrNull
+        var offset = 0
+        if (pipe != null) {
+            val written = pipe.tryWriteAvailable(buffer, 0, count)
+            if (written >= count) return
+            offset = written
+        } else {
+            val ch = channelOwner
+            if (ch != null) {
+                val written = ch.tryFlushChunkFromGenerator(buffer, count)
+                if (written >= count) return
+                offset = written
+            }
+        }
+        return sink!!.invoke(buffer, offset, count - offset)
     }
 
     @JvmSynthetic
@@ -4702,7 +6291,6 @@ public class CborGenerator private constructor(
         public const val DEFAULT_INITIAL_CAPACITY: Int = 256
 
         private val EMPTY_BYTES = ByteArray(0)
-        private val EMPTY_SEGMENT: Any = MemorySegment.ofArray(EMPTY_BYTES)
         private const val NARROW_SENTINEL: Long = -1L
         private const val MAX_POOLED_STANDARD_CHUNKS: Int = 256
 
@@ -4742,14 +6330,34 @@ public class CborGenerator private constructor(
         private const val KEY_UNTAGGED_INT: Int = 2
         private const val KEY_DATA_ITEM: Int = 3
 
-        private const val CURSOR_KIND_MASK: Int = 0x07
+        private const val CURSOR_KIND_MASK: Int = 0x0f
         private const val CURSOR_KIND_ARRAY: Int = 1
         private const val CURSOR_KIND_MAP_ITER: Int = 2
         private const val CURSOR_KIND_MAP_PAIRS: Int = 3
         private const val CURSOR_KIND_CANONICAL_MAP: Int = 4
         private const val CURSOR_KIND_PENDING_ITEM: Int = 5
-        private const val CURSOR_IN_MAP_KEY_BIT: Int = 0x08
-        private const val CURSOR_WRITE_BREAK_BIT: Int = 0x10
+        private const val CURSOR_KIND_BYTE_CHUNKS: Int = 6
+        private const val CURSOR_KIND_TEXT_CHUNKS: Int = 7
+        private const val CURSOR_KIND_DEF_BYTE_CHUNKS: Int = 8
+        private const val CURSOR_IN_MAP_KEY_BIT: Int = 0x10
+        private const val CURSOR_WRITE_BREAK_BIT: Int = 0x20
+        private const val CURSOR_TAG_DONE_BIT: Int = 0x40
+        private const val CURSOR_PENDING_BREAK_BIT: Int = 0x80
+
+        private const val PAYLOAD_NONE: Int = 0
+        private const val PAYLOAD_SEGMENT: Int = 1
+        private const val PAYLOAD_MULTI_SLAB: Int = 2
+        private const val PAYLOAD_UTF8: Int = 3
+        private const val PAYLOAD_BYTE_ARRAY: Int = 4
+
+        private const val DRAIN_DONE: Int = 0
+        private const val DRAIN_NEED_FLUSH: Int = 1
+        private const val DRAIN_ACTIVE_FLOW: Int = 2
+
+        private const val EMIT_DONE_LEAF: Int = 0
+        private const val EMIT_DESCENDED: Int = 1
+        private const val EMIT_NEED_FLUSH: Int = 2
+        private const val EMIT_ACTIVE_FLOW: Int = 3
 
         /**
          * Creates a single-threaded synchronous [CborGenerator] backed by a growable in-memory byte array.
@@ -4831,6 +6439,7 @@ public class CborGenerator private constructor(
             chunkSize: Int,
             pipeOrNull: CborBytePipe? = null,
             pipeProvider: (() -> CborBytePipe?)? = null,
+            channelOwner: CborChannel? = null,
             deferBufferAllocation: Boolean = false,
             sink: suspend (ByteArray, Int, Int) -> Unit,
         ): CborGenerator =
@@ -4841,6 +6450,7 @@ public class CborGenerator private constructor(
                 pipeOrNull = pipeOrNull,
                 sink = sink,
                 pipeProvider = pipeProvider,
+                channelOwner = channelOwner,
                 deferBufferAllocation = deferBufferAllocation,
             )
 
@@ -4924,9 +6534,13 @@ public class CborGenerator private constructor(
             throw CborException("Invalid UTF-8 string: unpaired surrogate", CharacterCodingException())
 
         private fun utf8ByteLength(text: String): Long {
-            var bytes = 0L
-            var i = 0
             val n = text.length
+            var i = 0
+            while (i < n && text[i].code < 0x80) {
+                i++
+            }
+            if (i == n) return n.toLong()
+            var bytes = i.toLong()
             while (i < n) {
                 val c = text[i++]
                 val code = c.code

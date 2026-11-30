@@ -470,23 +470,29 @@ public class CborChannel
             if (buffer == null && writerMutex.tryLock()) {
                 var handoffFlush = false
                 var handoffSlow = false
+                var handoffPosBefore = 0
+                var handoffBytesWrittenBefore = 0L
                 try {
                     ensureOpen()
                     val gen = channelGenerator ?: getOrCreateChannelGeneratorLocked()
                     val wasStaged = stagedGeneratorBytes
                     stagedGeneratorBytes = false
                     if (!wasStaged && gen.bufferedBytes > 0) {
-                        gen.resetStateForChannelReuse(0)
+                        gen.resetStateForChannelReuse(0, 0L)
                     }
                     if (!gen.isDefaultBufferBound()) {
                         gen.bindChannelStagingBuffer(null, 0)
                     }
                     val posBefore = gen.bufferedBytes
+                    val bytesWrittenBefore = gen.bytesWritten
                     val wroteNoFlush =
                         try {
                             gen.tryWriteChannelRootItemNoFlush(dataItem)
                         } catch (t: Throwable) {
-                            gen.resetStateForChannelReuse(keepStagedPos = posBefore)
+                            gen.resetStateForChannelReuse(
+                                keepStagedPos = posBefore,
+                                keepBytesWritten = bytesWrittenBefore,
+                            )
                             stagedGeneratorBytes = posBefore > 0
                             throw t
                         }
@@ -496,9 +502,14 @@ public class CborChannel
                             return
                         }
                         stagedGeneratorBytes = false
+                        if (tryFlushChannelGeneratorNoSuspend(gen)) {
+                            return
+                        }
                         handoffFlush = true
                     } else {
                         handoffSlow = true
+                        handoffPosBefore = posBefore
+                        handoffBytesWrittenBefore = bytesWrittenBefore
                     }
                 } finally {
                     if (!handoffFlush && !handoffSlow) {
@@ -508,10 +519,35 @@ public class CborChannel
                 if (handoffFlush) {
                     return flushOwnedLockAfterSyncWrite()
                 }
-                return writeOwnedLockSlow(dataItem, null, preserveBufferBytes = true)
+                return writeOwnedLockSlow(
+                    dataItem = dataItem,
+                    buffer = null,
+                    preserveBufferBytes = true,
+                    initialPosBeforeItem = handoffPosBefore,
+                    initialBytesWrittenBeforeItem = handoffBytesWrittenBefore,
+                )
             }
             ensureOpen()
             return writeAcquireLockSlow(dataItem, buffer)
+        }
+
+        private fun tryFlushChannelGeneratorNoSuspend(gen: CborGenerator): Boolean {
+            val count = gen.bufferedBytes
+            if (count <= 0) return true
+            val subs = byteSubscribersSnapshot
+            val hasItemConsumer = activeItemReaders.get() > 0 || explicitParserAccessed.get()
+            return when {
+                subs.isEmpty() -> gen.tryFlushToPipeNoSuspend(getOrCreateBytePipe())
+                subs.size == 1 && !hasItemConsumer -> {
+                    if (subs[0].trySendNoSuspend(gen.peekStagingBuffer(), 0, count, allowCoalesce = true)) {
+                        gen.clearBufferedPosAfterExternalSend()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                else -> false
+            }
         }
 
         private suspend fun flushOwnedLockAfterSyncWrite() {
@@ -523,7 +559,7 @@ public class CborChannel
                 }
             } catch (t: Throwable) {
                 stagedGeneratorBytes = false
-                channelGenerator?.resetStateForChannelReuse(keepStagedPos = 0)
+                channelGenerator?.resetStateForChannelReuse(keepStagedPos = 0, keepBytesWritten = 0L)
                 throw t
             } finally {
                 writerMutex.unlock()
@@ -535,13 +571,21 @@ public class CborChannel
             buffer: LongByteBuffer?,
         ) {
             writerMutex.lock()
-            writeOwnedLockSlow(dataItem, buffer, preserveBufferBytes = false)
+            writeOwnedLockSlow(
+                dataItem = dataItem,
+                buffer = buffer,
+                preserveBufferBytes = false,
+                initialPosBeforeItem = 0,
+                initialBytesWrittenBeforeItem = 0L,
+            )
         }
 
         private suspend fun writeOwnedLockSlow(
             dataItem: CborDataItem,
             buffer: LongByteBuffer?,
             preserveBufferBytes: Boolean,
+            initialPosBeforeItem: Int,
+            initialBytesWrittenBeforeItem: Long,
         ) {
             try {
                 ensureOpen()
@@ -549,7 +593,7 @@ public class CborChannel
                 val hadValidStaged = preserveBufferBytes || stagedGeneratorBytes
                 stagedGeneratorBytes = false
                 if (!hadValidStaged && gen.bufferedBytes > 0) {
-                    gen.resetStateForChannelReuse(0)
+                    gen.resetStateForChannelReuse(0, 0L)
                 }
                 val callerArray =
                     if (buffer != null && buffer.capacity() >= CborGenerator.MIN_CHUNK_SIZE.toLong()) {
@@ -569,7 +613,8 @@ public class CborChannel
                     }
                 }
 
-                val posBeforeItem = gen.bufferedBytes
+                val posBeforeItem = if (preserveBufferBytes) initialPosBeforeItem else gen.bufferedBytes
+                val bytesWrittenBeforeItem = if (preserveBufferBytes) initialBytesWrittenBeforeItem else gen.bytesWritten
                 currentItemFlushed = false
                 try {
                     gen.writeChannelRootItem(dataItem)
@@ -581,7 +626,9 @@ public class CborChannel
                         stagedGeneratorBytes = true
                         if (!canKeepBytesStaged()) {
                             stagedGeneratorBytes = false
-                            gen.flush()
+                            if (!tryFlushChannelGeneratorNoSuspend(gen)) {
+                                gen.flush()
+                            }
                         }
                     } else {
                         stagedGeneratorBytes = false
@@ -589,9 +636,12 @@ public class CborChannel
                 } catch (t: Throwable) {
                     if (usingCallerBuffer || currentItemFlushed) {
                         stagedGeneratorBytes = false
-                        gen.resetStateForChannelReuse(keepStagedPos = 0)
+                        gen.resetStateForChannelReuse(keepStagedPos = 0, keepBytesWritten = 0L)
                     } else {
-                        gen.resetStateForChannelReuse(keepStagedPos = posBeforeItem)
+                        gen.resetStateForChannelReuse(
+                            keepStagedPos = posBeforeItem,
+                            keepBytesWritten = bytesWrittenBeforeItem,
+                        )
                         stagedGeneratorBytes = posBeforeItem > 0
                     }
                     throw t
@@ -605,6 +655,27 @@ public class CborChannel
             }
         }
 
+        @JvmSynthetic
+        internal fun tryFlushChunkFromGenerator(
+            bytes: ByteArray,
+            length: Int,
+        ): Int {
+            if (closed || length <= 0) return 0
+            val subs = byteSubscribersSnapshot
+            val hasItemConsumer = activeItemReaders.get() > 0 || explicitParserAccessed.get()
+            val written =
+                when {
+                    subs.isEmpty() -> getOrCreateBytePipe().tryWriteAvailable(bytes, 0, length)
+                    subs.size == 1 && !hasItemConsumer ->
+                        if (subs[0].trySendNoSuspend(bytes, 0, length, allowCoalesce = true)) length else 0
+                    else -> 0
+                }
+            if (written > 0) {
+                currentItemFlushed = true
+            }
+            return written
+        }
+
         private fun getOrCreateChannelGeneratorLocked(): CborGenerator {
             channelGenerator?.let { return it }
             return CborGenerator
@@ -612,6 +683,7 @@ public class CborChannel
                     config = encoderConfig,
                     chunkSize = defaultGeneratorChunkSize(),
                     pipeProvider = { lazyPipe },
+                    channelOwner = this,
                     deferBufferAllocation = true,
                     sink = { bytes, offset, length ->
                         currentItemFlushed = true
@@ -661,21 +733,33 @@ public class CborChannel
             ensureOpen()
             val subs = byteSubscribersSnapshot
             val hasItemConsumer = activeItemReaders.get() > 0 || explicitParserAccessed.get()
-            when {
+            return when {
                 subs.isNotEmpty() && !hasItemConsumer -> {
                     // Byte-only collection: flush directly to byte-stream subscribers without filling parser storage
+                    if (subs.size == 1 && subs[0].trySendNoSuspend(bytes, offset, length, allowCoalesce = true)) {
+                        return
+                    }
                     publishToByteSubscribers(subs, bytes, offset, length, allowCoalesce = true)
                 }
                 subs.isEmpty() -> {
                     // Item/token consumption (or buffered ahead of item read): flush directly to bounded bytePipe
-                    getOrCreateBytePipe().write(bytes, offset, length)
+                    val pipe = getOrCreateBytePipe()
+                    val written = pipe.tryWriteAvailable(bytes, offset, length)
+                    if (written >= length) return
+                    pipe.write(bytes, offset + written, length - written)
                 }
-                else -> {
-                    // Both byte subscribers and item readers active
-                    publishToByteSubscribers(subs, bytes, offset, length, allowCoalesce = true)
-                    getOrCreateBytePipe().write(bytes, offset, length)
-                }
+                else -> publishToSubscribersAndPipeSlowSuspend(subs, bytes, offset, length)
             }
+        }
+
+        private suspend fun publishToSubscribersAndPipeSlowSuspend(
+            subs: Array<ByteSubscriber>,
+            bytes: ByteArray,
+            offset: Int,
+            length: Int,
+        ) {
+            publishToByteSubscribers(subs, bytes, offset, length, allowCoalesce = true)
+            getOrCreateBytePipe().write(bytes, offset, length)
         }
 
         private suspend fun publishEmptyChunkToByteSubscribers() {
@@ -774,6 +858,57 @@ public class CborChannel
             }
 
             fun hasQueuedChunks(): Boolean = hasQueuedState
+
+            fun trySendNoSuspend(
+                src: ByteArray,
+                offset: Int,
+                length: Int,
+                allowCoalesce: Boolean,
+            ): Boolean {
+                var wakeReceiver: CancellableContinuation<LongByteBuffer?>? = null
+                var directBuf: LongByteBuffer? = null
+                synchronized(lock) {
+                    if (closed) return true
+                    val waiting = receiverCont
+                    if (waiting != null) {
+                        receiverCont = null
+                        wakeReceiver = waiting
+                        val copy = if (length == 0) EMPTY_CHUNK_BYTES else src.copyOfRange(offset, offset + length)
+                        directBuf = LongByteBuffer.wrap(copy)
+                        refreshQueuedStateLocked()
+                    } else if (allowCoalesce && length > 0 && queue.isNotEmpty()) {
+                        val tail = queue.last()
+                        if (tail.coalescable && tail.size + length <= coalesceCap) {
+                            if (tail.bytes.size < coalesceCap) {
+                                tail.bytes = tail.bytes.copyOf(coalesceCap)
+                            }
+                            src.copyInto(tail.bytes, tail.size, offset, offset + length)
+                            tail.size += length
+                            if (tail.size >= coalesceCap) {
+                                tail.coalescable = false
+                            }
+                            return true
+                        }
+                        if (queue.size >= BYTE_SUBSCRIBER_QUEUE_CAPACITY) {
+                            return false
+                        }
+                        val copy = src.copyOfRange(offset, offset + length)
+                        queue.addLast(QueuedChunk(copy, length, coalescable = length < coalesceCap))
+                        refreshQueuedStateLocked()
+                        return true
+                    } else {
+                        if (queue.size >= BYTE_SUBSCRIBER_QUEUE_CAPACITY) {
+                            return false
+                        }
+                        val copy = if (length == 0) EMPTY_CHUNK_BYTES else src.copyOfRange(offset, offset + length)
+                        queue.addLast(QueuedChunk(copy, length, coalescable = allowCoalesce && length > 0 && length < coalesceCap))
+                        refreshQueuedStateLocked()
+                        return true
+                    }
+                }
+                wakeReceiver?.resume(directBuf)
+                return true
+            }
 
             suspend fun send(
                 src: ByteArray,

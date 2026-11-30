@@ -111,6 +111,18 @@ public class CborBytePipe
                 recordZeroLengthWrite()
                 return
             }
+            val wrote = tryWriteAvailable(source)
+            if (!source.hasRemaining()) return
+            return writeLongByteBufferSlowSuspend(source, wrote)
+        }
+
+        private suspend fun writeLongByteBufferSlowSuspend(
+            source: LongByteBuffer,
+            initialWrote: Long,
+        ) {
+            if (initialWrote == 0L) {
+                awaitWritableOrClosed()
+            }
             while (source.hasRemaining()) {
                 val wrote = tryWriteAvailable(source)
                 if (wrote == 0L) {
@@ -134,8 +146,22 @@ public class CborBytePipe
                 recordZeroLengthWrite()
                 return
             }
-            var curOffset = offset
-            var rem = length
+            val written = tryWriteAvailable(source, offset, length)
+            if (written >= length) return
+            return writeByteArraySlowSuspend(source, offset + written, length - written, written)
+        }
+
+        private suspend fun writeByteArraySlowSuspend(
+            source: ByteArray,
+            startOffset: Int,
+            initialRem: Int,
+            initialWritten: Int,
+        ) {
+            if (initialWritten == 0) {
+                awaitWritableOrClosed()
+            }
+            var curOffset = startOffset
+            var rem = initialRem
             while (rem > 0) {
                 val written = tryWriteAvailable(source, curOffset, rem)
                 if (written > 0) {
