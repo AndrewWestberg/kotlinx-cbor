@@ -178,8 +178,15 @@ internal object CborDirectEncoder {
                     rawCompleteSliceLength(item)
                 } else {
                     val negZero =
-                        if (retainSlices && config.canonicalizeNegativeZero && !item.isRawSliceLocked) {
-                            collectNegativeZeroBypassMap(item)
+                        if (retainSlices &&
+                            (config.canonicalizeNegativeZero || config.canonicalizeNaN) &&
+                            !item.isRawSliceLocked
+                        ) {
+                            collectFloatNormalizationBypassMap(
+                                root = item,
+                                canonicalizeNegativeZero = config.canonicalizeNegativeZero,
+                                canonicalizeNaN = config.canonicalizeNaN,
+                            )
                         } else {
                             null
                         }
@@ -234,8 +241,15 @@ internal object CborDirectEncoder {
     ): EncoderContext {
         val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
         val negZeroBypass =
-            if (retainSlices && config.canonicalizeNegativeZero && !root.isRawSliceLocked) {
-                collectNegativeZeroBypassMap(root)
+            if (retainSlices &&
+                (config.canonicalizeNegativeZero || config.canonicalizeNaN) &&
+                !root.isRawSliceLocked
+            ) {
+                collectFloatNormalizationBypassMap(
+                    root = root,
+                    canonicalizeNegativeZero = config.canonicalizeNegativeZero,
+                    canonicalizeNaN = config.canonicalizeNaN,
+                )
             } else {
                 null
             }
@@ -382,13 +396,20 @@ internal object CborDirectEncoder {
     )
 
     @JvmSynthetic
-    internal fun collectNegativeZeroBypassMap(root: CborDataItem): IdentityHashMap<CborDataItem, Boolean>? {
-        if (root.isRawSliceLocked || (root !is CborArray && root !is CborMap)) {
+    internal fun collectFloatNormalizationBypassMap(
+        root: CborDataItem,
+        canonicalizeNegativeZero: Boolean,
+        canonicalizeNaN: Boolean,
+    ): IdentityHashMap<CborDataItem, Boolean>? {
+        if ((!canonicalizeNegativeZero && !canonicalizeNaN) ||
+            root.isRawSliceLocked ||
+            (root !is CborArray && root !is CborMap)
+        ) {
             return null
         }
         val memo = IdentityHashMap<CborDataItem, Boolean>()
         val stack = ArrayDeque<NegZeroFrame>()
-        var foundAnyNegZero = false
+        var foundAnyBypassFloat = false
         stack.addLast(createNegZeroFrame(root))
 
         while (stack.isNotEmpty()) {
@@ -431,9 +452,11 @@ internal object CborDirectEncoder {
             if (nextChild.isRawSliceLocked) continue
             when (nextChild) {
                 is CborFloat -> {
-                    if (nextChild.value.toRawBits() == Long.MIN_VALUE) {
+                    if ((canonicalizeNegativeZero && nextChild.value.toRawBits() == Long.MIN_VALUE) ||
+                        (canonicalizeNaN && nextChild.value.isNaN())
+                    ) {
                         top.hasNegZero = true
-                        foundAnyNegZero = true
+                        foundAnyBypassFloat = true
                     }
                 }
                 is CborArray, is CborMap -> {
@@ -447,7 +470,7 @@ internal object CborDirectEncoder {
                 else -> {}
             }
         }
-        return if (foundAnyNegZero) memo else null
+        return if (foundAnyBypassFloat) memo else null
     }
 
     private fun createNegZeroFrame(container: CborDataItem): NegZeroFrame =
@@ -469,14 +492,18 @@ internal object CborDirectEncoder {
         }
 
     @JvmSynthetic
-    internal fun shouldBypassSliceForNegZero(
+    internal fun shouldBypassSliceForFloatNormalization(
         item: CborDataItem,
         canonicalizeNegativeZero: Boolean,
-        negZeroBypass: IdentityHashMap<CborDataItem, Boolean>?,
+        canonicalizeNaN: Boolean,
+        bypassMap: IdentityHashMap<CborDataItem, Boolean>?,
     ): Boolean {
-        if (!canonicalizeNegativeZero) return false
-        if (item is CborFloat) return item.value.toRawBits() == Long.MIN_VALUE
-        return negZeroBypass != null && negZeroBypass[item] == java.lang.Boolean.TRUE
+        if (!canonicalizeNegativeZero && !canonicalizeNaN) return false
+        if (item is CborFloat) {
+            return (canonicalizeNegativeZero && item.value.toRawBits() == Long.MIN_VALUE) ||
+                (canonicalizeNaN && item.value.isNaN())
+        }
+        return bypassMap != null && bypassMap[item] == java.lang.Boolean.TRUE
     }
 
     // --- Requirement 1 & 4: Exact 64-bit wire length precomputation ---
@@ -493,7 +520,13 @@ internal object CborDirectEncoder {
         val config = ctx.config
         val retainSlices = ctx.retainSlices
         val bypassZero =
-            retainSlices && shouldBypassSliceForNegZero(cur, config.canonicalizeNegativeZero, ctx.negZeroBypass)
+            retainSlices &&
+                shouldBypassSliceForFloatNormalization(
+                    cur,
+                    config.canonicalizeNegativeZero,
+                    config.canonicalizeNaN,
+                    ctx.negZeroBypass,
+                )
         if (retainSlices && !bypassZero && cur.hasCompleteRawSlice()) {
             return rawCompleteSliceLength(cur)
         }
@@ -559,7 +592,7 @@ internal object CborDirectEncoder {
         if (config.canonicalMode == CanonicalMode.NONE) {
             if (rawPairs != null) {
                 if (!config.allowDuplicateMapKeys) {
-                    validatePlainMapPairUniqueKeys(rawPairs, config.normalizeBignums)
+                    validatePlainMapPairUniqueKeys(rawPairs, config.normalizeBignums, config.canonicalizeNaN)
                 }
                 var total =
                     if (cur.chunked && !config.definiteLengthsOnly) {
@@ -577,7 +610,7 @@ internal object CborDirectEncoder {
             cur.semanticItems()
             val entries = cur.rawItems
             if (!config.allowDuplicateMapKeys) {
-                validatePlainCborMapUniqueKeys(cur, entries, config.normalizeBignums)
+                validatePlainCborMapUniqueKeys(cur, entries, config.normalizeBignums, config.canonicalizeNaN)
             }
             var total =
                 if (cur.chunked && !config.definiteLengthsOnly) {
@@ -679,7 +712,13 @@ internal object CborDirectEncoder {
                         continue
                     }
                     val bypassZero =
-                        retainSlices && shouldBypassSliceForNegZero(cur, config.canonicalizeNegativeZero, ctx.negZeroBypass)
+                        retainSlices &&
+                            shouldBypassSliceForFloatNormalization(
+                                cur,
+                                config.canonicalizeNegativeZero,
+                                config.canonicalizeNaN,
+                                ctx.negZeroBypass,
+                            )
                     if (retainSlices && !bypassZero && cur.hasCompleteRawSlice()) {
                         total = addExactSize(total, rawCompleteSliceLength(cur))
                         continue
@@ -737,7 +776,7 @@ internal object CborDirectEncoder {
                 val rawPairs = cur.materializeStreamingPairsForEncoding()
                 if (rawPairs != null) {
                     if (config.canonicalMode == CanonicalMode.NONE && !config.allowDuplicateMapKeys) {
-                        validatePlainMapPairUniqueKeys(rawPairs, config.normalizeBignums)
+                        validatePlainMapPairUniqueKeys(rawPairs, config.normalizeBignums, config.canonicalizeNaN)
                     }
                     if (rawPairs.isNotEmpty()) {
                         stack.addLast(LengthTask.MapPairs(rawPairs, curInMapKey, 0))
@@ -751,7 +790,7 @@ internal object CborDirectEncoder {
                     cur.semanticItems()
                     val entries = cur.rawItems
                     if (config.canonicalMode == CanonicalMode.NONE && !config.allowDuplicateMapKeys) {
-                        validatePlainCborMapUniqueKeys(cur, entries, config.normalizeBignums)
+                        validatePlainCborMapUniqueKeys(cur, entries, config.normalizeBignums, config.canonicalizeNaN)
                     }
                     if (entries.isNotEmpty()) {
                         stack.addLast(LengthTask.MapIter(entries.entries.iterator(), curInMapKey))
@@ -999,6 +1038,9 @@ internal object CborDirectEncoder {
             } else {
                 cur.value
             }
+        if (effectiveValue.isNaN() && config.canonicalizeNaN) {
+            return 3L
+        }
         if (config.narrowFloats) {
             return selectShortestFloat(
                 value = effectiveValue,
@@ -1042,7 +1084,13 @@ internal object CborDirectEncoder {
         val config = ctx.config
         val retainSlices = ctx.retainSlices
         val bypassZero =
-            retainSlices && shouldBypassSliceForNegZero(cur, config.canonicalizeNegativeZero, ctx.negZeroBypass)
+            retainSlices &&
+                shouldBypassSliceForFloatNormalization(
+                    item = cur,
+                    canonicalizeNegativeZero = config.canonicalizeNegativeZero,
+                    canonicalizeNaN = config.canonicalizeNaN,
+                    bypassMap = ctx.negZeroBypass,
+                )
         if (retainSlices && !bypassZero && cur.hasCompleteRawSlice()) {
             return writeCompleteRawSliceToByteArray(cur, dst, pos)
         }
@@ -1534,7 +1582,13 @@ internal object CborDirectEncoder {
         val config = ctx.config
         val retainSlices = ctx.retainSlices
         val bypassZero =
-            retainSlices && shouldBypassSliceForNegZero(cur, config.canonicalizeNegativeZero, ctx.negZeroBypass)
+            retainSlices &&
+                shouldBypassSliceForFloatNormalization(
+                    item = cur,
+                    canonicalizeNegativeZero = config.canonicalizeNegativeZero,
+                    canonicalizeNaN = config.canonicalizeNaN,
+                    bypassMap = ctx.negZeroBypass,
+                )
         if (retainSlices && !bypassZero && cur.hasCompleteRawSlice()) {
             return writeCompleteRawSliceToSegment(cur, dst, pos)
         }
@@ -2084,7 +2138,13 @@ internal object CborDirectEncoder {
                         continue
                     }
                     val bypassZero =
-                        retainSlices && shouldBypassSliceForNegZero(cur, config.canonicalizeNegativeZero, ctx.negZeroBypass)
+                        retainSlices &&
+                            shouldBypassSliceForFloatNormalization(
+                                item = cur,
+                                canonicalizeNegativeZero = config.canonicalizeNegativeZero,
+                                canonicalizeNaN = config.canonicalizeNaN,
+                                bypassMap = ctx.negZeroBypass,
+                            )
                     if (retainSlices && !bypassZero && cur.hasCompleteRawSlice()) {
                         val arr = curArray
                         if (arr != null) {
@@ -2910,6 +2970,12 @@ internal object CborDirectEncoder {
             } else {
                 cur.value
             }
+        if (effectiveValue.isNaN() && config.canonicalizeNaN) {
+            dst[pos] = 0xf9.toByte()
+            dst[pos + 1] = 0x7e.toByte()
+            dst[pos + 2] = 0x00.toByte()
+            return pos + 3
+        }
         if (config.narrowFloats) {
             return selectShortestFloat(
                 value = effectiveValue,
@@ -2962,6 +3028,11 @@ internal object CborDirectEncoder {
             } else {
                 cur.value
             }
+        if (effectiveValue.isNaN() && config.canonicalizeNaN) {
+            dst.set(ValueLayout.JAVA_BYTE, pos, 0xf9.toByte())
+            dst.set(SHORT_BE_UNALIGNED, pos + 1L, 0x7e00.toShort())
+            return pos + 3L
+        }
         if (config.narrowFloats) {
             return selectShortestFloat(
                 value = effectiveValue,
