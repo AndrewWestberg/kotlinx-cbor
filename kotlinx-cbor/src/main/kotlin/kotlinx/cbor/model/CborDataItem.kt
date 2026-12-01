@@ -48,6 +48,10 @@ public sealed class CborDataItem protected constructor(
     internal open val hasRawWire: Boolean
         get() = false
 
+    @get:JvmSynthetic
+    internal val hasBackingWireSlice: Boolean
+        get() = (flags and MAJOR_TYPE_MASK) in 2..5 && hasRawWire
+
     @JvmSynthetic
     internal open fun isMultiSlabRawWire(): Boolean = false
 
@@ -72,6 +76,13 @@ public sealed class CborDataItem protected constructor(
 
     @JvmSynthetic
     internal open fun clearRawWire() {}
+
+    @JvmSynthetic
+    internal open fun rebaseRawWire(
+        wire: Any?,
+        offset: Int,
+        length: Int,
+    ) {}
 
     @JvmSynthetic
     internal open fun writeRawWireToByteArray(
