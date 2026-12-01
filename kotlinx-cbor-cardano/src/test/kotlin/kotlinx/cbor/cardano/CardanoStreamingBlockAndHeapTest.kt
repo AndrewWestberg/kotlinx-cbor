@@ -10,6 +10,7 @@ import kotlinx.cbor.cardano.ledger.CardanoCredential
 import kotlinx.cbor.cardano.ledger.CardanoNativeScript
 import kotlinx.cbor.cardano.ledger.CardanoTransaction
 import kotlinx.cbor.cardano.ledger.CardanoTransactionReader
+import kotlinx.cbor.cardano.ledger.CardanoTxBody
 import kotlinx.cbor.cardano.ledger.CardanoWitnessSet
 import kotlinx.cbor.cardano.ledger.DatumOption
 import kotlinx.cbor.cardano.ledger.DijkstraBlock
@@ -1344,5 +1345,276 @@ class CardanoStreamingBlockAndHeapTest {
             }
         return Cbor.encodeToByteArray(topItem, era.encoderConfig) to
             Cbor.encodeToByteArray(headerEnv, era.encoderConfig)
+    }
+
+    @Test
+    fun `Truncated transaction body, sub-transaction body, and map output fail with CborException offsets`() {
+        val txIdHex = "11".repeat(32)
+        val addrHex = "61" + "22".repeat(28)
+        val validOutHex = "a200581d${addrHex}011a001e8480"
+        val validBodyHex =
+            "a3" +
+                "00d9010281825820${txIdHex}00" +
+                "0181$validOutHex" +
+                "021a00029810"
+        val validBodyBytes = validBodyHex.hexToByteArray()
+        assertEquals(170_000L, CardanoTxBody.decodeKeepRaw(validBodyBytes, CardanoEra.CONWAY).value.fee)
+
+        // 1. Truncate body map at missing entry, after untagged int key, mid-output map, and after non-int key
+        val truncatedBodyCases =
+            listOf(
+                // Definite 3-entry map cut off right after entry 2 (missing key 3)
+                validBodyHex.substring(0, validBodyHex.length - 12),
+                // Cut off immediately after integer key `02` (missing fee value)
+                validBodyHex.substring(0, validBodyHex.length - 10),
+                // Cut off inside post-Alonzo map output right after key `01` (missing coin value)
+                "a300d9010281825820${txIdHex}000181a200581d${addrHex}01",
+                // Indefinite-length body map with non-integer array key `[1]` (`8101`) missing its value
+                "bf8101",
+                // Indefinite-length body map with non-integer boolean key `true` (`f5`) missing its value
+                "bff5",
+                // Indefinite-length body map with tagged integer key `#6.0(0)` (`c000`) missing its value
+                "bfc000",
+                // Indefinite-length map output with non-integer array key `[1]` (`8101`) missing its value
+                "a300d9010281825820${txIdHex}000181bf8101",
+            )
+        for (hex in truncatedBodyCases) {
+            val bytes = hex.hexToByteArray()
+            val ex =
+                assertFailsWith<CborException>("Expected CborException for truncated body hex=$hex") {
+                    CardanoTxBody.decodeKeepRaw(bytes, CardanoEra.CONWAY)
+                }
+            assertEquals(bytes.size.toLong(), ex.offset, "Expected EOF offset for truncated body hex=$hex")
+        }
+
+        // 2. Truncated Dijkstra sub-transaction body map inside outer key 23 (`sub_transactions`)
+        val truncatedSubTxHex =
+            "a4" +
+                "00d9010281825820${txIdHex}00" +
+                "0181$validOutHex" +
+                "021a00029810" +
+                // key 23 (`17`) -> 1-element array -> 3-tuple `[sub_tx_body, witness_set, aux]` truncated inside sub_tx_body after key `0f`
+                "178183a200d9010281825820${txIdHex}010f"
+        val truncatedSubTxBytes = truncatedSubTxHex.hexToByteArray()
+        val subEx =
+            assertFailsWith<CborException> {
+                CardanoTxBody.decodeKeepRaw(truncatedSubTxBytes, CardanoEra.DIJKSTRA)
+            }
+        assertEquals(truncatedSubTxBytes.size.toLong(), subEx.offset)
+
+        // 3. Empty body reports offset 0L, and era/sub-tx key guards reject disallowed keys
+        val emptyEx =
+            assertFailsWith<CborException> {
+                CardanoTxBody.decodeKeepRaw(byteArrayOf(), CardanoEra.CONWAY)
+            }
+        assertEquals(0L, emptyEx.offset)
+
+        for (dijkstraOnlyKey in 23L..27L) {
+            val keyHex = (if (dijkstraOnlyKey < 24L) "" else "18") + dijkstraOnlyKey.toByte().toHexString()
+            val badConwayBytes =
+                (
+                    "a4" +
+                        "00d9010281825820${txIdHex}00" +
+                        "0181$validOutHex" +
+                        "021a00029810" +
+                        "${keyHex}a0"
+                ).hexToByteArray()
+            assertFailsWith<CborException> {
+                CardanoTxBody.decodeKeepRaw(badConwayBytes, CardanoEra.CONWAY)
+            }
+        }
+
+        val forbiddenSubTxFeeHex =
+            "a4" +
+                "00d9010281825820${txIdHex}00" +
+                "0181$validOutHex" +
+                "021a00029810" +
+                // sub_transaction_body containing forbidden top-level key 2 (`fee`)
+                "17d901028183a300d9010281825820${txIdHex}010181${validOutHex}0201a0f6"
+        assertFailsWith<CborException> {
+            CardanoTxBody.decodeKeepRaw(forbiddenSubTxFeeHex.hexToByteArray(), CardanoEra.DIJKSTRA)
+        }
+    }
+
+    @Test
+    fun `Bootstrap witness chainCode length rules match era across Shelley through Dijkstra`() {
+        val pubKey = ByteArray(32) { (0x10 + it).toByte() }
+        val sig = ByteArray(64) { (0x30 + it).toByte() }
+        val attrs = byteArrayOf(0xa0.toByte())
+
+        fun encodeBootstrapWitnessSet(
+            era: CardanoEra,
+            chainCodes: List<ByteArray>,
+        ): ByteArray {
+            val entries =
+                chainCodes.mapTo(mutableListOf<CborDataItem>()) { cc ->
+                    CborArray(
+                        mutableListOf<CborDataItem>(
+                            CborByteString(pubKey),
+                            CborByteString(sig),
+                            CborByteString(cc),
+                            CborByteString(attrs),
+                        ),
+                    )
+                }
+            val setTag = if (era >= CardanoEra.CONWAY) CborTag(CborSet.SET_TAG) else null
+            val witMap =
+                CborMap(
+                    linkedMapOf<CborDataItem, CborDataItem>(
+                        CborInteger(2) to CborArray(entries, tag = setTag),
+                    ),
+                )
+            return Cbor.encodeToByteArray(witMap, era.encoderConfig)
+        }
+
+        // Shelley..Conway accept arbitrary-length chainCode bstrs and count duplicates
+        val preDijkstraEras =
+            listOf(
+                CardanoEra.SHELLEY,
+                CardanoEra.ALLEGRA,
+                CardanoEra.MARY,
+                CardanoEra.ALONZO,
+                CardanoEra.BABBAGE,
+                CardanoEra.CONWAY,
+            )
+        for (era in preDijkstraEras) {
+            for (ccLen in listOf(0, 16, 32, 48)) {
+                val singleBytes = encodeBootstrapWitnessSet(era, listOf(ByteArray(ccLen) { 0x5a }))
+                val streamed = CardanoWitnessSet.decode(singleBytes, era)
+                val ast = CardanoWitnessSet.fromDataItem(Cbor.decodeFull(singleBytes, era.decoderConfig), era)
+                assertEquals(1, streamed.bootstrapWitnessCount, "$era ccLen=$ccLen streamed count")
+                assertEquals(ast, streamed, "$era ccLen=$ccLen parity")
+            }
+
+            val dupShortCc = ByteArray(16) { 0x7b }
+            val dupBytes = encodeBootstrapWitnessSet(era, listOf(dupShortCc, dupShortCc))
+            val streamedDup = CardanoWitnessSet.decode(dupBytes, era)
+            val astDup = CardanoWitnessSet.fromDataItem(Cbor.decodeFull(dupBytes, era.decoderConfig), era)
+            assertEquals(2, streamedDup.bootstrapWitnessCount, "$era duplicate short chainCode count")
+            assertEquals(astDup, streamedDup, "$era duplicate short chainCode parity")
+        }
+
+        // Dijkstra requires exactly 32-byte chainCode on both streaming and AST paths
+        val validDijkstraBytes = encodeBootstrapWitnessSet(CardanoEra.DIJKSTRA, listOf(ByteArray(32) { 0x5a }))
+        val dijkstraStreamed = CardanoWitnessSet.decode(validDijkstraBytes, CardanoEra.DIJKSTRA)
+        val dijkstraAst =
+            CardanoWitnessSet.fromDataItem(
+                Cbor.decodeFull(validDijkstraBytes, CardanoEra.DIJKSTRA.decoderConfig),
+                CardanoEra.DIJKSTRA,
+            )
+        assertEquals(1, dijkstraStreamed.bootstrapWitnessCount)
+        assertEquals(dijkstraAst, dijkstraStreamed)
+
+        for (badLen in listOf(0, 16, 31, 33)) {
+            val badDijkstraBytes = encodeBootstrapWitnessSet(CardanoEra.DIJKSTRA, listOf(ByteArray(badLen) { 0x5a }))
+            assertFailsWith<CborException>("Dijkstra streaming should reject chainCode length $badLen") {
+                CardanoWitnessSet.decode(badDijkstraBytes, CardanoEra.DIJKSTRA)
+            }
+            assertFailsWith<CborException>("Dijkstra AST should reject chainCode length $badLen") {
+                CardanoWitnessSet.fromDataItem(
+                    Cbor.decodeFull(badDijkstraBytes, CardanoEra.DIJKSTRA.decoderConfig),
+                    CardanoEra.DIJKSTRA,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `64-bit rawFields keys outside Int range use detached lazy map with parity and zero buffer retention`() {
+        val txId = ByteArray(32) { (0x20 + it).toByte() }
+        val addr = ByteArray(29) { (0x61 + (it and 0x07)).toByte() }
+        val highKey = Int.MAX_VALUE.toLong() + 42L
+        val maxKey = Long.MAX_VALUE
+        val minKey = Long.MIN_VALUE
+
+        val outItem =
+            CborMap(
+                linkedMapOf<CborDataItem, CborDataItem>(
+                    CborInteger(0) to CborByteString(addr),
+                    CborInteger(1) to CborInteger(2_000_000L),
+                    CborInteger(highKey) to CborTextString("out-high"),
+                    CborInteger(minKey) to CborInteger(77L),
+                ),
+            )
+        val subBodyItem =
+            CborMap(
+                linkedMapOf<CborDataItem, CborDataItem>(
+                    CborInteger(0) to
+                        CborArray(
+                            mutableListOf<CborDataItem>(
+                                CborArray(mutableListOf<CborDataItem>(CborByteString(txId), CborInteger(1))),
+                            ),
+                            tag = CborTag(CborSet.SET_TAG),
+                        ),
+                    CborInteger(1) to CborArray(mutableListOf<CborDataItem>(outItem)),
+                    CborInteger(15) to CborInteger(1),
+                    CborInteger(maxKey) to CborTextString("sub-max"),
+                ),
+            )
+        val subTxItem =
+            CborArray(
+                mutableListOf<CborDataItem>(
+                    subBodyItem,
+                    CborMap(linkedMapOf()),
+                    CborSimpleValue(CborSimpleValueType.NULL),
+                ),
+            )
+        val bodyItem =
+            CborMap(
+                linkedMapOf<CborDataItem, CborDataItem>(
+                    CborInteger(0) to
+                        CborArray(
+                            mutableListOf<CborDataItem>(
+                                CborArray(mutableListOf<CborDataItem>(CborByteString(txId), CborInteger(0))),
+                            ),
+                            tag = CborTag(CborSet.SET_TAG),
+                        ),
+                    CborInteger(1) to CborArray(mutableListOf<CborDataItem>(outItem)),
+                    CborInteger(2) to CborInteger(180_000L),
+                    CborInteger(23) to CborArray(mutableListOf<CborDataItem>(subTxItem)),
+                    CborInteger(maxKey) to CborTextString("body-max"),
+                    CborInteger(minKey) to CborArray(mutableListOf<CborDataItem>(CborInteger(1), CborInteger(2))),
+                ),
+            )
+        val txTuple =
+            CborArray(
+                mutableListOf<CborDataItem>(
+                    bodyItem,
+                    CborMap(linkedMapOf()),
+                    CborSimpleValue(CborSimpleValueType.NULL),
+                    CborSimpleValue(CborSimpleValueType.TRUE),
+                ),
+            )
+        val txBytes = Cbor.encodeToByteArray(txTuple, CardanoEra.DIJKSTRA.encoderConfig)
+
+        val streamedKr = CardanoTransactionReader.decode(txBytes, CardanoEra.DIJKSTRA)
+        val streamed = streamedKr.value
+        val ast =
+            CardanoTransactionReader.fromDataItem(
+                Cbor.decodeFull(txBytes, CardanoEra.DIJKSTRA.decoderConfig),
+                CardanoEra.DIJKSTRA,
+            )
+
+        assertNoReachableBufferReference(streamed, txBytes, "64-bit lazy map before materialization")
+
+        val bodyRaw = streamed.body.value.rawFields
+        assertTrue(bodyRaw.containsKey(maxKey))
+        assertTrue(bodyRaw.containsKey(minKey))
+        assertFalse(bodyRaw.containsKey(999_999L))
+        assertEquals(CborTextString("body-max"), bodyRaw[maxKey])
+        assertNull(bodyRaw[999_999L])
+        assertUnmodifiableMap(bodyRaw, 123_456L, CborInteger(0))
+
+        val outRaw = streamed.body.value.outputs.single().rawFields
+        assertEquals(CborTextString("out-high"), outRaw[highKey])
+        assertEquals(CborInteger(77L), outRaw[minKey])
+        assertUnmodifiableMap(outRaw, 123_456L, CborInteger(0))
+
+        val subRaw = streamed.body.value.subTransactions!!.single().value.body.value.rawFields
+        assertEquals(CborTextString("sub-max"), subRaw[maxKey])
+        assertUnmodifiableMap(subRaw, 123_456L, CborInteger(0))
+
+        assertEquals(ast, streamed)
+        assertDetachedAndParentFree(listOf(streamed), txBytes)
     }
 }
