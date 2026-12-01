@@ -14,6 +14,9 @@ import kotlinx.cbor.model.CborSimpleValue
 import kotlinx.cbor.model.CborTag
 import kotlinx.cbor.model.CborTextString
 import kotlinx.cbor.model.lockRawSlice
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import java.io.ByteArrayOutputStream
 import java.lang.foreign.Arena
@@ -22,6 +25,7 @@ import kotlin.system.measureNanoTime
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalStdlibApi::class)
@@ -388,5 +392,341 @@ class DirectSegmentEncodingTest {
                 Cbor.CORE_DETERMINISTIC.encodeToByteArray(seqItems[1]) +
                 Cbor.CORE_DETERMINISTIC.encodeToByteArray(seqItems[2])
         assertContentEquals(expectedInner, embedded.longByteBuffer.toByteArray())
+    }
+
+    private fun assertDirectEncodingParity(
+        items: List<CborDataItem>,
+        cbor: CborCodec,
+    ) {
+        val sequenceConcat = ByteArrayOutputStream()
+        for (item in items) {
+            val fromByteArray = cbor.encodeToByteArray(item)
+            sequenceConcat.write(fromByteArray)
+
+            val fromAutoBuf = cbor.encode(item, null).toByteArray()
+            assertContentEquals(fromByteArray, fromAutoBuf)
+
+            val heapPrefix = 3
+            val heapBacking = ByteArray(heapPrefix + fromByteArray.size + 5) { 0x5A }
+            val heapBuf = LongByteBuffer.wrap(heapBacking)
+            heapBuf.position = heapPrefix.toLong()
+            val flippedHeap = cbor.encode(item, heapBuf)
+            assertEquals(0L, flippedHeap.position)
+            assertEquals((heapPrefix + fromByteArray.size).toLong(), flippedHeap.limit)
+            for (i in 0 until heapPrefix) {
+                assertEquals(0x5A.toByte(), heapBacking[i])
+            }
+            for (i in heapPrefix + fromByteArray.size until heapBacking.size) {
+                assertEquals(0x5A.toByte(), heapBacking[i])
+            }
+            assertContentEquals(fromByteArray, heapBacking.copyOfRange(heapPrefix, heapPrefix + fromByteArray.size))
+
+            val nativePrefix = 5L
+            Arena.ofConfined().use { arena ->
+                val nativeSeg = arena.allocate(nativePrefix + fromByteArray.size.toLong() + 4L)
+                nativeSeg.fill(0x3C.toByte())
+                val nativeBuf = nativeSeg.asLongByteBuffer()
+                nativeBuf.position = nativePrefix
+                val flippedNative = cbor.encode(item, nativeBuf)
+                assertEquals(0L, flippedNative.position)
+                assertEquals(nativePrefix + fromByteArray.size.toLong(), flippedNative.limit)
+                val allNativeBytes = flippedNative.toByteArray()
+                for (i in 0 until nativePrefix.toInt()) {
+                    assertEquals(0x3C.toByte(), allNativeBytes[i])
+                }
+                assertContentEquals(
+                    fromByteArray,
+                    allNativeBytes.copyOfRange(nativePrefix.toInt(), allNativeBytes.size),
+                )
+            }
+
+            val streamOut = ByteArrayOutputStream(fromByteArray.size)
+            CborGenerator.toOutputStream(streamOut, cbor.encoderConfig).use { gen ->
+                gen.writeDataItemBlocking(item)
+            }
+            assertContentEquals(fromByteArray, streamOut.toByteArray())
+        }
+
+        val embedded =
+            CborEmbedded.encodeSequence(
+                items = items,
+                config = cbor.encoderConfig,
+                enclosingTag = CborTag(55799uL),
+            )
+        assertContentEquals(sequenceConcat.toByteArray(), embedded.longByteBuffer.toByteArray())
+        val embeddedViaArray = cbor.encodeToByteArray(embedded)
+        val embeddedViaAutoBuf = cbor.encode(embedded, null).toByteArray()
+        assertContentEquals(embeddedViaArray, embeddedViaAutoBuf)
+    }
+
+    @Test
+    fun `encodeToByteArray encode and encodeSequence match on MultiSlabSlice items without coalescing`(): Unit =
+        runBlocking {
+            val bigBytesPayload = ByteArray(75_000) { ((it * 73 + 11) and 0xff).toByte() }
+            val bigTextPayload = "λ".repeat(37_000)
+            val bigTextUtf8 = bigTextPayload.encodeToByteArray()
+            val chunk1 = ByteArray(35_000) { ((it * 19) and 0xff).toByte() }
+            val chunk2 = ByteArray(35_500) { ((it * 29 + 3) and 0xff).toByte() }
+
+            val wire =
+                ByteArrayOutputStream().apply {
+                    write("db000000000000d9f7".hexToByteArray())
+                    write("9a00000004".hexToByteArray())
+                    write("ba00000003".hexToByteArray())
+                    write("1900005a00009c40".hexToByteArray())
+                    write(ByteArray(40_000) { (it and 0xff).toByte() })
+                    write("015a0000a410".hexToByteArray())
+                    write(ByteArray(42_000) { ((it * 7) and 0xff).toByte() })
+                    write("0283010203".hexToByteArray())
+                    write("5a000124f8".hexToByteArray())
+                    write(bigBytesPayload)
+                    write("7a00012110".hexToByteArray())
+                    write(bigTextPayload.encodeToByteArray())
+                    write(0x5f)
+                    write("5988b8".hexToByteArray())
+                    write(chunk1)
+                    write("598aac".hexToByteArray())
+                    write(chunk2)
+                    write(0xff)
+                }.toByteArray()
+            assertEquals(74_000, bigTextUtf8.size)
+
+            val pipe = CborBytePipe(capacity = CborBytePipe.DEFAULT_CAPACITY)
+            val writer =
+                launch(Dispatchers.Default) {
+                    var pos = 0
+                    while (pos < wire.size) {
+                        val step = minOf(3_997, wire.size - pos)
+                        pipe.write(wire, pos, step)
+                        pos += step
+                    }
+                    pipe.close()
+                }
+            val root = CborParser(pipe).readDataItem() as CborArray
+            writer.join()
+
+            val bigMap = root[0] as CborMap
+            val bigDefiniteBytes = root[1] as CborByteString
+            val bigDefiniteText = root[2] as CborTextString
+            val bigChunkedBytes = root[3] as CborByteString
+            assertTrue(root.isMultiSlabRawWire())
+            assertTrue(bigMap.isMultiSlabRawWire())
+            assertTrue(bigDefiniteBytes.isMultiSlabRawWire())
+            assertTrue(bigDefiniteText.isMultiSlabRawWire())
+            assertTrue(bigChunkedBytes.isMultiSlabRawWire())
+
+            // Wrapper array without its own raw slice exercises writeRawWireToSegment inside writeSegment
+            val syntheticWrapper = CborArray(mutableListOf<CborDataItem>(CborInteger(7), bigMap, bigDefiniteText))
+            val items = listOf<CborDataItem>(root, bigMap, bigDefiniteBytes, bigDefiniteText, bigChunkedBytes, syntheticWrapper)
+
+            assertDirectEncodingParity(items, Cbor.DEFAULT)
+            assertContentEquals(wire, Cbor.DEFAULT.encodeToByteArray(root))
+            // Raw-slice direct encoding must copy MultiSlabSlice segments directly without coalescing
+            assertTrue(root.isMultiSlabRawWire())
+            assertTrue(bigMap.isMultiSlabRawWire())
+            assertTrue(bigDefiniteBytes.isMultiSlabRawWire())
+            assertTrue(bigDefiniteText.isMultiSlabRawWire())
+            assertTrue(bigChunkedBytes.isMultiSlabRawWire())
+
+            // Canonical re-encoding materializes/sorts payloads and still produces identical output across all targets
+            assertDirectEncodingParity(items, Cbor.CORE_DETERMINISTIC)
+            assertFalse(bigDefiniteBytes.isMultiSlabRawWire())
+        }
+
+    @Test
+    fun `encodeToByteArray encode and encodeSequence match on split UTF-16 surrogates and ByteArray-backed text chunks`() {
+        val splitSurrogateText =
+            CborTextString(
+                chunked = true,
+                chunks =
+                    mutableListOf(
+                        CborTextString("start-λ-\uD83D"),
+                        CborTextString("\uDE80-mid-\uD834"),
+                        CborTextString("\uDD1E-end"),
+                    ),
+            )
+        val splitSurrogateMap =
+            CborMap(
+                linkedMapOf(
+                    CborTextString(
+                        chunked = true,
+                        chunks =
+                            mutableListOf(
+                                CborTextString("k-\uD83C"),
+                                CborTextString("\uDF0D"),
+                            ),
+                    ) to splitSurrogateText,
+                    CborTextString("a") to CborTextString("plain-カフェ"),
+                ),
+            )
+
+        // Definite-length & canonical modes merge split surrogate chunks into valid UTF-8
+        val definiteConfigs =
+            listOf(
+                Cbor(encoderConfig = CborEncoderConfig(definiteLengthsOnly = true)),
+                Cbor.CORE_DETERMINISTIC,
+                Cbor.LENGTH_FIRST_CANONICAL,
+            )
+        for (cbor in definiteConfigs) {
+            assertDirectEncodingParity(listOf(splitSurrogateText, splitSurrogateMap), cbor)
+        }
+        assertEquals(
+            "start-λ-🚀-mid-𝄞-end",
+            (Cbor.decodeFull(Cbor.CORE_DETERMINISTIC.encodeToByteArray(splitSurrogateText)) as CborTextString).value,
+        )
+
+        // Chunked text string whose chunks are decoded from a heap ByteArray (rawPayloadByteArrayOrNull() fast path)
+        val rawChunkedWire = "7f6568656c6c6f662d776f726c64ff".hexToByteArray()
+        val decodedChunkedText = Cbor.decodeFull(rawChunkedWire) as CborTextString
+        assertTrue(decodedChunkedText.chunked)
+        val mixedChunked =
+            CborTextString(
+                chunked = true,
+                chunks =
+                    mutableListOf(
+                        (Cbor.decodeFull("6561f09f9a80".hexToByteArray()) as CborTextString),
+                        CborTextString("-tail-Ω"),
+                    ),
+            )
+        for (cbor in listOf(Cbor.DEFAULT, Cbor(encoderConfig = CborEncoderConfig(retainParsedSlices = false)), Cbor.CORE_DETERMINISTIC)) {
+            assertDirectEncodingParity(listOf(decodedChunkedText, mixedChunked), cbor)
+        }
+
+        // Unpaired surrogate remaining invalid after chunk merge still fails across all direct encoder entry points
+        val brokenSplit =
+            CborTextString(
+                chunked = true,
+                chunks =
+                    mutableListOf(
+                        CborTextString("bad-\uD83D"),
+                        CborTextString("not-low"),
+                    ),
+            )
+        assertFailsWith<CborException> { Cbor.CORE_DETERMINISTIC.encodeToByteArray(brokenSplit) }
+        assertFailsWith<CborException> { Cbor.CORE_DETERMINISTIC.encode(brokenSplit, null) }
+        assertFailsWith<CborException> {
+            CborEmbedded.encodeSequence(listOf(brokenSplit), config = CborEncoderConfig.CORE_DETERMINISTIC)
+        }
+    }
+
+    @Test
+    fun `encodeToByteArray encode and encodeSequence match across float widths negative zero and NaN normalization`() {
+        val decodedNegZeroDouble = Cbor.decodeFull("fb8000000000000000".hexToByteArray())
+        val lockedNegZeroDouble = Cbor.decodeFull("fb8000000000000000".hexToByteArray()).apply { lockRawSlice() }
+        val payloadNaN = CborFloat(Double.fromBits(0x7ff8000000000123L), CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT)
+        val canonicalHalfNaN = Cbor.decodeFull("f97e00".hexToByteArray()) as CborFloat
+
+        val generalFloatItems =
+            listOf<CborDataItem>(
+                CborFloat(0.0, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT),
+                CborFloat(-0.0, CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT),
+                CborFloat(-0.0, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT),
+                CborFloat(1.5, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT),
+                CborFloat(3.140625, CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT),
+                CborFloat(Math.PI, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT),
+                CborFloat(Double.MIN_VALUE, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT),
+                CborFloat(5.9604644775390625E-8, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT),
+                CborFloat(Double.POSITIVE_INFINITY, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT),
+                CborFloat(Double.NEGATIVE_INFINITY, CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT),
+                payloadNaN,
+                canonicalHalfNaN,
+                CborArray(mutableListOf(decodedNegZeroDouble, lockedNegZeroDouble, payloadNaN)),
+            )
+
+        val nonCanonicalConfigs =
+            listOf(
+                Cbor.DEFAULT,
+                Cbor(encoderConfig = CborEncoderConfig(retainParsedSlices = false)),
+                Cbor(encoderConfig = CborEncoderConfig(narrowFloats = true)),
+                Cbor(encoderConfig = CborEncoderConfig(canonicalizeNegativeZero = true, canonicalizeNaN = true)),
+                Cbor(
+                    encoderConfig =
+                        CborEncoderConfig(
+                            retainParsedSlices = false,
+                            narrowFloats = true,
+                            canonicalizeNegativeZero = true,
+                            canonicalizeNaN = true,
+                        ),
+                ),
+            )
+        for (cbor in nonCanonicalConfigs) {
+            assertDirectEncodingParity(generalFloatItems, cbor)
+        }
+
+        val canonicalFloatItems =
+            listOf<CborDataItem>(
+                CborMap(
+                    linkedMapOf(
+                        CborFloat(-0.0, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT) to CborInteger(1),
+                        CborFloat(1.5, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT) to canonicalHalfNaN,
+                        CborFloat(Math.E, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT) to lockedNegZeroDouble,
+                    ),
+                ),
+                CborArray(mutableListOf(decodedNegZeroDouble, lockedNegZeroDouble, canonicalHalfNaN)),
+            )
+        for (cbor in listOf(Cbor.CORE_DETERMINISTIC, Cbor.LENGTH_FIRST_CANONICAL)) {
+            assertDirectEncodingParity(canonicalFloatItems, cbor)
+        }
+        for (cbor in listOf(
+            Cbor(encoderConfig = CborEncoderConfig(canonicalMode = CanonicalMode.CORE_DETERMINISTIC, canonicalizeNaN = true)),
+            Cbor(encoderConfig = CborEncoderConfig(canonicalMode = CanonicalMode.LENGTH_FIRST, canonicalizeNaN = true)),
+        )) {
+            assertDirectEncodingParity(generalFloatItems, cbor)
+        }
+    }
+
+    @Test
+    fun `encodeToByteArray encode and encodeSequence match on deep containers with nested canonical map keys`() {
+        // Depth 80 (> MAX_RECURSION_DEPTH = 64) exercises runIterativeWriter, including nested CanonicalCollectKeys
+        // where map keys themselves contain unsorted canonical maps and >32-key merge-sorted canonical maps.
+        val deepLeafMapEntries = LinkedHashMap<CborDataItem, CborDataItem>()
+        for (i in 36 downTo 1) {
+            val key: CborDataItem =
+                if (i % 9 == 0) {
+                    CborMap(
+                        linkedMapOf(
+                            CborTextString("nested-b-$i") to CborInteger(i.toLong()),
+                            CborTextString("a") to CborByteString(byteArrayOf(0x00, i.toByte()), tag = CborTag(2uL)),
+                        ),
+                    )
+                } else {
+                    CborTextString("key-$i-λ")
+                }
+            deepLeafMapEntries[key] =
+                if (i % 5 == 0) {
+                    CborByteString(
+                        byteArrayOf(0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, i.toByte()),
+                        tag = CborTag(3uL, CborTag(55799uL)),
+                    )
+                } else {
+                    CborSimpleValue.TRUE
+                }
+        }
+        var deepNode: CborDataItem = CborMap(deepLeafMapEntries)
+        for (level in 0 until 80) {
+            deepNode =
+                when (level % 3) {
+                    0 -> CborArray(mutableListOf(deepNode, CborInteger(level.toLong())), chunked = true)
+                    1 ->
+                        CborMap(
+                            linkedMapOf(
+                                CborMap(
+                                    linkedMapOf(
+                                        CborTextString("zz") to CborInteger(level.toLong()),
+                                        CborTextString("x") to CborSimpleValue.FALSE,
+                                    ),
+                                ) to deepNode,
+                                CborInteger(level.toLong()) to CborTextString("v-$level"),
+                            ),
+                            chunked = true,
+                        )
+                    else -> CborArray(mutableListOf(deepNode), tag = CborTag(55799uL))
+                }
+        }
+
+        val items = listOf(deepNode, CborInteger(42))
+        for (cbor in listOf(Cbor.DEFAULT, Cbor.CORE_DETERMINISTIC, Cbor.LENGTH_FIRST_CANONICAL)) {
+            assertDirectEncodingParity(items, cbor)
+        }
     }
 }
