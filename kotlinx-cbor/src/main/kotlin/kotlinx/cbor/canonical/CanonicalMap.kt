@@ -834,7 +834,7 @@ internal fun normalizeCanonicalItem(
                     ) {
                         completed = item
                     } else if (rawPairs == null && backing.isEmpty()) {
-                        completed = CborMap(items = CanonicalMap(sortOrder), tag = normTag, chunked = false)
+                        completed = CborMap.owned(items = CanonicalMap(sortOrder), tag = normTag, chunked = false)
                     } else {
                         val estimatedSize = rawPairs?.size ?: backing.size
                         val iter =
@@ -844,7 +844,7 @@ internal fun normalizeCanonicalItem(
                                 backing.entries.asSequence().map { it.key to it.value }.iterator()
                             }
                         if (!iter.hasNext()) {
-                            completed = CborMap(items = CanonicalMap(sortOrder), tag = normTag, chunked = false)
+                            completed = CborMap.owned(items = CanonicalMap(sortOrder), tag = normTag, chunked = false)
                         } else {
                             val first = iter.next()
                             val initialCap = maxOf(estimatedSize, 4)
@@ -943,7 +943,7 @@ internal fun normalizeCanonicalItem(
                         }
                     CanonicalKeyCompare.sortAndRejectDuplicates(top.keys, top.values, top.count, mapComparator)
                     target.loadPreSortedNormalized(top.keys, top.values, top.count)
-                    completed = CborMap(items = target, tag = top.normalizedTag, chunked = false)
+                    completed = CborMap.owned(items = target, tag = top.normalizedTag, chunked = false)
                 }
             }
         }
@@ -1033,10 +1033,9 @@ private fun normalizeScalarItem(
                     item
                 } else {
                     val stripped = if (firstNonZero == 0) rawMag else rawMag.copyOfRange(firstNonZero, rawMag.size)
-                    CborByteString(
+                    CborByteString.fromOwnedBuffer(
                         buffer = LongByteBuffer.wrap(stripped),
                         tag = CborTag(innerTag.ulongValue.toLong(), normOuterTag),
-                        chunked = false,
                     )
                 }
             } else {
@@ -1044,10 +1043,9 @@ private fun normalizeScalarItem(
                 if (!item.chunked && !item.hasRawWire && normTag === item.tag) {
                     item
                 } else {
-                    CborByteString(
+                    CborByteString.fromOwnedBuffer(
                         buffer = item.toLongByteBuffer(),
                         tag = normTag,
-                        chunked = false,
                     )
                 }
             }

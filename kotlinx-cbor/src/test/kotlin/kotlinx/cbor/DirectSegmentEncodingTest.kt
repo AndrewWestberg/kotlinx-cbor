@@ -389,4 +389,420 @@ class DirectSegmentEncodingTest {
                 Cbor.CORE_DETERMINISTIC.encodeToByteArray(seqItems[2])
         assertContentEquals(expectedInner, embedded.longByteBuffer.toByteArray())
     }
+
+    @Test
+    fun `single-pass LongByteBuffer encode restores exact position on overflow across all boundaries`() {
+        // Construct an item exercising tags, integers, floats, bignums, canonical maps, and UTF-8 boundary crossings
+        val boundary24 = "a".repeat(22) + "é" // 23 chars -> 24 UTF-8 bytes (1B -> 2B CBOR header)
+        val boundary256 = "b".repeat(254) + "é" // 255 chars -> 256 UTF-8 bytes (2B -> 3B CBOR header)
+        val item =
+            CborMap(
+                linkedMapOf(
+                    CborTextString(boundary256) to CborFloat(1.5, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT),
+                    CborTextString(boundary24) to CborByteString(byteArrayOf(0x00, 0x00, 0x2a), tag = CborTag(2uL)),
+                    CborTextString("emoji") to CborTextString("🚀✨日本語", tag = CborTag(32uL)),
+                ),
+            )
+        val expected = Cbor.CORE_DETERMINISTIC.encodeToByteArray(item)
+        val initialPos = 5L
+        val raw = ByteArray(initialPos.toInt() + expected.size + 8)
+
+        // Test every possible truncation point from 0 up to expected.size - 1
+        for (avail in 0 until expected.size) {
+            raw.fill(0x5A)
+            val buf = LongByteBuffer.wrap(raw)
+            buf.position = initialPos
+            buf.limit = initialPos + avail.toLong()
+
+            assertFailsWith<CborException>("Expected overflow at avail=$avail of ${expected.size}") {
+                Cbor.CORE_DETERMINISTIC.encode(item, buf)
+            }
+            assertEquals(initialPos, buf.position, "Buffer position not restored at avail=$avail")
+            assertEquals(initialPos + avail.toLong(), buf.limit, "Buffer limit altered at avail=$avail")
+            for (p in 0 until initialPos.toInt()) {
+                assertEquals(0x5A.toByte(), raw[p], "Prefix clobbered at index $p for avail=$avail")
+            }
+        }
+
+        // Also test 65535 -> 65536 UTF-8 header boundary (3B -> 5B CBOR header) in both tight and roomy buffers
+        val boundary65536 = CborTextString("x".repeat(65534) + "é") // 65,535 chars -> 65,536 UTF-8 bytes
+        val expected65536 = Cbor.DEFAULT.encodeToByteArray(boundary65536)
+        assertEquals(5 + 65536, expected65536.size)
+        assertEquals(0x7a.toByte(), expected65536[0])
+
+        // Tight exact-fit buffer exercises incremental boundary backpatching path
+        val tightBuf = LongByteBuffer.allocate(expected65536.size.toLong())
+        assertContentEquals(expected65536, Cbor.DEFAULT.encode(boundary65536, tightBuf).toByteArray())
+
+        // Overflow 1 byte short on fresh CborTextString restores position and does not corrupt state
+        val fresh65536 = CborTextString("y".repeat(65534) + "λ")
+        val shortBuf = LongByteBuffer.allocate(expected65536.size.toLong() - 1L)
+        shortBuf.position = 3L
+        assertFailsWith<CborException> {
+            Cbor.DEFAULT.encode(fresh65536, shortBuf)
+        }
+        assertEquals(3L, shortBuf.position)
+    }
+
+    @Test
+    fun `CborTextString caches valid UTF8 length thread-safely and rejects unpaired surrogates repeatedly`() {
+        val shared = CborTextString("concurrent-日本語-🚀-" + "z".repeat(300))
+        val reference =
+            ByteArrayOutputStream().also { out ->
+                CborGenerator.toOutputStream(out, CborEncoderConfig.CORE_DETERMINISTIC).use { it.writeDataItemBlocking(shared) }
+            }.toByteArray()
+
+        val errors = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+        val threads =
+            List(8) { tid ->
+                Thread {
+                    try {
+                        repeat(200) { iter ->
+                            val target = if (iter % 2 == 0) shared else CborTextString("t$tid-$iter-" + "a".repeat(22) + "é")
+                            val bytes = Cbor.CORE_DETERMINISTIC.encodeToByteArray(target)
+                            if (target === shared) {
+                                assertContentEquals(reference, bytes)
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        errors.add(t)
+                    }
+                }
+            }
+        threads.forEach { it.start() }
+        threads.forEach { it.join() }
+        assertTrue(errors.isEmpty(), "Concurrent encoding failed: $errors")
+
+        // Unpaired surrogates must throw on every encode attempt and never cache a length
+        val badStrings =
+            listOf(
+                CborTextString("\uD83D"),
+                CborTextString("\uDC00"),
+                CborTextString("prefix-\uD83D-not-low"),
+            )
+        for (bad in badStrings) {
+            repeat(3) {
+                assertFailsWith<CborException> { Cbor.DEFAULT.encodeToByteArray(bad) }
+                val buf = LongByteBuffer.allocate(64L)
+                buf.position = 4L
+                assertFailsWith<CborException> { Cbor.DEFAULT.encode(bad, buf) }
+                assertEquals(4L, buf.position)
+                val mapWithBadKey = CborMap(linkedMapOf(bad to CborInteger(1), CborTextString("ok") to CborInteger(2)))
+                assertFailsWith<CborException> { Cbor.CORE_DETERMINISTIC.encodeToByteArray(mapWithBadKey) }
+            }
+        }
+    }
+
+    @Test
+    fun `memoized Pass 1 tape replays narrowed floats normalized bignums and chunked strings across sorted maps`() {
+        // Chunked text string with surrogate pair 🚀 (\uD83D\uDE80) split across chunks, plus valid multi-chunk text & bytes
+        val splitSurrogateChunks =
+            CborTextString(
+                chunked = true,
+                chunks =
+                    mutableListOf(
+                        CborTextString("pre-\uD83D"),
+                        CborTextString("\uDE80-post"),
+                    ),
+            )
+        val multiTextChunks =
+            CborTextString(
+                chunked = true,
+                chunks =
+                    mutableListOf(
+                        CborTextString("alpha-"),
+                        CborTextString("βήτα-"),
+                        CborTextString("🌍"),
+                    ),
+            )
+        val multiByteChunks =
+            CborByteString(
+                chunked = true,
+                chunks =
+                    mutableListOf(
+                        CborByteString(byteArrayOf(1, 2, 3)),
+                        CborByteString(byteArrayOf()),
+                        CborByteString(byteArrayOf(4, 5)),
+                    ),
+            )
+        val chunkedZeroPaddedBignum =
+            CborByteString(
+                tag = CborTag(3uL, CborTag(55799uL)),
+                chunked = true,
+                chunks =
+                    mutableListOf(
+                        CborByteString(byteArrayOf(0, 0)),
+                        CborByteString(byteArrayOf(0, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09)),
+                    ),
+            )
+
+        // Build both a staged canonical map (<= 1024 entries) and an unstaged canonical map (> 1024 entries)
+        // whose keys reorder entries dramatically so Pass-2 emission order differs from insertion order.
+        val smallEntries = LinkedHashMap<CborDataItem, CborDataItem>()
+        for (i in 48 downTo 1) {
+            val k = CborTextString("k-${i.toString().padStart(2, '0')}" + "x".repeat(i % 5))
+            val v: CborDataItem =
+                when (i % 6) {
+                    0 -> CborFloat(if (i % 12 == 0) -0.0 else 1.5, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT)
+                    1 -> CborFloat(Float.NaN.toDouble(), CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT)
+                    2 -> CborFloat(3.141592653589793, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT)
+                    3 -> CborByteString(byteArrayOf(0, 0, i.toByte()), tag = CborTag(2uL))
+                    4 -> if (i % 12 == 4) splitSurrogateChunks else multiTextChunks
+                    else -> if (i % 12 == 5) chunkedZeroPaddedBignum else multiByteChunks
+                }
+            smallEntries[k] = v
+        }
+
+        val largeEntries = LinkedHashMap<CborDataItem, CborDataItem>(1100)
+        for (i in 1060 downTo 1) {
+            val k = CborTextString("large-$i")
+            val v: CborDataItem =
+                when (i % 4) {
+                    0 -> CborFloat((i * 0.25), CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT)
+                    1 -> CborByteString(byteArrayOf(0, (i ushr 8).toByte(), i.toByte()), tag = CborTag(2uL))
+                    2 -> multiTextChunks
+                    else -> CborMap(smallEntries)
+                }
+            largeEntries[k] = v
+        }
+        val root = CborMap(largeEntries)
+
+        for (cbor in listOf(Cbor.CORE_DETERMINISTIC, Cbor.LENGTH_FIRST_CANONICAL)) {
+            val directBytes = cbor.encodeToByteArray(root)
+            val autoBufBytes = cbor.encode(root, null).toByteArray()
+            val preallocBuf = LongByteBuffer.allocate(directBytes.size.toLong())
+            val preallocBytes = cbor.encode(root, preallocBuf).toByteArray()
+            val streamOut = ByteArrayOutputStream()
+            CborGenerator.toOutputStream(streamOut, cbor.encoderConfig).use { gen ->
+                gen.writeDataItemBlocking(root)
+            }
+            val expected = streamOut.toByteArray()
+            assertContentEquals(expected, directBytes)
+            assertContentEquals(expected, autoBufBytes)
+            assertContentEquals(expected, preallocBytes)
+        }
+    }
+
+    @Test
+    fun `plain CborMap skips HashSet on unescaped CborByteString keys while catching mutated buffer collisions`() {
+        // 1. Post-insertion mutation via LongByteBuffer constructor (born escaped) is caught
+        val rawBuf = LongByteBuffer.wrap(byteArrayOf(0x0A, 0x0B))
+        val bornEscaped = CborByteString(rawBuf)
+        val targetDup = CborByteString(byteArrayOf(0x0A, 0x99.toByte()))
+        val mapBornEscaped = CborMap(linkedMapOf(bornEscaped to CborInteger(1), targetDup to CborInteger(2)))
+        rawBuf.position = 1L
+        rawBuf.put(0x99.toByte())
+        rawBuf.position = 0L
+        assertFailsWith<CborException> { Cbor.DEFAULT.encodeToByteArray(mapBornEscaped) }
+        assertFailsWith<CborException> { Cbor.DEFAULT.encode(mapBornEscaped, LongByteBuffer.allocate(64L)) }
+
+        // 2. Post-insertion mutation via .longByteBuffer getter on CborByteString(ByteArray) is caught even after clean encode
+        val k1 = CborByteString(byteArrayOf(0x01, 0x02))
+        val k2 = CborByteString(byteArrayOf(0x01, 0x03))
+        val mapEscapedLater = CborMap(linkedMapOf(k1 to CborInteger(1), k2 to CborInteger(2)))
+        // First encode succeeds and may cache clean state
+        assertEquals(2, (Cbor.decodeFull(Cbor.DEFAULT.encodeToByteArray(mapEscapedLater)) as CborMap).entries.size)
+        // Escape k1's buffer and mutate it to collide with k2
+        val escapedView = k1.longByteBuffer
+        escapedView.position = 1L
+        escapedView.put(0x03.toByte())
+        escapedView.position = 0L
+        assertFailsWith<CborException> { Cbor.DEFAULT.encodeToByteArray(mapEscapedLater) }
+
+        // 3. Direct mutation of externally retained MutableMap passed to CborMap(items) is caught
+        val externalBacking = HashMap<CborDataItem, CborDataItem>()
+        externalBacking[CborByteString(byteArrayOf(0x10))] = CborInteger(1)
+        externalBacking[CborByteString(byteArrayOf(0x20))] = CborInteger(2)
+        val externalMap = CborMap(externalBacking)
+        assertTrue(Cbor.DEFAULT.encodeToByteArray(externalMap).isNotEmpty())
+        val mutBuf = LongByteBuffer.wrap(byteArrayOf(0x30))
+        externalBacking[CborByteString(mutBuf)] = CborInteger(3)
+        mutBuf.position = 0L
+        mutBuf.put(0x10.toByte())
+        mutBuf.position = 0L
+        assertFailsWith<CborException> { Cbor.DEFAULT.encodeToByteArray(externalMap) }
+
+        // 4. Unescaped 2,000-key plain CborByteString map encodes into pre-allocated LongByteBuffer without HashSet allocation
+        val tinyWarmup =
+            CborMap().apply {
+                put(CborByteString(byteArrayOf(1)), CborInteger(1))
+                put(CborByteString(byteArrayOf(2)), CborInteger(2))
+            }
+        val plain2k = CborMap()
+        for (i in 0 until 2000) {
+            plain2k[CborByteString(byteArrayOf((i ushr 8).toByte(), i.toByte(), 0x42))] = CborInteger(i.toLong())
+        }
+        val outBuf = LongByteBuffer.allocate(65536L)
+        repeat(3000) {
+            outBuf.clear()
+            Cbor.DEFAULT.encode(tinyWarmup, outBuf)
+        }
+        repeat(20) {
+            outBuf.clear()
+            Cbor.DEFAULT.encode(plain2k, outBuf)
+        }
+        val mx = java.lang.management.ManagementFactory.getThreadMXBean() as? com.sun.management.ThreadMXBean
+        if (mx != null && mx.isThreadAllocatedMemorySupported) {
+            mx.isThreadAllocatedMemoryEnabled = true
+            val tid = Thread.currentThread().threadId()
+            val before = mx.getThreadAllocatedBytes(tid)
+            repeat(50) {
+                outBuf.clear()
+                Cbor.DEFAULT.encode(plain2k, outBuf)
+            }
+            val perOp = (mx.getThreadAllocatedBytes(tid) - before) / 50L
+            // A 2,000-entry HashSet allocates > 64,000 B/op; C2 scalar-replaces the single 32B iterator to 0 B/op
+            assertTrue(perOp <= 64L, "Expected zero HashSet allocation (<= 64 B/op) for plain CborByteString map, got $perOp B/op")
+        }
+    }
+
+    @Test
+    fun `EncoderContext supports reentrant encoding deep canonical map keys and sub-4000B hot bytecode`() {
+        // 1. Reentrant encoding while outer thread-local EncoderContext is inUse
+        val innerMap =
+            CborMap(
+                linkedMapOf(
+                    CborTextString("z") to CborInteger(1),
+                    CborTextString("a") to CborInteger(2),
+                ),
+            )
+        val innerExpected = Cbor.CORE_DETERMINISTIC.encodeToByteArray(innerMap)
+        val reentrantBacking =
+            object : AbstractMutableMap<CborDataItem, CborDataItem>() {
+                private val delegate =
+                    linkedMapOf<CborDataItem, CborDataItem>(
+                        CborTextString("beta") to CborInteger(20),
+                        CborTextString("alpha") to CborInteger(10),
+                    )
+                override val entries: MutableSet<MutableMap.MutableEntry<CborDataItem, CborDataItem>>
+                    get() {
+                        // Trigger nested encode while outer EncoderContext is active on this thread
+                        assertContentEquals(innerExpected, Cbor.CORE_DETERMINISTIC.encodeToByteArray(innerMap))
+                        return delegate.entries
+                    }
+
+                override fun put(
+                    key: CborDataItem,
+                    value: CborDataItem,
+                ): CborDataItem? = delegate.put(key, value)
+            }
+        val outerMap = CborMap(reentrantBacking)
+        val outerBytes = Cbor.CORE_DETERMINISTIC.encodeToByteArray(outerMap)
+        assertEquals("a264626574611465616c7068610a", outerBytes.toHexString())
+
+        // 2. Deep canonical map (> 64 levels) containing multi-key canonical map inside a key at depth > 70,
+        //    plus zero-allocation verification on depth-120 array into LongByteBuffer
+        var deepKeyMap: CborDataItem =
+            CborMap(
+                linkedMapOf(
+                    CborMap(
+                        linkedMapOf(
+                            CborTextString("k2") to CborInteger(2),
+                            CborTextString("k1") to CborInteger(1),
+                        ),
+                    ) to CborTextString("v1"),
+                    CborInteger(0) to CborTextString("v0"),
+                ),
+            )
+        repeat(80) { lvl ->
+            deepKeyMap =
+                CborMap(
+                    linkedMapOf(
+                        CborTextString("zz") to deepKeyMap,
+                        CborTextString("a") to CborInteger(lvl.toLong()),
+                    ),
+                )
+        }
+        val deepDirect = Cbor.CORE_DETERMINISTIC.encodeToByteArray(deepKeyMap)
+        val deepBuf = LongByteBuffer.allocate(deepDirect.size.toLong())
+        assertContentEquals(deepDirect, Cbor.CORE_DETERMINISTIC.encode(deepKeyMap, deepBuf).toByteArray())
+        val deepStream =
+            ByteArrayOutputStream().also { out ->
+                CborGenerator.toOutputStream(out, CborEncoderConfig.CORE_DETERMINISTIC).use { it.writeDataItemBlocking(deepKeyMap) }
+            }.toByteArray()
+        assertContentEquals(deepStream, deepDirect)
+
+        // 3. Guardrail: all methods in CborDirectEncoder must stay below 4,000 bytes of bytecode for C2 inlining
+        val classStream =
+            checkNotNull(Cbor::class.java.getResourceAsStream("/kotlinx/cbor/CborDirectEncoder.class")) {
+                "Could not locate CborDirectEncoder.class"
+            }
+        val classBytes = classStream.use { it.readBytes() }
+        val maxMethodCodeLen = maxCodeAttributeLength(classBytes)
+        assertTrue(
+            maxMethodCodeLen in 1 until 4000,
+            "Expected all CborDirectEncoder methods < 4,000 B of bytecode, max was $maxMethodCodeLen B",
+        )
+    }
+
+    private fun maxCodeAttributeLength(classBytes: ByteArray): Int {
+        val buf = java.nio.ByteBuffer.wrap(classBytes)
+        check(buf.int == 0xCAFEBABE.toInt())
+        buf.short // minor
+        buf.short // major
+        val cpCount = buf.short.toInt() and 0xffff
+        val utf8Pool = arrayOfNulls<String>(cpCount)
+        var cpIdx = 1
+        while (cpIdx < cpCount) {
+            when (val tag = buf.get().toInt() and 0xff) {
+                1 -> {
+                    val len = buf.short.toInt() and 0xffff
+                    val bytes = ByteArray(len)
+                    buf.get(bytes)
+                    utf8Pool[cpIdx] = String(bytes, Charsets.UTF_8)
+                }
+                7, 8, 16, 19, 20 -> buf.short
+                15 -> {
+                    buf.get()
+                    buf.short
+                }
+                3, 4, 9, 10, 11, 12, 17, 18 -> buf.int
+                5, 6 -> {
+                    buf.long
+                    cpIdx++
+                }
+                else -> error("Unknown constant pool tag: $tag")
+            }
+            cpIdx++
+        }
+        buf.short // access_flags
+        buf.short // this_class
+        buf.short // super_class
+        val ifaceCount = buf.short.toInt() and 0xffff
+        repeat(ifaceCount) { buf.short }
+        val fieldCount = buf.short.toInt() and 0xffff
+        repeat(fieldCount) {
+            buf.short
+            buf.short
+            buf.short
+            val attrCount = buf.short.toInt() and 0xffff
+            repeat(attrCount) {
+                buf.short
+                val attrLen = buf.int
+                buf.position(buf.position() + attrLen)
+            }
+        }
+        var maxCode = 0
+        val methodCount = buf.short.toInt() and 0xffff
+        repeat(methodCount) {
+            buf.short
+            buf.short
+            buf.short
+            val attrCount = buf.short.toInt() and 0xffff
+            repeat(attrCount) {
+                val nameIdx = buf.short.toInt() and 0xffff
+                val attrLen = buf.int
+                if (utf8Pool[nameIdx] == "Code") {
+                    buf.short // max_stack
+                    buf.short // max_locals
+                    val codeLen = buf.int
+                    if (codeLen > maxCode) maxCode = codeLen
+                    buf.position(buf.position() + attrLen - 8)
+                } else {
+                    buf.position(buf.position() + attrLen)
+                }
+            }
+        }
+        return maxCode
+    }
 }

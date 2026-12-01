@@ -141,6 +141,9 @@ public class CborTextString
 
         private var cachedValue: String? = value
 
+        @Volatile
+        private var cachedUtf8Length: Long = -1L
+
         // Either null, LongByteBuffer (definite cached buffer), or TextStringChunkState (chunked/flow/chunks).
         private var payloadState: Any? = null
 
@@ -183,6 +186,14 @@ public class CborTextString
         internal fun cachedValueOrNull(): String? = cachedValue
 
         @JvmSynthetic
+        internal fun cachedUtf8LengthOrNegative(): Long = cachedUtf8Length
+
+        @JvmSynthetic
+        internal fun cacheUtf8Length(length: Long) {
+            cachedUtf8Length = length
+        }
+
+        @JvmSynthetic
         internal fun cachedBufferOrNull(): LongByteBuffer? =
             when (val s = payloadState) {
                 is LongByteBuffer -> s
@@ -215,6 +226,7 @@ public class CborTextString
                                 } catch (e: CharacterCodingException) {
                                     throw CborException("Invalid UTF-8 string in CborTextString", e)
                                 }
+                            cachedUtf8Length = utf8.size.toLong()
                             LongByteBuffer.wrap(utf8)
                         }
                             ?: run {
@@ -357,6 +369,7 @@ public class CborTextString
                 trustedSlice = slice != null,
             ).also { copy ->
                 cachedBufferOrNull()?.let { copy.setCachedBuffer(it) }
+                copy.cachedUtf8Length = cachedUtf8Length
                 copy.flowCollected = flowCollected
             }
         }

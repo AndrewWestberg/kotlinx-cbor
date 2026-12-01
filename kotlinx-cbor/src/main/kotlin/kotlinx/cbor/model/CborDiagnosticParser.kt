@@ -1450,7 +1450,7 @@ private class CborDiagnosticParser(
             fail("Byte string length (${bytes.size}) exceeds maxStringBytes ($maxStringBytes)", offset)
         }
         if (widthIndicator < 0) {
-            return CborByteString(LongByteBuffer.wrap(bytes), tag = tag)
+            return CborByteString.fromOwnedBuffer(LongByteBuffer.wrap(bytes), tag = tag)
         }
         validateWidthFitsArgument(bytes.size.toULong(), widthIndicator, "byte string length ${bytes.size}", offset)
         val slice = encodePayloadSlice(CborMajorType.BYTE_STRING.value, widthIndicator, bytes)
@@ -1610,7 +1610,7 @@ private class CborDiagnosticParser(
         offset: Int,
     ): CborMap {
         if (chunked || widthIndicator < 0) {
-            return CborMap(LinkedHashMap(0), tag = tag, chunked = chunked)
+            return CborMap.owned(LinkedHashMap(0), tag = tag, chunked = chunked)
         }
         validateWidthFitsArgument(0uL, widthIndicator, "CBOR map length 0", offset)
         val slice = encodeHeaderSlice(CborMajorType.MAP.value, widthIndicator, 0uL)
@@ -1631,7 +1631,7 @@ private class CborDiagnosticParser(
                 null
             }
         if (frame.widthIndicator < 0 && keepAllPairs == null) {
-            return CborMap(frame.entries, tag = frame.tag, chunked = frame.chunked)
+            return CborMap.owned(frame.entries, tag = frame.tag, chunked = frame.chunked)
         }
 
         val entryCount = (keepAllPairs?.size ?: frame.entries.size).toULong()

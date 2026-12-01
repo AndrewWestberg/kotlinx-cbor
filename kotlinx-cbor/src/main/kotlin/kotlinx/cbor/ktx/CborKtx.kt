@@ -667,7 +667,7 @@ public class CborMapBuilder private constructor(
     ): CborMap {
         val backing: MutableMap<CborDataItem, CborDataItem> =
             canonicalStager?.build() ?: plainItems!!
-        return CborMap(items = backing, tag = tag, chunked = chunked)
+        return CborMap.owned(items = backing, tag = tag, chunked = chunked)
     }
 }
 
