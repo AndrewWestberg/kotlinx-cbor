@@ -438,6 +438,60 @@ class PublishingAndJavaApiTest {
                         throw new AssertionError("Typed CborMap operations failed in Java");
                     }
 
+                    // Verify Int keys, boxed Number keys, unsigned 64-bit long keys, asLooseKeyMap(), *ValueOrNull(), and *OrNull getters in Java 21
+                    CborInteger maxUnsignedJava = CborInteger.ofUnsigned(-1L);
+                    if (!Arrays.equals(
+                        new byte[] {0x1b, (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff},
+                        Cbor.encodeToByteArray(maxUnsignedJava)
+                    )) {
+                        throw new AssertionError("CborInteger.ofUnsigned(-1L) failed in Java");
+                    }
+                    if (maxUnsignedJava.longValueOrNull() != null || iLong.intValueOrNull() == null || iLong.intValueOrNull() != 42) {
+                        throw new AssertionError("CborDiscreteNumber.*ValueOrNull() failed in Java");
+                    }
+                    CborMap keyHarmonyMap = new CborMap();
+                    keyHarmonyMap.put(1, "cose-alg");
+                    keyHarmonyMap.putUnsignedKey(-1L, "max-u64");
+                    keyHarmonyMap.put("nullField", CborSimpleValue.NULL);
+                    Integer boxedOne = Integer.valueOf(1);
+                    Long boxedOneLong = Long.valueOf(1L);
+                    Short boxedOneShort = Short.valueOf((short) 1);
+                    Byte boxedOneByte = Byte.valueOf((byte) 1);
+                    if (!"cose-alg".equals(keyHarmonyMap.getString(1)) ||
+                        !new CborTextString("cose-alg").equals(keyHarmonyMap.get(boxedOne)) ||
+                        !new CborTextString("cose-alg").equals(keyHarmonyMap.get(boxedOneLong)) ||
+                        !new CborTextString("cose-alg").equals(keyHarmonyMap.get(boxedOneShort)) ||
+                        !new CborTextString("cose-alg").equals(keyHarmonyMap.get(boxedOneByte)) ||
+                        !new CborTextString("cose-alg").equals(keyHarmonyMap.get(BigInteger.ONE)) ||
+                        !keyHarmonyMap.containsKey(boxedOne) ||
+                        !keyHarmonyMap.containsKey(boxedOneLong) ||
+                        !keyHarmonyMap.containsUnsignedKey(-1L) ||
+                        !new CborTextString("max-u64").equals(keyHarmonyMap.getByUnsignedKey(-1L))) {
+                        throw new AssertionError("Boxed Number or unsigned key lookups failed in Java");
+                    }
+                    java.util.Map<Object, CborDataItem> looseJavaMap = keyHarmonyMap.asLooseKeyMap();
+                    Object untypedIntKey = boxedOne;
+                    Object untypedBigMax = new BigInteger("18446744073709551615");
+                    if (!new CborTextString("cose-alg").equals(looseJavaMap.get(untypedIntKey)) ||
+                        !new CborTextString("max-u64").equals(looseJavaMap.get(untypedBigMax)) ||
+                        !looseJavaMap.containsKey("nullField")) {
+                        throw new AssertionError("asLooseKeyMap() untyped lookups failed in Java");
+                    }
+                    if (keyHarmonyMap.getIntOrNull("missingField") != null ||
+                        keyHarmonyMap.getIntOrNull("nullField") != null) {
+                        throw new AssertionError("Expected null from getIntOrNull on missing and NULL entries in Java");
+                    }
+                    try {
+                        keyHarmonyMap.getIntOrNull(1);
+                        throw new AssertionError("Expected checked CborException from getIntOrNull on wrong type in Java");
+                    } catch (CborException expected) {
+                        if (expected.getMessage() == null) throw new AssertionError("Missing CborException message");
+                    }
+                    if (!new CborTextString("cose-alg").equals(keyHarmonyMap.remove(boxedOne)) ||
+                        !new CborTextString("max-u64").equals(keyHarmonyMap.removeUnsignedKey(-1L))) {
+                        throw new AssertionError("remove(Number) or removeUnsignedKey(long) failed in Java");
+                    }
+
                     // Verify 1-argument and 3-argument static Cbor codecs and configured CborCodec instances
                     byte[] single42 = Cbor.encodeToByteArray(iLong);
                     byte[] padded42 = new byte[] { (byte) 0xff, single42[0], single42[1], (byte) 0xee };
@@ -1466,6 +1520,26 @@ class PublishingAndJavaApiTest {
                 requireMethod("kotlinx/cbor/model/CborEmbedded", "decode", "([B)Lkotlinx/cbor/model/CborDataItem;"),
                 requireMethod("kotlinx/cbor/model/CborUri", "decode", "([B)Ljava/net/URI;"),
                 requireMethod("kotlinx/cbor/model/CborSimpleValue", "ofUnsigned", "(I)Lkotlinx/cbor/model/CborSimpleValue;"),
+                requireMethod("kotlinx/cbor/model/CborMap", "getBooleanOrNull", "(Ljava/lang/String;)Ljava/lang/Boolean;"),
+                requireMethod("kotlinx/cbor/model/CborMap", "getByteOrNull", "(I)Ljava/lang/Byte;"),
+                requireMethod("kotlinx/cbor/model/CborMap", "getShortOrNull", "(I)Ljava/lang/Short;"),
+                requireMethod("kotlinx/cbor/model/CborMap", "getIntOrNull", "(I)Ljava/lang/Integer;"),
+                requireMethod("kotlinx/cbor/model/CborMap", "getIntOrNull", "(Ljava/lang/String;)Ljava/lang/Integer;"),
+                requireMethod("kotlinx/cbor/model/CborMap", "getLongOrNull", "(J)Ljava/lang/Long;"),
+                requireMethod("kotlinx/cbor/model/CborMap", "getBigIntegerOrNull", "(Ljava/lang/String;)Ljava/math/BigInteger;"),
+                requireMethod("kotlinx/cbor/model/CborMap", "getFloatOrNull", "(I)Ljava/lang/Float;"),
+                requireMethod("kotlinx/cbor/model/CborMap", "getDoubleOrNull", "(I)Ljava/lang/Double;"),
+                requireMethod("kotlinx/cbor/model/CborMap", "getStringOrNull", "(I)Ljava/lang/String;"),
+                requireMethod("kotlinx/cbor/model/CborMap", "getBytesOrNull", "(I)[B"),
+                requireMethod("kotlinx/cbor/model/CborMap", "getArrayOrNull", "(I)Lkotlinx/cbor/model/CborArray;"),
+                requireMethod("kotlinx/cbor/model/CborMap", "getMapOrNull", "(I)Lkotlinx/cbor/model/CborMap;"),
+                requireMethod("kotlinx/cbor/model/CborArray", "getBooleanOrNull", "(I)Ljava/lang/Boolean;"),
+                requireMethod("kotlinx/cbor/model/CborArray", "getIntOrNull", "(I)Ljava/lang/Integer;"),
+                requireMethod("kotlinx/cbor/model/CborArray", "getLongOrNull", "(J)Ljava/lang/Long;"),
+                requireMethod("kotlinx/cbor/model/CborArray", "getBigIntegerOrNull", "(I)Ljava/math/BigInteger;"),
+                requireMethod("kotlinx/cbor/model/CborArray", "getBytesOrNull", "(I)[B"),
+                requireMethod("kotlinx/cbor/model/CborArray", "getArrayOrNull", "(I)Lkotlinx/cbor/model/CborArray;"),
+                requireMethod("kotlinx/cbor/model/CborArray", "getMapOrNull", "(I)Lkotlinx/cbor/model/CborMap;"),
             )
         for (method in checkedMethods) {
             assertTrue(
@@ -1480,6 +1554,19 @@ class PublishingAndJavaApiTest {
         requireMethod("kotlinx/cbor/model/CborSimpleValue", "getUnsignedValue", "()B")
         requireMethod("kotlinx/cbor/Cbor", "lockRawSlice", "(Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/model/CborDataItem;")
         requireMethod("kotlinx/cbor/Cbor", "isRawSliceLocked", "(Lkotlinx/cbor/model/CborDataItem;)Z")
+        requireMethod("kotlinx/cbor/model/CborInteger", "ofUnsigned", "(J)Lkotlinx/cbor/model/CborInteger;")
+        requireMethod("kotlinx/cbor/model/CborInteger", "ofUnsigned", "(JLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborInteger;")
+        requireMethod("kotlinx/cbor/model/CborDiscreteNumber", "byteValueOrNull", "()Ljava/lang/Byte;")
+        requireMethod("kotlinx/cbor/model/CborDiscreteNumber", "shortValueOrNull", "()Ljava/lang/Short;")
+        requireMethod("kotlinx/cbor/model/CborDiscreteNumber", "intValueOrNull", "()Ljava/lang/Integer;")
+        requireMethod("kotlinx/cbor/model/CborDiscreteNumber", "longValueOrNull", "()Ljava/lang/Long;")
+        requireMethod("kotlinx/cbor/model/CborMap", "get", "(Ljava/lang/Number;)Lkotlinx/cbor/model/CborDataItem;")
+        requireMethod("kotlinx/cbor/model/CborMap", "containsKey", "(Ljava/lang/Number;)Z")
+        requireMethod("kotlinx/cbor/model/CborMap", "remove", "(Ljava/lang/Number;)Lkotlinx/cbor/model/CborDataItem;")
+        requireMethod("kotlinx/cbor/model/CborMap", "asLooseKeyMap", "()Ljava/util/Map;")
+        requireMethod("kotlinx/cbor/model/CborMap", "getByUnsignedKey", "(J)Lkotlinx/cbor/model/CborDataItem;")
+        requireMethod("kotlinx/cbor/model/CborMap", "containsUnsignedKey", "(J)Z")
+        requireMethod("kotlinx/cbor/model/CborMap", "removeUnsignedKey", "(J)Lkotlinx/cbor/model/CborDataItem;")
 
         // Verify preserved @JvmOverloads binary descriptors on CborMap and CborArray alongside new flags
         requireMethod("kotlinx/cbor/model/CborMap", "<init>", "()V")
@@ -1584,6 +1671,15 @@ class PublishingAndJavaApiTest {
                     public class UncaughtCheckedCborException {
                         public CborDataItem mustFailToCompile(byte[] input) {
                             return Cbor.decodeFull(input);
+                        }
+                    }
+                    """.trimIndent(),
+                "UncaughtOrNullGetterCborException.java" to
+                    """
+                    import kotlinx.cbor.model.CborMap;
+                    public class UncaughtOrNullGetterCborException {
+                        public Integer mustFailToCompile(CborMap map) {
+                            return map.getIntOrNull("x");
                         }
                     }
                     """.trimIndent(),

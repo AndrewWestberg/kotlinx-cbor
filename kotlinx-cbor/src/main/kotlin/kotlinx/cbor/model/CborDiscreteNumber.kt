@@ -153,64 +153,68 @@ public sealed class CborDiscreteNumber protected constructor(
         ulongValueOrNull()
             ?: throw ArithmeticException("Negative CBOR integer ${toDecimalString()} out of ULong range")
 
-    @JvmSynthetic
-    internal fun byteValueOrNull(): Byte? =
+    /** Returns this integer as a signed [Byte] if within `[-128, 127]`, or `null` otherwise. */
+    public fun byteValueOrNull(): Byte? =
         if (majorType == CborMajorType.NEGATIVE_INTEGER) {
             if (ulongValue <= 127uL) ulongValue.toLong().inv().toByte() else null
         } else {
             if (ulongValue <= 127uL) ulongValue.toByte() else null
         }
 
-    @JvmSynthetic
-    internal fun shortValueOrNull(): Short? =
+    /** Returns this integer as a signed [Short] if within `[-32768, 32767]`, or `null` otherwise. */
+    public fun shortValueOrNull(): Short? =
         if (majorType == CborMajorType.NEGATIVE_INTEGER) {
             if (ulongValue <= 32767uL) ulongValue.toLong().inv().toShort() else null
         } else {
             if (ulongValue <= 32767uL) ulongValue.toShort() else null
         }
 
-    @JvmSynthetic
-    internal fun intValueOrNull(): Int? =
+    /** Returns this integer as a signed [Int] if within `[Int.MIN_VALUE, Int.MAX_VALUE]`, or `null` otherwise. */
+    public fun intValueOrNull(): Int? =
         if (majorType == CborMajorType.NEGATIVE_INTEGER) {
             if (ulongValue <= Int.MAX_VALUE.toULong()) ulongValue.toLong().inv().toInt() else null
         } else {
             if (ulongValue <= Int.MAX_VALUE.toULong()) ulongValue.toInt() else null
         }
 
-    @JvmSynthetic
-    internal fun longValueOrNull(): Long? =
+    /** Returns this integer as a signed [Long] if within `[Long.MIN_VALUE, Long.MAX_VALUE]`, or `null` otherwise. */
+    public fun longValueOrNull(): Long? =
         if (majorType == CborMajorType.NEGATIVE_INTEGER) {
             if (ulongValue <= Long.MAX_VALUE.toULong()) ulongValue.toLong().inv() else null
         } else {
             if (ulongValue <= Long.MAX_VALUE.toULong()) ulongValue.toLong() else null
         }
 
+    /** Returns this integer as an unsigned `UByte` if within `0 .. 255`, or `null` otherwise. */
     @JvmSynthetic
-    internal fun ubyteValueOrNull(): UByte? =
+    public fun ubyteValueOrNull(): UByte? =
         if (majorType == CborMajorType.POSITIVE_INTEGER && ulongValue <= UByte.MAX_VALUE.toULong()) {
             ulongValue.toUByte()
         } else {
             null
         }
 
+    /** Returns this integer as an unsigned `UShort` if within `0 .. 65535`, or `null` otherwise. */
     @JvmSynthetic
-    internal fun ushortValueOrNull(): UShort? =
+    public fun ushortValueOrNull(): UShort? =
         if (majorType == CborMajorType.POSITIVE_INTEGER && ulongValue <= UShort.MAX_VALUE.toULong()) {
             ulongValue.toUShort()
         } else {
             null
         }
 
+    /** Returns this integer as an unsigned `UInt` if within `0 .. UInt.MAX_VALUE`, or `null` otherwise. */
     @JvmSynthetic
-    internal fun uintValueOrNull(): UInt? =
+    public fun uintValueOrNull(): UInt? =
         if (majorType == CborMajorType.POSITIVE_INTEGER && ulongValue <= UInt.MAX_VALUE.toULong()) {
             ulongValue.toUInt()
         } else {
             null
         }
 
+    /** Returns this integer as an unsigned `ULong` if non-negative, or `null` if negative. */
     @JvmSynthetic
-    internal fun ulongValueOrNull(): ULong? =
+    public fun ulongValueOrNull(): ULong? =
         if (majorType == CborMajorType.POSITIVE_INTEGER) ulongValue else null
 
     @JvmSynthetic
