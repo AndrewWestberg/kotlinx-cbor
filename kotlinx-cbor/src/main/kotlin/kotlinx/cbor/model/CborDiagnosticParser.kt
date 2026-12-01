@@ -1,19 +1,19 @@
 package kotlinx.cbor.model
 
-import kotlinx.cbor.Cbor
 import kotlinx.cbor.CborDecoderConfig
-import kotlinx.cbor.CborEncoderConfig
+import kotlinx.cbor.CborDirectEncoder
 import kotlinx.cbor.CborException
 import kotlinx.cbor.DuplicateMapKeyPolicy
+import kotlinx.cbor.buffer.LongByteBuffer
+import kotlinx.cbor.canonical.CanonicalKeyCompare
 import kotlinx.cbor.doubleToHalfBits
 import kotlinx.cbor.floatBitsPreservingNaN
 import kotlinx.cbor.halfBitsToDouble
 import kotlinx.cbor.shortestFloatByteWidth
 import kotlinx.cbor.singleBitsToDoublePreservingNaN
-import kotlinx.cbor.writeConfiguredItem
-import kotlinx.cbor.buffer.LongByteBuffer
 import java.io.ByteArrayOutputStream
 import java.lang.foreign.MemorySegment
+import java.lang.foreign.ValueLayout
 import java.math.BigInteger
 import java.nio.charset.CharacterCodingException
 
@@ -49,12 +49,14 @@ private sealed interface DiagFrame {
         val widthIndicator: Int,
         val openOffset: Int,
         keepAll: Boolean,
+        val tracksOuterMapKey: Boolean,
     ) : DiagFrame {
         val entries = LinkedHashMap<CborDataItem, CborDataItem>()
         val rawPairs: ArrayList<Pair<CborDataItem, CborDataItem>>? = if (keepAll) ArrayList() else null
         var sawDuplicateKeys: Boolean = false
         var pendingKey: CborDataItem? = null
         var hasPendingKey: Boolean = false
+        var prevKey: CborDataItem? = null
         var keyOffset: Int = openOffset
         var completedPairs: Long = 0L
     }
@@ -66,7 +68,6 @@ private sealed interface DiagFrame {
     ) : DiagFrame {
         var byteChunks: ArrayList<CborByteString>? = null
         var textChunks: ArrayList<CborTextString>? = null
-        var hasChunkSlice: Boolean = false
         var chunkCount: Long = 0L
         var totalBytes: Long = 0L
     }
@@ -86,10 +87,48 @@ private sealed interface DiagFrame {
     class EmbeddedCbor(
         val tag: CborTag?,
         val openOffset: Int,
+        val slotStart: Int,
+        val headerSlotStart: Int,
+        val payloadStart: Int,
+        val tagFrameCount: Int,
     ) : DiagFrame {
-        val encodedBytes = ByteArrayOutputStream(32)
         var itemCount: Long = 0L
     }
+}
+
+private class EmbeddedByteSpool {
+    var buf: ByteArray = ByteArray(256)
+    var seg: MemorySegment = MemorySegment.ofArray(buf)
+    var writePos: Int = 0
+
+    fun ensureAdditional(
+        extra: Long,
+        onOverflow: () -> Nothing,
+    ) {
+        if (extra < 0L || writePos.toLong() + extra > Int.MAX_VALUE.toLong()) {
+            onOverflow()
+        }
+        val needed = writePos + extra.toInt()
+        if (needed > buf.size) {
+            var newCap = buf.size
+            while (newCap < needed) {
+                val doubled = newCap shl 1
+                newCap = if (doubled > 0) doubled else needed
+            }
+            buf = buf.copyOf(newCap)
+            seg = MemorySegment.ofArray(buf)
+        }
+    }
+}
+
+private class KeepAllSliceBuffer {
+    var buf: ByteArray = ByteArray(512)
+    var seg: MemorySegment = MemorySegment.ofArray(buf)
+    var slabCommitted: Int = 0
+    var activeMap: CborMap? = null
+    var activeLeft: Int = 0
+    var activeRight: Int = 0
+    val pivotOffsetOut: LongArray = LongArray(1)
 }
 
 private class CborDiagnosticParser(
@@ -101,16 +140,26 @@ private class CborDiagnosticParser(
     private val cursor = IntArray(1)
     private val stack = ArrayDeque<DiagFrame>()
     private var activeDepth: Long = 0L
+    private var embeddedDepth: Int = 0
+    private var activeMapKeyDepth: Int = 0
+
+    private var directEncoderCtx: Any? = null
+    private var embeddedSpool: EmbeddedByteSpool? = null
+    private var keepAllBuffer: KeepAllSliceBuffer? = null
 
     private val maxDepth: Long = config.maxNestingDepth.toLong()
     private val maxCollectionLength: Long = config.streamConstraints.maxCollectionLength
     private val maxStringBytes: Long = config.streamConstraints.maxStringBytes
     private val maxChunks: Long = config.streamConstraints.maxChunks
-    private val needsWireConfigValidation: Boolean =
-        config.requirePreferredSerialization ||
-            config.mapOrderValidation != null ||
-            config.validateBignumTags ||
-            config.requireCanonicalNaN
+
+    private fun acquireEncoderCtx(): Any =
+        directEncoderCtx ?: CborDirectEncoder.createDiagnosticContext().also { directEncoderCtx = it }
+
+    private fun acquireEmbeddedSpool(): EmbeddedByteSpool =
+        embeddedSpool ?: EmbeddedByteSpool().also { embeddedSpool = it }
+
+    private fun acquireKeepAllBuffer(): KeepAllSliceBuffer =
+        keepAllBuffer ?: KeepAllSliceBuffer().also { keepAllBuffer = it }
 
     fun parseSingle(): CborDataItem {
         skipWhitespaceAndComments()
@@ -122,7 +171,6 @@ private class CborDiagnosticParser(
         if (pos < len) {
             fail("Trailing diagnostic characters starting with '${previewChar(input[pos])}'", pos)
         }
-        validateWithDecoderConfigIfNeeded(item)
         return item
     }
 
@@ -139,7 +187,6 @@ private class CborDiagnosticParser(
                 fail("CBOR diagnostic sequence length exceeds maxCollectionLength ($maxCollectionLength)", itemOffset)
             }
             val item = parseNextRootItem()
-            validateWithDecoderConfigIfNeeded(item)
             results.add(item)
             skipWhitespaceAndComments()
             if (pos >= len) break
@@ -153,25 +200,6 @@ private class CborDiagnosticParser(
             }
         }
         return results
-    }
-
-    private fun validateWithDecoderConfigIfNeeded(item: CborDataItem) {
-        if (!needsWireConfigValidation) return
-        val keepAll = config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.KEEP_ALL
-        val encoderCfg =
-            if (keepAll) {
-                CborEncoderConfig.DEFAULT.copy(allowDuplicateMapKeys = true)
-            } else {
-                CborEncoderConfig.DEFAULT
-            }
-        val wire = Cbor.encodeToByteArray(item, encoderCfg)
-        val validationCfg =
-            if (config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.REJECT) {
-                config
-            } else {
-                config.copy(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_ALL)
-            }
-        Cbor.decodeFull(wire, validationCfg)
     }
 
     private fun parseNextRootItem(): CborDataItem {
@@ -257,6 +285,10 @@ private class CborDiagnosticParser(
                             completedOffset = openOffset
                             completedIsStringFragment = false
                         } else {
+                            val tracksOuterKey = embeddedDepth == 0
+                            if (tracksOuterKey) {
+                                activeMapKeyDepth++
+                            }
                             val mapFrame =
                                 DiagFrame.MapContainer(
                                     tag = itemTag,
@@ -264,6 +296,7 @@ private class CborDiagnosticParser(
                                     widthIndicator = widthInd,
                                     openOffset = openOffset,
                                     keepAll = config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.KEEP_ALL,
+                                    tracksOuterMapKey = tracksOuterKey,
                                 )
                             mapFrame.keyOffset = pos
                             stack.addLast(mapFrame)
@@ -288,7 +321,7 @@ private class CborDiagnosticParser(
                             completedOffset = openOffset
                             completedIsStringFragment = true
                         } else {
-                            stack.addLast(DiagFrame.EmbeddedCbor(itemTag, openOffset))
+                            openEmbeddedCborFrame(itemTag, openOffset)
                         }
                     }
 
@@ -467,6 +500,10 @@ private class CborDiagnosticParser(
                     closedTag = true
                 }
 
+                if (embeddedDepth == 0 && item.tag != null) {
+                    validateCompletedTaggedItemIfNeeded(item, itemOffset)
+                }
+
                 if (stack.isEmpty()) {
                     return item
                 }
@@ -562,6 +599,9 @@ private class CborDiagnosticParser(
                         if (!top.hasPendingKey) {
                             top.pendingKey = item
                             top.hasPendingKey = true
+                            if (top.tracksOuterMapKey) {
+                                activeMapKeyDepth--
+                            }
                             skipWhitespaceAndComments()
                             if (pos >= len || input[pos] != ':') {
                                 fail("Expected ':' after map key", pos)
@@ -588,6 +628,9 @@ private class CborDiagnosticParser(
                                 }
                                 if (input[pos] == '}') {
                                     fail("Trailing ',' before '}' in map", commaPos)
+                                }
+                                if (top.tracksOuterMapKey) {
+                                    activeMapKeyDepth++
                                 }
                                 top.keyOffset = pos
                                 break
@@ -634,43 +677,15 @@ private class CborDiagnosticParser(
                     }
 
                     is DiagFrame.EmbeddedCbor -> {
-                        if (top.itemCount + 1L > maxCollectionLength) {
-                            fail("Embedded CBOR item count exceeds maxCollectionLength ($maxCollectionLength)", top.openOffset)
-                        }
-                        val encCfg =
-                            if (config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.KEEP_ALL) {
-                                CborEncoderConfig.DEFAULT.copy(allowDuplicateMapKeys = true)
-                            } else {
-                                CborEncoderConfig.DEFAULT
-                            }
-                        writeConfiguredItem(top.encodedBytes, item, encCfg)
-                        if (top.encodedBytes.size().toLong() > maxStringBytes) {
-                            fail("Embedded CBOR byte string exceeds maxStringBytes ($maxStringBytes)", top.openOffset)
-                        }
-                        top.itemCount++
-                        skipWhitespaceAndComments()
-                        if (pos < len && input[pos] == ',') {
-                            val commaPos = pos
-                            pos++
-                            skipWhitespaceAndComments()
-                            if (pos >= len) {
-                                fail("Unexpected end of input after ',' in embedded CBOR", commaPos)
-                            }
-                            if (pos + 1 < len && input[pos] == '>' && input[pos + 1] == '>') {
-                                fail("Trailing ',' before '>>' in embedded CBOR", commaPos)
-                            }
+                        appendItemToEmbeddedSpool(top, item)
+                        val finishedEmbedded = advanceOrCloseEmbeddedFrames(top)
+                        if (finishedEmbedded == null) {
                             break
-                        } else if (pos + 1 < len && input[pos] == '>' && input[pos + 1] == '>') {
-                            pos += 2
-                            stack.removeLast()
-                            activeDepth--
-                            val widthInd = parseOptionalWidthIndicator(allowBareIndefinite = false)
-                            item = buildDefiniteByteString(top.encodedBytes.toByteArray(), top.tag, widthInd, top.openOffset)
-                            itemOffset = top.openOffset
-                            isStringFragment = true
-                        } else {
-                            fail("Expected ',' or '>>' in embedded CBOR byte string", pos)
                         }
+                        item = finishedEmbedded.first
+                        itemOffset = finishedEmbedded.second
+                        isStringFragment = true
+                        closedTag = false
                     }
                 }
             }
@@ -784,19 +799,19 @@ private class CborDiagnosticParser(
             }
             matchFloatSpecial("Infinity") -> {
                 val widthInd = parseOptionalFloatWidthIndicator(start)
-                return buildFloatItem(Double.POSITIVE_INFINITY, widthInd, tag)
+                return buildFloatItem(Double.POSITIVE_INFINITY, widthInd, tag, start)
             }
             matchFloatSpecial("+Infinity") -> {
                 val widthInd = parseOptionalFloatWidthIndicator(start)
-                return buildFloatItem(Double.POSITIVE_INFINITY, widthInd, tag)
+                return buildFloatItem(Double.POSITIVE_INFINITY, widthInd, tag, start)
             }
             matchFloatSpecial("-Infinity") -> {
                 val widthInd = parseOptionalFloatWidthIndicator(start)
-                return buildFloatItem(Double.NEGATIVE_INFINITY, widthInd, tag)
+                return buildFloatItem(Double.NEGATIVE_INFINITY, widthInd, tag, start)
             }
             matchFloatSpecial("NaN") -> {
                 val widthInd = parseOptionalFloatWidthIndicator(start)
-                return buildFloatItem(Double.NaN, widthInd, tag)
+                return buildFloatItem(Double.NaN, widthInd, tag, start)
             }
             else -> return null
         }
@@ -1094,6 +1109,7 @@ private class CborDiagnosticParser(
             return CborTag(ulongValue, outerTag)
         }
         validateWidthFitsArgument(ulongValue, widthIndicator, "CBOR tag $ulongValue", offset)
+        validatePreferredWidthIfNeeded(ulongValue, widthIndicator, "CBOR tag $ulongValue", offset)
         val slice = encodeHeaderSlice(CborMajorType.TAG.value, widthIndicator, ulongValue)
         return CborTag.trusted(ulongValue, outerTag, slice)
     }
@@ -1105,14 +1121,16 @@ private class CborDiagnosticParser(
     ): CborDataItem {
         if (num.isFloat) {
             val token = input.substring(num.tokenStart, num.tokenEnd)
-            return CborDiagnosticLiterals.parseFiniteFloat(
-                token = token,
-                radix = num.radix,
-                widthIndicator = num.widthIndicator,
-                tag = tag,
-                offset = offset,
-                fail = ::fail,
-            )
+            val parsedFloat =
+                CborDiagnosticLiterals.parseFiniteFloat(
+                    token = token,
+                    radix = num.radix,
+                    widthIndicator = num.widthIndicator,
+                    tag = tag,
+                    offset = offset,
+                    fail = ::fail,
+                )
+            return validateFloatItemIfNeeded(parsedFloat, offset)
         }
 
         // Fast path for <= 18-digit decimal integers (zero BigInteger allocation)
@@ -1164,6 +1182,7 @@ private class CborDiagnosticParser(
             return CborInteger.trusted(ulongArg, majorType, tag, null)
         }
         validateWidthFitsArgument(ulongArg, widthIndicator, "CBOR integer wire argument $ulongArg", offset)
+        validatePreferredWidthIfNeeded(ulongArg, widthIndicator, "CBOR integer wire argument $ulongArg", offset)
         val slice = encodeHeaderSlice(majorType.value, widthIndicator, ulongArg)
         return CborInteger.trusted(ulongArg, majorType, tag, slice)
     }
@@ -1172,67 +1191,71 @@ private class CborDiagnosticParser(
         value: Double,
         widthIndicator: Int,
         tag: CborTag?,
-    ): CborFloat =
-        when (widthIndicator) {
-            1 -> {
-                val halfBits = if (value.isNaN()) 0x7e00 else doubleToHalfBits(value)
-                val narrowed = halfBitsToDouble(halfBits)
-                val bytes =
-                    byteArrayOf(
-                        0xf9.toByte(),
-                        ((halfBits ushr 8) and 0xff).toByte(),
-                        (halfBits and 0xff).toByte(),
-                    )
-                CborFloat.trusted(
-                    narrowed,
-                    CborOtherType.IEEE_754_HALF_PRECISION_FLOAT,
-                    tag,
-                    MemorySegment.ofArray(bytes),
-                )
-            }
-            2 -> {
-                val singleBits = if (value.isNaN()) 0x7fc00000 else floatBitsPreservingNaN(value)
-                val narrowed = singleBitsToDoublePreservingNaN(singleBits)
-                val bytes = ByteArray(5)
-                bytes[0] = 0xfa.toByte()
-                writeBigEndianToArray(bytes, 1, singleBits.toUInt().toULong(), 4)
-                CborFloat.trusted(
-                    narrowed,
-                    CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT,
-                    tag,
-                    MemorySegment.ofArray(bytes),
-                )
-            }
-            3 -> {
-                val rawBits = if (value.isNaN()) 0x7ff8000000000000L else value.toRawBits()
-                val bytes = ByteArray(9)
-                bytes[0] = 0xfb.toByte()
-                writeBigEndianToArray(bytes, 1, rawBits.toULong(), 8)
-                CborFloat.trusted(
-                    Double.fromBits(rawBits),
-                    CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT,
-                    tag,
-                    MemorySegment.ofArray(bytes),
-                )
-            }
-            else -> {
-                when (shortestFloatByteWidth(value, canonicalizeNaN = true)) {
-                    2 -> {
-                        val halfBits = if (value.isNaN()) 0x7e00 else doubleToHalfBits(value)
-                        CborFloat(halfBitsToDouble(halfBits), CborOtherType.IEEE_754_HALF_PRECISION_FLOAT, tag)
-                    }
-                    4 -> {
-                        val singleBits = floatBitsPreservingNaN(value)
-                        CborFloat(
-                            singleBitsToDoublePreservingNaN(singleBits),
-                            CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT,
-                            tag,
+        offset: Int,
+    ): CborFloat {
+        val built =
+            when (widthIndicator) {
+                1 -> {
+                    val halfBits = if (value.isNaN()) 0x7e00 else doubleToHalfBits(value)
+                    val narrowed = halfBitsToDouble(halfBits)
+                    val bytes =
+                        byteArrayOf(
+                            0xf9.toByte(),
+                            ((halfBits ushr 8) and 0xff).toByte(),
+                            (halfBits and 0xff).toByte(),
                         )
+                    CborFloat.trusted(
+                        narrowed,
+                        CborOtherType.IEEE_754_HALF_PRECISION_FLOAT,
+                        tag,
+                        MemorySegment.ofArray(bytes),
+                    )
+                }
+                2 -> {
+                    val singleBits = if (value.isNaN()) 0x7fc00000 else floatBitsPreservingNaN(value)
+                    val narrowed = singleBitsToDoublePreservingNaN(singleBits)
+                    val bytes = ByteArray(5)
+                    bytes[0] = 0xfa.toByte()
+                    writeBigEndianToArray(bytes, 1, singleBits.toUInt().toULong(), 4)
+                    CborFloat.trusted(
+                        narrowed,
+                        CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT,
+                        tag,
+                        MemorySegment.ofArray(bytes),
+                    )
+                }
+                3 -> {
+                    val rawBits = if (value.isNaN()) 0x7ff8000000000000L else value.toRawBits()
+                    val bytes = ByteArray(9)
+                    bytes[0] = 0xfb.toByte()
+                    writeBigEndianToArray(bytes, 1, rawBits.toULong(), 8)
+                    CborFloat.trusted(
+                        Double.fromBits(rawBits),
+                        CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT,
+                        tag,
+                        MemorySegment.ofArray(bytes),
+                    )
+                }
+                else -> {
+                    when (shortestFloatByteWidth(value, canonicalizeNaN = true)) {
+                        2 -> {
+                            val halfBits = if (value.isNaN()) 0x7e00 else doubleToHalfBits(value)
+                            CborFloat(halfBitsToDouble(halfBits), CborOtherType.IEEE_754_HALF_PRECISION_FLOAT, tag)
+                        }
+                        4 -> {
+                            val singleBits = floatBitsPreservingNaN(value)
+                            CborFloat(
+                                singleBitsToDoublePreservingNaN(singleBits),
+                                CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT,
+                                tag,
+                            )
+                        }
+                        else -> CborFloat(value, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT, tag)
                     }
-                    else -> CborFloat(value, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT, tag)
                 }
             }
-        }
+        return validateFloatItemIfNeeded(built, offset)
+    }
 
     // --- Text Strings & Byte Strings ---
 
@@ -1256,7 +1279,9 @@ private class CborDiagnosticParser(
         if (indicator < 0) {
             return CborTextString(text, tag = tag)
         }
-        validateWidthFitsArgument(utf8Bytes.size.toULong(), indicator, "text string UTF-8 length ${utf8Bytes.size}", startOffset)
+        val utf8Len = utf8Bytes.size.toULong()
+        validateWidthFitsArgument(utf8Len, indicator, "text string UTF-8 length ${utf8Bytes.size}", startOffset)
+        validatePreferredWidthIfNeeded(utf8Len, indicator, "text string UTF-8 length ${utf8Bytes.size}", startOffset)
         val slice = encodePayloadSlice(CborMajorType.TEXT_STRING.value, indicator, utf8Bytes)
         return CborTextString.trusted(tag = tag, cbor = slice)
     }
@@ -1319,21 +1344,26 @@ private class CborDiagnosticParser(
     }
 
     private fun parseFloatHexLiteral(tag: CborTag?): CborFloat {
+        val startOffset = pos
         cursor[0] = pos
         val parsed = CborDiagnosticLiterals.decodeFloatHexLiteral(input, cursor, tag, ::fail)
         pos = cursor[0]
         rejectTrailingIndicator(pos, "float'...' literal")
-        return parsed
+        return validateFloatItemIfNeeded(parsed, startOffset)
     }
 
     private fun parseDateTimeLiteral(
         tag: CborTag?,
         tagged: Boolean,
     ): CborDataItem {
+        val startOffset = pos
         cursor[0] = pos
         val parsed = CborDiagnosticLiterals.parseDateTimeLiteral(input, cursor, tagged, tag, ::fail)
         pos = cursor[0]
         rejectTrailingIndicator(pos, if (tagged) "DT'...' literal" else "dt'...' literal")
+        if (parsed is CborFloat) {
+            validateFloatItemIfNeeded(parsed, startOffset)
+        }
         return parsed
     }
 
@@ -1508,8 +1538,15 @@ private class CborDiagnosticParser(
         if (widthIndicator < 0) {
             return CborTextString(text, tag = frame.tag)
         }
+        val utf8Len = bytes.size.toULong()
         validateWidthFitsArgument(
-            bytes.size.toULong(),
+            utf8Len,
+            widthIndicator,
+            "text string UTF-8 length ${bytes.size}",
+            frame.openOffset,
+        )
+        validatePreferredWidthIfNeeded(
+            utf8Len,
             widthIndicator,
             "text string UTF-8 length ${bytes.size}",
             frame.openOffset,
@@ -1551,9 +1588,186 @@ private class CborDiagnosticParser(
         if (widthIndicator < 0) {
             return CborByteString(LongByteBuffer.wrap(bytes), tag = tag)
         }
-        validateWidthFitsArgument(bytes.size.toULong(), widthIndicator, "byte string length ${bytes.size}", offset)
+        val byteLen = bytes.size.toULong()
+        validateWidthFitsArgument(byteLen, widthIndicator, "byte string length ${bytes.size}", offset)
+        validatePreferredWidthIfNeeded(byteLen, widthIndicator, "byte string length ${bytes.size}", offset)
         val slice = encodePayloadSlice(CborMajorType.BYTE_STRING.value, widthIndicator, bytes)
         return CborByteString.trusted(tag = tag, cbor = slice)
+    }
+
+    // --- Embedded CBOR Spool Helpers ---
+
+    private fun openEmbeddedCborFrame(
+        itemTag: CborTag?,
+        openOffset: Int,
+    ) {
+        val spool = acquireEmbeddedSpool()
+        if (embeddedDepth == 0) {
+            spool.writePos = 0
+        }
+        var tagCount = 0
+        var t = itemTag
+        while (t != null) {
+            tagCount++
+            t = t.tag
+        }
+        val parentIdx = stack.size - 1 - tagCount
+        val parentFrame = if (parentIdx >= 0) stack[parentIdx] else null
+        if (parentFrame is DiagFrame.EmbeddedCbor) {
+            if (parentFrame.itemCount + 1L > maxCollectionLength) {
+                fail("Embedded CBOR item count exceeds maxCollectionLength ($maxCollectionLength)", parentFrame.openOffset)
+            }
+            val slotStart = spool.writePos
+            val tagBytes = CborDirectEncoder.computeDiagnosticTagChainLength(itemTag)
+            spool.ensureAdditional(tagBytes + 9L) {
+                fail("Embedded CBOR byte string exceeds JVM ByteArray limit", openOffset)
+            }
+            val hdrSlot =
+                CborDirectEncoder.writeDiagnosticTagChainToSegment(
+                    acquireEncoderCtx(),
+                    itemTag,
+                    spool.seg,
+                    slotStart.toLong(),
+                ).toInt()
+            val payloadStart = hdrSlot + 9
+            spool.writePos = payloadStart
+            embeddedDepth++
+            stack.addLast(
+                DiagFrame.EmbeddedCbor(
+                    tag = itemTag,
+                    openOffset = openOffset,
+                    slotStart = slotStart,
+                    headerSlotStart = hdrSlot,
+                    payloadStart = payloadStart,
+                    tagFrameCount = tagCount,
+                ),
+            )
+        } else {
+            val payloadStart = spool.writePos
+            embeddedDepth++
+            stack.addLast(
+                DiagFrame.EmbeddedCbor(
+                    tag = itemTag,
+                    openOffset = openOffset,
+                    slotStart = -1,
+                    headerSlotStart = -1,
+                    payloadStart = payloadStart,
+                    tagFrameCount = tagCount,
+                ),
+            )
+        }
+    }
+
+    private fun appendItemToEmbeddedSpool(
+        top: DiagFrame.EmbeddedCbor,
+        item: CborDataItem,
+    ) {
+        if (top.itemCount + 1L > maxCollectionLength) {
+            fail("Embedded CBOR item count exceeds maxCollectionLength ($maxCollectionLength)", top.openOffset)
+        }
+        val spool = embeddedSpool!!
+        val ctx = acquireEncoderCtx()
+        val itemLen = CborDirectEncoder.computeDiagnosticItemLength(ctx, item)
+        val curPayloadLen = (spool.writePos - top.payloadStart).toLong()
+        if (itemLen > maxStringBytes - curPayloadLen) {
+            fail("Embedded CBOR byte string exceeds maxStringBytes ($maxStringBytes)", top.openOffset)
+        }
+        spool.ensureAdditional(itemLen) {
+            fail("Embedded CBOR byte string exceeds JVM ByteArray limit", top.openOffset)
+        }
+        spool.writePos =
+            CborDirectEncoder.writeDiagnosticItemToSegment(
+                ctx,
+                item,
+                spool.seg,
+                spool.writePos.toLong(),
+            ).toInt()
+        top.itemCount++
+    }
+
+    private fun advanceOrCloseEmbeddedFrames(initialTop: DiagFrame.EmbeddedCbor): Pair<CborByteString, Int>? {
+        var cur = initialTop
+        while (true) {
+            skipWhitespaceAndComments()
+            if (pos < len && input[pos] == ',') {
+                val commaPos = pos
+                pos++
+                skipWhitespaceAndComments()
+                if (pos >= len) {
+                    fail("Unexpected end of input after ',' in embedded CBOR", commaPos)
+                }
+                if (pos + 1 < len && input[pos] == '>' && input[pos + 1] == '>') {
+                    fail("Trailing ',' before '>>' in embedded CBOR", commaPos)
+                }
+                return null
+            }
+            if (pos + 1 >= len || input[pos] != '>' || input[pos + 1] != '>') {
+                fail("Expected ',' or '>>' in embedded CBOR byte string", pos)
+            }
+            pos += 2
+            stack.removeLast()
+            activeDepth--
+            embeddedDepth--
+
+            val spool = embeddedSpool!!
+            val payloadLen = spool.writePos - cur.payloadStart
+            if (payloadLen.toLong() > maxStringBytes) {
+                fail("Embedded CBOR byte string exceeds maxStringBytes ($maxStringBytes)", cur.openOffset)
+            }
+            val widthInd = parseOptionalWidthIndicator(allowBareIndefinite = false)
+            if (widthInd >= 0) {
+                validateWidthFitsArgument(payloadLen.toULong(), widthInd, "byte string length $payloadLen", cur.openOffset)
+            }
+
+            if (cur.slotStart >= 0) {
+                skipWhitespaceAndComments()
+                val willConcat =
+                    pos < len &&
+                        ((input[pos] == '+' && !matchesPlusInfinityAtPos()) || startsDefiniteAnyStringFragmentAtPos())
+                if (!willConcat) {
+                    repeat(cur.tagFrameCount) {
+                        val tagFrame = stack.removeLast() as DiagFrame.TagClose
+                        skipWhitespaceAndComments()
+                        if (pos >= len || input[pos] != ')') {
+                            fail("Expected ')' to close CBOR tag", pos)
+                        }
+                        pos++ // ')'
+                        rejectTrailingIndicator(pos, "')'")
+                        activeDepth--
+                    }
+                    val payloadDest =
+                        CborDirectEncoder.writeDiagnosticDefiniteHeaderToSegment(
+                            spool.seg,
+                            cur.headerSlotStart.toLong(),
+                            CborMajorType.BYTE_STRING.value,
+                            payloadLen.toULong(),
+                            widthInd.toByte(),
+                        ).toInt()
+                    if (payloadDest != cur.payloadStart && payloadLen > 0) {
+                        System.arraycopy(spool.buf, cur.payloadStart, spool.buf, payloadDest, payloadLen)
+                    }
+                    spool.writePos = payloadDest + payloadLen
+
+                    val parent = stack.last() as DiagFrame.EmbeddedCbor
+                    if (parent.itemCount + 1L > maxCollectionLength) {
+                        fail("Embedded CBOR item count exceeds maxCollectionLength ($maxCollectionLength)", parent.openOffset)
+                    }
+                    if ((spool.writePos - parent.payloadStart).toLong() > maxStringBytes) {
+                        fail("Embedded CBOR byte string exceeds maxStringBytes ($maxStringBytes)", parent.openOffset)
+                    }
+                    parent.itemCount++
+                    cur = parent
+                    continue
+                }
+                val bytes = spool.buf.copyOfRange(cur.payloadStart, spool.writePos)
+                spool.writePos = cur.slotStart
+                return buildDefiniteByteString(bytes, cur.tag, widthInd, cur.openOffset) to cur.openOffset
+            }
+
+            val bytes = spool.buf.copyOfRange(cur.payloadStart, spool.writePos)
+            spool.writePos = cur.payloadStart
+            return buildDefiniteByteString(bytes, cur.tag, widthInd, cur.openOffset) to cur.openOffset
+        }
     }
 
     // --- Container & Chunk Builders ---
@@ -1582,7 +1796,6 @@ private class CborDiagnosticParser(
                 if (frame.totalBytes > maxStringBytes) {
                     fail("Indefinite byte string total length exceeds maxStringBytes ($maxStringBytes)", frame.lastChunkOffset)
                 }
-                if (item.hasRawWire) frame.hasChunkSlice = true
                 chunks.add(item)
             }
             is CborTextString -> {
@@ -1597,7 +1810,6 @@ private class CborDiagnosticParser(
                 if (frame.totalBytes > maxStringBytes) {
                     fail("Indefinite text string total length exceeds maxStringBytes ($maxStringBytes)", frame.lastChunkOffset)
                 }
-                if (item.hasRawWire) frame.hasChunkSlice = true
                 chunks.add(item)
             }
             else ->
@@ -1611,38 +1823,9 @@ private class CborDiagnosticParser(
     private fun buildChunkedStringItem(frame: DiagFrame.ChunkedString): CborDataItem {
         val byteChunks = frame.byteChunks
         if (byteChunks != null) {
-            if (!frame.hasChunkSlice) {
-                return CborByteString(tag = frame.tag, chunked = true, chunks = byteChunks)
-            }
-            val out = ByteArrayOutputStream()
-            out.write(0x5f)
-            for (chunk in byteChunks) {
-                writeConfiguredItem(out, chunk, CborEncoderConfig.DEFAULT)
-            }
-            out.write(0xff)
-            return CborByteString.trusted(
-                tag = frame.tag,
-                cbor = MemorySegment.ofArray(out.toByteArray()),
-                chunked = true,
-                chunks = byteChunks,
-            )
+            return CborByteString(tag = frame.tag, chunked = true, chunks = byteChunks)
         }
-        val textChunks = frame.textChunks!!
-        if (!frame.hasChunkSlice) {
-            return CborTextString(tag = frame.tag, chunked = true, chunks = textChunks)
-        }
-        val out = ByteArrayOutputStream()
-        out.write(0x7f)
-        for (chunk in textChunks) {
-            writeConfiguredItem(out, chunk, CborEncoderConfig.DEFAULT)
-        }
-        out.write(0xff)
-        return CborTextString.trusted(
-            tag = frame.tag,
-            cbor = MemorySegment.ofArray(out.toByteArray()),
-            chunked = true,
-            chunks = textChunks,
-        )
+        return CborTextString(tag = frame.tag, chunked = true, chunks = frame.textChunks!!)
     }
 
     private fun buildArrayItem(
@@ -1657,23 +1840,11 @@ private class CborDiagnosticParser(
         }
         val count = items.size.toULong()
         validateWidthFitsArgument(count, widthIndicator, "CBOR array length ${items.size}", offset)
-        val out = ByteArrayOutputStream()
-        writeHeaderWithIndicator(out, CborMajorType.ARRAY.value, widthIndicator, count)
-        val encCfg =
-            if (config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.KEEP_ALL) {
-                CborEncoderConfig.DEFAULT.copy(allowDuplicateMapKeys = true)
-            } else {
-                CborEncoderConfig.DEFAULT
-            }
-        for (child in items) {
-            writeConfiguredItem(out, child, encCfg)
+        validatePreferredWidthIfNeeded(count, widthIndicator, "CBOR array length ${items.size}", offset)
+        return CborArray(items = items, tag = tag, chunked = false).also {
+            it.headerWidthIndicator = widthIndicator.toByte()
+            it.registerCachedSubtree()
         }
-        return CborArray.trusted(
-            items = items,
-            tag = tag,
-            cbor = MemorySegment.ofArray(out.toByteArray()),
-            chunked = false,
-        )
     }
 
     private fun attachMapEntry(
@@ -1681,6 +1852,40 @@ private class CborDiagnosticParser(
         key: CborDataItem,
         value: CborDataItem,
     ) {
+        if (frame.tracksOuterMapKey) {
+            val sortOrder = config.mapOrderValidation
+            if (sortOrder != null) {
+                val prev = frame.prevKey
+                if (prev != null) {
+                    val cmp =
+                        try {
+                            CanonicalKeyCompare.compare(
+                                o1 = prev,
+                                o2 = key,
+                                sortOrder = sortOrder,
+                                comparatorName = "CborDiagnosticParser",
+                                requireCanonicalNaN = config.requireCanonicalNaN,
+                            )
+                        } catch (e: CborException) {
+                            fail(e.message ?: "Invalid canonical map key", frame.keyOffset, e)
+                        }
+                    if (cmp > 0) {
+                        fail(
+                            "Map key ${previewCborItem(key)} is out of $sortOrder canonical order after ${previewCborItem(prev)}",
+                            frame.keyOffset,
+                        )
+                    }
+                    if (cmp == 0) {
+                        fail(
+                            "Duplicate canonical map key ${previewCborItem(key)} under $sortOrder map order validation",
+                            frame.keyOffset,
+                        )
+                    }
+                }
+                frame.prevKey = key
+            }
+        }
+
         when (config.duplicateMapKeyPolicy) {
             DuplicateMapKeyPolicy.REJECT -> {
                 if (frame.entries.put(key, value) != null) {
@@ -1712,14 +1917,10 @@ private class CborDiagnosticParser(
             return CborMap(LinkedHashMap(0), tag = tag, chunked = chunked)
         }
         validateWidthFitsArgument(0uL, widthIndicator, "CBOR map length 0", offset)
-        val slice = encodeHeaderSlice(CborMajorType.MAP.value, widthIndicator, 0uL)
-        return CborMap.trusted(
-            items = LinkedHashMap(0),
-            tag = tag,
-            cbor = slice,
-            chunked = false,
-            rawEntryPairs = null,
-        )
+        validatePreferredWidthIfNeeded(0uL, widthIndicator, "CBOR map length 0", offset)
+        return CborMap(LinkedHashMap(0), tag = tag, chunked = false).also {
+            it.headerWidthIndicator = widthIndicator.toByte()
+        }
     }
 
     private fun buildMapItem(frame: DiagFrame.MapContainer): CborMap {
@@ -1729,47 +1930,244 @@ private class CborDiagnosticParser(
             } else {
                 null
             }
-        if (frame.widthIndicator < 0 && keepAllPairs == null) {
-            return CborMap(frame.entries, tag = frame.tag, chunked = frame.chunked)
+        val entryCount = (keepAllPairs?.size ?: frame.entries.size).toULong()
+        if (!frame.chunked && frame.widthIndicator >= 0) {
+            validateWidthFitsArgument(entryCount, frame.widthIndicator, "CBOR map length $entryCount", frame.openOffset)
+            validatePreferredWidthIfNeeded(entryCount, frame.widthIndicator, "CBOR map length $entryCount", frame.openOffset)
+        }
+        if (keepAllPairs == null) {
+            return CborMap(frame.entries, tag = frame.tag, chunked = frame.chunked).also {
+                if (!frame.chunked && frame.widthIndicator >= 0) {
+                    it.headerWidthIndicator = frame.widthIndicator.toByte()
+                    it.registerCachedSubtree()
+                }
+            }
+        }
+        return buildKeepAllMapWithSlice(frame, keepAllPairs)
+    }
+
+    private fun buildKeepAllMapWithSlice(
+        frame: DiagFrame.MapContainer,
+        keepAllPairs: MutableList<Pair<CborDataItem, CborDataItem>>,
+    ): CborMap {
+        val wByte: Byte = if (!frame.chunked && frame.widthIndicator >= 0) frame.widthIndicator.toByte() else -1
+        val ks = acquireKeepAllBuffer()
+        val ctx = acquireEncoderCtx()
+        val pivot = ks.activeMap
+        val pivotLen = (ks.activeRight - ks.activeLeft).toLong()
+        val exactLenLong =
+            CborDirectEncoder.measureUntaggedKeepAllMapWithPivot(
+                rawCtx = ctx,
+                rootPairs = keepAllPairs,
+                rootChunked = frame.chunked,
+                rootWidthIndicator = wByte,
+                pivotMap = pivot,
+                pivotBodyLen = pivotLen,
+                outPivotOffset = ks.pivotOffsetOut,
+            )
+        if (exactLenLong > Int.MAX_VALUE.toLong()) {
+            fail("Encoded CBOR map length $exactLenLong exceeds JVM ByteArray limit", frame.openOffset)
+        }
+        val exactLen = exactLenLong.toInt()
+        val pivotOffLong = ks.pivotOffsetOut[0]
+
+        if (pivot != null && pivotOffLong >= 0L) {
+            val prefixLen = pivotOffLong.toInt()
+            val suffixLen = exactLen - prefixLen - pivotLen.toInt()
+            if (ks.activeLeft - prefixLen >= ks.slabCommitted && ks.activeRight + suffixLen <= ks.buf.size) {
+                val newLeft = ks.activeLeft - prefixLen
+                val endPos =
+                    CborDirectEncoder.writeUntaggedKeepAllMapSkippingPivot(
+                        rawCtx = ctx,
+                        rootPairs = keepAllPairs,
+                        rootChunked = frame.chunked,
+                        rootWidthIndicator = wByte,
+                        dst = ks.seg,
+                        startPos = newLeft.toLong(),
+                        pivotMap = pivot,
+                        pivotBodyLen = pivotLen,
+                    ).toInt()
+                check(endPos == newLeft + exactLen)
+                ks.activeLeft = newLeft
+                ks.activeRight = endPos
+            } else {
+                val doubled = if (ks.buf.size <= Int.MAX_VALUE ushr 1) ks.buf.size shl 1 else Int.MAX_VALUE
+                val desired = if (exactLen <= Int.MAX_VALUE / 2) maxOf(doubled, exactLen * 2) else maxOf(doubled, exactLen)
+                val newBuf = ByteArray(desired)
+                val newLeft = (desired - exactLen) ushr 1
+                val newPivotPos = newLeft + prefixLen
+                System.arraycopy(ks.buf, ks.activeLeft, newBuf, newPivotPos, pivotLen.toInt())
+                val newSeg = MemorySegment.ofArray(newBuf)
+                val endPos =
+                    CborDirectEncoder.writeUntaggedKeepAllMapSkippingPivot(
+                        rawCtx = ctx,
+                        rootPairs = keepAllPairs,
+                        rootChunked = frame.chunked,
+                        rootWidthIndicator = wByte,
+                        dst = newSeg,
+                        startPos = newLeft.toLong(),
+                        pivotMap = pivot,
+                        pivotBodyLen = pivotLen,
+                    ).toInt()
+                check(endPos == newLeft + exactLen)
+                ks.buf = newBuf
+                ks.seg = newSeg
+                ks.slabCommitted = 0
+                ks.activeLeft = newLeft
+                ks.activeRight = endPos
+            }
+        } else {
+            ks.slabCommitted = ks.activeRight
+            val rem = ks.buf.size - ks.slabCommitted
+            if (rem >= exactLen) {
+                val newLeft = ks.slabCommitted + minOf((rem - exactLen) ushr 1, 256)
+                val endPos =
+                    CborDirectEncoder.writeUntaggedKeepAllMapSkippingPivot(
+                        rawCtx = ctx,
+                        rootPairs = keepAllPairs,
+                        rootChunked = frame.chunked,
+                        rootWidthIndicator = wByte,
+                        dst = ks.seg,
+                        startPos = newLeft.toLong(),
+                        pivotMap = null,
+                        pivotBodyLen = 0L,
+                    ).toInt()
+                check(endPos == newLeft + exactLen)
+                ks.activeLeft = newLeft
+                ks.activeRight = endPos
+            } else {
+                val doubled = if (ks.buf.size <= Int.MAX_VALUE ushr 1) ks.buf.size shl 1 else Int.MAX_VALUE
+                val desired = if (exactLen <= Int.MAX_VALUE / 2) maxOf(doubled, exactLen * 2) else maxOf(doubled, exactLen)
+                val newBuf = ByteArray(desired)
+                val newSeg = MemorySegment.ofArray(newBuf)
+                val newLeft = (desired - exactLen) ushr 1
+                val endPos =
+                    CborDirectEncoder.writeUntaggedKeepAllMapSkippingPivot(
+                        rawCtx = ctx,
+                        rootPairs = keepAllPairs,
+                        rootChunked = frame.chunked,
+                        rootWidthIndicator = wByte,
+                        dst = newSeg,
+                        startPos = newLeft.toLong(),
+                        pivotMap = null,
+                        pivotBodyLen = 0L,
+                    ).toInt()
+                check(endPos == newLeft + exactLen)
+                ks.buf = newBuf
+                ks.seg = newSeg
+                ks.slabCommitted = 0
+                ks.activeLeft = newLeft
+                ks.activeRight = endPos
+            }
         }
 
-        val entryCount = (keepAllPairs?.size ?: frame.entries.size).toULong()
-        val out = ByteArrayOutputStream()
-        if (frame.chunked) {
-            out.write(0xbf)
-        } else if (frame.widthIndicator >= 0) {
-            validateWidthFitsArgument(entryCount, frame.widthIndicator, "CBOR map length $entryCount", frame.openOffset)
-            writeHeaderWithIndicator(out, CborMajorType.MAP.value, frame.widthIndicator, entryCount)
-        } else {
-            writePreferredHeader(out, CborMajorType.MAP.value, entryCount)
+        val map =
+            CborMap.trusted(
+                items = frame.entries,
+                tag = frame.tag,
+                cbor = ks.buf,
+                chunked = frame.chunked,
+                rawEntryPairs = keepAllPairs,
+                wireOffset = ks.activeLeft,
+                wireLength = ks.activeRight - ks.activeLeft,
+            )
+        if (wByte >= 0) {
+            map.headerWidthIndicator = wByte
         }
-        val encCfg =
-            if (config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.KEEP_ALL) {
-                CborEncoderConfig.DEFAULT.copy(allowDuplicateMapKeys = true)
-            } else {
-                CborEncoderConfig.DEFAULT
+        ks.activeMap = map
+        return map
+    }
+
+    // --- In-Flight Decoder Config Validation Helpers ---
+
+    private fun validatePreferredWidthIfNeeded(
+        arg: ULong,
+        widthIndicator: Int,
+        desc: String,
+        offset: Int,
+    ) {
+        if (widthIndicator < 0 || embeddedDepth > 0 || !config.requirePreferredSerialization) return
+        val preferredIndicator =
+            when {
+                arg < 24uL -> -1
+                arg <= 0xffuL -> 0
+                arg <= 0xffffuL -> 1
+                arg <= 0xffffffffuL -> 2
+                else -> 3
             }
-        if (keepAllPairs != null) {
-            for ((k, v) in keepAllPairs) {
-                writeConfiguredItem(out, k, encCfg, inMapKey = true)
-                writeConfiguredItem(out, v, encCfg, inMapKey = false)
-            }
-        } else {
-            for ((k, v) in frame.entries) {
-                writeConfiguredItem(out, k, encCfg, inMapKey = true)
-                writeConfiguredItem(out, v, encCfg, inMapKey = false)
+        if (widthIndicator != preferredIndicator) {
+            fail("Non-preferred encoding indicator '_$widthIndicator' for $desc", offset)
+        }
+    }
+
+    private fun validateFloatItemIfNeeded(
+        floatItem: CborFloat,
+        offset: Int,
+    ): CborFloat {
+        if (embeddedDepth > 0) return floatItem
+        val v = floatItem.value
+        if (v.isNaN() && config.requireCanonicalNaN) {
+            if (floatItem.type != CborOtherType.IEEE_754_HALF_PRECISION_FLOAT || v.toRawBits() != CANONICAL_NAN_RAW_BITS) {
+                fail("Non-canonical NaN encoding (expected 0xf97e00)", offset)
             }
         }
-        if (frame.chunked) {
-            out.write(0xff)
+        if (v.toRawBits() == Long.MIN_VALUE &&
+            activeMapKeyDepth > 0 &&
+            config.requirePreferredSerialization &&
+            config.mapOrderValidation != null
+        ) {
+            fail("Negative zero (-0.0) is not permitted inside deterministic CBOR map keys", offset)
         }
-        return CborMap.trusted(
-            items = frame.entries,
-            tag = frame.tag,
-            cbor = MemorySegment.ofArray(out.toByteArray()),
-            chunked = frame.chunked,
-            rawEntryPairs = keepAllPairs,
-        )
+        if (config.requirePreferredSerialization) {
+            when (floatItem.type) {
+                CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT -> {
+                    if (shortestFloatByteWidth(v) < 4) {
+                        fail("Non-preferred float32 encoding for $v", offset)
+                    }
+                }
+                CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT -> {
+                    if (shortestFloatByteWidth(v) < 8) {
+                        fail("Non-preferred float64 encoding for $v", offset)
+                    }
+                }
+                else -> {}
+            }
+        }
+        return floatItem
+    }
+
+    private fun validateCompletedTaggedItemIfNeeded(
+        item: CborDataItem,
+        offset: Int,
+    ) {
+        if (!config.validateBignumTags && !config.requirePreferredSerialization) return
+        val innerTag = item.tag ?: return
+        var outer = innerTag.tag
+        while (outer != null) {
+            val tv = outer.ulongValue
+            if (tv == 2uL || tv == 3uL) {
+                fail("Bignum tag $tv requires a byte string payload, got tag", offset)
+            }
+            outer = outer.tag
+        }
+        val innerVal = innerTag.ulongValue
+        if (innerVal == 2uL || innerVal == 3uL) {
+            if (item !is CborByteString) {
+                fail("Bignum tag $innerVal requires a byte string payload, got ${item.majorType}", offset)
+            }
+            if (config.requirePreferredSerialization) {
+                if (item.chunked) {
+                    fail("Non-preferred indefinite-length byte string in bignum tag $innerVal", offset)
+                }
+                val byteLen = item.byteLength
+                if (byteLen > 0L && item.longByteBuffer.contentSlice().get(ValueLayout.JAVA_BYTE, 0L) == 0.toByte()) {
+                    fail("Non-preferred leading zero byte in bignum tag $innerVal", offset)
+                }
+                if (byteLen <= 8L) {
+                    fail("Non-preferred bignum tag $innerVal: payload ($byteLen bytes) fits in 64-bit integer", offset)
+                }
+            }
+        }
     }
 
     // --- Wire Header & Slice Encoding Helpers ---
@@ -1816,33 +2214,6 @@ private class CborDiagnosticParser(
         writeBigEndianToArray(bytes, 1, payload.size.toULong(), argBytes)
         payload.copyInto(bytes, destinationOffset = 1 + argBytes)
         return MemorySegment.ofArray(bytes)
-    }
-
-    private fun writeHeaderWithIndicator(
-        out: ByteArrayOutputStream,
-        major: Int,
-        widthIndicator: Int,
-        arg: ULong,
-    ) {
-        val argBytes = 1 shl widthIndicator
-        out.write((major shl 5) or (24 + widthIndicator))
-        for (shift in (argBytes - 1) * 8 downTo 0 step 8) {
-            out.write(((arg shr shift) and 0xffuL).toInt())
-        }
-    }
-
-    private fun writePreferredHeader(
-        out: ByteArrayOutputStream,
-        major: Int,
-        arg: ULong,
-    ) {
-        when {
-            arg < 24uL -> out.write((major shl 5) or arg.toInt())
-            arg <= 0xffuL -> writeHeaderWithIndicator(out, major, 0, arg)
-            arg <= 0xffffuL -> writeHeaderWithIndicator(out, major, 1, arg)
-            arg <= 0xffffffffuL -> writeHeaderWithIndicator(out, major, 2, arg)
-            else -> writeHeaderWithIndicator(out, major, 3, arg)
-        }
     }
 
     private fun writeBigEndianToArray(
@@ -1933,6 +2304,7 @@ private class CborDiagnosticParser(
 
     companion object {
         private const val BARE_INDEFINITE_INDICATOR = -2
+        private const val CANONICAL_NAN_RAW_BITS = 0x7ff8000000000000L
 
         private fun isAsciiAlnum(ch: Char): Boolean = ch in '0'..'9' || ch in 'a'..'z' || ch in 'A'..'Z'
 

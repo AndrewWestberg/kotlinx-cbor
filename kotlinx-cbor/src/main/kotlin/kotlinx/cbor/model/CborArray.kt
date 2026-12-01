@@ -225,8 +225,17 @@ public class CborArray
             ensureFlowMaterialized()
         }
 
+        @get:JvmSynthetic
+        @set:JvmSynthetic
+        internal var headerWidthIndicator: Byte = -1
+
         override val additionalInfo: AdditionalInfo
-            get() = if (chunked) AdditionalInfo.INDEFINITE else AdditionalInfo.ofLength(rawSize().toULong())
+            get() =
+                if (chunked) {
+                    AdditionalInfo.INDEFINITE
+                } else {
+                    AdditionalInfo.ofWidthIndicator(headerWidthIndicator.toInt(), rawSize().toULong())
+                }
 
         private fun rawSize(): Int =
             when (val s = rawStorage) {
@@ -309,6 +318,7 @@ public class CborArray
                 preserveIndefiniteFraming = preserveIndefiniteFraming,
             ).also { copy ->
                 copy.flowCollected = flowCollected
+                copy.headerWidthIndicator = headerWidthIndicator
                 registerSharedSlicePeer(copy)
             }
         }

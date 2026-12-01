@@ -836,6 +836,17 @@ private fun <T : CborDataItem> detachDataItemTree(
         cloned: CborDataItem,
     ): CborDataItem {
         cloned.parsedDepth = orig.parsedDepth
+        if (orig is CborArray && cloned is CborArray) {
+            cloned.headerWidthIndicator = orig.headerWidthIndicator
+            if (cloned.headerWidthIndicator >= 0 && !cloned.hasRawWire) {
+                cloned.registerCachedSubtree()
+            }
+        } else if (orig is CborMap && cloned is CborMap) {
+            cloned.headerWidthIndicator = orig.headerWidthIndicator
+            if (cloned.headerWidthIndicator >= 0 && !cloned.hasRawWire) {
+                cloned.registerCachedSubtree()
+            }
+        }
         if (orig.rawSliceLocked && cloned.hasCompleteRawSlice()) {
             cloned.rawSliceLocked = true
         }
