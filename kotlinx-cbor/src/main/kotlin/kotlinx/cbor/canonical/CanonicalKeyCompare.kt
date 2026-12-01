@@ -1212,15 +1212,7 @@ internal object CanonicalKeyCompare {
 
         private fun expandItem(cur: CborDataItem) {
             if (cur.isRawSliceLocked && cur.hasCompleteRawSlice()) {
-                val bodySeg = cur.cborSnapshot()!!
-                stack.add(CursorFrame.Slice(bodySeg, 0L, bodySeg.byteSize()))
-                // Push tags innermost-to-outermost onto LIFO stack so outermost is popped first!
-                var t = cur.tag
-                while (t != null) {
-                    val tSeg = t.cbor!!
-                    stack.add(CursorFrame.Slice(tSeg, 0L, tSeg.byteSize()))
-                    t = t.tag
-                }
+                expandLockedItem(cur)
                 return
             }
 
@@ -1245,6 +1237,112 @@ internal object CanonicalKeyCompare {
             }
 
             emitUntaggedBodyDirectly(cur)
+        }
+
+        private fun expandLockedItem(cur: CborDataItem) {
+            val firstTag = cur.tag
+            if (firstTag == null) {
+                when (cur) {
+                    is CborInteger -> setHeaderByWidthCodeSmallBytes(cur.majorType.value, cur.ulongValue, cur.wireWidthCode)
+                    is CborSimpleValue ->
+                        setHeaderByWidthCodeSmallBytes(7, (cur.value.toInt() and 0xff).toULong(), cur.wireWidthCode)
+                    is CborFloat -> {
+                        val code = cur.wireWidthCode
+                        setHeaderByWidthCodeSmallBytes(7, cur.rawWireArgumentBits(code), code)
+                    }
+                    else -> {
+                        val bodySeg = cur.cborSnapshot()!!
+                        stack.add(CursorFrame.Slice(bodySeg, 0L, bodySeg.byteSize()))
+                    }
+                }
+                return
+            }
+
+            when (cur) {
+                is CborInteger -> pushHeaderByWidthCodeOntoStack(cur.majorType.value, cur.ulongValue, cur.wireWidthCode)
+                is CborSimpleValue ->
+                    pushHeaderByWidthCodeOntoStack(7, (cur.value.toInt() and 0xff).toULong(), cur.wireWidthCode)
+                is CborFloat -> {
+                    val code = cur.wireWidthCode
+                    pushHeaderByWidthCodeOntoStack(7, cur.rawWireArgumentBits(code), code)
+                }
+                else -> {
+                    val bodySeg = cur.cborSnapshot()!!
+                    stack.add(CursorFrame.Slice(bodySeg, 0L, bodySeg.byteSize()))
+                }
+            }
+
+            // Push inner tags innermost-to-outermost onto LIFO stack, and emit outermost tag directly
+            var t: CborTag = firstTag
+            while (true) {
+                val next = t.tag ?: break
+                pushHeaderByWidthCodeOntoStack(6, t.ulongValue, t.wireWidthCodeInt())
+                t = next
+            }
+            setHeaderByWidthCodeSmallBytes(6, t.ulongValue, t.wireWidthCodeInt())
+        }
+
+        private fun setHeaderByWidthCodeSmallBytes(
+            major: Int,
+            arg: ULong,
+            widthCode: Int,
+        ) {
+            val prefix = major.toULong() shl 5
+            when (widthCode) {
+                1 -> {
+                    smallBits = (prefix or (arg and 0x1fuL)) shl 56
+                    smallRem = 1
+                }
+                2 -> {
+                    smallBits = ((prefix or 24uL) shl 56) or ((arg and 0xffuL) shl 48)
+                    smallRem = 2
+                }
+                3 -> {
+                    smallBits = ((prefix or 25uL) shl 56) or ((arg and 0xffffuL) shl 40)
+                    smallRem = 3
+                }
+                4 -> {
+                    smallBits = ((prefix or 26uL) shl 56) or ((arg and 0xffffffffuL) shl 24)
+                    smallRem = 5
+                }
+                else -> {
+                    pushBigEndian8BytesToStack(arg)
+                    smallBits = (prefix or 27uL) shl 56
+                    smallRem = 1
+                }
+            }
+        }
+
+        private fun pushHeaderByWidthCodeOntoStack(
+            major: Int,
+            arg: ULong,
+            widthCode: Int,
+        ) {
+            val prefix = major shl 5
+            when (widthCode) {
+                1 -> stack.add(CursorFrame.RawByte(prefix or (arg.toInt() and 0x1f)))
+                2 -> {
+                    stack.add(CursorFrame.RawByte(arg.toInt() and 0xff))
+                    stack.add(CursorFrame.RawByte(prefix or 24))
+                }
+                3 -> {
+                    val v = arg.toInt()
+                    stack.add(CursorFrame.RawByte(v and 0xff))
+                    stack.add(CursorFrame.RawByte((v ushr 8) and 0xff))
+                    stack.add(CursorFrame.RawByte(prefix or 25))
+                }
+                4 -> {
+                    val v = arg.toLong()
+                    for (shift in 0..24 step 8) {
+                        stack.add(CursorFrame.RawByte(((v ushr shift) and 0xffL).toInt()))
+                    }
+                    stack.add(CursorFrame.RawByte(prefix or 26))
+                }
+                else -> {
+                    pushBigEndian8BytesToStack(arg)
+                    stack.add(CursorFrame.RawByte(prefix or 27))
+                }
+            }
         }
 
         private fun emitTagChainOutermostFirst(innermostTag: CborTag) {

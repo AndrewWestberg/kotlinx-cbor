@@ -716,6 +716,9 @@ internal fun isTagChainNormalized(tag: CborTag?): Boolean {
 @JvmSynthetic
 internal fun normalizeTagChain(tag: CborTag?): CborTag? {
     if (tag == null || isTagChainNormalized(tag)) return tag
+    if (tag.tag == null) {
+        return CborTag.programmatic(tag.ulongValue, null)
+    }
     val chain = ArrayList<CborTag>(2)
     var cur: CborTag? = tag
     while (cur != null) {
@@ -724,7 +727,7 @@ internal fun normalizeTagChain(tag: CborTag?): CborTag? {
     }
     var rebuilt: CborTag? = null
     for (i in chain.lastIndex downTo 0) {
-        rebuilt = CborTag(chain[i].ulongValue.toLong(), rebuilt)
+        rebuilt = CborTag.programmatic(chain[i].ulongValue, rebuilt)
     }
     return rebuilt
 }
@@ -1115,11 +1118,11 @@ private fun normalizeScalarItem(
             ) {
                 item
             } else {
-                CborFloat.trusted(
+                CborFloat.trustedWithWidthCode(
                     value = effectiveValue,
                     type = targetType,
                     tag = normTag,
-                    cbor = null,
+                    widthCode = 0,
                 )
             }
         }

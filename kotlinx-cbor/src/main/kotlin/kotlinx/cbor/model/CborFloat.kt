@@ -12,26 +12,25 @@ import java.lang.foreign.MemorySegment
 
 /** Floating-point values compare across encoding widths; NaN payloads remain distinct. */
 public class CborFloat private constructor(
-    value: Double?,
+    public val value: Double,
     type: CborOtherType,
     tag: CborTag?,
-    rawSlice: Any?,
     wireWidthCode: Int,
     trustedSlice: Boolean,
-) : CborOther(type, tag, rawSlice, trustedSlice) {
+) : CborOther(type, tag, null, trustedSlice = true) {
     @JvmOverloads
     public constructor(
         value: Double,
         type: CborOtherType = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT,
         tag: CborTag? = null,
-    ) : this(value, type, tag, null, 0, trustedSlice = false)
+    ) : this(value, type, tag, 0, trustedSlice = false)
 
     @JvmOverloads
     public constructor(
         value: Float,
         type: CborOtherType = CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT,
         tag: CborTag? = null,
-    ) : this(singleBitsToDoublePreservingNaN(value.toRawBits()), type, tag, null, 0, trustedSlice = false)
+    ) : this(singleBitsToDoublePreservingNaN(value.toRawBits()), type, tag, 0, trustedSlice = false)
 
     init {
         if (wireWidthCode != 0) {
@@ -46,16 +45,6 @@ public class CborFloat private constructor(
         }
     }
 
-    public val value: Double =
-        value ?: run {
-            val encoded = (rawSlice as? MemorySegment) ?: throw CborException("No CBOR slice or value provided for CborFloat")
-            when (type) {
-                CborOtherType.IEEE_754_HALF_PRECISION_FLOAT -> halfBitsToDouble(encoded.readShort(1).toInt())
-                CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT -> singleBitsToDoublePreservingNaN(encoded.readInt(1).toInt())
-                else -> Double.fromBits(encoded.readLong(1).toLong())
-            }
-        }
-
     /** Single-precision IEEE 754 view of [value] (preserving NaN sign and payload bits). */
     public val floatValue: Float
         get() = Float.fromBits(floatRawBits())
@@ -67,7 +56,8 @@ public class CborFloat private constructor(
     @JvmSynthetic
     internal fun floatRawBits(): Int = floatBitsPreservingNaN(value)
 
-    private fun rawWireArgumentBits(code: Int): ULong =
+    @JvmSynthetic
+    internal fun rawWireArgumentBits(code: Int): ULong =
         when (code) {
             3 -> (doubleToHalfBits(value) and 0xffff).toULong()
             4 -> floatRawBits().toUInt().toULong()
@@ -141,15 +131,34 @@ public class CborFloat private constructor(
             type: CborOtherType = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT,
             tag: CborTag? = null,
             cbor: MemorySegment?,
-        ): CborFloat = CborFloat(value, type, tag, cbor, 0, trustedSlice = false)
+        ): CborFloat {
+            if (cbor != null) {
+                validateOtherSlice(cbor, type, "CborFloat")
+            }
+            require(
+                type == CborOtherType.IEEE_754_HALF_PRECISION_FLOAT ||
+                    type == CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT ||
+                    type == CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT,
+            ) { "Invalid float type: $type" }
+            val resolved: Double =
+                value ?: run {
+                    val encoded = cbor ?: throw CborException("No CBOR slice or value provided for CborFloat")
+                    when (type) {
+                        CborOtherType.IEEE_754_HALF_PRECISION_FLOAT -> halfBitsToDouble(encoded.readShort(1).toInt())
+                        CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT -> singleBitsToDoublePreservingNaN(encoded.readInt(1).toInt())
+                        else -> Double.fromBits(encoded.readLong(1).toLong())
+                    }
+                }
+            return CborFloat(resolved, type, tag, wireWidthCodeFromRawSlice(cbor), trustedSlice = true)
+        }
 
         @JvmSynthetic
         internal fun trusted(
-            value: Double?,
+            value: Double,
             type: CborOtherType,
             tag: CborTag?,
             cbor: Any?,
-        ): CborFloat = CborFloat(value, type, tag, cbor, 0, trustedSlice = true)
+        ): CborFloat = CborFloat(value, type, tag, wireWidthCodeFromRawSlice(cbor), trustedSlice = true)
 
         @JvmSynthetic
         internal fun trusted(
@@ -157,7 +166,7 @@ public class CborFloat private constructor(
             type: CborOtherType,
             tag: CborTag?,
             wireLen: Int,
-        ): CborFloat = CborFloat(value, type, tag, null, wireWidthCodeFromLen(wireLen), trustedSlice = true)
+        ): CborFloat = CborFloat(value, type, tag, wireWidthCodeFromLen(wireLen), trustedSlice = true)
 
         @JvmSynthetic
         internal fun trustedWithWidthCode(
@@ -165,6 +174,6 @@ public class CborFloat private constructor(
             type: CborOtherType,
             tag: CborTag?,
             widthCode: Int,
-        ): CborFloat = CborFloat(value, type, tag, null, widthCode, trustedSlice = true)
+        ): CborFloat = CborFloat(value, type, tag, widthCode, trustedSlice = true)
     }
 }

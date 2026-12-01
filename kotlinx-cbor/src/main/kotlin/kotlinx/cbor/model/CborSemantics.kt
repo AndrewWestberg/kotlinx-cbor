@@ -3,8 +3,8 @@ package kotlinx.cbor.model
 /** Container keys can nest arbitrarily; hashing and equality must not recurse on untrusted input. */
 @JvmSynthetic
 internal fun containerHashCode(root: CborDataItem): Int {
-    if (root.hasCachedHash) return root.cachedHash
     if (root is CborArray) {
+        if (root.hasCachedHash) return root.cachedHash
         val arr = root.rawArrayOrNull()
         if (arr != null && arr.size <= 4) {
             var allScalars = true
@@ -21,7 +21,9 @@ internal fun containerHashCode(root: CborDataItem): Int {
                 return 31 * root.headerHashCode() + h
             }
         }
-    } else if (root !is CborMap) {
+    } else if (root is CborMap) {
+        if (root.hasCachedHash) return root.cachedHash
+    } else {
         return root.hashCode()
     }
 
@@ -103,11 +105,20 @@ internal fun containerHashCode(root: CborDataItem): Int {
                 if (child.canPropagateInvalidation()) {
                     child.addCachedParent(curOwner)
                 }
-                if (child.hasCachedHash) {
-                    curResult = 31 * curResult + child.cachedHash
-                } else if (child is CborArray || child is CborMap) {
-                    descendChild = child
-                    break
+                if (child is CborArray) {
+                    if (child.hasCachedHash) {
+                        curResult = 31 * curResult + child.cachedHash
+                    } else {
+                        descendChild = child
+                        break
+                    }
+                } else if (child is CborMap) {
+                    if (child.hasCachedHash) {
+                        curResult = 31 * curResult + child.cachedHash
+                    } else {
+                        descendChild = child
+                        break
+                    }
                 } else {
                     curResult = 31 * curResult + child.hashCode()
                 }
@@ -121,11 +132,20 @@ internal fun containerHashCode(root: CborDataItem): Int {
                 if (child.canPropagateInvalidation()) {
                     child.addCachedParent(curOwner)
                 }
-                if (child.hasCachedHash) {
-                    curResult = 31 * curResult + child.cachedHash
-                } else if (child is CborArray || child is CborMap) {
-                    descendChild = child
-                    break
+                if (child is CborArray) {
+                    if (child.hasCachedHash) {
+                        curResult = 31 * curResult + child.cachedHash
+                    } else {
+                        descendChild = child
+                        break
+                    }
+                } else if (child is CborMap) {
+                    if (child.hasCachedHash) {
+                        curResult = 31 * curResult + child.cachedHash
+                    } else {
+                        descendChild = child
+                        break
+                    }
                 } else {
                     curResult = 31 * curResult + child.hashCode()
                 }
@@ -139,11 +159,19 @@ internal fun containerHashCode(root: CborDataItem): Int {
                     if (valItem.canPropagateInvalidation()) {
                         valItem.addCachedParent(curOwner)
                     }
-                    if (valItem.hasCachedHash) {
-                        curResult += curKeyHash xor valItem.cachedHash
-                        continue
+                    if (valItem is CborArray) {
+                        if (valItem.hasCachedHash) {
+                            curResult += curKeyHash xor valItem.cachedHash
+                            continue
+                        }
+                        descendChild = valItem
+                        break
                     }
-                    if (valItem is CborArray || valItem is CborMap) {
+                    if (valItem is CborMap) {
+                        if (valItem.hasCachedHash) {
+                            curResult += curKeyHash xor valItem.cachedHash
+                            continue
+                        }
                         descendChild = valItem
                         break
                     }
@@ -184,12 +212,22 @@ internal fun containerHashCode(root: CborDataItem): Int {
                 if (keyItem.canPropagateInvalidation()) {
                     keyItem.addCachedParent(curOwner)
                 }
-                if (keyItem.hasCachedHash) {
-                    curKeyHash = keyItem.cachedHash
-                } else if (keyItem is CborArray || keyItem is CborMap) {
-                    curAwaitingKey = true
-                    descendChild = keyItem
-                    break
+                if (keyItem is CborArray) {
+                    if (keyItem.hasCachedHash) {
+                        curKeyHash = keyItem.cachedHash
+                    } else {
+                        curAwaitingKey = true
+                        descendChild = keyItem
+                        break
+                    }
+                } else if (keyItem is CborMap) {
+                    if (keyItem.hasCachedHash) {
+                        curKeyHash = keyItem.cachedHash
+                    } else {
+                        curAwaitingKey = true
+                        descendChild = keyItem
+                        break
+                    }
                 } else {
                     curKeyHash = keyItem.hashCode()
                 }
@@ -223,8 +261,14 @@ internal fun containerHashCode(root: CborDataItem): Int {
         }
 
         val computed = 31 * curOwner.headerHashCode() + curResult
-        curOwner.cachedHash = computed
-        curOwner.hasCachedHash = true
+        if (curOwner is CborArray) {
+            curOwner.cachedHash = computed
+            curOwner.hasCachedHash = true
+        } else {
+            val mapOwner = curOwner as CborMap
+            mapOwner.cachedHash = computed
+            mapOwner.hasCachedHash = true
+        }
         if (sp == 0) {
             return computed
         }
@@ -271,7 +315,7 @@ internal fun containerEquals(
     while (true) {
         if (a === b) {
             equal = true
-        } else if (a.hasCachedHash && b.hasCachedHash && a.cachedHash != b.cachedHash) {
+        } else if (cachedHashMismatch(a, b)) {
             equal = false
         } else if (!a.headerEquals(b)) {
             equal = false
@@ -292,7 +336,7 @@ internal fun containerEquals(
                     val cb = listB[idx]
                     idx++
                     if (ca === cb) continue
-                    if (ca.hasCachedHash && cb.hasCachedHash && ca.cachedHash != cb.cachedHash) {
+                    if (cachedHashMismatch(ca, cb)) {
                         mismatch = true
                         break
                     }
@@ -365,9 +409,7 @@ internal fun containerEquals(
                     vB = e.value
                 }
 
-                if ((kA.hasCachedHash && kB.hasCachedHash && kA.cachedHash != kB.cachedHash) ||
-                    (vA.hasCachedHash && vB.hasCachedHash && vA.cachedHash != vB.cachedHash)
-                ) {
+                if (cachedHashMismatch(kA, kB) || cachedHashMismatch(vA, vB)) {
                     equal = false
                 } else if (vA !is CborArray && vA !is CborMap && vB !is CborArray && vB !is CborMap) {
                     if (vA === vB || vA == vB) {
@@ -467,7 +509,7 @@ private class EqualityFrame private constructor(
                 val cb = listB[index]
                 index++
                 if (ca === cb) continue
-                if (ca.hasCachedHash && cb.hasCachedHash && ca.cachedHash != cb.cachedHash) {
+                if (cachedHashMismatch(ca, cb)) {
                     equal = false
                     return false
                 }
@@ -633,4 +675,23 @@ private fun extractFlatKvs(
 private fun mixMapEqBucket(h: Int): Int {
     val x = h xor (h ushr 16)
     return x * -0x7a143595
+}
+
+private fun cachedHashMismatch(
+    a: CborDataItem,
+    b: CborDataItem,
+): Boolean {
+    val hashA =
+        when (a) {
+            is CborArray -> if (a.hasCachedHash) a.cachedHash else return false
+            is CborMap -> if (a.hasCachedHash) a.cachedHash else return false
+            else -> return false
+        }
+    val hashB =
+        when (b) {
+            is CborArray -> if (b.hasCachedHash) b.cachedHash else return false
+            is CborMap -> if (b.hasCachedHash) b.cachedHash else return false
+            else -> return false
+        }
+    return hashA != hashB
 }

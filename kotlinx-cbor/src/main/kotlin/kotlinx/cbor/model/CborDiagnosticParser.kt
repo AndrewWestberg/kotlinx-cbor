@@ -1110,8 +1110,7 @@ private class CborDiagnosticParser(
         }
         validateWidthFitsArgument(ulongValue, widthIndicator, "CBOR tag $ulongValue", offset)
         validatePreferredWidthIfNeeded(ulongValue, widthIndicator, "CBOR tag $ulongValue", offset)
-        val slice = encodeHeaderSlice(CborMajorType.TAG.value, widthIndicator, ulongValue)
-        return CborTag.trusted(ulongValue, outerTag, slice)
+        return CborTag.trusted(ulongValue, outerTag, 1 + (1 shl widthIndicator))
     }
 
     private fun buildNumberDataItem(
@@ -1179,12 +1178,11 @@ private class CborDiagnosticParser(
         offset: Int,
     ): CborInteger {
         if (widthIndicator < 0) {
-            return CborInteger.trusted(ulongArg, majorType, tag, null)
+            return CborInteger.trustedWithWidthCode(ulongArg, majorType, tag, 0)
         }
         validateWidthFitsArgument(ulongArg, widthIndicator, "CBOR integer wire argument $ulongArg", offset)
         validatePreferredWidthIfNeeded(ulongArg, widthIndicator, "CBOR integer wire argument $ulongArg", offset)
-        val slice = encodeHeaderSlice(majorType.value, widthIndicator, ulongArg)
-        return CborInteger.trusted(ulongArg, majorType, tag, slice)
+        return CborInteger.trusted(ulongArg, majorType, tag, 1 + (1 shl widthIndicator))
     }
 
     private fun buildFloatItem(
@@ -1198,42 +1196,30 @@ private class CborDiagnosticParser(
                 1 -> {
                     val halfBits = if (value.isNaN()) 0x7e00 else doubleToHalfBits(value)
                     val narrowed = halfBitsToDouble(halfBits)
-                    val bytes =
-                        byteArrayOf(
-                            0xf9.toByte(),
-                            ((halfBits ushr 8) and 0xff).toByte(),
-                            (halfBits and 0xff).toByte(),
-                        )
                     CborFloat.trusted(
                         narrowed,
                         CborOtherType.IEEE_754_HALF_PRECISION_FLOAT,
                         tag,
-                        MemorySegment.ofArray(bytes),
+                        3,
                     )
                 }
                 2 -> {
                     val singleBits = if (value.isNaN()) 0x7fc00000 else floatBitsPreservingNaN(value)
                     val narrowed = singleBitsToDoublePreservingNaN(singleBits)
-                    val bytes = ByteArray(5)
-                    bytes[0] = 0xfa.toByte()
-                    writeBigEndianToArray(bytes, 1, singleBits.toUInt().toULong(), 4)
                     CborFloat.trusted(
                         narrowed,
                         CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT,
                         tag,
-                        MemorySegment.ofArray(bytes),
+                        5,
                     )
                 }
                 3 -> {
                     val rawBits = if (value.isNaN()) 0x7ff8000000000000L else value.toRawBits()
-                    val bytes = ByteArray(9)
-                    bytes[0] = 0xfb.toByte()
-                    writeBigEndianToArray(bytes, 1, rawBits.toULong(), 8)
                     CborFloat.trusted(
                         Double.fromBits(rawBits),
                         CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT,
                         tag,
-                        MemorySegment.ofArray(bytes),
+                        9,
                     )
                 }
                 else -> {
@@ -2189,18 +2175,6 @@ private class CborDiagnosticParser(
         if (!fits) {
             fail("Encoding indicator '_$widthIndicator' is too narrow for $desc", offset)
         }
-    }
-
-    private fun encodeHeaderSlice(
-        major: Int,
-        widthIndicator: Int,
-        arg: ULong,
-    ): MemorySegment {
-        val argBytes = 1 shl widthIndicator
-        val bytes = ByteArray(1 + argBytes)
-        bytes[0] = ((major shl 5) or (24 + widthIndicator)).toByte()
-        writeBigEndianToArray(bytes, 1, arg, argBytes)
-        return MemorySegment.ofArray(bytes)
     }
 
     private fun encodePayloadSlice(

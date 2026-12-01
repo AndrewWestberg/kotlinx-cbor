@@ -2,7 +2,6 @@ package kotlinx.cbor.model
 
 import kotlinx.cbor.CborException
 import kotlinx.cbor.buffer.LongByteBuffer
-import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import kotlinx.cbor.ktx.readByte
 import java.lang.foreign.MemorySegment
 
@@ -13,20 +12,10 @@ import java.lang.foreign.MemorySegment
  * [tag] points outward to any enclosing tag; encoding therefore visits outermost tags first.
  */
 public class CborTag private constructor(
-    explicitBits: Long,
-    hasExplicitValue: Boolean,
+    rawBits: Long,
     public val tag: CborTag?,
-    rawSlice: Any?,
-    wireLen: Int,
-    trustedSlice: Boolean,
+    private val wireWidthCode: Byte,
 ) {
-    private val wireWidthCode: Byte =
-        if (wireLen > 0) {
-            wireWidthCodeFromLen(wireLen).toByte()
-        } else {
-            wireWidthCodeFromRawSlice(rawSlice).toByte()
-        }
-
     @get:JvmSynthetic
     internal val hasRawWire: Boolean
         get() = wireWidthCode != 0.toByte()
@@ -36,9 +25,6 @@ public class CborTag private constructor(
 
     @JvmSynthetic
     internal fun wireWidthCodeInt(): Int = wireWidthCode.toInt()
-
-    @JvmSynthetic
-    internal fun rawWireOrNull(): Any? = cbor
 
     @JvmSynthetic
     internal fun rawByteSizeOrNull(): Long? {
@@ -75,25 +61,17 @@ public class CborTag private constructor(
     public constructor(
         value: Long,
         tag: CborTag? = null,
-    ) : this(value, true, tag, null, 0, trustedSlice = true)
+    ) : this(value, tag, 0)
 
     @JvmOverloads
     public constructor(
         value: Int,
         tag: CborTag? = null,
-    ) : this(value.toLong(), true, tag, null, 0, trustedSlice = true)
+    ) : this(value.toLong(), tag, 0)
 
     /** Unsigned 64-bit CBOR tag number (`0..2^64-1`). */
     @get:JvmName("getUlongValue")
-    public val ulongValue: ULong =
-        if (trustedSlice) {
-            explicitBits.toULong()
-        } else {
-            decodeOrValidateTag(
-                if (hasExplicitValue) explicitBits.toULong() else null,
-                rawSlice as? MemorySegment,
-            )
-        }
+    public val ulongValue: ULong = rawBits.toULong()
 
     /** Signed 64-bit representation of [ulongValue] for Java interoperability (`Long.compareUnsigned` / `Long.toUnsignedString`). */
     public val tagNumber: Long
@@ -102,25 +80,6 @@ public class CborTag private constructor(
     @get:JvmSynthetic
     internal val additionalInfo: AdditionalInfo
         get() = AdditionalInfo.ofLength(ulongValue)
-
-    private fun decodeOrValidateTag(
-        explicitValue: ULong?,
-        slice: MemorySegment?,
-    ): ULong {
-        if (slice != null) {
-            val decoded = validateDiscreteNumberSlice(slice, CborMajorType.TAG, "CborTag")
-            if (explicitValue != null && explicitValue != decoded) {
-                val initial = slice.readByte(0L).toInt() and 0xff
-                throw CborException(
-                    "CborTag value ($explicitValue) does not match CBOR slice value ($decoded)",
-                    offset = 0L,
-                    offendingByte = initial,
-                )
-            }
-            return explicitValue ?: decoded
-        }
-        return explicitValue ?: throw CborException("No CBOR slice provided for CborTag")
-    }
 
     private fun ownEncodedSize(): ULong =
         rawByteSizeOrNull()?.toULong()
@@ -151,14 +110,42 @@ public class CborTag private constructor(
         }
         for (i in tags.lastIndex downTo 0) {
             val item = tags[i]
-            val encoded = item.cbor
-            if (encoded != null) {
-                buf.put(encoded.asLongByteBuffer())
+            val code = item.wireWidthCode.toInt()
+            if (code != 0) {
+                writeTagHeaderByWidthCode(buf, item.ulongValue, code)
             } else {
                 writeTagDefiniteHeader(buf, item.ulongValue, item.additionalInfo)
             }
         }
         return buf.flip()
+    }
+
+    private fun writeTagHeaderByWidthCode(
+        buf: LongByteBuffer,
+        argument: ULong,
+        widthCode: Int,
+    ) {
+        val majorBits = CborMajorType.TAG.value shl 5
+        when (widthCode) {
+            1 -> buf.put((majorBits or (argument.toInt() and 0x1f)).toByte())
+            2 -> {
+                buf.put((majorBits or AdditionalInfo.ONE_BYTE.value).toByte())
+                buf.put(argument.toByte())
+            }
+            3 -> {
+                buf.put((majorBits or AdditionalInfo.TWO_BYTES.value).toByte())
+                buf.putShort(argument.toShort())
+            }
+            4 -> {
+                buf.put((majorBits or AdditionalInfo.FOUR_BYTES.value).toByte())
+                buf.putInt(argument.toInt())
+            }
+            5 -> {
+                buf.put((majorBits or AdditionalInfo.EIGHT_BYTES.value).toByte())
+                buf.putLong(argument.toLong())
+            }
+            else -> writeTagDefiniteHeader(buf, argument, AdditionalInfo.ofLength(argument))
+        }
     }
 
     private fun writeTagDefiniteHeader(
@@ -225,45 +212,161 @@ public class CborTag private constructor(
     }
 
     public companion object {
+        private val CANONICAL_OUTER_SMALL: Array<CborTag> =
+            Array(64) { i ->
+                CborTag(i.toLong(), null, if (i < 24) 1 else 2)
+            }
+
+        private val PROGRAMMATIC_OUTER_SMALL: Array<CborTag> =
+            Array(64) { i ->
+                CborTag(i.toLong(), null, 0)
+            }
+
+        private val CANONICAL_OUTER_96: CborTag = CborTag(96L, null, 2)
+        private val CANONICAL_OUTER_97: CborTag = CborTag(97L, null, 2)
+        private val CANONICAL_OUTER_98: CborTag = CborTag(98L, null, 2)
+        private val CANONICAL_OUTER_100: CborTag = CborTag(100L, null, 2)
+        private val CANONICAL_OUTER_121: CborTag = CborTag(121L, null, 2)
+        private val CANONICAL_OUTER_122: CborTag = CborTag(122L, null, 2)
+        private val CANONICAL_OUTER_123: CborTag = CborTag(123L, null, 2)
+        private val CANONICAL_OUTER_124: CborTag = CborTag(124L, null, 2)
+        private val CANONICAL_OUTER_125: CborTag = CborTag(125L, null, 2)
+        private val CANONICAL_OUTER_126: CborTag = CborTag(126L, null, 2)
+        private val CANONICAL_OUTER_127: CborTag = CborTag(127L, null, 2)
+        private val CANONICAL_OUTER_258: CborTag = CborTag(FINITE_SET, null, 3)
+        private val CANONICAL_OUTER_259: CborTag = CborTag(EXPLICIT_MAP, null, 3)
+        private val CANONICAL_OUTER_260: CborTag = CborTag(260L, null, 3)
+        private val CANONICAL_OUTER_261: CborTag = CborTag(261L, null, 3)
+        private val CANONICAL_OUTER_1004: CborTag = CborTag(1004L, null, 3)
+        private val CANONICAL_OUTER_55799: CborTag = CborTag(SELF_DESCRIBED_CBOR, null, 3)
+
+        private val PROGRAMMATIC_OUTER_258: CborTag = CborTag(FINITE_SET, null, 0)
+        private val PROGRAMMATIC_OUTER_259: CborTag = CborTag(EXPLICIT_MAP, null, 0)
+        private val PROGRAMMATIC_OUTER_55799: CborTag = CborTag(SELF_DESCRIBED_CBOR, null, 0)
+
+        private fun canonicalOuterFlyweightOrNull(
+            ulongValue: ULong,
+            widthCode: Int,
+        ): CborTag? {
+            if (ulongValue < 64uL) {
+                val expectedCode = if (ulongValue < 24uL) 1 else 2
+                return if (widthCode == expectedCode) CANONICAL_OUTER_SMALL[ulongValue.toInt()] else null
+            }
+            return when (widthCode) {
+                2 ->
+                    when (ulongValue) {
+                        96uL -> CANONICAL_OUTER_96
+                        97uL -> CANONICAL_OUTER_97
+                        98uL -> CANONICAL_OUTER_98
+                        100uL -> CANONICAL_OUTER_100
+                        121uL -> CANONICAL_OUTER_121
+                        122uL -> CANONICAL_OUTER_122
+                        123uL -> CANONICAL_OUTER_123
+                        124uL -> CANONICAL_OUTER_124
+                        125uL -> CANONICAL_OUTER_125
+                        126uL -> CANONICAL_OUTER_126
+                        127uL -> CANONICAL_OUTER_127
+                        else -> null
+                    }
+                3 ->
+                    when (ulongValue) {
+                        258uL -> CANONICAL_OUTER_258
+                        259uL -> CANONICAL_OUTER_259
+                        260uL -> CANONICAL_OUTER_260
+                        261uL -> CANONICAL_OUTER_261
+                        1004uL -> CANONICAL_OUTER_1004
+                        55799uL -> CANONICAL_OUTER_55799
+                        else -> null
+                    }
+                else -> null
+            }
+        }
+
+        private fun programmaticOuterFlyweightOrNull(ulongValue: ULong): CborTag? {
+            if (ulongValue < 64uL) {
+                return PROGRAMMATIC_OUTER_SMALL[ulongValue.toInt()]
+            }
+            return when (ulongValue) {
+                258uL -> PROGRAMMATIC_OUTER_258
+                259uL -> PROGRAMMATIC_OUTER_259
+                55799uL -> PROGRAMMATIC_OUTER_55799
+                else -> null
+            }
+        }
+
+        @JvmSynthetic
+        internal fun programmatic(
+            ulongValue: ULong,
+            tag: CborTag? = null,
+        ): CborTag {
+            if (tag == null) {
+                programmaticOuterFlyweightOrNull(ulongValue)?.let { return it }
+            }
+            return CborTag(ulongValue.toLong(), tag, 0)
+        }
+
         @JvmSynthetic
         public operator fun invoke(
             value: ULong,
             tag: CborTag? = null,
-        ): CborTag = CborTag(value.toLong(), tag)
+        ): CborTag = programmatic(value, tag)
 
         @JvmSynthetic
         public operator fun invoke(
             value: UInt,
             tag: CborTag? = null,
-        ): CborTag = CborTag(value.toULong().toLong(), tag)
+        ): CborTag = programmatic(value.toULong(), tag)
 
         @JvmSynthetic
         internal operator fun invoke(
             value: ULong? = null,
             tag: CborTag? = null,
             cbor: MemorySegment?,
-        ): CborTag = CborTag(value?.toLong() ?: 0L, value != null, tag, cbor, 0, trustedSlice = false)
+        ): CborTag {
+            val resolved: ULong =
+                if (cbor != null) {
+                    val decoded = validateDiscreteNumberSlice(cbor, CborMajorType.TAG, "CborTag")
+                    if (value != null && value != decoded) {
+                        val initial = cbor.readByte(0L).toInt() and 0xff
+                        throw CborException(
+                            "CborTag value ($value) does not match CBOR slice value ($decoded)",
+                            offset = 0L,
+                            offendingByte = initial,
+                        )
+                    }
+                    value ?: decoded
+                } else {
+                    value ?: throw CborException("No CBOR slice provided for CborTag")
+                }
+            val code = wireWidthCodeFromRawSlice(cbor)
+            return if (code != 0) trustedWithWidthCode(resolved, tag, code) else programmatic(resolved, tag)
+        }
 
         @JvmSynthetic
         internal fun trusted(
             ulongValue: ULong,
             tag: CborTag?,
             cbor: Any,
-        ): CborTag = CborTag(ulongValue.toLong(), true, tag, cbor, 0, trustedSlice = true)
+        ): CborTag = trustedWithWidthCode(ulongValue, tag, wireWidthCodeFromRawSlice(cbor))
 
         @JvmSynthetic
         internal fun trusted(
             ulongValue: ULong,
             tag: CborTag?,
             wireLen: Int,
-        ): CborTag = CborTag(ulongValue.toLong(), true, tag, null, wireLen, trustedSlice = true)
+        ): CborTag = trustedWithWidthCode(ulongValue, tag, wireWidthCodeFromLen(wireLen))
 
         @JvmSynthetic
         internal fun trustedWithWidthCode(
             ulongValue: ULong,
             tag: CborTag?,
             widthCode: Int,
-        ): CborTag = CborTag(ulongValue.toLong(), true, tag, null, wireLenFromWidthCode(widthCode), trustedSlice = true)
+        ): CborTag {
+            if (tag == null) {
+                canonicalOuterFlyweightOrNull(ulongValue, widthCode)?.let { return it }
+            }
+            return CborTag(ulongValue.toLong(), tag, widthCode.toByte())
+        }
 
         public const val STANDARD_DATE_TIME: Long = 0L
         public const val EPOCH_DATE_TIME: Long = 1L

@@ -185,7 +185,7 @@ public object CborTags {
         return if (code != 0) {
             CborTag.trustedWithWidthCode(orig.ulongValue, enclosing, code)
         } else {
-            CborTag(orig.ulongValue, enclosing)
+            CborTag.programmatic(orig.ulongValue, enclosing)
         }
     }
 

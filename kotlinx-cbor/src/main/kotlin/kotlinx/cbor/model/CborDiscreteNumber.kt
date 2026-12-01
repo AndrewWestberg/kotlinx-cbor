@@ -57,9 +57,6 @@ public sealed class CborDiscreteNumber protected constructor(
         get() = (flags and WIRE_WIDTH_MASK) != 0
 
     @JvmSynthetic
-    override fun rawWireOrNull(): Any? = cbor
-
-    @JvmSynthetic
     override fun rawByteSizeOrNull(): Long? {
         val c = wireWidthCode
         return if (c == 0) null else wireLenFromWidthCode(c).toLong()

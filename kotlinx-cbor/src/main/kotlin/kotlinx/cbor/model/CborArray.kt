@@ -11,6 +11,7 @@ import java.math.BigInteger
 private class ArrayAux(
     cachedParents: Any? = null,
     var chunkWriterFlow: Flow<CborDataItem>? = null,
+    var cachedHash: Int = 0,
 ) : ContainerAux(cachedParents = cachedParents)
 
 /**
@@ -191,6 +192,27 @@ public class CborArray
             val aux = ArrayAux(cachedParents = existing)
             parentState = aux
             return aux
+        }
+
+        @get:JvmSynthetic
+        @set:JvmSynthetic
+        internal var hasCachedHash: Boolean
+            get() = (flags and FLAG_HAS_CACHED_HASH) != 0
+            set(value) {
+                flags = if (value) flags or FLAG_HAS_CACHED_HASH else flags and FLAG_HAS_CACHED_HASH.inv()
+            }
+
+        @get:JvmSynthetic
+        @set:JvmSynthetic
+        internal var cachedHash: Int
+            get() = (parentState as? ArrayAux)?.cachedHash ?: 0
+            set(value) {
+                (ensureContainerAux() as ArrayAux).cachedHash = value
+            }
+
+        @JvmSynthetic
+        internal fun clearCachedHash() {
+            (parentState as? ArrayAux)?.cachedHash = 0
         }
 
         private fun chunkWriterFlowOrNull(): Flow<CborDataItem>? = (parentState as? ArrayAux)?.chunkWriterFlow

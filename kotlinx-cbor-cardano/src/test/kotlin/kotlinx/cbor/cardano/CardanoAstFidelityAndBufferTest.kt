@@ -538,4 +538,19 @@ class CardanoAstFidelityAndBufferTest {
         }
         assertEquals(1L, emptyMapBuf.position())
     }
+
+    @Test
+    fun `KeepRaw fromDataItem preserves exact wire widths for decoded scalars and tags and encodes programmatic items canonically`() {
+        val overlongTaggedScalarHex = "d9001ed818190005"
+        val decoded = Cbor.decodeFull(overlongTaggedScalarHex.hexToByteArray())
+        val keepRawDecoded = KeepRaw.fromDataItem(decoded, CardanoEra.CONWAY) { (it as CborInteger).longValueExact() }
+        assertEquals(5L, keepRawDecoded.value)
+        assertEquals(overlongTaggedScalarHex, keepRawDecoded.rawBytes().toHexString())
+        assertEquals(overlongTaggedScalarHex, CardanoCbor.CONWAY.encodeToByteArray(keepRawDecoded.toDataItem()).toHexString())
+
+        val programmatic = CborInteger(5L, CborTag(24uL, CborTag(30uL)))
+        val keepRawProgrammatic = KeepRaw.fromDataItem(programmatic, CardanoEra.CONWAY) { (it as CborInteger).longValueExact() }
+        assertEquals(5L, keepRawProgrammatic.value)
+        assertEquals("d81ed81805", keepRawProgrammatic.rawBytes().toHexString())
+    }
 }

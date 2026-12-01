@@ -11,11 +11,16 @@ import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
 import java.util.Arrays
 
+private const val BYTE_STRING_DEPTH_SHIFT: Int = 6
+private const val BYTE_STRING_LOW_FLAGS_MASK: Int = (1 shl BYTE_STRING_DEPTH_SHIFT) - 1
+private const val BYTE_STRING_DEPTH_MAX_INLINE: Int = 0x3FF_FFFF
+
 private class ByteStringChunkState(
     var cachedBuffer: LongByteBuffer?,
     val chunkWriterFlow: Flow<CborByteString>?,
     val rawChunks: MutableList<CborByteString>?,
     var collectedChunks: MutableList<CborByteString>? = null,
+    var overflowParsedDepth: Int = 0,
 ) : ContainerAux()
 
 /** Byte strings compare by content, independently of chunk boundaries and buffer cursors. */
@@ -156,6 +161,27 @@ public class CborByteString
 
         public val chunked: Boolean
             get() = (flags and FLAG_CHUNKED) != 0
+
+        @get:JvmSynthetic
+        @set:JvmSynthetic
+        internal var parsedDepth: Int
+            get() {
+                val inlineDepth = flags ushr BYTE_STRING_DEPTH_SHIFT
+                return if (inlineDepth == BYTE_STRING_DEPTH_MAX_INLINE) {
+                    (payloadState as? ByteStringChunkState)?.overflowParsedDepth ?: BYTE_STRING_DEPTH_MAX_INLINE
+                } else {
+                    inlineDepth
+                }
+            }
+            set(value) {
+                val nonNeg = if (value < 0) 0 else value
+                if (nonNeg < BYTE_STRING_DEPTH_MAX_INLINE) {
+                    flags = (flags and BYTE_STRING_LOW_FLAGS_MASK) or (nonNeg shl BYTE_STRING_DEPTH_SHIFT)
+                } else {
+                    flags = (flags and BYTE_STRING_LOW_FLAGS_MASK) or (BYTE_STRING_DEPTH_MAX_INLINE shl BYTE_STRING_DEPTH_SHIFT)
+                    (ensureContainerAux() as ByteStringChunkState).overflowParsedDepth = nonNeg
+                }
+            }
 
         // Either null, LongByteBuffer (definite cached buffer), or ByteStringChunkState (chunked/flow/chunks).
         private var payloadState: Any? = null
@@ -696,6 +722,7 @@ public class CborByteString
                 rawChunks = chunkState?.rawChunks,
                 trustedSlice = slice != null,
             ).also { copy ->
+                copy.parsedDepth = parsedDepth
                 if (chunkState != null) {
                     (copy.payloadState as? ByteStringChunkState)?.collectedChunks = chunkState.collectedChunks
                     if (chunkState.rawChunks != null) {
