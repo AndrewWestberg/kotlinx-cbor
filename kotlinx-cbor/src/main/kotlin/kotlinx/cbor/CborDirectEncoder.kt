@@ -253,6 +253,41 @@ internal object CborDirectEncoder {
         return EncoderContext(config, retainSlices, negZeroBypass)
     }
 
+    @JvmSynthetic
+    internal fun newCanonicalKeyContext(config: CborEncoderConfig): Any =
+        EncoderContext(config = config, retainSlices = false, negZeroBypass = null)
+
+    @JvmSynthetic
+    internal fun computeCanonicalKeyLength(
+        ctxObj: Any,
+        key: CborDataItem,
+    ): Int {
+        val ctx = ctxObj as EncoderContext
+        val kLenLong = computeLength(ctx, key, true, 0)
+        if (kLenLong > Int.MAX_VALUE.toLong()) {
+            throw CborException("Canonical map key length $kLenLong exceeds JVM ByteArray limit")
+        }
+        return kLenLong.toInt()
+    }
+
+    @JvmSynthetic
+    internal fun writeCanonicalKeySegment(
+        ctxObj: Any,
+        key: CborDataItem,
+        dstObj: Any,
+        kStart: Long,
+    ): Long {
+        val ctx = ctxObj as EncoderContext
+        val dst = dstObj as MemorySegment
+        val saved = ctx.scratch
+        ctx.scratch = null
+        return try {
+            writeSegment(ctx, key, true, dst, kStart, 0)
+        } finally {
+            ctx.scratch = saved
+        }
+    }
+
     private fun validateTargetBufferSpace(
         buffer: LongByteBuffer,
         exactLen: Long,
