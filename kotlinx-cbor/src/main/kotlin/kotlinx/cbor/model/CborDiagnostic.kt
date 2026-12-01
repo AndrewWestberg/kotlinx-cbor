@@ -1,5 +1,6 @@
 package kotlinx.cbor.model
 
+import kotlinx.cbor.doubleToHalfBits
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
 import java.math.BigDecimal
@@ -7,6 +8,9 @@ import java.util.Collections
 import java.util.IdentityHashMap
 
 private const val HEX_DIGITS = "0123456789abcdef"
+private const val CANONICAL_HALF_NAN_BITS: Int = 0x7e00
+private const val CANONICAL_SINGLE_NAN_BITS: Int = 0x7fc00000
+private const val CANONICAL_DOUBLE_NAN_BITS: Long = 0x7ff8000000000000L
 
 @JvmSynthetic
 internal fun formatCborDiagnostic(
@@ -15,6 +19,47 @@ internal fun formatCborDiagnostic(
     interpretBignums: Boolean = false,
 ): String {
     val sb = StringBuilder()
+    appendCborDiagnostic(
+        sb = sb,
+        root = root,
+        includeEncodingIndicators = includeEncodingIndicators,
+        interpretBignums = interpretBignums,
+    )
+    return sb.toString()
+}
+
+@JvmSynthetic
+internal fun formatCborDiagnosticSequence(
+    items: Iterable<CborDataItem>,
+    includeEncodingIndicators: Boolean = true,
+    interpretBignums: Boolean = true,
+): String {
+    val iterator = items.iterator()
+    if (!iterator.hasNext()) return ""
+    val sb = StringBuilder()
+    var first = true
+    while (iterator.hasNext()) {
+        if (first) {
+            first = false
+        } else {
+            sb.append(", ")
+        }
+        appendCborDiagnostic(
+            sb = sb,
+            root = iterator.next(),
+            includeEncodingIndicators = includeEncodingIndicators,
+            interpretBignums = interpretBignums,
+        )
+    }
+    return sb.toString()
+}
+
+private fun appendCborDiagnostic(
+    sb: StringBuilder,
+    root: CborDataItem,
+    includeEncodingIndicators: Boolean,
+    interpretBignums: Boolean,
+) {
     val stack = ArrayDeque<DiagnosticFrame>()
     var activeContainers: MutableSet<CborDataItem>? = null
     var current: CborDataItem? = root
@@ -142,8 +187,6 @@ internal fun formatCborDiagnostic(
         current = advanceStack(stack, activeContainers, sb)
         if (current == null) break
     }
-
-    return sb.toString()
 }
 
 private fun advanceStack(
@@ -362,12 +405,40 @@ private fun appendScalarItem(
         }
         is CborFloat -> {
             val v = item.value
-            when {
-                v.isNaN() -> sb.append("NaN")
-                v == Double.POSITIVE_INFINITY -> sb.append("Infinity")
-                v == Double.NEGATIVE_INFINITY -> sb.append("-Infinity")
-                v == 0.0 && v.toRawBits() == Long.MIN_VALUE -> sb.append("-0.0")
-                else -> sb.append(formatFiniteFloat(v))
+            if (v.isNaN()) {
+                when (item.type) {
+                    CborOtherType.IEEE_754_HALF_PRECISION_FLOAT -> {
+                        val halfBits = doubleToHalfBits(v) and 0xffff
+                        if (halfBits != CANONICAL_HALF_NAN_BITS) {
+                            appendFloatHexLiteral(sb, halfBits.toULong(), 2)
+                            return
+                        }
+                    }
+                    CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT -> {
+                        val singleBits = item.floatRawBits()
+                        if (singleBits != CANONICAL_SINGLE_NAN_BITS) {
+                            appendFloatHexLiteral(sb, singleBits.toUInt().toULong(), 4)
+                            return
+                        }
+                    }
+                    CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT -> {
+                        val doubleBits = v.toRawBits()
+                        if (doubleBits != CANONICAL_DOUBLE_NAN_BITS) {
+                            appendFloatHexLiteral(sb, doubleBits.toULong(), 8)
+                            return
+                        }
+                    }
+                    else -> {}
+                }
+                sb.append("NaN")
+            } else if (v == Double.POSITIVE_INFINITY) {
+                sb.append("Infinity")
+            } else if (v == Double.NEGATIVE_INFINITY) {
+                sb.append("-Infinity")
+            } else if (v == 0.0 && v.toRawBits() == Long.MIN_VALUE) {
+                sb.append("-0.0")
+            } else {
+                sb.append(formatFiniteFloat(v))
             }
             if (includeEncodingIndicators) {
                 when (item.type) {
@@ -456,6 +527,19 @@ private fun widthIndicatorFor(
         AdditionalInfo.EIGHT_BYTES -> "_3"
         else -> null
     }
+}
+
+private fun appendFloatHexLiteral(
+    sb: StringBuilder,
+    bits: ULong,
+    byteCount: Int,
+) {
+    sb.append("float'")
+    for (i in (byteCount - 1) downTo 0) {
+        val u = ((bits shr (i * 8)) and 0xffuL).toInt()
+        sb.append(HEX_DIGITS[u ushr 4]).append(HEX_DIGITS[u and 0x0f])
+    }
+    sb.append('\'')
 }
 
 private fun appendHexSegment(

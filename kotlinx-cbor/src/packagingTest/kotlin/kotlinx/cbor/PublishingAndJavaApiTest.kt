@@ -554,10 +554,19 @@ class PublishingAndJavaApiTest {
                         throw new AssertionError("Expected diagnostic sequence parsing in Java");
                     }
                     CborDataItem cborDiagItem = Cbor.parseDiagnostic("[_0 0_0, true]");
-                    if (!"[_0 0_0, true]".equals(Cbor.formatDiagnostic(cborDiagItem, true, true)) ||
-                        !"[0, true]".equals(Cbor.DEFAULT.formatDiagnostic(cborDiagItem)) ||
+                    if (!"[_0 0_0, true]".equals(Cbor.formatDiagnostic(cborDiagItem)) ||
+                        !"[_0 0_0, true]".equals(Cbor.DEFAULT.formatDiagnostic(cborDiagItem)) ||
+                        !"[0, true]".equals(Cbor.DEFAULT.formatDiagnostic(cborDiagItem, true, false)) ||
                         !Cbor.CORE_DETERMINISTIC.parseDiagnostic("[0, true]").equals(cborDiagItem)) {
                         throw new AssertionError("Expected Cbor / CborCodec parseDiagnostic & formatDiagnostic round-trip in Java");
+                    }
+                    List<CborDataItem> seqStrings = List.of(new CborTextString("Hello "), new CborTextString("world"));
+                    String seqDiag = CborDiagnosticNotation.formatSequence(seqStrings);
+                    if (!"\"Hello \", \"world\"".equals(seqDiag) ||
+                        !seqDiag.equals(Cbor.formatDiagnosticSequence(seqStrings)) ||
+                        !seqDiag.equals(Cbor.DEFAULT.formatDiagnosticSequence(seqStrings)) ||
+                        !CborDiagnosticNotation.parseSequence(seqDiag).equals(seqStrings)) {
+                        throw new AssertionError("Expected RFC 8742 diagnostic sequence round-trip in Java");
                     }
                     BigInteger bigVal = BigInteger.ONE.shiftLeft(72);
                     CborDataItem bigItem = CborBignum.encode(bigVal);
@@ -1440,10 +1449,14 @@ class PublishingAndJavaApiTest {
                 ),
                 requireMethod("kotlinx/cbor/Cbor", "parseDiagnosticSequence", "(Ljava/lang/String;)Ljava/util/List;"),
                 requireMethod("kotlinx/cbor/Cbor", "formatDiagnostic", "(Lkotlinx/cbor/model/CborDataItem;)Ljava/lang/String;"),
+                requireMethod("kotlinx/cbor/Cbor", "formatDiagnosticSequence", "(Ljava/lang/Iterable;)Ljava/lang/String;"),
+                requireMethod("kotlinx/cbor/Cbor", "formatDiagnosticSequence", "(Ljava/lang/Iterable;ZZ)Ljava/lang/String;"),
                 requireMethod("kotlinx/cbor/CborCodec", "decodeFull", "([B)Lkotlinx/cbor/model/CborDataItem;"),
                 requireMethod("kotlinx/cbor/CborCodec", "parseDiagnostic", "(Ljava/lang/String;)Lkotlinx/cbor/model/CborDataItem;"),
                 requireMethod("kotlinx/cbor/CborCodec", "parseDiagnosticSequence", "(Ljava/lang/String;)Ljava/util/List;"),
                 requireMethod("kotlinx/cbor/CborCodec", "formatDiagnostic", "(Lkotlinx/cbor/model/CborDataItem;)Ljava/lang/String;"),
+                requireMethod("kotlinx/cbor/CborCodec", "formatDiagnosticSequence", "(Ljava/lang/Iterable;)Ljava/lang/String;"),
+                requireMethod("kotlinx/cbor/CborCodec", "formatDiagnosticSequence", "(Ljava/lang/Iterable;ZZ)Ljava/lang/String;"),
                 requireMethod(
                     "kotlinx/cbor/model/CborDiagnosticNotation",
                     "parse",
@@ -1455,6 +1468,8 @@ class PublishingAndJavaApiTest {
                     "(Ljava/lang/String;ILkotlinx/cbor/DuplicateMapKeyPolicy;)Lkotlinx/cbor/model/CborDataItem;",
                 ),
                 requireMethod("kotlinx/cbor/model/CborDiagnosticNotation", "parseSequence", "(Ljava/lang/String;)Ljava/util/List;"),
+                requireMethod("kotlinx/cbor/model/CborDiagnosticNotation", "formatSequence", "(Ljava/lang/Iterable;)Ljava/lang/String;"),
+                requireMethod("kotlinx/cbor/model/CborDiagnosticNotation", "formatSequence", "(Ljava/lang/Iterable;ZZ)Ljava/lang/String;"),
                 requireMethod("kotlinx/cbor/model/CborDiagnosticNotation", "parseToByteArray", "(Ljava/lang/String;)[B"),
                 requireMethod("kotlinx/cbor/buffer/LongByteBuffer", "asString", "()Ljava/lang/String;"),
                 requireMethod("kotlinx/cbor/buffer/LongByteBuffer", "asString", "(Z)Ljava/lang/String;"),

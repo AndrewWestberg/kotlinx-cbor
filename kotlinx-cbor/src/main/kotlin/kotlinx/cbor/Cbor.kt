@@ -128,15 +128,28 @@ public class CborCodec
             Cbor.parseDiagnosticSequence(diagnostic, decoderConfig)
 
         /**
-         * Formats [item] in RFC 8949 Section 8 diagnostic notation.
+         * Formats [item] in RFC 8949 Section 8 / EDN diagnostic notation, preserving width indicators
+         * and non-preferred bignum tags by default.
          */
         @JvmOverloads
         @Throws(CborException::class)
         public fun formatDiagnostic(
             item: CborDataItem,
             interpretBignums: Boolean = true,
-            encodingIndicators: Boolean = false,
+            encodingIndicators: Boolean = true,
         ): String = Cbor.formatDiagnostic(item, interpretBignums, encodingIndicators)
+
+        /**
+         * Formats [items] as a comma-delimited RFC 8742 Section 4.2 CBOR Sequence in diagnostic notation,
+         * preserving width indicators and non-preferred bignum tags by default.
+         */
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun formatDiagnosticSequence(
+            items: Iterable<CborDataItem>,
+            interpretBignums: Boolean = true,
+            encodingIndicators: Boolean = true,
+        ): String = Cbor.formatDiagnosticSequence(items, interpretBignums, encodingIndicators)
 
         /**
          * Encodes [item] according to [encoderConfig] and wraps the encoded bytes in a `Tag 24` [CborByteString].
@@ -503,7 +516,8 @@ public object Cbor {
     ): List<CborDataItem> = parseCborDiagnosticSequence(diagnostic, config)
 
     /**
-     * Formats [item] in RFC 8949 Section 8 diagnostic notation.
+     * Formats [item] in RFC 8949 Section 8 / EDN diagnostic notation, preserving width indicators
+     * and non-preferred bignum tags by default.
      */
     @JvmStatic
     @JvmOverloads
@@ -511,8 +525,26 @@ public object Cbor {
     public fun formatDiagnostic(
         item: CborDataItem,
         interpretBignums: Boolean = true,
-        encodingIndicators: Boolean = false,
+        encodingIndicators: Boolean = true,
     ): String = CborDiagnosticNotation.format(item, interpretBignums = interpretBignums, encodingIndicators = encodingIndicators)
+
+    /**
+     * Formats [items] as a comma-delimited RFC 8742 Section 4.2 CBOR Sequence in diagnostic notation,
+     * preserving width indicators and non-preferred bignum tags by default.
+     */
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    public fun formatDiagnosticSequence(
+        items: Iterable<CborDataItem>,
+        interpretBignums: Boolean = true,
+        encodingIndicators: Boolean = true,
+    ): String =
+        CborDiagnosticNotation.formatSequence(
+            items = items,
+            interpretBignums = interpretBignums,
+            encodingIndicators = encodingIndicators,
+        )
 
     @JvmStatic
     @JvmOverloads

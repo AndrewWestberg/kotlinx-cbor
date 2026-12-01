@@ -98,6 +98,10 @@ public final class kotlinx/cbor/Cbor {
 	public static final fun formatDiagnostic (Lkotlinx/cbor/model/CborDataItem;Z)Ljava/lang/String;
 	public static final fun formatDiagnostic (Lkotlinx/cbor/model/CborDataItem;ZZ)Ljava/lang/String;
 	public static synthetic fun formatDiagnostic$default (Lkotlinx/cbor/model/CborDataItem;ZZILjava/lang/Object;)Ljava/lang/String;
+	public static final fun formatDiagnosticSequence (Ljava/lang/Iterable;)Ljava/lang/String;
+	public static final fun formatDiagnosticSequence (Ljava/lang/Iterable;Z)Ljava/lang/String;
+	public static final fun formatDiagnosticSequence (Ljava/lang/Iterable;ZZ)Ljava/lang/String;
+	public static synthetic fun formatDiagnosticSequence$default (Ljava/lang/Iterable;ZZILjava/lang/Object;)Ljava/lang/String;
 	public final synthetic fun invoke (Lkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/CborEncoderConfig;)Lkotlinx/cbor/CborCodec;
 	public static synthetic fun invoke$default (Lkotlinx/cbor/Cbor;Lkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/CborEncoderConfig;ILjava/lang/Object;)Lkotlinx/cbor/CborCodec;
 	public static final fun isRawSliceLocked (Lkotlinx/cbor/model/CborDataItem;)Z
@@ -277,6 +281,10 @@ public final class kotlinx/cbor/CborCodec {
 	public final fun formatDiagnostic (Lkotlinx/cbor/model/CborDataItem;Z)Ljava/lang/String;
 	public final fun formatDiagnostic (Lkotlinx/cbor/model/CborDataItem;ZZ)Ljava/lang/String;
 	public static synthetic fun formatDiagnostic$default (Lkotlinx/cbor/CborCodec;Lkotlinx/cbor/model/CborDataItem;ZZILjava/lang/Object;)Ljava/lang/String;
+	public final fun formatDiagnosticSequence (Ljava/lang/Iterable;)Ljava/lang/String;
+	public final fun formatDiagnosticSequence (Ljava/lang/Iterable;Z)Ljava/lang/String;
+	public final fun formatDiagnosticSequence (Ljava/lang/Iterable;ZZ)Ljava/lang/String;
+	public static synthetic fun formatDiagnosticSequence$default (Lkotlinx/cbor/CborCodec;Ljava/lang/Iterable;ZZILjava/lang/Object;)Ljava/lang/String;
 	public final fun getDecoderConfig ()Lkotlinx/cbor/CborDecoderConfig;
 	public final fun getEncoderConfig ()Lkotlinx/cbor/CborEncoderConfig;
 	public final fun parseDiagnostic (Ljava/lang/String;)Lkotlinx/cbor/model/CborDataItem;
@@ -1587,6 +1595,10 @@ public final class kotlinx/cbor/model/CborDiagnosticNotation {
 	public static final fun format (Lkotlinx/cbor/model/CborDataItem;Z)Ljava/lang/String;
 	public static final fun format (Lkotlinx/cbor/model/CborDataItem;ZZ)Ljava/lang/String;
 	public static synthetic fun format$default (Lkotlinx/cbor/model/CborDataItem;ZZILjava/lang/Object;)Ljava/lang/String;
+	public static final fun formatSequence (Ljava/lang/Iterable;)Ljava/lang/String;
+	public static final fun formatSequence (Ljava/lang/Iterable;Z)Ljava/lang/String;
+	public static final fun formatSequence (Ljava/lang/Iterable;ZZ)Ljava/lang/String;
+	public static synthetic fun formatSequence$default (Ljava/lang/Iterable;ZZILjava/lang/Object;)Ljava/lang/String;
 	public static final fun parse (Ljava/lang/String;)Lkotlinx/cbor/model/CborDataItem;
 	public static final fun parse (Ljava/lang/String;I)Lkotlinx/cbor/model/CborDataItem;
 	public static final fun parse (Ljava/lang/String;ILkotlinx/cbor/DuplicateMapKeyPolicy;)Lkotlinx/cbor/model/CborDataItem;
@@ -1605,6 +1617,8 @@ public final class kotlinx/cbor/model/CborDiagnosticNotation {
 public final class kotlinx/cbor/model/CborDiagnosticNotationKt {
 	public static final fun toDiagnosticNotation (Lkotlinx/cbor/model/CborDataItem;ZZ)Ljava/lang/String;
 	public static synthetic fun toDiagnosticNotation$default (Lkotlinx/cbor/model/CborDataItem;ZZILjava/lang/Object;)Ljava/lang/String;
+	public static final fun toDiagnosticNotationSequence (Ljava/lang/Iterable;ZZ)Ljava/lang/String;
+	public static synthetic fun toDiagnosticNotationSequence$default (Ljava/lang/Iterable;ZZILjava/lang/Object;)Ljava/lang/String;
 }
 
 public abstract class kotlinx/cbor/model/CborDiscreteNumber : kotlinx/cbor/model/CborDataItem {
