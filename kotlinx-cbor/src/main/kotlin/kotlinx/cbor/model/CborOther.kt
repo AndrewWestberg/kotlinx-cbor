@@ -3,23 +3,57 @@ package kotlinx.cbor.model
 import kotlinx.cbor.CborException
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.doubleToHalfBits
+import java.lang.foreign.MemorySegment
 
 /**
  * Sealed base class for CBOR major-type-7 data items ([CborSimpleValue] and [CborFloat]).
  */
 public sealed class CborOther protected constructor(
-    public val type: CborOtherType,
+    type: CborOtherType,
     tag: CborTag?,
     rawSlice: Any?,
     trustedSlice: Boolean,
 ) : CborDataItem(CborMajorType.OTHER, tag, rawSlice) {
+    public val type: CborOtherType
+        get() = CborOtherType.byOrdinal((flags ushr OTHER_TYPE_SHIFT) and 0x7)
+
     init {
+        var f = (flags and OTHER_TYPE_MASK.inv()) or ((type.ordinal and 0x7) shl OTHER_TYPE_SHIFT)
+        if (rawSlice != null) {
+            val code = wireWidthCodeFromRawSlice(rawSlice)
+            if (code != 0) {
+                f = (f and WIRE_WIDTH_MASK.inv()) or (code shl WIRE_WIDTH_SHIFT)
+            }
+        }
+        flags = f
         if (!trustedSlice) {
-            val slice = cbor
+            val slice = rawSlice as? MemorySegment
             if (slice != null) {
                 validateOtherSlice(slice, type, cborTypeName("CborOther"))
             }
         }
+    }
+
+    @get:JvmSynthetic
+    internal val wireWidthCode: Int
+        get() = (flags ushr WIRE_WIDTH_SHIFT) and 0x7
+
+    @get:JvmSynthetic
+    override val hasRawWire: Boolean
+        get() = (flags and WIRE_WIDTH_MASK) != 0
+
+    @JvmSynthetic
+    override fun rawWireOrNull(): Any? = cbor
+
+    @JvmSynthetic
+    override fun rawByteSizeOrNull(): Long? {
+        val c = wireWidthCode
+        return if (c == 0) null else wireLenFromWidthCode(c).toLong()
+    }
+
+    @JvmSynthetic
+    override fun clearRawWire() {
+        flags = flags and WIRE_WIDTH_MASK.inv()
     }
 
     override val additionalInfo: AdditionalInfo

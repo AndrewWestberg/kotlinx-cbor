@@ -42,9 +42,13 @@ public class CborInteger : CborDiscreteNumber {
         majorType: CborMajorType,
         tag: CborTag?,
         rawSlice: Any?,
+        wireWidthCode: Int,
         cachedBigInt: BigInteger?,
         trustedSlice: Boolean,
     ) : super(rawBits, true, majorType, tag, rawSlice, trustedSlice = trustedSlice) {
+        if (wireWidthCode != 0) {
+            flags = (flags and WIRE_WIDTH_MASK.inv()) or (wireWidthCode shl WIRE_WIDTH_SHIFT)
+        }
         cachedValue = cachedBigInt
     }
 
@@ -145,7 +149,8 @@ public class CborInteger : CborDiscreteNumber {
             rawBits = ulongValue.toLong(),
             majorType = majorType,
             tag = newTag,
-            rawSlice = rawWireOrNull(),
+            rawSlice = null,
+            wireWidthCode = wireWidthCode,
             cachedBigInt = cachedValue,
             trustedSlice = true,
         )
@@ -159,25 +164,25 @@ public class CborInteger : CborDiscreteNumber {
         public operator fun invoke(
             value: UByte,
             tag: CborTag? = null,
-        ): CborInteger = CborInteger(value.toULong().toLong(), CborMajorType.POSITIVE_INTEGER, tag, null, null, trustedSlice = true)
+        ): CborInteger = CborInteger(value.toULong().toLong(), CborMajorType.POSITIVE_INTEGER, tag, null, 0, null, trustedSlice = true)
 
         @JvmSynthetic
         public operator fun invoke(
             value: UShort,
             tag: CborTag? = null,
-        ): CborInteger = CborInteger(value.toULong().toLong(), CborMajorType.POSITIVE_INTEGER, tag, null, null, trustedSlice = true)
+        ): CborInteger = CborInteger(value.toULong().toLong(), CborMajorType.POSITIVE_INTEGER, tag, null, 0, null, trustedSlice = true)
 
         @JvmSynthetic
         public operator fun invoke(
             value: UInt,
             tag: CborTag? = null,
-        ): CborInteger = CborInteger(value.toULong().toLong(), CborMajorType.POSITIVE_INTEGER, tag, null, null, trustedSlice = true)
+        ): CborInteger = CborInteger(value.toULong().toLong(), CborMajorType.POSITIVE_INTEGER, tag, null, 0, null, trustedSlice = true)
 
         @JvmSynthetic
         public operator fun invoke(
             value: ULong,
             tag: CborTag? = null,
-        ): CborInteger = CborInteger(value.toLong(), CborMajorType.POSITIVE_INTEGER, tag, null, null, trustedSlice = true)
+        ): CborInteger = CborInteger(value.toLong(), CborMajorType.POSITIVE_INTEGER, tag, null, 0, null, trustedSlice = true)
 
         @JvmSynthetic
         internal operator fun invoke(
@@ -207,7 +212,43 @@ public class CborInteger : CborDiscreteNumber {
             tag: CborTag?,
             cbor: Any?,
             cachedBigInt: BigInteger? = null,
-        ): CborInteger = CborInteger(ulongValue.toLong(), majorType, tag, cbor, cachedBigInt, trustedSlice = true)
+        ): CborInteger = CborInteger(ulongValue.toLong(), majorType, tag, cbor, 0, cachedBigInt, trustedSlice = true)
+
+        @JvmSynthetic
+        internal fun trusted(
+            ulongValue: ULong,
+            majorType: CborMajorType,
+            tag: CborTag?,
+            wireLen: Int,
+            cachedBigInt: BigInteger? = null,
+        ): CborInteger =
+            CborInteger(
+                rawBits = ulongValue.toLong(),
+                majorType = majorType,
+                tag = tag,
+                rawSlice = null,
+                wireWidthCode = wireWidthCodeFromLen(wireLen),
+                cachedBigInt = cachedBigInt,
+                trustedSlice = true,
+            )
+
+        @JvmSynthetic
+        internal fun trustedWithWidthCode(
+            ulongValue: ULong,
+            majorType: CborMajorType,
+            tag: CborTag?,
+            widthCode: Int,
+            cachedBigInt: BigInteger? = null,
+        ): CborInteger =
+            CborInteger(
+                rawBits = ulongValue.toLong(),
+                majorType = majorType,
+                tag = tag,
+                rawSlice = null,
+                wireWidthCode = widthCode,
+                cachedBigInt = cachedBigInt,
+                trustedSlice = true,
+            )
 
         @JvmStatic
         @JvmOverloads

@@ -25,9 +25,20 @@ public enum class AdditionalInfo(public val value: Int) {
     INDEFINITE(31), ;
 
     @JvmSynthetic
-    internal fun headerSize(
-        onIndefinite: (() -> ULong)? = null,
-        onReserved: (() -> ULong)? = null,
+    internal fun headerSize(): ULong =
+        when (this) {
+            DIRECT -> 1uL
+            ONE_BYTE -> 2uL
+            TWO_BYTES -> 3uL
+            FOUR_BYTES -> 5uL
+            EIGHT_BYTES -> 9uL
+            INDEFINITE -> throw CborException("Indefinite length not supported")
+            RESERVED -> throw CborException("Reserved additional information")
+        }
+
+    @JvmSynthetic
+    internal inline fun headerSize(
+        onIndefinite: () -> ULong,
     ): ULong =
         when (this) {
             DIRECT -> 1uL
@@ -35,16 +46,20 @@ public enum class AdditionalInfo(public val value: Int) {
             TWO_BYTES -> 3uL
             FOUR_BYTES -> 5uL
             EIGHT_BYTES -> 9uL
-            INDEFINITE -> onIndefinite?.invoke() ?: throw CborException("Indefinite length not supported")
-            RESERVED -> onReserved?.invoke() ?: throw CborException("Reserved additional information")
+            INDEFINITE -> onIndefinite()
+            RESERVED -> throw CborException("Reserved additional information")
         }
 
     @JvmSynthetic
     internal fun definiteHeaderSize(invalidMessage: String): ULong =
-        headerSize(
-            onIndefinite = { throw CborException(invalidMessage) },
-            onReserved = { throw CborException(invalidMessage) },
-        )
+        when (this) {
+            DIRECT -> 1uL
+            ONE_BYTE -> 2uL
+            TWO_BYTES -> 3uL
+            FOUR_BYTES -> 5uL
+            EIGHT_BYTES -> 9uL
+            INDEFINITE, RESERVED -> throw CborException(invalidMessage)
+        }
 
     public companion object {
         public fun ofByte(value: Byte): AdditionalInfo {

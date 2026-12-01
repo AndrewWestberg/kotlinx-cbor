@@ -15,6 +15,11 @@ public enum class CborOtherType {
     BREAK;
 
     public companion object {
+        private val BY_ORDINAL: Array<CborOtherType> = entries.toTypedArray()
+
+        @JvmSynthetic
+        internal fun byOrdinal(ordinal: Int): CborOtherType = BY_ORDINAL[ordinal]
+
         @JvmStatic
         @Throws(CborException::class)
         public fun fromByte(byte: Byte): CborOtherType {

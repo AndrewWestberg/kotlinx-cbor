@@ -14,14 +14,18 @@ public class CborSimpleValue private constructor(
     type: CborOtherType,
     tag: CborTag?,
     rawSlice: Any?,
+    wireWidthCode: Int,
     trustedSlice: Boolean,
     allowReserved: Boolean,
 ) : CborOther(type, tag, rawSlice, trustedSlice) {
     init {
+        if (wireWidthCode != 0) {
+            flags = (flags and WIRE_WIDTH_MASK.inv()) or (wireWidthCode shl WIRE_WIDTH_SHIFT)
+        }
         if (!trustedSlice) {
             val expected = value.toUByte().toInt()
             require(allowReserved || expected !in 24..31) { "Simple values 24 through 31 are reserved" }
-            val slice = cbor
+            val slice = rawSlice as? MemorySegment
             if (slice != null) {
                 val actual =
                     if (expected <= 23) {
@@ -41,6 +45,47 @@ public class CborSimpleValue private constructor(
             }
         }
     }
+
+    @JvmSynthetic
+    override fun rawFirstByteOrNull(): Byte? {
+        val c = wireWidthCode
+        if (c == 0) return null
+        return if (c == 1) (0xe0 or (value.toInt() and 0x1f)).toByte() else 0xf8.toByte()
+    }
+
+    @get:JvmSynthetic
+    override val cbor: MemorySegment?
+        get() {
+            val c = wireWidthCode
+            if (c == 0) return null
+            return synthesizeHeaderSegment(CborMajorType.OTHER.value, (value.toInt() and 0xff).toULong(), c)
+        }
+
+    @JvmSynthetic
+    override fun writeRawWireToByteArray(
+        dst: ByteArray,
+        startPos: Int,
+    ): Int =
+        writeHeaderByWidthCodeToByteArray(
+            CborMajorType.OTHER.value,
+            (value.toInt() and 0xff).toULong(),
+            wireWidthCode,
+            dst,
+            startPos,
+        )
+
+    @JvmSynthetic
+    override fun writeRawWireToSegment(
+        dst: MemorySegment,
+        startPos: Long,
+    ): Long =
+        writeHeaderByWidthCodeToSegment(
+            CborMajorType.OTHER.value,
+            (value.toInt() and 0xff).toULong(),
+            wireWidthCode,
+            dst,
+            startPos,
+        )
 
     @get:JvmName("getUnsignedValue")
     public val unsignedValue: UByte
@@ -68,6 +113,7 @@ public class CborSimpleValue private constructor(
         type = otherTypeFor(value),
         tag = tag,
         rawSlice = null,
+        wireWidthCode = 0,
         trustedSlice = false,
         allowReserved = false,
     )
@@ -81,11 +127,13 @@ public class CborSimpleValue private constructor(
         type = otherTypeFor(cborSimpleValueType.value.toByte()),
         tag = tag,
         rawSlice = null,
+        wireWidthCode = 0,
         trustedSlice = false,
         allowReserved = cborSimpleValueType == CborSimpleValueType.RESERVED,
     )
 
-    public val cborSimpleValueType: CborSimpleValueType = CborSimpleValueType.ofByte(value)
+    public val cborSimpleValueType: CborSimpleValueType
+        get() = CborSimpleValueType.ofByte(value)
 
     /** Returns `true` for [CborSimpleValueType.TRUE], `false` for [CborSimpleValueType.FALSE], or `null` otherwise. */
     public val booleanValueOrNull: Boolean?
@@ -105,14 +153,15 @@ public class CborSimpleValue private constructor(
 
     @JvmSynthetic
     internal fun copyWithTag(newTag: CborTag?): CborSimpleValue {
-        val wire = rawWireOrNull()
+        val code = wireWidthCode
         return CborSimpleValue(
             value = value,
             type = type,
             tag = newTag,
-            rawSlice = wire,
-            trustedSlice = wire != null,
-            allowReserved = cborSimpleValueType == CborSimpleValueType.RESERVED && wire == null,
+            rawSlice = null,
+            wireWidthCode = code,
+            trustedSlice = code != 0,
+            allowReserved = cborSimpleValueType == CborSimpleValueType.RESERVED && code == 0,
         )
     }
 
@@ -162,6 +211,7 @@ public class CborSimpleValue private constructor(
                 type = otherTypeFor(value),
                 tag = tag,
                 rawSlice = cbor,
+                wireWidthCode = 0,
                 trustedSlice = false,
                 allowReserved = false,
             )
@@ -177,6 +227,7 @@ public class CborSimpleValue private constructor(
                 type = otherTypeFor(cborSimpleValueType.value.toByte()),
                 tag = tag,
                 rawSlice = cbor,
+                wireWidthCode = 0,
                 trustedSlice = false,
                 allowReserved = cborSimpleValueType == CborSimpleValueType.RESERVED && cbor == null,
             )
@@ -193,6 +244,41 @@ public class CborSimpleValue private constructor(
                 type = type,
                 tag = tag,
                 rawSlice = cbor,
+                wireWidthCode = 0,
+                trustedSlice = true,
+                allowReserved = false,
+            )
+
+        @JvmSynthetic
+        internal fun trusted(
+            value: Byte,
+            type: CborOtherType,
+            tag: CborTag?,
+            wireLen: Int,
+        ): CborSimpleValue =
+            CborSimpleValue(
+                value = value,
+                type = type,
+                tag = tag,
+                rawSlice = null,
+                wireWidthCode = wireWidthCodeFromLen(wireLen),
+                trustedSlice = true,
+                allowReserved = false,
+            )
+
+        @JvmSynthetic
+        internal fun trustedWithWidthCode(
+            value: Byte,
+            type: CborOtherType,
+            tag: CborTag?,
+            widthCode: Int,
+        ): CborSimpleValue =
+            CborSimpleValue(
+                value = value,
+                type = type,
+                tag = tag,
+                rawSlice = null,
+                wireWidthCode = widthCode,
                 trustedSlice = true,
                 allowReserved = false,
             )
@@ -223,6 +309,7 @@ public class CborSimpleValue private constructor(
                 type = CborOtherType.SIMPLE_VALUE_NEXT_BYTE,
                 tag = null,
                 rawSlice = null,
+                wireWidthCode = 0,
                 trustedSlice = false,
                 allowReserved = true,
             )

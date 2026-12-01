@@ -15,12 +15,13 @@ import kotlinx.cbor.model.CborSimpleValue
 import kotlinx.cbor.model.CborSimpleValueType
 import kotlinx.cbor.model.CborTag
 import kotlinx.cbor.model.CborTextString
-import kotlinx.cbor.model.MultiSlabSlice
 import kotlinx.cbor.model.isRawSliceLocked
 import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
 import java.nio.ByteOrder
+import java.util.Arrays
+import java.util.Comparator
 import java.util.IdentityHashMap
 
 internal object CborDirectEncoder {
@@ -40,11 +41,26 @@ internal object CborDirectEncoder {
     ) {
         var scratch: CanonicalScratch? = null
         var tagBuffer: ArrayList<CborTag>? = null
+        var smallOrderStack: IntArray? = null
+        var smallOrderTop: Int = 0
 
         fun acquireScratch(): CanonicalScratch = scratch ?: CanonicalScratch().also { scratch = it }
 
         fun acquireTagBuffer(): ArrayList<CborTag> =
             tagBuffer?.also { it.clear() } ?: ArrayList<CborTag>(8).also { tagBuffer = it }
+
+        fun reserveSmallOrder(count: Int): IntArray {
+            val needed = smallOrderTop + count
+            var arr = smallOrderStack
+            if (arr == null) {
+                arr = IntArray(maxOf(32, needed))
+                smallOrderStack = arr
+            } else if (needed > arr.size) {
+                arr = arr.copyOf(maxOf(needed, arr.size shl 1))
+                smallOrderStack = arr
+            }
+            return arr
+        }
     }
 
     private class CanonicalScratch {
@@ -61,11 +77,8 @@ internal object CborDirectEncoder {
 
         fun ensureSlots(required: Int) {
             if (required <= starts.size) return
-            var newCap = starts.size
-            while (newCap < required) {
-                val doubled = newCap shl 1
-                newCap = if (doubled > 0) doubled else required
-            }
+            val doubled = starts.size shl 1
+            val newCap = if (doubled > 0 && doubled >= required) doubled else required
             starts = starts.copyOf(newCap)
             ends = ends.copyOf(newCap)
             order = order.copyOf(newCap)
@@ -312,67 +325,13 @@ internal object CborDirectEncoder {
         return buffer.flip()
     }
 
-    private fun writeRawWireToByteArray(
-        rawWire: Any,
-        dst: ByteArray,
-        startPos: Int,
-    ): Int =
-        when (rawWire) {
-            is MemorySegment -> {
-                val len = rawWire.byteSize().toInt()
-                if (len > 0) {
-                    MemorySegment.copy(rawWire, ValueLayout.JAVA_BYTE, 0L, dst, startPos, len)
-                }
-                startPos + len
-            }
-            is MultiSlabSlice -> {
-                var pos = startPos
-                for (seg in rawWire.segments) {
-                    val len = seg.byteSize().toInt()
-                    if (len > 0) {
-                        MemorySegment.copy(seg, ValueLayout.JAVA_BYTE, 0L, dst, pos, len)
-                        pos += len
-                    }
-                }
-                pos
-            }
-            else -> startPos
-        }
-
-    private fun writeRawWireToSegment(
-        rawWire: Any,
-        dst: MemorySegment,
-        startPos: Long,
-    ): Long =
-        when (rawWire) {
-            is MemorySegment -> {
-                val len = rawWire.byteSize()
-                if (len > 0L) {
-                    MemorySegment.copy(rawWire, 0L, dst, startPos, len)
-                }
-                startPos + len
-            }
-            is MultiSlabSlice -> {
-                var pos = startPos
-                for (seg in rawWire.segments) {
-                    val len = seg.byteSize()
-                    if (len > 0L) {
-                        MemorySegment.copy(seg, 0L, dst, pos, len)
-                        pos += len
-                    }
-                }
-                pos
-            }
-            else -> startPos
-        }
-
     private fun writeCompleteRawSliceToByteArray(
         item: CborDataItem,
         dst: ByteArray,
         startPos: Int,
     ): Int {
         val pos = writeTagChainByteArray(null, item.tag, true, dst, startPos)
-        return writeRawWireToByteArray(item.rawWireOrNull()!!, dst, pos)
+        return item.writeRawWireToByteArray(dst, pos)
     }
 
     private fun writeCompleteRawSliceToSegment(
@@ -381,7 +340,7 @@ internal object CborDirectEncoder {
         startPos: Long,
     ): Long {
         val pos = writeTagChainSegment(null, item.tag, true, dst, startPos)
-        return writeRawWireToSegment(item.rawWireOrNull()!!, dst, pos)
+        return item.writeRawWireToSegment(dst, pos)
     }
 
     // --- Requirement 8: Linear O(N) bottom-up negative-zero slice-bypass pass ---
@@ -568,8 +527,21 @@ internal object CborDirectEncoder {
         curInMapKey: Boolean,
         depth: Int,
     ): Long {
-        cur.semanticItems()
-        val elements = cur.rawItems
+        cur.ensureMaterializedForRead()
+        val arr = cur.rawArrayOrNull()
+        if (arr != null) {
+            var total =
+                if (cur.chunked && (!ctx.config.definiteLengthsOnly || cur.preserveIndefiniteFraming)) {
+                    2L
+                } else {
+                    headerSizeLong(arr.size.toULong())
+                }
+            for (i in 0 until arr.size) {
+                total = addExactSize(total, computeLength(ctx, arr[i], curInMapKey, depth + 1))
+            }
+            return total
+        }
+        val elements = cur.rawListOrNull()!!
         var total =
             if (cur.chunked && (!ctx.config.definiteLengthsOnly || cur.preserveIndefiniteFraming)) {
                 2L
@@ -608,8 +580,27 @@ internal object CborDirectEncoder {
                 }
                 return total
             }
-            cur.semanticItems()
-            val entries = cur.rawItems
+            cur.ensureMaterializedForRead()
+            val kvs = cur.flatKvsOrNull()
+            if (kvs != null) {
+                if (!config.allowDuplicateMapKeys) {
+                    validatePlainCborMapUniqueKeysFlat(cur, kvs, config.normalizeBignums, config.canonicalizeNaN)
+                }
+                var total =
+                    if (cur.chunked && !config.definiteLengthsOnly) {
+                        2L
+                    } else {
+                        headerSizeLong((kvs.size ushr 1).toULong())
+                    }
+                var i = 0
+                while (i < kvs.size) {
+                    total = addExactSize(total, computeLength(ctx, kvs[i], true, depth + 1))
+                    total = addExactSize(total, computeLength(ctx, kvs[i + 1], curInMapKey, depth + 1))
+                    i += 2
+                }
+                return total
+            }
+            val entries = cur.mapStorageOrNull()!!
             if (!config.allowDuplicateMapKeys) {
                 validatePlainCborMapUniqueKeys(cur, entries, config.normalizeBignums, config.canonicalizeNaN)
             }
@@ -636,8 +627,19 @@ internal object CborDirectEncoder {
             }
             return total
         }
-        cur.semanticItems()
-        val entries = cur.rawItems
+        cur.ensureMaterializedForRead()
+        val kvs = cur.flatKvsOrNull()
+        if (kvs != null) {
+            var total = headerSizeLong((kvs.size ushr 1).toULong())
+            var i = 0
+            while (i < kvs.size) {
+                total = addExactSize(total, computeLength(ctx, kvs[i], true, depth + 1))
+                total = addExactSize(total, computeLength(ctx, kvs[i + 1], curInMapKey, depth + 1))
+                i += 2
+            }
+            return total
+        }
+        val entries = cur.mapStorageOrNull()!!
         var total = headerSizeLong(entries.size.toULong())
         for ((k, v) in entries) {
             total = addExactSize(total, computeLength(ctx, k, true, depth + 1))
@@ -828,6 +830,8 @@ internal object CborDirectEncoder {
     private fun definitePayloadLengthByteString(cur: CborByteString): Long {
         val cached = cur.cachedBufferOrNull()
         if (cached != null) return cached.limit
+        val arr = cur.rawPayloadByteArrayOrNull()
+        if (arr != null) return cur.rawPayloadByteArrayLength().toLong()
         val encoded = requireNotNull(cur.cbor) { "buffer or cbor must be non-null" }
         val offset = definiteStringPayloadOffset(encoded, "Invalid byte string header")
         return encoded.byteSize() - offset
@@ -872,6 +876,8 @@ internal object CborDirectEncoder {
     private fun definitePayloadLengthTextString(cur: CborTextString): Long {
         val cached = cur.cachedBufferOrNull()
         if (cached != null) return cached.limit
+        val arr = cur.rawPayloadByteArrayOrNull()
+        if (arr != null) return cur.rawPayloadByteArrayLength().toLong()
         val encoded = cur.cbor
         if (encoded != null) {
             val offset = definiteStringPayloadOffset(encoded, "Invalid text string header")
@@ -1104,9 +1110,8 @@ internal object CborDirectEncoder {
         }
 
         val pAfterTags = writeTagChainByteArray(ctx, cur.tag, retainSlices, dst, pos)
-        val bodyRaw = if (retainSlices && !bypassZero) cur.rawWireOrNull() else null
-        if (bodyRaw != null) {
-            return writeRawWireToByteArray(bodyRaw, dst, pAfterTags)
+        if (retainSlices && !bypassZero && cur.hasRawWire) {
+            return cur.writeRawWireToByteArray(dst, pAfterTags)
         }
 
         if (depth >= MAX_RECURSION_DEPTH && (cur is CborArray || cur is CborMap)) {
@@ -1132,8 +1137,25 @@ internal object CborDirectEncoder {
         pos: Int,
         depth: Int,
     ): Int {
-        val elements = cur.rawItems
+        val arr = cur.rawArrayOrNull()
         val indefinite = cur.chunked && (!ctx.config.definiteLengthsOnly || cur.preserveIndefiniteFraming)
+        if (arr != null) {
+            var p =
+                if (indefinite) {
+                    dst[pos] = 0x9f.toByte()
+                    pos + 1
+                } else {
+                    writeHeaderByteArray(dst, pos, 4, arr.size.toULong())
+                }
+            for (i in 0 until arr.size) {
+                p = writeByteArray(ctx, arr[i], curInMapKey, dst, p, depth + 1)
+            }
+            if (indefinite) {
+                dst[p++] = 0xff.toByte()
+            }
+            return p
+        }
+        val elements = cur.rawListOrNull()!!
         var p =
             if (indefinite) {
                 dst[pos] = 0x9f.toByte()
@@ -1178,7 +1200,25 @@ internal object CborDirectEncoder {
                 if (indefinite) dst[p++] = 0xff.toByte()
                 return p
             }
-            val entries = cur.rawItems
+            val kvs = cur.flatKvsOrNull()
+            if (kvs != null) {
+                var p =
+                    if (indefinite) {
+                        dst[pos] = 0xbf.toByte()
+                        pos + 1
+                    } else {
+                        writeHeaderByteArray(dst, pos, 5, (kvs.size ushr 1).toULong())
+                    }
+                var i = 0
+                while (i < kvs.size) {
+                    p = writeByteArray(ctx, kvs[i], true, dst, p, depth + 1)
+                    p = writeByteArray(ctx, kvs[i + 1], curInMapKey, dst, p, depth + 1)
+                    i += 2
+                }
+                if (indefinite) dst[p++] = 0xff.toByte()
+                return p
+            }
+            val entries = cur.mapStorageOrNull()!!
             var p =
                 if (indefinite) {
                     dst[pos] = 0xbf.toByte()
@@ -1205,8 +1245,9 @@ internal object CborDirectEncoder {
         depth: Int,
     ): Int {
         val rawPairs = cur.internalEntryPairs()
-        val entriesMap = if (rawPairs == null) cur.rawItems else null
-        val count = rawPairs?.size ?: entriesMap!!.size
+        val flatKvs = if (rawPairs == null) cur.flatKvsOrNull() else null
+        val entriesMap = if (rawPairs == null && flatKvs == null) cur.mapStorageOrNull() else null
+        val count = rawPairs?.size ?: if (flatKvs != null) flatKvs.size ushr 1 else entriesMap!!.size
         if (count == 0) {
             dst[pos] = 0xa0.toByte()
             return pos + 1
@@ -1219,6 +1260,9 @@ internal object CborDirectEncoder {
                 val pair = rawPairs[0]
                 pAfterKey = writeByteArray(ctx, pair.first, true, dst, pos + 1, depth + 1)
                 singleVal = pair.second
+            } else if (flatKvs != null) {
+                pAfterKey = writeByteArray(ctx, flatKvs[0], true, dst, pos + 1, depth + 1)
+                singleVal = flatKvs[1]
             } else {
                 val entry = entriesMap!!.entries.iterator().next()
                 pAfterKey = writeByteArray(ctx, entry.key, true, dst, pos + 1, depth + 1)
@@ -1236,12 +1280,34 @@ internal object CborDirectEncoder {
             return p
         }
 
+        val sortOrder =
+            if (ctx.config.canonicalMode == CanonicalMode.CORE_DETERMINISTIC) {
+                CanonicalSortOrder.CORE_DETERMINISTIC
+            } else {
+                CanonicalSortOrder.LENGTH_FIRST
+            }
+        if (rawPairs == null && !cur.preserveEntryOrder) {
+            val fastEnd =
+                tryWriteFastCanonicalMapByteArray(
+                    ctx = ctx,
+                    flatKvs = flatKvs,
+                    entriesMap = entriesMap,
+                    count = count,
+                    sortOrder = sortOrder,
+                    curInMapKey = curInMapKey,
+                    dst = dst,
+                    pos = pos,
+                    depth = depth,
+                )
+            if (fastEnd >= 0) return fastEnd
+        }
+
         val scratch = ctx.acquireScratch()
         val baseByte = scratch.byteWatermark
         val baseSlot = scratch.slotWatermark
         var completed = false
         try {
-            prepareCanonicalMapInScratch(ctx, cur, rawPairs, entriesMap, count, scratch, baseSlot, depth)
+            prepareCanonicalMapInScratch(ctx, cur, rawPairs, flatKvs, entriesMap, count, scratch, baseSlot, depth)
             var p = writeHeaderByteArray(dst, pos, 5, count.toULong())
             val preserveOrder = cur.preserveEntryOrder
             for (j in 0 until count) {
@@ -1275,6 +1341,7 @@ internal object CborDirectEncoder {
         ctx: EncoderContext,
         cur: CborMap,
         rawPairs: List<Pair<CborDataItem, CborDataItem>>?,
+        flatKvs: Array<CborDataItem>?,
         entriesMap: Map<CborDataItem, CborDataItem>?,
         count: Int,
         scratch: CanonicalScratch,
@@ -1288,6 +1355,11 @@ internal object CborDirectEncoder {
             for (i in 0 until count) {
                 val pair = rawPairs[i]
                 encodeKeyIntoScratchSlot(ctx, pair.first, pair.second, scratch, baseSlot + i, depth)
+            }
+        } else if (flatKvs != null) {
+            for (i in 0 until count) {
+                val base = i shl 1
+                encodeKeyIntoScratchSlot(ctx, flatKvs[base], flatKvs[base + 1], scratch, baseSlot + i, depth)
             }
         } else {
             var i = 0
@@ -1333,7 +1405,6 @@ internal object CborDirectEncoder {
                 is CborTextString -> {
                     if (!key.chunked) {
                         val cached = key.cachedBufferOrNull()
-                        val encoded = key.cbor
                         if (cached != null) {
                             val pLenLong = cached.limit
                             if (pLenLong <= Int.MAX_VALUE - 9) {
@@ -1351,23 +1422,45 @@ internal object CborDirectEncoder {
                                 scratch.values[slot] = value
                                 return
                             }
-                        } else if (encoded != null) {
-                            val offset = definiteStringPayloadOffset(encoded, "Invalid text string header")
-                            val pLenLong = encoded.byteSize() - offset
-                            if (pLenLong <= Int.MAX_VALUE - 9) {
-                                val pLen = pLenLong.toInt()
-                                val kStart = scratch.ensureHeadroom(9 + pLen)
-                                val p = writeHeaderByteArray(scratch.buf, kStart, 3, pLenLong.toULong())
-                                if (pLen > 0) {
-                                    MemorySegment.copy(encoded, ValueLayout.JAVA_BYTE, offset, scratch.buf, p, pLen)
+                        } else {
+                            val rawArr = key.rawPayloadByteArrayOrNull()
+                            if (rawArr != null) {
+                                val pLen = key.rawPayloadByteArrayLength()
+                                if (pLen <= Int.MAX_VALUE - 9) {
+                                    val kStart = scratch.ensureHeadroom(9 + pLen)
+                                    val p = writeHeaderByteArray(scratch.buf, kStart, 3, pLen.toULong())
+                                    if (pLen > 0) {
+                                        System.arraycopy(rawArr, key.rawPayloadByteArrayOffset(), scratch.buf, p, pLen)
+                                    }
+                                    val endPos = p + pLen
+                                    scratch.byteWatermark = endPos
+                                    scratch.starts[slot] = kStart
+                                    scratch.ends[slot] = endPos
+                                    scratch.order[slot] = slot
+                                    scratch.values[slot] = value
+                                    return
                                 }
-                                val endPos = p + pLen
-                                scratch.byteWatermark = endPos
-                                scratch.starts[slot] = kStart
-                                scratch.ends[slot] = endPos
-                                scratch.order[slot] = slot
-                                scratch.values[slot] = value
-                                return
+                            } else {
+                                val encoded = key.cbor
+                                if (encoded != null) {
+                                    val offset = definiteStringPayloadOffset(encoded, "Invalid text string header")
+                                    val pLenLong = encoded.byteSize() - offset
+                                    if (pLenLong <= Int.MAX_VALUE - 9) {
+                                        val pLen = pLenLong.toInt()
+                                        val kStart = scratch.ensureHeadroom(9 + pLen)
+                                        val p = writeHeaderByteArray(scratch.buf, kStart, 3, pLenLong.toULong())
+                                        if (pLen > 0) {
+                                            MemorySegment.copy(encoded, ValueLayout.JAVA_BYTE, offset, scratch.buf, p, pLen)
+                                        }
+                                        val endPos = p + pLen
+                                        scratch.byteWatermark = endPos
+                                        scratch.starts[slot] = kStart
+                                        scratch.ends[slot] = endPos
+                                        scratch.order[slot] = slot
+                                        scratch.values[slot] = value
+                                        return
+                                    }
+                                }
                             }
                         }
                     }
@@ -1375,6 +1468,26 @@ internal object CborDirectEncoder {
                 is CborByteString -> {
                     if (!key.chunked) {
                         val cached = key.cachedBufferOrNull()
+                        if (cached == null) {
+                            val rawArr = key.rawPayloadByteArrayOrNull()
+                            if (rawArr != null) {
+                                val pLen = key.rawPayloadByteArrayLength()
+                                if (pLen <= Int.MAX_VALUE - 9) {
+                                    val kStart = scratch.ensureHeadroom(9 + pLen)
+                                    val p = writeHeaderByteArray(scratch.buf, kStart, 2, pLen.toULong())
+                                    if (pLen > 0) {
+                                        System.arraycopy(rawArr, key.rawPayloadByteArrayOffset(), scratch.buf, p, pLen)
+                                    }
+                                    val endPos = p + pLen
+                                    scratch.byteWatermark = endPos
+                                    scratch.starts[slot] = kStart
+                                    scratch.ends[slot] = endPos
+                                    scratch.order[slot] = slot
+                                    scratch.values[slot] = value
+                                    return
+                                }
+                            }
+                        }
                         val pLenLong: Long
                         val srcSeg: MemorySegment
                         val srcOffset: Long
@@ -1552,6 +1665,449 @@ internal object CborDirectEncoder {
         }
     }
 
+    private val FAST_ENTRY_CORE_COMPARATOR: Comparator<Map.Entry<CborDataItem, CborDataItem>?> =
+        Comparator { a, b -> compareFastCanonicalKeyBytes(a!!.key, b!!.key) }
+
+    private val FAST_ENTRY_LENGTH_COMPARATOR: Comparator<Map.Entry<CborDataItem, CborDataItem>?> =
+        Comparator { a, b -> compareFastCanonicalKey(a!!.key, b!!.key, CanonicalSortOrder.LENGTH_FIRST) }
+
+    private fun isFastCanonicalKey(
+        item: CborDataItem,
+        keyDepth: Int = 0,
+    ): Boolean {
+        if (item.tag != null || item.isRawSliceLocked) return false
+        return when (item) {
+            is CborInteger -> true
+            is CborByteString ->
+                !item.chunked && (item.rawPayloadByteArrayOrNull() != null || item.cachedBufferOrNull() != null)
+            is CborTextString ->
+                !item.chunked && (item.rawPayloadByteArrayOrNull() != null || item.cachedBufferOrNull() != null)
+            is CborSimpleValue ->
+                item.cborSimpleValueType != CborSimpleValueType.RESERVED && item.type != CborOtherType.BREAK
+            is CborArray -> {
+                if (keyDepth >= 4 || item.chunked || item.preserveIndefiniteFraming) return false
+                val arr = item.rawArrayOrNull()
+                if (arr != null) {
+                    for (i in 0 until arr.size) {
+                        if (!isFastCanonicalKey(arr[i], keyDepth + 1)) return false
+                    }
+                    true
+                } else {
+                    val list = item.rawListOrNull()!!
+                    for (i in 0 until list.size) {
+                        if (!isFastCanonicalKey(list[i], keyDepth + 1)) return false
+                    }
+                    true
+                }
+            }
+            else -> false
+        }
+    }
+
+    private fun fastKeyHeaderBytes(u: ULong): Long =
+        when {
+            u <= 23uL -> 1L
+            u <= 0xffuL -> 2L
+            u <= 0xffffuL -> 3L
+            u <= 0xffffffffuL -> 5L
+            else -> 9L
+        }
+
+    private fun fastByteStringLen(item: CborByteString): Long {
+        val cached = item.cachedBufferOrNull()
+        if (cached != null) return cached.limit
+        return item.rawPayloadByteArrayLength().toLong()
+    }
+
+    private fun fastTextStringLen(item: CborTextString): Long {
+        val cached = item.cachedBufferOrNull()
+        if (cached != null) return cached.limit
+        return item.rawPayloadByteArrayLength().toLong()
+    }
+
+    private fun fastCanonicalKeyLength(item: CborDataItem): Long =
+        when (item) {
+            is CborInteger -> fastKeyHeaderBytes(item.ulongValue)
+            is CborByteString -> {
+                val len = fastByteStringLen(item)
+                fastKeyHeaderBytes(len.toULong()) + len
+            }
+            is CborTextString -> {
+                val len = fastTextStringLen(item)
+                fastKeyHeaderBytes(len.toULong()) + len
+            }
+            is CborSimpleValue -> if ((item.value.toInt() and 0xff) < 24) 1L else 2L
+            is CborArray -> {
+                val arr = item.rawArrayOrNull()
+                if (arr != null) {
+                    var total = fastKeyHeaderBytes(arr.size.toULong())
+                    for (i in 0 until arr.size) total += fastCanonicalKeyLength(arr[i])
+                    total
+                } else {
+                    val list = item.rawListOrNull()!!
+                    var total = fastKeyHeaderBytes(list.size.toULong())
+                    for (i in 0 until list.size) total += fastCanonicalKeyLength(list[i])
+                    total
+                }
+            }
+            else -> error("Unexpected fast canonical key: ${item.javaClass.simpleName}")
+        }
+
+    private fun compareFastBytePayloads(
+        a: CborByteString,
+        b: CborByteString,
+    ): Int {
+        val lenA = fastByteStringLen(a)
+        val lenB = fastByteStringLen(b)
+        if (lenA != lenB) return lenA.compareTo(lenB)
+        if (lenA == 0L) return 0
+        val cachedA = a.cachedBufferOrNull()
+        val cachedB = b.cachedBufferOrNull()
+        if (cachedA == null && cachedB == null) {
+            val arrA = a.rawPayloadByteArrayOrNull()!!
+            val arrB = b.rawPayloadByteArrayOrNull()!!
+            val offA = a.rawPayloadByteArrayOffset()
+            val offB = b.rawPayloadByteArrayOffset()
+            val n = lenA.toInt()
+            return Arrays.compareUnsigned(arrA, offA, offA + n, arrB, offB, offB + n)
+        }
+        val segA = cachedA?.internalSegment() ?: MemorySegment.ofArray(a.rawPayloadByteArrayOrNull()!!)
+        val offA = if (cachedA != null) 0L else a.rawPayloadByteArrayOffset().toLong()
+        val segB = cachedB?.internalSegment() ?: MemorySegment.ofArray(b.rawPayloadByteArrayOrNull()!!)
+        val offB = if (cachedB != null) 0L else b.rawPayloadByteArrayOffset().toLong()
+        val mm = MemorySegment.mismatch(segA, offA, offA + lenA, segB, offB, offB + lenA)
+        if (mm < 0L) return 0
+        val ba = segA.get(ValueLayout.JAVA_BYTE, offA + mm).toInt() and 0xff
+        val bb = segB.get(ValueLayout.JAVA_BYTE, offB + mm).toInt() and 0xff
+        return ba.compareTo(bb)
+    }
+
+    private fun compareFastTextPayloads(
+        a: CborTextString,
+        b: CborTextString,
+    ): Int {
+        val lenA = fastTextStringLen(a)
+        val lenB = fastTextStringLen(b)
+        if (lenA != lenB) return lenA.compareTo(lenB)
+        if (lenA == 0L) return 0
+        val cachedA = a.cachedBufferOrNull()
+        val cachedB = b.cachedBufferOrNull()
+        if (cachedA == null && cachedB == null) {
+            val arrA = a.rawPayloadByteArrayOrNull()!!
+            val arrB = b.rawPayloadByteArrayOrNull()!!
+            val offA = a.rawPayloadByteArrayOffset()
+            val offB = b.rawPayloadByteArrayOffset()
+            val n = lenA.toInt()
+            return Arrays.compareUnsigned(arrA, offA, offA + n, arrB, offB, offB + n)
+        }
+        val segA = cachedA?.internalSegment() ?: MemorySegment.ofArray(a.rawPayloadByteArrayOrNull()!!)
+        val offA = if (cachedA != null) 0L else a.rawPayloadByteArrayOffset().toLong()
+        val segB = cachedB?.internalSegment() ?: MemorySegment.ofArray(b.rawPayloadByteArrayOrNull()!!)
+        val offB = if (cachedB != null) 0L else b.rawPayloadByteArrayOffset().toLong()
+        val mm = MemorySegment.mismatch(segA, offA, offA + lenA, segB, offB, offB + lenA)
+        if (mm < 0L) return 0
+        val ba = segA.get(ValueLayout.JAVA_BYTE, offA + mm).toInt() and 0xff
+        val bb = segB.get(ValueLayout.JAVA_BYTE, offB + mm).toInt() and 0xff
+        return ba.compareTo(bb)
+    }
+
+    private fun compareFastCanonicalKeyBytes(
+        a: CborDataItem,
+        b: CborDataItem,
+    ): Int {
+        if (a === b) return 0
+        val mA = a.majorType.value
+        val mB = b.majorType.value
+        if (mA != mB) return mA.compareTo(mB)
+        return when (a) {
+            is CborInteger -> a.ulongValue.compareTo((b as CborInteger).ulongValue)
+            is CborByteString -> compareFastBytePayloads(a, b as CborByteString)
+            is CborTextString -> compareFastTextPayloads(a, b as CborTextString)
+            is CborSimpleValue -> (a.value.toInt() and 0xff).compareTo((b as CborSimpleValue).value.toInt() and 0xff)
+            is CborArray -> {
+                val other = b as CborArray
+                val arrA = a.rawArrayOrNull()
+                val arrB = other.rawArrayOrNull()
+                if (arrA != null && arrB != null) {
+                    val szA = arrA.size
+                    val szB = arrB.size
+                    if (szA != szB) return szA.compareTo(szB)
+                    for (i in 0 until szA) {
+                        val c = compareFastCanonicalKeyBytes(arrA[i], arrB[i])
+                        if (c != 0) return c
+                    }
+                    0
+                } else {
+                    val szA = a.size
+                    val szB = other.size
+                    if (szA != szB) return szA.compareTo(szB)
+                    for (i in 0 until szA) {
+                        val c = compareFastCanonicalKeyBytes(a[i], other[i])
+                        if (c != 0) return c
+                    }
+                    0
+                }
+            }
+            else -> error("Unexpected fast canonical key: ${a.javaClass.simpleName}")
+        }
+    }
+
+    private fun compareFastCanonicalKey(
+        a: CborDataItem,
+        b: CborDataItem,
+        sortOrder: CanonicalSortOrder,
+    ): Int {
+        if (a === b) return 0
+        if (sortOrder == CanonicalSortOrder.LENGTH_FIRST) {
+            val lenA = fastCanonicalKeyLength(a)
+            val lenB = fastCanonicalKeyLength(b)
+            if (lenA != lenB) return lenA.compareTo(lenB)
+        }
+        return compareFastCanonicalKeyBytes(a, b)
+    }
+
+    private fun tryWriteFastCanonicalMapByteArray(
+        ctx: EncoderContext,
+        flatKvs: Array<CborDataItem>?,
+        entriesMap: Map<CborDataItem, CborDataItem>?,
+        count: Int,
+        sortOrder: CanonicalSortOrder,
+        curInMapKey: Boolean,
+        dst: ByteArray,
+        pos: Int,
+        depth: Int,
+    ): Int {
+        if (flatKvs != null) {
+            if (!isFastCanonicalKey(flatKvs[0])) return -1
+            var prevKey = flatKvs[0]
+            var sorted = true
+            var i = 2
+            while (i < flatKvs.size) {
+                val k = flatKvs[i]
+                if (!isFastCanonicalKey(k)) return -1
+                if (sorted) {
+                    val cmp = compareFastCanonicalKey(prevKey, k, sortOrder)
+                    if (cmp == 0) {
+                        throw CborException("Duplicate canonical map key produced during deterministic normalization")
+                    }
+                    if (cmp > 0) sorted = false
+                }
+                prevKey = k
+                i += 2
+            }
+            if (sorted) {
+                var p = writeHeaderByteArray(dst, pos, 5, count.toULong())
+                var j = 0
+                while (j < flatKvs.size) {
+                    p = writeByteArray(ctx, flatKvs[j], true, dst, p, depth + 1)
+                    p = writeByteArray(ctx, flatKvs[j + 1], curInMapKey, dst, p, depth + 1)
+                    j += 2
+                }
+                return p
+            }
+            val base = ctx.smallOrderTop
+            val orderArr = ctx.reserveSmallOrder(count)
+            ctx.smallOrderTop = base + count
+            try {
+                for (j in 0 until count) orderArr[base + j] = j
+                for (j in 1 until count) {
+                    val curIdx = orderArr[base + j]
+                    val curKey = flatKvs[curIdx shl 1]
+                    var r = j - 1
+                    while (r >= 0) {
+                        val prevIdx = orderArr[base + r]
+                        val cmp = compareFastCanonicalKey(flatKvs[prevIdx shl 1], curKey, sortOrder)
+                        if (cmp == 0) {
+                            throw CborException("Duplicate canonical map key produced during deterministic normalization")
+                        }
+                        if (cmp < 0) break
+                        orderArr[base + r + 1] = prevIdx
+                        r--
+                    }
+                    orderArr[base + r + 1] = curIdx
+                }
+                var p = writeHeaderByteArray(dst, pos, 5, count.toULong())
+                for (j in 0 until count) {
+                    val kvIdx = orderArr[base + j] shl 1
+                    p = writeByteArray(ctx, flatKvs[kvIdx], true, dst, p, depth + 1)
+                    p = writeByteArray(ctx, flatKvs[kvIdx + 1], curInMapKey, dst, p, depth + 1)
+                }
+                return p
+            } finally {
+                ctx.smallOrderTop = base
+            }
+        }
+
+        val map = entriesMap ?: return -1
+        var prevKey: CborDataItem? = null
+        var sorted = true
+        for ((k, _) in map) {
+            if (!isFastCanonicalKey(k)) return -1
+            if (prevKey != null && sorted) {
+                val cmp = compareFastCanonicalKey(prevKey, k, sortOrder)
+                if (cmp == 0) {
+                    throw CborException("Duplicate canonical map key produced during deterministic normalization")
+                }
+                if (cmp > 0) sorted = false
+            }
+            prevKey = k
+        }
+        if (sorted) {
+            var p = writeHeaderByteArray(dst, pos, 5, count.toULong())
+            for ((k, v) in map) {
+                p = writeByteArray(ctx, k, true, dst, p, depth + 1)
+                p = writeByteArray(ctx, v, curInMapKey, dst, p, depth + 1)
+            }
+            return p
+        }
+
+        val entries = arrayOfNulls<Map.Entry<CborDataItem, CborDataItem>>(count)
+        var idx = 0
+        for (e in map.entries) {
+            entries[idx++] = e
+        }
+        val comparator =
+            if (sortOrder == CanonicalSortOrder.CORE_DETERMINISTIC) {
+                FAST_ENTRY_CORE_COMPARATOR
+            } else {
+                FAST_ENTRY_LENGTH_COMPARATOR
+            }
+        Arrays.sort(entries, comparator)
+        for (j in 1 until count) {
+            if (compareFastCanonicalKey(entries[j - 1]!!.key, entries[j]!!.key, sortOrder) == 0) {
+                throw CborException("Duplicate canonical map key produced during deterministic normalization")
+            }
+        }
+        var p = writeHeaderByteArray(dst, pos, 5, count.toULong())
+        for (j in 0 until count) {
+            val e = entries[j]!!
+            p = writeByteArray(ctx, e.key, true, dst, p, depth + 1)
+            p = writeByteArray(ctx, e.value, curInMapKey, dst, p, depth + 1)
+        }
+        return p
+    }
+
+    private fun tryWriteFastCanonicalMapSegment(
+        ctx: EncoderContext,
+        flatKvs: Array<CborDataItem>?,
+        entriesMap: Map<CborDataItem, CborDataItem>?,
+        count: Int,
+        sortOrder: CanonicalSortOrder,
+        curInMapKey: Boolean,
+        dst: MemorySegment,
+        pos: Long,
+        depth: Int,
+    ): Long {
+        if (flatKvs != null) {
+            if (!isFastCanonicalKey(flatKvs[0])) return -1L
+            var prevKey = flatKvs[0]
+            var sorted = true
+            var i = 2
+            while (i < flatKvs.size) {
+                val k = flatKvs[i]
+                if (!isFastCanonicalKey(k)) return -1L
+                if (sorted) {
+                    val cmp = compareFastCanonicalKey(prevKey, k, sortOrder)
+                    if (cmp == 0) {
+                        throw CborException("Duplicate canonical map key produced during deterministic normalization")
+                    }
+                    if (cmp > 0) sorted = false
+                }
+                prevKey = k
+                i += 2
+            }
+            if (sorted) {
+                var p = writeHeaderSegment(dst, pos, 5, count.toULong())
+                var j = 0
+                while (j < flatKvs.size) {
+                    p = writeSegment(ctx, flatKvs[j], true, dst, p, depth + 1)
+                    p = writeSegment(ctx, flatKvs[j + 1], curInMapKey, dst, p, depth + 1)
+                    j += 2
+                }
+                return p
+            }
+            val base = ctx.smallOrderTop
+            val orderArr = ctx.reserveSmallOrder(count)
+            ctx.smallOrderTop = base + count
+            try {
+                for (j in 0 until count) orderArr[base + j] = j
+                for (j in 1 until count) {
+                    val curIdx = orderArr[base + j]
+                    val curKey = flatKvs[curIdx shl 1]
+                    var r = j - 1
+                    while (r >= 0) {
+                        val prevIdx = orderArr[base + r]
+                        val cmp = compareFastCanonicalKey(flatKvs[prevIdx shl 1], curKey, sortOrder)
+                        if (cmp == 0) {
+                            throw CborException("Duplicate canonical map key produced during deterministic normalization")
+                        }
+                        if (cmp < 0) break
+                        orderArr[base + r + 1] = prevIdx
+                        r--
+                    }
+                    orderArr[base + r + 1] = curIdx
+                }
+                var p = writeHeaderSegment(dst, pos, 5, count.toULong())
+                for (j in 0 until count) {
+                    val kvIdx = orderArr[base + j] shl 1
+                    p = writeSegment(ctx, flatKvs[kvIdx], true, dst, p, depth + 1)
+                    p = writeSegment(ctx, flatKvs[kvIdx + 1], curInMapKey, dst, p, depth + 1)
+                }
+                return p
+            } finally {
+                ctx.smallOrderTop = base
+            }
+        }
+
+        val map = entriesMap ?: return -1L
+        var prevKey: CborDataItem? = null
+        var sorted = true
+        for ((k, _) in map) {
+            if (!isFastCanonicalKey(k)) return -1L
+            if (prevKey != null && sorted) {
+                val cmp = compareFastCanonicalKey(prevKey, k, sortOrder)
+                if (cmp == 0) {
+                    throw CborException("Duplicate canonical map key produced during deterministic normalization")
+                }
+                if (cmp > 0) sorted = false
+            }
+            prevKey = k
+        }
+        if (sorted) {
+            var p = writeHeaderSegment(dst, pos, 5, count.toULong())
+            for ((k, v) in map) {
+                p = writeSegment(ctx, k, true, dst, p, depth + 1)
+                p = writeSegment(ctx, v, curInMapKey, dst, p, depth + 1)
+            }
+            return p
+        }
+
+        val entries = arrayOfNulls<Map.Entry<CborDataItem, CborDataItem>>(count)
+        var idx = 0
+        for (e in map.entries) {
+            entries[idx++] = e
+        }
+        val comparator =
+            if (sortOrder == CanonicalSortOrder.CORE_DETERMINISTIC) {
+                FAST_ENTRY_CORE_COMPARATOR
+            } else {
+                FAST_ENTRY_LENGTH_COMPARATOR
+            }
+        Arrays.sort(entries, comparator)
+        for (j in 1 until count) {
+            if (compareFastCanonicalKey(entries[j - 1]!!.key, entries[j]!!.key, sortOrder) == 0) {
+                throw CborException("Duplicate canonical map key produced during deterministic normalization")
+            }
+        }
+        var p = writeHeaderSegment(dst, pos, 5, count.toULong())
+        for (j in 0 until count) {
+            val e = entries[j]!!
+            p = writeSegment(ctx, e.key, true, dst, p, depth + 1)
+            p = writeSegment(ctx, e.value, curInMapKey, dst, p, depth + 1)
+        }
+        return p
+    }
+
     private fun checkSortedAdjacentDuplicates(
         scratch: CanonicalScratch,
         baseSlot: Int,
@@ -1611,9 +2167,8 @@ internal object CborDirectEncoder {
         }
 
         val pAfterTags = writeTagChainSegment(ctx, cur.tag, retainSlices, dst, pos)
-        val bodyRaw = if (retainSlices && !bypassZero) cur.rawWireOrNull() else null
-        if (bodyRaw != null) {
-            return writeRawWireToSegment(bodyRaw, dst, pAfterTags)
+        if (retainSlices && !bypassZero && cur.hasRawWire) {
+            return cur.writeRawWireToSegment(dst, pAfterTags)
         }
 
         if (depth >= MAX_RECURSION_DEPTH && (cur is CborArray || cur is CborMap)) {
@@ -1639,8 +2194,25 @@ internal object CborDirectEncoder {
         pos: Long,
         depth: Int,
     ): Long {
-        val elements = cur.rawItems
+        val arr = cur.rawArrayOrNull()
         val indefinite = cur.chunked && (!ctx.config.definiteLengthsOnly || cur.preserveIndefiniteFraming)
+        if (arr != null) {
+            var p =
+                if (indefinite) {
+                    dst.set(ValueLayout.JAVA_BYTE, pos, 0x9f.toByte())
+                    pos + 1L
+                } else {
+                    writeHeaderSegment(dst, pos, 4, arr.size.toULong())
+                }
+            for (i in 0 until arr.size) {
+                p = writeSegment(ctx, arr[i], curInMapKey, dst, p, depth + 1)
+            }
+            if (indefinite) {
+                dst.set(ValueLayout.JAVA_BYTE, p++, 0xff.toByte())
+            }
+            return p
+        }
+        val elements = cur.rawListOrNull()!!
         var p =
             if (indefinite) {
                 dst.set(ValueLayout.JAVA_BYTE, pos, 0x9f.toByte())
@@ -1685,7 +2257,25 @@ internal object CborDirectEncoder {
                 if (indefinite) dst.set(ValueLayout.JAVA_BYTE, p++, 0xff.toByte())
                 return p
             }
-            val entries = cur.rawItems
+            val kvs = cur.flatKvsOrNull()
+            if (kvs != null) {
+                var p =
+                    if (indefinite) {
+                        dst.set(ValueLayout.JAVA_BYTE, pos, 0xbf.toByte())
+                        pos + 1L
+                    } else {
+                        writeHeaderSegment(dst, pos, 5, (kvs.size ushr 1).toULong())
+                    }
+                var i = 0
+                while (i < kvs.size) {
+                    p = writeSegment(ctx, kvs[i], true, dst, p, depth + 1)
+                    p = writeSegment(ctx, kvs[i + 1], curInMapKey, dst, p, depth + 1)
+                    i += 2
+                }
+                if (indefinite) dst.set(ValueLayout.JAVA_BYTE, p++, 0xff.toByte())
+                return p
+            }
+            val entries = cur.mapStorageOrNull()!!
             var p =
                 if (indefinite) {
                     dst.set(ValueLayout.JAVA_BYTE, pos, 0xbf.toByte())
@@ -1702,8 +2292,9 @@ internal object CborDirectEncoder {
         }
 
         val rawPairs = cur.internalEntryPairs()
-        val entriesMap = if (rawPairs == null) cur.rawItems else null
-        val count = rawPairs?.size ?: entriesMap!!.size
+        val flatKvs = if (rawPairs == null) cur.flatKvsOrNull() else null
+        val entriesMap = if (rawPairs == null && flatKvs == null) cur.mapStorageOrNull() else null
+        val count = rawPairs?.size ?: if (flatKvs != null) flatKvs.size ushr 1 else entriesMap!!.size
         if (count == 0) {
             dst.set(ValueLayout.JAVA_BYTE, pos, 0xa0.toByte())
             return pos + 1L
@@ -1716,6 +2307,9 @@ internal object CborDirectEncoder {
                 val pair = rawPairs[0]
                 pAfterKey = writeSegment(ctx, pair.first, true, dst, pos + 1L, depth + 1)
                 singleVal = pair.second
+            } else if (flatKvs != null) {
+                pAfterKey = writeSegment(ctx, flatKvs[0], true, dst, pos + 1L, depth + 1)
+                singleVal = flatKvs[1]
             } else {
                 val entry = entriesMap!!.entries.iterator().next()
                 pAfterKey = writeSegment(ctx, entry.key, true, dst, pos + 1L, depth + 1)
@@ -1733,12 +2327,34 @@ internal object CborDirectEncoder {
             return p
         }
 
+        val sortOrder =
+            if (config.canonicalMode == CanonicalMode.CORE_DETERMINISTIC) {
+                CanonicalSortOrder.CORE_DETERMINISTIC
+            } else {
+                CanonicalSortOrder.LENGTH_FIRST
+            }
+        if (rawPairs == null && !cur.preserveEntryOrder) {
+            val fastEnd =
+                tryWriteFastCanonicalMapSegment(
+                    ctx = ctx,
+                    flatKvs = flatKvs,
+                    entriesMap = entriesMap,
+                    count = count,
+                    sortOrder = sortOrder,
+                    curInMapKey = curInMapKey,
+                    dst = dst,
+                    pos = pos,
+                    depth = depth,
+                )
+            if (fastEnd >= 0L) return fastEnd
+        }
+
         val scratch = ctx.acquireScratch()
         val baseByte = scratch.byteWatermark
         val baseSlot = scratch.slotWatermark
         var completed = false
         try {
-            prepareCanonicalMapInScratch(ctx, cur, rawPairs, entriesMap, count, scratch, baseSlot, depth)
+            prepareCanonicalMapInScratch(ctx, cur, rawPairs, flatKvs, entriesMap, count, scratch, baseSlot, depth)
             var p = writeHeaderSegment(dst, pos, 5, count.toULong())
             val preserveOrder = cur.preserveEntryOrder
             for (j in 0 until count) {
@@ -2196,12 +2812,11 @@ internal object CborDirectEncoder {
                     } else {
                         curSegPos = writeTagChainSegment(ctx, cur.tag, retainSlices, curSeg!!, curSegPos)
                     }
-                    val bodyRaw = if (retainSlices && !bypassZero) cur.rawWireOrNull() else null
-                    if (bodyRaw != null) {
+                    if (retainSlices && !bypassZero && cur.hasRawWire) {
                         if (arr != null) {
-                            curArrayPos = writeRawWireToByteArray(bodyRaw, arr, curArrayPos)
+                            curArrayPos = cur.writeRawWireToByteArray(arr, curArrayPos)
                         } else {
-                            curSegPos = writeRawWireToSegment(bodyRaw, curSeg!!, curSegPos)
+                            curSegPos = cur.writeRawWireToSegment(curSeg!!, curSegPos)
                         }
                         continue
                     }
@@ -2256,9 +2871,8 @@ internal object CborDirectEncoder {
         if (tag == null) return startPos
         val parent = tag.tag
         if (parent == null) {
-            val tagRaw = if (retainSlices) tag.rawWireOrNull() else null
-            if (tagRaw != null) {
-                return writeRawWireToByteArray(tagRaw, dst, startPos)
+            if (retainSlices && tag.hasRawWire) {
+                return tag.writeRawWireToByteArray(dst, startPos)
             }
             return writeHeaderByteArray(dst, startPos, 6, tag.ulongValue)
         }
@@ -2271,10 +2885,9 @@ internal object CborDirectEncoder {
         var p = startPos
         for (i in list.lastIndex downTo 0) {
             val t = list[i]
-            val tagRaw = if (retainSlices) t.rawWireOrNull() else null
             p =
-                if (tagRaw != null) {
-                    writeRawWireToByteArray(tagRaw, dst, p)
+                if (retainSlices && t.hasRawWire) {
+                    t.writeRawWireToByteArray(dst, p)
                 } else {
                     writeHeaderByteArray(dst, p, 6, t.ulongValue)
                 }
@@ -2292,9 +2905,8 @@ internal object CborDirectEncoder {
         if (tag == null) return startPos
         val parent = tag.tag
         if (parent == null) {
-            val tagRaw = if (retainSlices) tag.rawWireOrNull() else null
-            if (tagRaw != null) {
-                return writeRawWireToSegment(tagRaw, dst, startPos)
+            if (retainSlices && tag.hasRawWire) {
+                return tag.writeRawWireToSegment(dst, startPos)
             }
             return writeHeaderSegment(dst, startPos, 6, tag.ulongValue)
         }
@@ -2307,10 +2919,9 @@ internal object CborDirectEncoder {
         var p = startPos
         for (i in list.lastIndex downTo 0) {
             val t = list[i]
-            val tagRaw = if (retainSlices) t.rawWireOrNull() else null
             p =
-                if (tagRaw != null) {
-                    writeRawWireToSegment(tagRaw, dst, p)
+                if (retainSlices && t.hasRawWire) {
+                    t.writeRawWireToSegment(dst, p)
                 } else {
                     writeHeaderSegment(dst, p, 6, t.ulongValue)
                 }
@@ -2328,6 +2939,14 @@ internal object CborDirectEncoder {
             val len = cached.limit.toInt()
             if (len > 0) {
                 MemorySegment.copy(cached.internalSegment(), ValueLayout.JAVA_BYTE, 0L, dst, pos, len)
+            }
+            return pos + len
+        }
+        val rawArr = cur.rawPayloadByteArrayOrNull()
+        if (rawArr != null) {
+            val len = cur.rawPayloadByteArrayLength()
+            if (len > 0) {
+                System.arraycopy(rawArr, cur.rawPayloadByteArrayOffset(), dst, pos, len)
             }
             return pos + len
         }
@@ -2353,6 +2972,14 @@ internal object CborDirectEncoder {
             }
             return pos + len
         }
+        val rawArr = cur.rawPayloadByteArrayOrNull()
+        if (rawArr != null) {
+            val len = cur.rawPayloadByteArrayLength()
+            if (len > 0) {
+                MemorySegment.copy(rawArr, cur.rawPayloadByteArrayOffset(), dst, ValueLayout.JAVA_BYTE, pos, len)
+            }
+            return pos + len.toLong()
+        }
         val encoded = requireNotNull(cur.cbor) { "buffer or cbor must be non-null" }
         val offset = definiteStringPayloadOffset(encoded, "Invalid byte string header")
         val len = encoded.byteSize() - offset
@@ -2374,6 +3001,15 @@ internal object CborDirectEncoder {
             val len = lenLong.toInt()
             if (len > 0) {
                 MemorySegment.copy(cached.internalSegment(), ValueLayout.JAVA_BYTE, 0L, dst, p, len)
+            }
+            return p + len
+        }
+        val rawArr = cur.rawPayloadByteArrayOrNull()
+        if (rawArr != null) {
+            val len = cur.rawPayloadByteArrayLength()
+            val p = writeHeaderByteArray(dst, pos, 2, len.toULong())
+            if (len > 0) {
+                System.arraycopy(rawArr, cur.rawPayloadByteArrayOffset(), dst, p, len)
             }
             return p + len
         }
@@ -2401,6 +3037,15 @@ internal object CborDirectEncoder {
                 MemorySegment.copy(cached.internalSegment(), 0L, dst, p, len)
             }
             return p + len
+        }
+        val rawArr = cur.rawPayloadByteArrayOrNull()
+        if (rawArr != null) {
+            val len = cur.rawPayloadByteArrayLength()
+            val p = writeHeaderSegment(dst, pos, 2, len.toULong())
+            if (len > 0) {
+                MemorySegment.copy(rawArr, cur.rawPayloadByteArrayOffset(), dst, ValueLayout.JAVA_BYTE, p, len)
+            }
+            return p + len.toLong()
         }
         val encoded = requireNotNull(cur.cbor) { "buffer or cbor must be non-null" }
         val offset = definiteStringPayloadOffset(encoded, "Invalid byte string header")
@@ -2507,6 +3152,15 @@ internal object CborDirectEncoder {
             }
             return p + len
         }
+        val rawArr = cur.rawPayloadByteArrayOrNull()
+        if (rawArr != null) {
+            val len = cur.rawPayloadByteArrayLength()
+            val p = writeHeaderByteArray(dst, pos, 3, len.toULong())
+            if (len > 0) {
+                System.arraycopy(rawArr, cur.rawPayloadByteArrayOffset(), dst, p, len)
+            }
+            return p + len
+        }
         val encoded = cur.cbor
         if (encoded != null) {
             val offset = definiteStringPayloadOffset(encoded, "Invalid text string header")
@@ -2538,6 +3192,15 @@ internal object CborDirectEncoder {
             }
             return p + len
         }
+        val rawArr = cur.rawPayloadByteArrayOrNull()
+        if (rawArr != null) {
+            val len = cur.rawPayloadByteArrayLength()
+            val p = writeHeaderSegment(dst, pos, 3, len.toULong())
+            if (len > 0) {
+                MemorySegment.copy(rawArr, cur.rawPayloadByteArrayOffset(), dst, ValueLayout.JAVA_BYTE, p, len)
+            }
+            return p + len.toLong()
+        }
         val encoded = cur.cbor
         if (encoded != null) {
             val offset = definiteStringPayloadOffset(encoded, "Invalid text string header")
@@ -2564,6 +3227,14 @@ internal object CborDirectEncoder {
             val len = cached.limit.toInt()
             if (len > 0) {
                 MemorySegment.copy(cached.internalSegment(), ValueLayout.JAVA_BYTE, 0L, dst, pos, len)
+            }
+            return pos + len
+        }
+        val rawArr = cur.rawPayloadByteArrayOrNull()
+        if (rawArr != null) {
+            val len = cur.rawPayloadByteArrayLength()
+            if (len > 0) {
+                System.arraycopy(rawArr, cur.rawPayloadByteArrayOffset(), dst, pos, len)
             }
             return pos + len
         }

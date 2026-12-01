@@ -8,6 +8,11 @@ import kotlinx.coroutines.runBlocking
 import java.lang.foreign.MemorySegment
 import java.math.BigInteger
 
+private class ArrayAux(
+    cachedParents: Any? = null,
+    var chunkWriterFlow: Flow<CborDataItem>? = null,
+) : ContainerAux(cachedParents = cachedParents)
+
 /**
  * Mutable CBOR array with semantic equality. Parsed wire slices are retained on untouched
  * arrays and subtrees, and invalidated across the mutated array and its enclosing ancestors
@@ -15,16 +20,18 @@ import java.math.BigInteger
  */
 public class CborArray
     private constructor(
-        @get:JvmSynthetic
-        internal val rawItems: MutableList<CborDataItem>,
-        private val items: InvalidatingMutableList<CborDataItem>,
+        // Either Array<CborDataItem> (exact-size parsed/empty array) or MutableList<CborDataItem>.
+        private var rawStorage: Any,
         tag: CborTag?,
         rawSlice: Any?,
-        public val chunked: Boolean,
-        private val chunkWriterFlow: Flow<CborDataItem>,
+        rawWireOffset: Int,
+        rawWireLength: Int,
+        chunked: Boolean,
+        chunkWriterFlow: Flow<CborDataItem>?,
         trustedSlice: Boolean,
-        public val preserveIndefiniteFraming: Boolean = false,
-    ) : CborDataItem(CborMajorType.ARRAY, tag, rawSlice), MutableList<CborDataItem> by items {
+        preserveIndefiniteFraming: Boolean = false,
+        skipRegisterCachedSubtree: Boolean = false,
+    ) : CborDataItem(CborMajorType.ARRAY, tag, rawSlice), MutableList<CborDataItem> {
         @JvmOverloads
         public constructor(
             items: MutableList<CborDataItem> = mutableListOf(),
@@ -34,11 +41,12 @@ public class CborArray
             preserveIndefiniteFraming: Boolean = false,
         ) : this(
             items,
-            InvalidatingMutableList(items),
             tag,
             null,
+            0,
+            -1,
             chunked || preserveIndefiniteFraming,
-            chunkWriterFlow ?: emptyFlow(),
+            if (chunkWriterFlow == null || chunkWriterFlow === emptyFlow<CborDataItem>()) null else chunkWriterFlow,
             trustedSlice = false,
             preserveIndefiniteFraming = preserveIndefiniteFraming,
         )
@@ -56,27 +64,193 @@ public class CborArray
             preserveIndefiniteFraming = preserveIndefiniteFraming,
         )
 
+        private var rawWire: Any? = sanitizeRawWire(rawSlice)
+        private var wireOffset: Int = rawWireOffset
+        private var wireLength: Int = rawWireLength
+        private var parentState: Any? = null
+
+        @get:JvmSynthetic
+        override val hasRawWire: Boolean
+            get() = rawWire != null
+
+        @JvmSynthetic
+        override fun isMultiSlabRawWire(): Boolean = rawWire is MultiSlabSlice
+
+        @JvmSynthetic
+        override fun rawWireOrNull(): Any? = rawWire
+
+        @JvmSynthetic
+        override fun rawWireOffset(): Int = wireOffset
+
+        @JvmSynthetic
+        override fun rawWireLength(): Int = wireLength
+
+        @JvmSynthetic
+        override fun rawByteSizeOrNull(): Long? = compactWireByteSizeOrNull(rawWire, wireLength)
+
+        @JvmSynthetic
+        override fun rawFirstByteOrNull(): Byte? = compactWireFirstByteOrNull(rawWire, wireOffset, wireLength)
+
+        @get:JvmSynthetic
+        override val cbor: MemorySegment?
+            get() =
+                when (val w = rawWire) {
+                    is MultiSlabSlice ->
+                        w.coalesce().also { coalesced ->
+                            if (rawWire === w) {
+                                rawWire = coalesced
+                                wireOffset = 0
+                                wireLength = -1
+                            }
+                        }
+                    else -> compactWireToSegment(w, wireOffset, wireLength)
+                }
+
+        @JvmSynthetic
+        override fun clearRawWire() {
+            rawWire = null
+            wireOffset = 0
+            wireLength = -1
+        }
+
+        @JvmSynthetic
+        override fun writeRawWireToByteArray(
+            dst: ByteArray,
+            startPos: Int,
+        ): Int = writeCompactWireToByteArray(rawWire, wireOffset, wireLength, dst, startPos)
+
+        @JvmSynthetic
+        override fun writeRawWireToSegment(
+            dst: MemorySegment,
+            startPos: Long,
+        ): Long = writeCompactWireToSegment(rawWire, wireOffset, wireLength, dst, startPos)
+
+        public val chunked: Boolean
+            get() = (flags and FLAG_CHUNKED) != 0
+
+        public val preserveIndefiniteFraming: Boolean
+            get() = (flags and FLAG_SUBCLASS_EXTRA) != 0
+
+        private var flowCollected: Boolean
+            get() = (flags and FLAG_FLOW_COLLECTED) != 0
+            set(value) {
+                flags = if (value) flags or FLAG_FLOW_COLLECTED else flags and FLAG_FLOW_COLLECTED.inv()
+            }
+
         init {
-            items.owner = this
+            if (chunked) flags = flags or FLAG_CHUNKED
+            if (preserveIndefiniteFraming) flags = flags or FLAG_SUBCLASS_EXTRA
+            if (chunkWriterFlow != null) {
+                parentState = ArrayAux(chunkWriterFlow = chunkWriterFlow)
+            }
             if (!trustedSlice) {
                 val initialSlice = cbor
                 if (initialSlice != null) {
                     validateContainerSlice(initialSlice, CborMajorType.ARRAY, chunked, "CborArray")
                 }
             }
-            if (hasRawWire) {
+            if (hasRawWire && !skipRegisterCachedSubtree) {
                 registerCachedSubtree()
             }
         }
 
+        @JvmSynthetic
+        override fun parentStateOrNull(): Any? = parentState
+
+        @JvmSynthetic
+        override fun setParentState(state: Any?) {
+            parentState = state
+        }
+
+        @JvmSynthetic
+        override fun ensureContainerAux(): ContainerAux {
+            val existing = parentState
+            if (existing is ArrayAux) return existing
+            val aux = ArrayAux(cachedParents = existing)
+            parentState = aux
+            return aux
+        }
+
+        private fun chunkWriterFlowOrNull(): Flow<CborDataItem>? = (parentState as? ArrayAux)?.chunkWriterFlow
+
+        @Suppress("UNCHECKED_CAST")
+        @JvmSynthetic
+        internal fun rawArrayOrNull(): Array<CborDataItem>? = rawStorage as? Array<CborDataItem>
+
+        @Suppress("UNCHECKED_CAST")
+        @JvmSynthetic
+        internal fun rawListOrNull(): MutableList<CborDataItem>? = rawStorage as? MutableList<CborDataItem>
+
+        @Suppress("UNCHECKED_CAST")
+        private fun promoteToMutableList(): MutableList<CborDataItem> {
+            val s = rawStorage
+            if (s is MutableList<*>) return s as MutableList<CborDataItem>
+            val arr = s as Array<CborDataItem>
+            val list = ArrayList<CborDataItem>(maxOf(4, arr.size))
+            for (i in 0 until arr.size) {
+                list.add(arr[i])
+            }
+            rawStorage = list
+            return list
+        }
+
+        @get:JvmSynthetic
+        internal val rawItems: MutableList<CborDataItem>
+            get() = promoteToMutableList()
+
+        private fun ensureFlowMaterialized() {
+            if ((flags and (FLAG_CHUNKED or FLAG_FLOW_COLLECTED)) == FLAG_CHUNKED && !hasRawWire) {
+                materializeFlowSlow()
+            }
+        }
+
+        private fun materializeFlowSlow() {
+            val emptyNow =
+                when (val s = rawStorage) {
+                    is Array<*> -> s.isEmpty()
+                    else -> (s as List<*>).isEmpty()
+                }
+            if (emptyNow) {
+                val flow = chunkWriterFlowOrNull()
+                if (flow != null) {
+                    val list = promoteToMutableList()
+                    runBlocking { flow.collect { list.add(it) } }
+                }
+                flowCollected = true
+            }
+        }
+
+        @JvmSynthetic
+        internal fun ensureMaterializedForRead() {
+            ensureFlowMaterialized()
+        }
+
         override val additionalInfo: AdditionalInfo
-            get() = if (chunked) AdditionalInfo.INDEFINITE else AdditionalInfo.ofLength(rawItems.size.toULong())
+            get() = if (chunked) AdditionalInfo.INDEFINITE else AdditionalInfo.ofLength(rawSize().toULong())
+
+        private fun rawSize(): Int =
+            when (val s = rawStorage) {
+                is Array<*> -> s.size
+                else -> (s as List<*>).size
+            }
 
         @JvmSynthetic
         override fun encodedSize(): ULong =
             encodedItemSize {
-                val elements = semanticItems()
-                additionalInfo.headerSize(onIndefinite = { 2uL }) + elements.sumOf { it.encodedSize() }
+                ensureFlowMaterialized()
+                val arr = rawArrayOrNull()
+                val bodySum =
+                    if (arr != null) {
+                        var sum = 0uL
+                        for (i in 0 until arr.size) sum += arr[i].encodedSize()
+                        sum
+                    } else {
+                        val list = rawListOrNull()!!
+                        var sum = 0uL
+                        for (i in 0 until list.size) sum += list[i].encodedSize()
+                        sum
+                    }
+                additionalInfo.headerSize(onIndefinite = { 2uL }) + bodySum
             }
 
         @Throws(CborException::class)
@@ -84,40 +258,53 @@ public class CborArray
             encodeItem(buffer) { buf ->
                 if (chunked) {
                     writeIndefinite(buf) {
-                        if (rawItems.isEmpty() && !flowCollected) {
-                            chunkWriterFlow.collect { cborDataItem -> encodeChild(buf, cborDataItem) }
+                        val flow = chunkWriterFlowOrNull()
+                        if (rawSize() == 0 && !flowCollected && flow != null) {
+                            flow.collect { cborDataItem -> encodeChild(buf, cborDataItem) }
                         } else {
-                            for (cborDataItem in rawItems) {
-                                encodeChild(buf, cborDataItem)
+                            val arr = rawArrayOrNull()
+                            if (arr != null) {
+                                for (i in 0 until arr.size) encodeChild(buf, arr[i])
+                            } else {
+                                val list = rawListOrNull()!!
+                                for (i in 0 until list.size) encodeChild(buf, list[i])
                             }
                         }
                     }
                 } else {
-                    writeDefiniteHeader(buf, rawItems.size.toULong())
-                    rawItems.forEach { encodeChild(buf, it) }
+                    val arr = rawArrayOrNull()
+                    if (arr != null) {
+                        writeDefiniteHeader(buf, arr.size.toULong())
+                        for (i in 0 until arr.size) encodeChild(buf, arr[i])
+                    } else {
+                        val list = rawListOrNull()!!
+                        writeDefiniteHeader(buf, list.size.toULong())
+                        for (i in 0 until list.size) encodeChild(buf, list[i])
+                    }
                 }
             }
 
-        private var flowCollected = false
-
         @JvmSynthetic
         internal fun streamingFlowOrNull(): Flow<CborDataItem>? =
-            if (chunked && !hasRawWire && rawItems.isEmpty() && !flowCollected && chunkWriterFlow !== emptyFlow<CborDataItem>()) {
-                chunkWriterFlow
+            if ((flags and (FLAG_CHUNKED or FLAG_FLOW_COLLECTED)) == FLAG_CHUNKED && !hasRawWire && rawSize() == 0) {
+                chunkWriterFlowOrNull()
             } else {
                 null
             }
 
         @JvmSynthetic
         internal fun copyWithTag(newTag: CborTag?): CborArray {
-            val slice = rawWireOrNull()
+            val slice = rawWire
+            // Ensure both original and copy share the same MutableList so structural mutations stay in sync.
+            val sharedList = promoteToMutableList()
             return CborArray(
-                rawItems = rawItems,
-                items = InvalidatingMutableList(rawItems),
+                rawStorage = sharedList,
                 tag = newTag,
                 rawSlice = slice,
+                rawWireOffset = wireOffset,
+                rawWireLength = wireLength,
                 chunked = chunked,
-                chunkWriterFlow = chunkWriterFlow,
+                chunkWriterFlow = chunkWriterFlowOrNull(),
                 trustedSlice = slice != null,
                 preserveIndefiniteFraming = preserveIndefiniteFraming,
             ).also { copy ->
@@ -127,88 +314,233 @@ public class CborArray
         }
 
         @JvmSynthetic
-        internal fun semanticItems(): List<CborDataItem> = materializedItems()
+        internal fun semanticItems(): List<CborDataItem> {
+            ensureFlowMaterialized()
+            return this
+        }
 
         @JvmSynthetic
         internal fun readOnlyItems(): List<CborDataItem> {
-            if (chunked && !hasRawWire && rawItems.isEmpty() && !flowCollected) {
-                if (chunkWriterFlow !== emptyFlow<CborDataItem>()) {
-                    runBlocking { chunkWriterFlow.collect { rawItems.add(it) } }
-                }
-                flowCollected = true
-            }
-            return rawItems
+            ensureFlowMaterialized()
+            return this
         }
 
-        private fun materializedItems(): MutableList<CborDataItem> {
-            if (chunked && !hasRawWire && rawItems.isEmpty() && !flowCollected) {
-                if (chunkWriterFlow !== emptyFlow<CborDataItem>()) {
-                    runBlocking { chunkWriterFlow.collect { rawItems.add(it) } }
+        // --- Direct MutableList<CborDataItem> implementation (zero InvalidatingMutableList wrapper) ---
+
+        override val size: Int
+            get() = rawSize()
+
+        override fun isEmpty(): Boolean = rawSize() == 0
+
+        override fun get(index: Int): CborDataItem {
+            val arr = rawArrayOrNull()
+            if (arr != null) {
+                if (index < 0 || index >= arr.size) {
+                    throw IndexOutOfBoundsException("Index $index out of bounds for length ${arr.size}")
                 }
-                flowCollected = true
+                return arr[index]
             }
-            return items
+            return rawListOrNull()!![index]
+        }
+
+        override fun indexOf(element: CborDataItem): Int {
+            val arr = rawArrayOrNull()
+            if (arr != null) {
+                for (i in 0 until arr.size) {
+                    if (arr[i] == element) return i
+                }
+                return -1
+            }
+            return rawListOrNull()!!.indexOf(element)
+        }
+
+        override fun lastIndexOf(element: CborDataItem): Int {
+            val arr = rawArrayOrNull()
+            if (arr != null) {
+                for (i in arr.size - 1 downTo 0) {
+                    if (arr[i] == element) return i
+                }
+                return -1
+            }
+            return rawListOrNull()!!.lastIndexOf(element)
+        }
+
+        override fun contains(element: CborDataItem): Boolean = indexOf(element) >= 0
+
+        override fun containsAll(elements: Collection<CborDataItem>): Boolean {
+            val arr = rawArrayOrNull()
+            if (arr != null) {
+                for (e in elements) {
+                    if (indexOf(e) < 0) return false
+                }
+                return true
+            }
+            return rawListOrNull()!!.containsAll(elements)
+        }
+
+        override fun set(
+            index: Int,
+            element: CborDataItem,
+        ): CborDataItem {
+            val arr = rawArrayOrNull()
+            if (arr != null) {
+                if (index < 0 || index >= arr.size) {
+                    throw IndexOutOfBoundsException("Index $index out of bounds for length ${arr.size}")
+                }
+                val prev = arr[index]
+                arr[index] = element
+                invalidateCbor()
+                return prev
+            }
+            return rawListOrNull()!!.set(index, element).also { invalidateCbor() }
+        }
+
+        override fun add(element: CborDataItem): Boolean =
+            promoteToMutableList().add(element).also { if (it) invalidateCbor() }
+
+        override fun add(
+            index: Int,
+            element: CborDataItem,
+        ) {
+            promoteToMutableList().add(index, element)
+            invalidateCbor()
+        }
+
+        override fun addAll(
+            index: Int,
+            elements: Collection<CborDataItem>,
+        ): Boolean = promoteToMutableList().addAll(index, elements).also { if (it) invalidateCbor() }
+
+        override fun addAll(elements: Collection<CborDataItem>): Boolean =
+            promoteToMutableList().addAll(elements).also { if (it) invalidateCbor() }
+
+        override fun removeAt(index: Int): CborDataItem =
+            promoteToMutableList().removeAt(index).also { invalidateCbor() }
+
+        override fun remove(element: CborDataItem): Boolean {
+            val arr = rawArrayOrNull()
+            if (arr != null && indexOf(element) < 0) return false
+            return promoteToMutableList().remove(element).also { if (it) invalidateCbor() }
+        }
+
+        override fun removeAll(elements: Collection<CborDataItem>): Boolean =
+            promoteToMutableList().removeAll(elements).also { if (it) invalidateCbor() }
+
+        override fun retainAll(elements: Collection<CborDataItem>): Boolean =
+            promoteToMutableList().retainAll(elements).also { if (it) invalidateCbor() }
+
+        override fun clear() {
+            if (rawStorage is Array<*>) {
+                rawStorage = EMPTY_DATA_ITEM_ARRAY
+            } else {
+                rawListOrNull()!!.clear()
+            }
+            invalidateCbor()
+        }
+
+        override fun iterator(): MutableIterator<CborDataItem> {
+            val arr = rawArrayOrNull()
+            if (arr != null) {
+                return FlatArrayListIterator(this, 0)
+            }
+            return InvalidatingMutableIterator(rawListOrNull()!!.iterator(), ::invalidateCbor)
+        }
+
+        override fun listIterator(): MutableListIterator<CborDataItem> = listIterator(0)
+
+        override fun listIterator(index: Int): MutableListIterator<CborDataItem> {
+            val arr = rawArrayOrNull()
+            if (arr != null) {
+                if (index < 0 || index > arr.size) {
+                    throw IndexOutOfBoundsException("Index: $index, Size: ${arr.size}")
+                }
+                return FlatArrayListIterator(this, index)
+            }
+            return InvalidatingMutableListIterator(rawListOrNull()!!.listIterator(index), ::invalidateCbor)
+        }
+
+        override fun subList(
+            fromIndex: Int,
+            toIndex: Int,
+        ): MutableList<CborDataItem> =
+            InvalidatingMutableList(promoteToMutableList().subList(fromIndex, toIndex)).also {
+                it.owner = this
+            }
+
+        private fun addMaterialized(element: CborDataItem): Boolean {
+            ensureFlowMaterialized()
+            return add(element)
         }
 
         // --- Primitive, String, and ByteArray element addition overloads ---
 
-        public fun add(value: Boolean): Boolean = materializedItems().add(CborSimpleValue(value))
+        public fun add(value: Boolean): Boolean = addMaterialized(CborSimpleValue(value))
 
-        public fun add(value: Byte): Boolean = materializedItems().add(CborInteger(value))
+        public fun add(value: Byte): Boolean = addMaterialized(CborInteger(value))
 
-        public fun add(value: Short): Boolean = materializedItems().add(CborInteger(value))
+        public fun add(value: Short): Boolean = addMaterialized(CborInteger(value))
 
-        public fun add(value: Int): Boolean = materializedItems().add(CborInteger(value))
+        public fun add(value: Int): Boolean = addMaterialized(CborInteger(value))
 
-        public fun add(value: Long): Boolean = materializedItems().add(CborInteger(value))
-
-        @JvmSynthetic
-        public fun add(value: UByte): Boolean = materializedItems().add(CborInteger(value))
+        public fun add(value: Long): Boolean = addMaterialized(CborInteger(value))
 
         @JvmSynthetic
-        public fun add(value: UShort): Boolean = materializedItems().add(CborInteger(value))
+        public fun add(value: UByte): Boolean = addMaterialized(CborInteger(value))
 
         @JvmSynthetic
-        public fun add(value: UInt): Boolean = materializedItems().add(CborInteger(value))
+        public fun add(value: UShort): Boolean = addMaterialized(CborInteger(value))
 
         @JvmSynthetic
-        public fun add(value: ULong): Boolean = materializedItems().add(CborInteger(value))
+        public fun add(value: UInt): Boolean = addMaterialized(CborInteger(value))
 
-        public fun add(value: Float): Boolean = materializedItems().add(CborFloat(value))
+        @JvmSynthetic
+        public fun add(value: ULong): Boolean = addMaterialized(CborInteger(value))
 
-        public fun add(value: Double): Boolean = materializedItems().add(CborFloat(value))
+        public fun add(value: Float): Boolean = addMaterialized(CborFloat(value))
 
-        public fun add(value: BigInteger): Boolean = materializedItems().add(CborInteger.fromBigInteger(value))
+        public fun add(value: Double): Boolean = addMaterialized(CborFloat(value))
 
-        public fun add(value: String): Boolean = materializedItems().add(CborTextString(value))
+        public fun add(value: BigInteger): Boolean = addMaterialized(CborInteger.fromBigInteger(value))
 
-        public fun add(value: ByteArray): Boolean = materializedItems().add(CborByteString(value))
+        public fun add(value: String): Boolean = addMaterialized(CborTextString(value))
 
-        public fun addNull(): Boolean = materializedItems().add(CborSimpleValue.NULL)
+        public fun add(value: ByteArray): Boolean = addMaterialized(CborByteString(value))
 
-        public fun addUndefined(): Boolean = materializedItems().add(CborSimpleValue.UNDEFINED)
+        public fun addNull(): Boolean = addMaterialized(CborSimpleValue.NULL)
+
+        public fun addUndefined(): Boolean = addMaterialized(CborSimpleValue.UNDEFINED)
 
         // --- Long index convenience and strict + nullable typed element getters ---
 
         public operator fun get(index: Long): CborDataItem {
-            if (index < 0L || index >= materializedItems().size.toLong()) {
-                throw IndexOutOfBoundsException("Index $index out of bounds for CborArray of size ${materializedItems().size}")
+            ensureFlowMaterialized()
+            val sz = rawSize()
+            if (index < 0L || index >= sz.toLong()) {
+                throw IndexOutOfBoundsException("Index $index out of bounds for CborArray of size $sz")
             }
-            return materializedItems()[index.toInt()]
+            return this[index.toInt()]
         }
 
-        public fun getOrNull(index: Long): CborDataItem? =
-            if (index >= 0L && index < materializedItems().size.toLong()) materializedItems()[index.toInt()] else null
+        public fun getOrNull(index: Long): CborDataItem? {
+            ensureFlowMaterialized()
+            val sz = rawSize()
+            return if (index >= 0L && index < sz.toLong()) this[index.toInt()] else null
+        }
 
         private fun requireElement(index: Int): CborDataItem {
-            val list = materializedItems()
-            if (index < 0 || index >= list.size) {
-                throw IndexOutOfBoundsException("Index $index out of bounds for CborArray of size ${list.size}")
+            ensureFlowMaterialized()
+            val sz = rawSize()
+            if (index < 0 || index >= sz) {
+                throw IndexOutOfBoundsException("Index $index out of bounds for CborArray of size $sz")
             }
-            return list[index]
+            return this[index]
         }
 
-        private fun elementOrNull(index: Int): CborDataItem? = materializedItems().getOrNull(index)
+        private fun elementOrNull(index: Int): CborDataItem? {
+            ensureFlowMaterialized()
+            val sz = rawSize()
+            return if (index in 0 until sz) this[index] else null
+        }
 
         @Throws(CborException::class)
         public fun getBoolean(index: Int): Boolean = extractStrictBoolean(requireElement(index), "index $index")
@@ -404,7 +736,17 @@ public class CborArray
                 cbor: MemorySegment?,
                 chunked: Boolean = false,
                 chunkWriterFlow: Flow<CborDataItem> = emptyFlow(),
-            ): CborArray = CborArray(items, InvalidatingMutableList(items), tag, cbor, chunked, chunkWriterFlow, trustedSlice = false)
+            ): CborArray =
+                CborArray(
+                    rawStorage = items,
+                    tag = tag,
+                    rawSlice = cbor,
+                    rawWireOffset = 0,
+                    rawWireLength = -1,
+                    chunked = chunked,
+                    chunkWriterFlow = if (chunkWriterFlow === emptyFlow<CborDataItem>()) null else chunkWriterFlow,
+                    trustedSlice = false,
+                )
 
             @JvmSynthetic
             internal fun trusted(
@@ -413,16 +755,90 @@ public class CborArray
                 cbor: Any?,
                 chunked: Boolean,
                 preserveIndefiniteFraming: Boolean = false,
+                skipRegisterCachedSubtree: Boolean = false,
+                wireOffset: Int = 0,
+                wireLength: Int = -1,
             ): CborArray =
                 CborArray(
-                    rawItems = items,
-                    items = InvalidatingMutableList(items),
+                    rawStorage = items,
                     tag = tag,
                     rawSlice = cbor,
+                    rawWireOffset = wireOffset,
+                    rawWireLength = wireLength,
                     chunked = chunked || preserveIndefiniteFraming,
-                    chunkWriterFlow = emptyFlow(),
+                    chunkWriterFlow = null,
                     trustedSlice = true,
                     preserveIndefiniteFraming = preserveIndefiniteFraming,
+                    skipRegisterCachedSubtree = skipRegisterCachedSubtree,
+                )
+
+            @JvmSynthetic
+            internal fun trustedArray(
+                items: Array<CborDataItem>,
+                tag: CborTag?,
+                cbor: Any?,
+                chunked: Boolean = false,
+                preserveIndefiniteFraming: Boolean = false,
+                skipRegisterCachedSubtree: Boolean = false,
+                wireOffset: Int = 0,
+                wireLength: Int = -1,
+            ): CborArray =
+                CborArray(
+                    rawStorage = items,
+                    tag = tag,
+                    rawSlice = cbor,
+                    rawWireOffset = wireOffset,
+                    rawWireLength = wireLength,
+                    chunked = chunked || preserveIndefiniteFraming,
+                    chunkWriterFlow = null,
+                    trustedSlice = true,
+                    preserveIndefiniteFraming = preserveIndefiniteFraming,
+                    skipRegisterCachedSubtree = skipRegisterCachedSubtree,
                 )
         }
     }
+
+private class FlatArrayListIterator(
+    private val owner: CborArray,
+    private var cursor: Int,
+) : MutableListIterator<CborDataItem> {
+    private var lastRet: Int = -1
+
+    override fun hasNext(): Boolean = cursor < owner.size
+
+    override fun next(): CborDataItem {
+        if (cursor >= owner.size) throw NoSuchElementException()
+        val item = owner[cursor]
+        lastRet = cursor++
+        return item
+    }
+
+    override fun hasPrevious(): Boolean = cursor > 0
+
+    override fun previous(): CborDataItem {
+        if (cursor <= 0) throw NoSuchElementException()
+        lastRet = --cursor
+        return owner[lastRet]
+    }
+
+    override fun nextIndex(): Int = cursor
+
+    override fun previousIndex(): Int = cursor - 1
+
+    override fun remove() {
+        if (lastRet < 0) throw IllegalStateException()
+        owner.removeAt(lastRet)
+        if (lastRet < cursor) cursor--
+        lastRet = -1
+    }
+
+    override fun set(element: CborDataItem) {
+        if (lastRet < 0) throw IllegalStateException()
+        owner[lastRet] = element
+    }
+
+    override fun add(element: CborDataItem) {
+        owner.add(cursor++, element)
+        lastRet = -1
+    }
+}

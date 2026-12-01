@@ -39,10 +39,38 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class CardanoStreamingBlockAndHeapTest {
-    private val cachedParentsField =
-        CborDataItem::class.java.getDeclaredField("cachedParents").apply {
+    private val arrayParentStateField =
+        CborArray::class.java.getDeclaredField("parentState").apply {
             isAccessible = true
         }
+    private val mapParentStateField =
+        CborMap::class.java.getDeclaredField("parentState").apply {
+            isAccessible = true
+        }
+    private val byteStringPayloadStateField =
+        CborByteString::class.java.getDeclaredField("payloadState").apply {
+            isAccessible = true
+        }
+    private val auxCachedParentsField =
+        Class.forName("kotlinx.cbor.model.ContainerAux").getDeclaredField("cachedParents").apply {
+            isAccessible = true
+        }
+
+    private fun cachedParentsOf(item: CborDataItem): Any? {
+        val state =
+            when (item) {
+                is CborArray -> arrayParentStateField.get(item)
+                is CborMap -> mapParentStateField.get(item)
+                is CborByteString -> byteStringPayloadStateField.get(item)
+                else -> return null
+            } ?: return null
+        if (state is CborDataItem) return state
+        return if (auxCachedParentsField.declaringClass.isInstance(state)) {
+            auxCachedParentsField.get(state)
+        } else {
+            null
+        }
+    }
 
     @Test
     fun `Preprod block 5183974 at depth 10772 decodes by default and honors explicit nesting caps`() {
@@ -637,28 +665,28 @@ class CardanoStreamingBlockAndHeapTest {
                 assertTrue(bodyFields.isNotEmpty(), "$label body rawFields should not be empty")
                 assertUnmodifiableMap(bodyFields, -999L, CborInteger(0))
                 for ((_, v) in bodyFields) {
-                    assertNull(cachedParentsField.get(v), "$label body rawFields value retained cachedParents")
+                    assertNull(cachedParentsOf(v), "$label body rawFields value retained cachedParents")
                 }
 
                 for (out in tx.body.value.outputs) {
                     if (out.rawFields.isNotEmpty()) {
                         assertUnmodifiableMap(out.rawFields, -999L, CborInteger(0))
                         for ((_, v) in out.rawFields) {
-                            assertNull(cachedParentsField.get(v), "$label output rawFields value retained cachedParents")
+                            assertNull(cachedParentsOf(v), "$label output rawFields value retained cachedParents")
                         }
                     }
                     val ma = out.multiAsset
                     assertNotNull(ma, "$label expected multiAsset on synthetic Conway output")
-                    assertNull(cachedParentsField.get(ma), "$label multiAsset map retained cachedParents")
+                    assertNull(cachedParentsOf(ma), "$label multiAsset map retained cachedParents")
                     assertUnmodifiableCborMap(ma)
                     for ((policyKey, assetMapItem) in ma) {
-                        assertNull(cachedParentsField.get(policyKey), "$label multiAsset policyKey retained cachedParents")
-                        assertNull(cachedParentsField.get(assetMapItem), "$label multiAsset nested map retained cachedParents")
+                        assertNull(cachedParentsOf(policyKey), "$label multiAsset policyKey retained cachedParents")
+                        assertNull(cachedParentsOf(assetMapItem), "$label multiAsset nested map retained cachedParents")
                         val assetMap = assetMapItem as CborMap
                         assertUnmodifiableCborMap(assetMap)
                         for ((assetKey, coinVal) in assetMap) {
-                            assertNull(cachedParentsField.get(assetKey), "$label multiAsset assetKey retained cachedParents")
-                            assertNull(cachedParentsField.get(coinVal), "$label multiAsset coinVal retained cachedParents")
+                            assertNull(cachedParentsOf(assetKey), "$label multiAsset assetKey retained cachedParents")
+                            assertNull(cachedParentsOf(coinVal), "$label multiAsset coinVal retained cachedParents")
                         }
                     }
                 }
@@ -738,22 +766,22 @@ class CardanoStreamingBlockAndHeapTest {
         assertNoReachableBufferReference(txs, outerBlockBytes, "pre-access")
         for (tx in txs) {
             for ((_, v) in tx.body.value.rawFields) {
-                assertNull(cachedParentsField.get(v), "body rawFields entry retained cachedParents")
+                assertNull(cachedParentsOf(v), "body rawFields entry retained cachedParents")
             }
             for (out in tx.body.value.outputs) {
                 for ((_, v) in out.rawFields) {
-                    assertNull(cachedParentsField.get(v), "output rawFields entry retained cachedParents")
+                    assertNull(cachedParentsOf(v), "output rawFields entry retained cachedParents")
                 }
                 val ma = out.multiAsset
                 if (ma != null) {
-                    assertNull(cachedParentsField.get(ma), "multiAsset retained cachedParents")
+                    assertNull(cachedParentsOf(ma), "multiAsset retained cachedParents")
                     for ((pk, av) in ma) {
-                        assertNull(cachedParentsField.get(pk), "policyKey retained cachedParents")
-                        assertNull(cachedParentsField.get(av), "assetMap retained cachedParents")
+                        assertNull(cachedParentsOf(pk), "policyKey retained cachedParents")
+                        assertNull(cachedParentsOf(av), "assetMap retained cachedParents")
                         if (av is CborMap) {
                             for ((ak, cv) in av) {
-                                assertNull(cachedParentsField.get(ak), "assetKey retained cachedParents")
-                                assertNull(cachedParentsField.get(cv), "coinVal retained cachedParents")
+                                assertNull(cachedParentsOf(ak), "assetKey retained cachedParents")
+                                assertNull(cachedParentsOf(cv), "coinVal retained cachedParents")
                             }
                         }
                     }
@@ -761,7 +789,7 @@ class CardanoStreamingBlockAndHeapTest {
             }
             tx.body.value.subTransactions?.forEach { subKr ->
                 for ((_, v) in subKr.value.body.value.rawFields) {
-                    assertNull(cachedParentsField.get(v), "subTx rawFields entry retained cachedParents")
+                    assertNull(cachedParentsOf(v), "subTx rawFields entry retained cachedParents")
                 }
             }
         }

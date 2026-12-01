@@ -485,6 +485,33 @@ public class CborBytePipe
             return epoch
         }
 
+        @JvmSynthetic
+        internal fun consumeUnreadRetainingOrDetaching(
+            count: Long,
+            metaOut: LongArray,
+        ): Boolean {
+            if (count == 0L) {
+                metaOut[0] = readEpoch
+                metaOut[1] = bytesReadTotal
+                return false
+            }
+            var wakeSingle: CancellableContinuation<Unit>? = null
+            var wakeList: ArrayList<CancellableContinuation<Unit>>? = null
+            val detached: Boolean
+            synchronized(lock) {
+                detached = ring.consumeAndDetachOrRetain(count)
+                bytesReadTotal += count
+                val epoch = ++readEpoch
+                metaOut[0] = epoch
+                metaOut[1] = bytesReadTotal
+                wakeSingle = singleWaiter
+                singleWaiter = null
+                wakeList = takeExtraWaitersLocked()
+            }
+            resumeWaiters(wakeSingle, wakeList)
+            return detached
+        }
+
         /**
          * Skips up to [maxBytes] unread bytes currently buffered in this pipe without copying,
          * waking any suspended writers and returning the exact number of bytes skipped.

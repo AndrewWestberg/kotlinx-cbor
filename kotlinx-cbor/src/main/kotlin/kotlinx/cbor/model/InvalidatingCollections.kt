@@ -258,7 +258,7 @@ internal class InvalidatingMutableMap<K, V>(
     override fun toString(): String = delegate.toString()
 }
 
-private open class InvalidatingMutableCollection<E>(
+internal open class InvalidatingMutableCollection<E>(
     private val delegate: MutableCollection<E>,
     protected val onMutate: () -> Unit,
 ) : MutableCollection<E> {
@@ -297,12 +297,12 @@ private open class InvalidatingMutableCollection<E>(
     override fun toString(): String = delegate.toString()
 }
 
-private class InvalidatingMutableSet<E>(
+internal class InvalidatingMutableSet<E>(
     delegate: MutableSet<E>,
     onMutate: () -> Unit,
 ) : InvalidatingMutableCollection<E>(delegate, onMutate), MutableSet<E>
 
-private class InvalidatingEntrySet<K, V>(
+internal class InvalidatingEntrySet<K, V>(
     private val delegate: MutableSet<MutableMap.MutableEntry<K, V>>,
     private val onMutate: () -> Unit,
 ) : AbstractMutableSet<MutableMap.MutableEntry<K, V>>() {
@@ -359,7 +359,7 @@ private class InvalidatingMutableEntry<K, V>(
     override fun toString(): String = delegate.toString()
 }
 
-private class InvalidatingMutableIterator<E>(
+internal class InvalidatingMutableIterator<E>(
     private val delegate: MutableIterator<E>,
     private val onMutate: () -> Unit,
 ) : MutableIterator<E> {
@@ -373,7 +373,7 @@ private class InvalidatingMutableIterator<E>(
     }
 }
 
-private class InvalidatingMutableListIterator<E>(
+internal class InvalidatingMutableListIterator<E>(
     private val delegate: MutableListIterator<E>,
     private val onMutate: () -> Unit,
 ) : MutableListIterator<E> {

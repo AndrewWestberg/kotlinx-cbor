@@ -36,8 +36,64 @@ public sealed class CborDiscreteNumber protected constructor(
         if (trustedSlice) {
             explicitBits.toULong()
         } else {
-            decodeOrValidate(if (hasExplicitValue) explicitBits.toULong() else null, cbor)
+            decodeOrValidate(if (hasExplicitValue) explicitBits.toULong() else null, rawSlice as? MemorySegment)
         }
+
+    init {
+        if (rawSlice != null) {
+            val code = wireWidthCodeFromRawSlice(rawSlice)
+            if (code != 0) {
+                flags = (flags and WIRE_WIDTH_MASK.inv()) or (code shl WIRE_WIDTH_SHIFT)
+            }
+        }
+    }
+
+    @get:JvmSynthetic
+    internal val wireWidthCode: Int
+        get() = (flags ushr WIRE_WIDTH_SHIFT) and 0x7
+
+    @get:JvmSynthetic
+    override val hasRawWire: Boolean
+        get() = (flags and WIRE_WIDTH_MASK) != 0
+
+    @JvmSynthetic
+    override fun rawWireOrNull(): Any? = cbor
+
+    @JvmSynthetic
+    override fun rawByteSizeOrNull(): Long? {
+        val c = wireWidthCode
+        return if (c == 0) null else wireLenFromWidthCode(c).toLong()
+    }
+
+    @JvmSynthetic
+    override fun rawFirstByteOrNull(): Byte? {
+        val c = wireWidthCode
+        return if (c == 0) null else wireHeaderFirstByte(majorType.value, ulongValue, c)
+    }
+
+    @get:JvmSynthetic
+    override val cbor: MemorySegment?
+        get() {
+            val c = wireWidthCode
+            return if (c == 0) null else synthesizeHeaderSegment(majorType.value, ulongValue, c)
+        }
+
+    @JvmSynthetic
+    override fun clearRawWire() {
+        flags = flags and WIRE_WIDTH_MASK.inv()
+    }
+
+    @JvmSynthetic
+    override fun writeRawWireToByteArray(
+        dst: ByteArray,
+        startPos: Int,
+    ): Int = writeHeaderByWidthCodeToByteArray(majorType.value, ulongValue, wireWidthCode, dst, startPos)
+
+    @JvmSynthetic
+    override fun writeRawWireToSegment(
+        dst: MemorySegment,
+        startPos: Long,
+    ): Long = writeHeaderByWidthCodeToSegment(majorType.value, ulongValue, wireWidthCode, dst, startPos)
 
     /**
      * Explicit alias for [ulongValue] returning the raw unsigned 64-bit CBOR wire header argument
