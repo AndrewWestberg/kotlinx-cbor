@@ -687,61 +687,94 @@ private fun <T : CborDataItem> detachDataItemTree(
     var spanHeapBase: ByteArray? = null
     var spanStartAddr = 0L
     var spanEndAddr = 0L
-    var compactSeg: MemorySegment? = null
+    var compactBytes: ByteArray? = null
 
-    val rootBody = root.cbor
-    if (rootBody != null) {
-        val hb = rootBody.heapBase().orElse(null) as? ByteArray
-        if (hb != null) {
-            var minAddr = rootBody.address()
-            var maxAddr = minAddr + rootBody.byteSize()
-            var curTag = root.tag
-            while (curTag != null) {
-                val tSeg = curTag.cbor
-                if (tSeg != null && tSeg.heapBase().orElse(null) === hb) {
-                    val tAddr = tSeg.address()
-                    val tEnd = tAddr + tSeg.byteSize()
-                    if (tAddr < minAddr) minAddr = tAddr
-                    if (tEnd > maxAddr) maxAddr = tEnd
+    val rootRaw = root.rawWireOrNull()
+    if (rootRaw is ByteArray) {
+        val off = root.rawWireOffset()
+        val len = root.rawWireLength()
+        spanHeapBase = rootRaw
+        spanStartAddr = off.toLong()
+        spanEndAddr = (off + len).toLong()
+        compactBytes = rootRaw.copyOfRange(off, off + len)
+    } else if (root !is CborInteger && root !is CborSimpleValue && root !is CborFloat) {
+        val rootBody = root.cbor
+        if (rootBody != null) {
+            val hb = rootBody.heapBase().orElse(null) as? ByteArray
+            if (hb != null) {
+                val minAddr = rootBody.address()
+                val maxAddr = minAddr + rootBody.byteSize()
+                val spanLen = maxAddr - minAddr
+                if (minAddr >= 0L && maxAddr <= hb.size.toLong() && spanLen in 0L..Int.MAX_VALUE.toLong()) {
+                    spanHeapBase = hb
+                    spanStartAddr = minAddr
+                    spanEndAddr = maxAddr
+                    compactBytes = hb.copyOfRange(minAddr.toInt(), maxAddr.toInt())
                 }
-                curTag = curTag.tag
-            }
-            val spanLen = maxAddr - minAddr
-            if (minAddr >= 0L && maxAddr <= hb.size.toLong() && spanLen in 0L..Int.MAX_VALUE.toLong()) {
-                spanHeapBase = hb
-                spanStartAddr = minAddr
-                spanEndAddr = maxAddr
-                compactSeg = MemorySegment.ofArray(hb.copyOfRange(minAddr.toInt(), maxAddr.toInt()))
             }
         }
     }
 
-    fun detachSegment(seg: MemorySegment?): MemorySegment? {
-        if (seg == null) return null
-        val cSeg = compactSeg
+    var detachedWireObj: Any? = null
+    var detachedWireOff = 0
+    var detachedWireLen = -1
+
+    fun detachNonScalarWire(item: CborDataItem) {
+        detachedWireObj = null
+        detachedWireOff = 0
+        detachedWireLen = -1
+        if (!item.hasRawWire) return
+        val raw = item.rawWireOrNull()
+        val cBytes = compactBytes
         val hb = spanHeapBase
-        if (cSeg != null && hb != null && seg.heapBase().orElse(null) === hb) {
+        if (raw is ByteArray) {
+            val off = item.rawWireOffset()
+            val len = item.rawWireLength()
+            if (cBytes != null && hb != null && raw === hb &&
+                off.toLong() >= spanStartAddr && (off + len).toLong() <= spanEndAddr
+            ) {
+                detachedWireObj = cBytes
+                detachedWireOff = (off.toLong() - spanStartAddr).toInt()
+                detachedWireLen = len
+            } else {
+                val copy = raw.copyOfRange(off, off + len)
+                detachedWireObj = copy
+                detachedWireOff = 0
+                detachedWireLen = len
+            }
+            return
+        }
+        val seg = item.cbor ?: return
+        if (cBytes != null && hb != null && seg.heapBase().orElse(null) === hb) {
             val addr = seg.address()
             val len = seg.byteSize()
             if (addr >= spanStartAddr && addr + len <= spanEndAddr) {
-                val rel = addr - spanStartAddr
-                return if (rel == 0L && len == cSeg.byteSize()) cSeg else cSeg.asSlice(rel, len)
+                detachedWireObj = cBytes
+                detachedWireOff = (addr - spanStartAddr).toInt()
+                detachedWireLen = len.toInt()
+                return
             }
         }
         val size = seg.byteSize()
         if (size <= Int.MAX_VALUE.toLong()) {
-            return MemorySegment.ofArray(seg.toArray(ValueLayout.JAVA_BYTE))
+            val copy = seg.toArray(ValueLayout.JAVA_BYTE)
+            detachedWireObj = copy
+            detachedWireOff = 0
+            detachedWireLen = copy.size
+            return
         }
         val copy = java.lang.foreign.Arena.ofAuto().allocate(size)
         MemorySegment.copy(seg, 0L, copy, 0L, size)
-        return copy
+        detachedWireObj = copy
+        detachedWireOff = 0
+        detachedWireLen = -1
     }
 
     fun detachTagChain(tag: CborTag?): CborTag? {
         if (tag == null) return null
         if (tag.tag == null) {
-            val tSeg = detachSegment(tag.cbor)
-            return if (tSeg != null) CborTag.trusted(tag.ulongValue, null, tSeg) else CborTag(tag.ulongValue, null)
+            val code = tag.wireWidthCodeInt()
+            return if (code != 0) CborTag.trustedWithWidthCode(tag.ulongValue, null, code) else CborTag(tag.ulongValue, null)
         }
         val chain = ArrayList<CborTag>(4)
         var cur: CborTag? = tag
@@ -752,8 +785,8 @@ private fun <T : CborDataItem> detachDataItemTree(
         var acc: CborTag? = null
         for (i in chain.lastIndex downTo 0) {
             val t = chain[i]
-            val tSeg = detachSegment(t.cbor)
-            acc = if (tSeg != null) CborTag.trusted(t.ulongValue, acc, tSeg) else CborTag(t.ulongValue, acc)
+            val code = t.wireWidthCodeInt()
+            acc = if (code != 0) CborTag.trustedWithWidthCode(t.ulongValue, acc, code) else CborTag(t.ulongValue, acc)
         }
         return acc
     }
@@ -779,31 +812,44 @@ private fun <T : CborDataItem> detachDataItemTree(
 
     fun detachLeaf(item: CborDataItem): CborDataItem {
         val newTag = detachTagChain(item.tag)
-        val newBody = detachSegment(item.cbor)
         val cloned: CborDataItem =
             when (item) {
                 is CborInteger ->
-                    CborInteger.trusted(item.ulongValue, item.majorType, newTag, newBody, item.cachedBigIntegerOrNull())
-                is CborSimpleValue ->
+                    CborInteger.trustedWithWidthCode(
+                        item.ulongValue,
+                        item.majorType,
+                        newTag,
+                        item.wireWidthCode,
+                        item.cachedBigIntegerOrNull(),
+                    )
+                is CborSimpleValue -> {
+                    val code = item.wireWidthCode
                     when {
-                        newBody != null -> CborSimpleValue.trusted(item.value, item.type, newTag, newBody)
+                        code != 0 -> CborSimpleValue.trustedWithWidthCode(item.value, item.type, newTag, code)
                         item.cborSimpleValueType == CborSimpleValueType.RESERVED ->
                             CborSimpleValue(CborSimpleValueType.RESERVED, newTag)
-                        else -> CborSimpleValue.trusted(item.value, item.type, newTag, null)
+                        else -> CborSimpleValue.trustedWithWidthCode(item.value, item.type, newTag, 0)
                     }
-                is CborFloat -> CborFloat.trusted(item.value, item.type, newTag, newBody)
-                is CborByteString ->
-                    if (newBody != null) {
-                        CborByteString.trusted(newTag, newBody)
+                }
+                is CborFloat -> CborFloat.trustedWithWidthCode(item.value, item.type, newTag, item.wireWidthCode)
+                is CborByteString -> {
+                    detachNonScalarWire(item)
+                    val w = detachedWireObj
+                    if (w != null) {
+                        CborByteString.trustedSlice(newTag, w, detachedWireOff, detachedWireLen)
                     } else {
                         CborByteString(LongByteBuffer.wrap(item.toByteArray()), tag = newTag)
                     }
-                is CborTextString ->
-                    if (newBody != null) {
-                        CborTextString.trusted(newTag, newBody, value = item.cachedValueOrNull())
+                }
+                is CborTextString -> {
+                    detachNonScalarWire(item)
+                    val w = detachedWireObj
+                    if (w != null) {
+                        CborTextString.trustedSlice(newTag, w, detachedWireOff, detachedWireLen, value = item.cachedValueOrNull())
                     } else {
                         CborTextString(item.value, tag = newTag)
                     }
+                }
                 else -> error("Expected leaf CborDataItem, got ${item.javaClass.simpleName}")
             }
         return finishFlags(item, cloned)
@@ -903,12 +949,15 @@ private fun <T : CborDataItem> detachDataItemTree(
 
         work.removeAt(work.lastIndex)
         val newTag = detachTagChain(container.tag)
-        val newBody = detachSegment(container.cbor)
+        detachNonScalarWire(container)
+        val newBody = detachedWireObj
+        val newOff = detachedWireOff
+        val newLen = detachedWireLen
         val finishedRaw: CborDataItem =
             when (container) {
                 is CborByteString ->
                     if (newBody != null) {
-                        CborByteString.trusted(newTag, newBody, chunked = container.chunked, chunks = top.byteChunks!!)
+                        CborByteString.trustedSlice(newTag, newBody, newOff, newLen, chunked = container.chunked, chunks = top.byteChunks!!)
                     } else if (container.chunked) {
                         CborByteString(buffer = null, tag = newTag, chunked = true, chunks = top.byteChunks!!)
                     } else {
@@ -921,7 +970,7 @@ private fun <T : CborDataItem> detachDataItemTree(
                     }
                 is CborTextString ->
                     if (newBody != null) {
-                        CborTextString.trusted(newTag, newBody, chunked = true, chunks = top.textChunks!!)
+                        CborTextString.trustedSlice(newTag, newBody, newOff, newLen, chunked = true, chunks = top.textChunks!!)
                     } else {
                         CborTextString(value = null, tag = newTag, chunked = true, chunks = top.textChunks!!)
                     }
@@ -932,6 +981,8 @@ private fun <T : CborDataItem> detachDataItemTree(
                         cbor = newBody,
                         chunked = container.chunked,
                         preserveIndefiniteFraming = container.preserveIndefiniteFraming,
+                        wireOffset = newOff,
+                        wireLength = newLen,
                     )
                 is CborMap ->
                     if (unmodifiableMaps) {
@@ -942,6 +993,8 @@ private fun <T : CborDataItem> detachDataItemTree(
                             chunked = container.chunked,
                             rawEntryPairs = top.rawPairs,
                             preserveEntryOrder = container.preserveEntryOrder,
+                            wireOffset = newOff,
+                            wireLength = newLen,
                         )
                     } else {
                         CborMap.trusted(
@@ -951,6 +1004,8 @@ private fun <T : CborDataItem> detachDataItemTree(
                             chunked = container.chunked,
                             rawEntryPairs = top.rawPairs,
                             preserveEntryOrder = container.preserveEntryOrder,
+                            wireOffset = newOff,
+                            wireLength = newLen,
                         )
                     }
                 else -> error("Unexpected container ${container.javaClass.simpleName}")
@@ -1022,34 +1077,144 @@ internal fun validatePlainMapPairUniqueKeys(
 }
 
 @JvmSynthetic
+internal fun validatePlainCborMapUniqueKeysFlat(
+    map: CborMap,
+    kvs: Array<CborDataItem>,
+    normalizeBignums: Boolean,
+    canonicalizeNaN: Boolean = false,
+) {
+    val count = kvs.size ushr 1
+    if (!canonicalizeNaN && !normalizeBignums && map.exclusiveRawItems && map.verifiedImmutablePlainKeys) return
+    if (count <= 1) {
+        if (!canonicalizeNaN && !normalizeBignums && map.exclusiveRawItems && count == 0) map.verifiedImmutablePlainKeys = true
+        return
+    }
+    var needsFullCheck = false
+    var allStrictlyImmutable = true
+    var i = 0
+    while (i < kvs.size) {
+        val k = kvs[i]
+        when (k) {
+            is CborInteger, is CborSimpleValue -> {
+                if (normalizeBignums && k.tag != null) {
+                    needsFullCheck = true
+                    break
+                }
+            }
+            is CborFloat -> {
+                if ((canonicalizeNaN && k.value.isNaN()) || (normalizeBignums && k.tag != null)) {
+                    needsFullCheck = true
+                    break
+                }
+            }
+            is CborTextString -> {
+                if (k.chunked || (normalizeBignums && k.tag != null)) {
+                    needsFullCheck = true
+                    break
+                }
+            }
+            is CborByteString -> {
+                if (k.chunked || k.rawChunks != null || (normalizeBignums && k.tag != null)) {
+                    needsFullCheck = true
+                    break
+                }
+            }
+            is CborArray -> {
+                if (!k.hasRawWire || (normalizeBignums && k.tag != null)) {
+                    needsFullCheck = true
+                    break
+                }
+                allStrictlyImmutable = false
+            }
+            is CborMap -> {
+                if (k.isUnmodifiable || !k.hasRawWire || (normalizeBignums && k.tag != null)) {
+                    needsFullCheck = true
+                    break
+                }
+                allStrictlyImmutable = false
+            }
+        }
+        i += 2
+    }
+    if (!needsFullCheck) {
+        if (!canonicalizeNaN && !normalizeBignums && map.exclusiveRawItems && (allStrictlyImmutable || map.hasRawWire)) {
+            map.verifiedImmutablePlainKeys = true
+        }
+        return
+    }
+    val seen = HashSet<CborDataItem>(count * 2)
+    var j = 0
+    while (j < kvs.size) {
+        val effectiveKey = normalizePlainKeyForDuplicateCheck(kvs[j], normalizeBignums, canonicalizeNaN)
+        if (!seen.add(effectiveKey)) {
+            throw CborException("Duplicate map key ${previewCborItem(effectiveKey)}")
+        }
+        j += 2
+    }
+}
+
+@JvmSynthetic
 internal fun validatePlainCborMapUniqueKeys(
     map: CborMap,
     entries: Map<CborDataItem, CborDataItem>,
     normalizeBignums: Boolean,
     canonicalizeNaN: Boolean = false,
 ) {
-    if (!canonicalizeNaN && map.exclusiveRawItems && map.verifiedImmutablePlainKeys) return
+    if (!canonicalizeNaN && !normalizeBignums && map.exclusiveRawItems && map.verifiedImmutablePlainKeys) return
     if (entries.size <= 1 || entries is CanonicalMap) {
-        if (!canonicalizeNaN && map.exclusiveRawItems && entries.isEmpty()) map.verifiedImmutablePlainKeys = true
+        if (!canonicalizeNaN && !normalizeBignums && map.exclusiveRawItems && entries.isEmpty()) map.verifiedImmutablePlainKeys = true
         return
     }
     if (entries is java.util.HashMap<*, *>) {
         var needsFullCheck = false
-        for (k in entries.keys) {
-            val immutableWithoutNormalization =
-                when (k) {
-                    is CborInteger, is CborSimpleValue -> true
-                    is CborFloat -> !canonicalizeNaN || !k.value.isNaN()
-                    is CborTextString -> !k.chunked
-                    else -> false
+        var allStrictlyImmutable = true
+        for (entry in entries.entries) {
+            val k = entry.key
+            when (k) {
+                is CborInteger, is CborSimpleValue -> {
+                    if (normalizeBignums && k.tag != null) {
+                        needsFullCheck = true
+                        break
+                    }
                 }
-            if (!immutableWithoutNormalization) {
-                needsFullCheck = true
-                break
+                is CborFloat -> {
+                    if ((canonicalizeNaN && k.value.isNaN()) || (normalizeBignums && k.tag != null)) {
+                        needsFullCheck = true
+                        break
+                    }
+                }
+                is CborTextString -> {
+                    if (k.chunked || (normalizeBignums && k.tag != null)) {
+                        needsFullCheck = true
+                        break
+                    }
+                }
+                is CborByteString -> {
+                    if (k.chunked || k.rawChunks != null || (normalizeBignums && k.tag != null)) {
+                        needsFullCheck = true
+                        break
+                    }
+                }
+                is CborArray -> {
+                    if (!k.hasRawWire || (normalizeBignums && k.tag != null)) {
+                        needsFullCheck = true
+                        break
+                    }
+                    allStrictlyImmutable = false
+                }
+                is CborMap -> {
+                    if (k.isUnmodifiable || !k.hasRawWire || (normalizeBignums && k.tag != null)) {
+                        needsFullCheck = true
+                        break
+                    }
+                    allStrictlyImmutable = false
+                }
             }
         }
         if (!needsFullCheck) {
-            if (!canonicalizeNaN && map.exclusiveRawItems) map.verifiedImmutablePlainKeys = true
+            if (!canonicalizeNaN && !normalizeBignums && map.exclusiveRawItems && (allStrictlyImmutable || map.hasRawWire)) {
+                map.verifiedImmutablePlainKeys = true
+            }
             return
         }
     }
@@ -1066,17 +1231,45 @@ internal fun validatePlainMapUniqueKeys(
     val cls = entries.javaClass
     if (cls === LinkedHashMap::class.java || cls === HashMap::class.java) {
         var needsFullCheck = false
-        for (k in entries.keys) {
-            val immutableWithoutNormalization =
-                when (k) {
-                    is CborInteger, is CborSimpleValue -> true
-                    is CborFloat -> !canonicalizeNaN || !k.value.isNaN()
-                    is CborTextString -> !k.chunked
-                    else -> false
+        for (entry in entries.entries) {
+            val k = entry.key
+            when (k) {
+                is CborInteger, is CborSimpleValue -> {
+                    if (normalizeBignums && k.tag != null) {
+                        needsFullCheck = true
+                        break
+                    }
                 }
-            if (!immutableWithoutNormalization) {
-                needsFullCheck = true
-                break
+                is CborFloat -> {
+                    if ((canonicalizeNaN && k.value.isNaN()) || (normalizeBignums && k.tag != null)) {
+                        needsFullCheck = true
+                        break
+                    }
+                }
+                is CborTextString -> {
+                    if (k.chunked || (normalizeBignums && k.tag != null)) {
+                        needsFullCheck = true
+                        break
+                    }
+                }
+                is CborByteString -> {
+                    if (k.chunked || k.rawChunks != null || (normalizeBignums && k.tag != null)) {
+                        needsFullCheck = true
+                        break
+                    }
+                }
+                is CborArray -> {
+                    if (!k.hasRawWire || (normalizeBignums && k.tag != null)) {
+                        needsFullCheck = true
+                        break
+                    }
+                }
+                is CborMap -> {
+                    if (k.isUnmodifiable || !k.hasRawWire || (normalizeBignums && k.tag != null)) {
+                        needsFullCheck = true
+                        break
+                    }
+                }
             }
         }
         if (!needsFullCheck) return

@@ -10,15 +10,16 @@ public class LongCircularByteBuffer private constructor(
     private var _readPos: Long,
     private var _writePos: Long,
     private var _currentSize: Long,
+    public val capacity: Long,
     rawSegment: Any,
 ) {
     private var memorySegment: MemorySegment = rawSegment as MemorySegment
-    public val capacity: Long = memorySegment.byteSize()
+    private var backingSize: Long = memorySegment.byteSize()
     public val readPos: Long get() = _readPos
     public val writePos: Long get() = _writePos
     public val currentSize: Long get() = _currentSize
     public val availableSpace: Long get() = capacity - _currentSize
-    private var exposedStart = capacity
+    private var exposedStart = backingSize
     private var exposedEnd = 0L
 
     @get:JvmSynthetic
@@ -32,30 +33,65 @@ public class LongCircularByteBuffer private constructor(
     private fun advance(
         pos: Long,
         n: Long
-    ): Long = if (n >= capacity - pos) n - (capacity - pos) else pos + n
+    ): Long =
+        if (backingSize == 0L) {
+            0L
+        } else if (n >= backingSize - pos) {
+            n - (backingSize - pos)
+        } else {
+            pos + n
+        }
 
     private fun prepareWrite(n: Long) {
         require(n >= 0) { "LongCircularByteBuffer negative write length: $n" }
         check(n <= capacity - _currentSize) {
             "LongCircularByteBuffer is full: needed $n bytes, available=${capacity - _currentSize}, unread=$_currentSize, capacity=$capacity"
         }
-        val first = minOf(n, capacity - _writePos)
+        if (n == 0L) return
+        if (_currentSize + n > backingSize) {
+            val targetSize =
+                if (backingSize == 0L) {
+                    minOf(capacity, maxOf(n, LAZY_BACKING_THRESHOLD))
+                } else {
+                    val doubled = if (backingSize <= Long.MAX_VALUE / 2L) backingSize * 2L else capacity
+                    minOf(capacity, maxOf(_currentSize + n, doubled))
+                }
+            val nextSeg = allocateSegment(targetSize)
+            if (_currentSize > 0L) {
+                val unreadFirst = minOf(_currentSize, backingSize - _readPos)
+                MemorySegment.copy(memorySegment, _readPos, nextSeg, 0L, unreadFirst)
+                if (unreadFirst < _currentSize) {
+                    MemorySegment.copy(memorySegment, 0L, nextSeg, unreadFirst, _currentSize - unreadFirst)
+                }
+                _readPos = 0L
+                _writePos = _currentSize
+            } else {
+                _readPos = 0L
+                _writePos = 0L
+            }
+            memorySegment = nextSeg
+            backingSize = targetSize
+            exposedStart = targetSize
+            exposedEnd = 0L
+            return
+        }
+        val first = minOf(n, backingSize - _writePos)
         val overlaps =
             (_writePos < exposedEnd && _writePos + first > exposedStart) ||
                 (n > first && n - first > exposedStart && exposedEnd > 0)
         if (overlaps) {
-            // ponytail: allocates capacity on slice reuse; segmented storage if frequent wraps dominate.
+            // ponytail: allocates backingSize on slice reuse; segmented storage if frequent wraps dominate.
             arrayReplacementCount++
-            val replacement = allocateSegment(capacity)
+            val replacement = allocateSegment(backingSize)
             if (_currentSize > 0) {
-                val unreadFirst = minOf(_currentSize, capacity - _readPos)
+                val unreadFirst = minOf(_currentSize, backingSize - _readPos)
                 MemorySegment.copy(memorySegment, _readPos, replacement, _readPos, unreadFirst)
                 if (unreadFirst < _currentSize) {
                     MemorySegment.copy(memorySegment, 0, replacement, 0, _currentSize - unreadFirst)
                 }
             }
             memorySegment = replacement
-            exposedStart = capacity
+            exposedStart = backingSize
             exposedEnd = 0
         }
     }
@@ -92,7 +128,7 @@ public class LongCircularByteBuffer private constructor(
     ) {
         prepareWrite(size)
         if (size == 0L) return
-        val first = minOf(size, capacity - _writePos)
+        val first = minOf(size, backingSize - _writePos)
         MemorySegment.copy(source, offset, memorySegment, _writePos, first)
         if (first < size) MemorySegment.copy(source, offset + first, memorySegment, 0, size - first)
         _writePos = advance(_writePos, size)
@@ -170,7 +206,7 @@ public class LongCircularByteBuffer private constructor(
         if (maxLength == 0 || _currentSize == 0L) return 0
         val count = minOf(maxLength.toLong(), _currentSize)
         val dstSeg = MemorySegment.ofArray(dst)
-        val first = minOf(count, capacity - _readPos)
+        val first = minOf(count, backingSize - _readPos)
         MemorySegment.copy(memorySegment, _readPos, dstSeg, offset.toLong(), first)
         if (first < count) {
             MemorySegment.copy(memorySegment, 0L, dstSeg, offset.toLong() + first, count - first)
@@ -190,7 +226,7 @@ public class LongCircularByteBuffer private constructor(
             } else {
                 MemorySegment.ofBuffer(dst.duplicate().apply { limit(position() + count.toInt()) })
             }
-        val first = minOf(count, capacity - _readPos)
+        val first = minOf(count, backingSize - _readPos)
         MemorySegment.copy(memorySegment, _readPos, dstSeg, 0L, first)
         if (first < count) {
             MemorySegment.copy(memorySegment, 0L, dstSeg, first, count - first)
@@ -206,7 +242,7 @@ public class LongCircularByteBuffer private constructor(
         if (rem == 0L || _currentSize == 0L) return 0L
         val count = minOf(rem, _currentSize)
         val dstSeg = dst.asSlice()
-        val first = minOf(count, capacity - _readPos)
+        val first = minOf(count, backingSize - _readPos)
         MemorySegment.copy(memorySegment, _readPos, dstSeg, 0L, first)
         if (first < count) {
             MemorySegment.copy(memorySegment, 0L, dstSeg, first, count - first)
@@ -219,7 +255,7 @@ public class LongCircularByteBuffer private constructor(
 
     @JvmSynthetic
     internal fun peekContiguousUnread(retainSlice: Boolean): MemorySegment {
-        val count = minOf(_currentSize, capacity - _readPos)
+        val count = minOf(_currentSize, backingSize - _readPos)
         if (retainSlice && count > 0L) {
             exposedStart = minOf(exposedStart, _readPos)
             exposedEnd = maxOf(exposedEnd, _readPos + count)
@@ -230,13 +266,36 @@ public class LongCircularByteBuffer private constructor(
     @JvmSynthetic
     internal fun retainAndReadSkip(count: Long) {
         if (count == 0L) return
-        require(count > 0L && count <= minOf(_currentSize, capacity - _readPos)) {
+        require(count > 0L && count <= minOf(_currentSize, backingSize - _readPos)) {
             "Cannot retain contiguous range of $count bytes at readPos=$_readPos (unread=$_currentSize, capacity=$capacity)"
         }
         exposedStart = minOf(exposedStart, _readPos)
         exposedEnd = maxOf(exposedEnd, _readPos + count)
         _readPos = advance(_readPos, count)
         _currentSize -= count
+    }
+
+    @JvmSynthetic
+    internal fun consumeAndDetachOrRetain(count: Long): Boolean {
+        if (count == 0L) return false
+        require(count > 0L && count <= minOf(_currentSize, backingSize - _readPos)) {
+            "Cannot consume contiguous range of $count bytes at readPos=$_readPos (unread=$_currentSize, capacity=$capacity)"
+        }
+        val prevReadPos = _readPos
+        _readPos = advance(_readPos, count)
+        _currentSize -= count
+        if (_currentSize == 0L && exposedEnd == 0L && capacity > LAZY_BACKING_THRESHOLD) {
+            memorySegment = EMPTY_RING_SEGMENT
+            backingSize = 0L
+            _readPos = 0L
+            _writePos = 0L
+            exposedStart = 0L
+            exposedEnd = 0L
+            return true
+        }
+        exposedStart = minOf(exposedStart, prevReadPos)
+        exposedEnd = maxOf(exposedEnd, prevReadPos + count)
+        return false
     }
 
     public fun getByte(): Byte {
@@ -271,10 +330,10 @@ public class LongCircularByteBuffer private constructor(
         offset: Long,
         newSize: Long
     ): MemorySegment {
-        require(offset in 0 until capacity && newSize in 0..capacity) {
+        require(offset in 0 until backingSize && newSize in 0..backingSize) {
             "LongCircularByteBuffer slice (offset=$offset, size=$newSize) exceeds capacity=$capacity (unread=$_currentSize)"
         }
-        if (newSize <= capacity - offset) {
+        if (newSize <= backingSize - offset) {
             if (newSize > 0) {
                 exposedStart = minOf(exposedStart, offset)
                 exposedEnd = maxOf(exposedEnd, offset + newSize)
@@ -282,7 +341,7 @@ public class LongCircularByteBuffer private constructor(
             return memorySegment.asSlice(offset, newSize)
         }
         val result = allocateSegment(newSize)
-        val first = capacity - offset
+        val first = backingSize - offset
         MemorySegment.copy(memorySegment, offset, result, 0, first)
         MemorySegment.copy(memorySegment, 0, result, first, newSize - first)
         return result
@@ -310,6 +369,9 @@ public class LongCircularByteBuffer private constructor(
     }
 
     public companion object {
+        private const val LAZY_BACKING_THRESHOLD: Long = 65_536L
+        private val EMPTY_RING_SEGMENT: MemorySegment = MemorySegment.ofArray(ByteArray(0))
+
         private fun allocateSegment(size: Long): MemorySegment =
             if (size <= Int.MAX_VALUE) MemorySegment.ofArray(ByteArray(size.toInt())) else Arena.ofAuto().allocate(size)
 
@@ -319,12 +381,13 @@ public class LongCircularByteBuffer private constructor(
             writePos: Long = 0,
             currentSize: Long = 0,
             memorySegment: MemorySegment,
-        ): LongCircularByteBuffer = LongCircularByteBuffer(readPos, writePos, currentSize, memorySegment)
+        ): LongCircularByteBuffer = LongCircularByteBuffer(readPos, writePos, currentSize, memorySegment.byteSize(), memorySegment)
 
         @JvmStatic
         public fun allocate(capacity: Long): LongCircularByteBuffer {
             require(capacity > 0) { "Capacity must be positive" }
-            return LongCircularByteBuffer(0, 0, 0, allocateSegment(capacity))
+            val initialSeg = if (capacity <= LAZY_BACKING_THRESHOLD) allocateSegment(capacity) else EMPTY_RING_SEGMENT
+            return LongCircularByteBuffer(0, 0, 0, capacity, initialSeg)
         }
     }
 }

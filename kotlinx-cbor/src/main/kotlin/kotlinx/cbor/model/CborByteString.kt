@@ -9,6 +9,14 @@ import kotlinx.coroutines.runBlocking
 import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
+import java.util.Arrays
+
+private class ByteStringChunkState(
+    var cachedBuffer: LongByteBuffer?,
+    val chunkWriterFlow: Flow<CborByteString>?,
+    val rawChunks: MutableList<CborByteString>?,
+    var collectedChunks: MutableList<CborByteString>? = null,
+) : ContainerAux()
 
 /** Byte strings compare by content, independently of chunk boundaries and buffer cursors. */
 public class CborByteString
@@ -16,10 +24,11 @@ public class CborByteString
         buffer: LongByteBuffer?,
         tag: CborTag?,
         rawSlice: Any?,
-        public val chunked: Boolean,
-        private val chunkWriterFlow: Flow<CborByteString>?,
-        @get:JvmSynthetic
-        internal val rawChunks: MutableList<CborByteString>?,
+        rawWireOffset: Int,
+        rawWireLength: Int,
+        chunked: Boolean,
+        chunkWriterFlow: Flow<CborByteString>?,
+        rawChunks: MutableList<CborByteString>?,
         trustedSlice: Boolean,
     ) : CborDataItem(CborMajorType.BYTE_STRING, tag, rawSlice) {
         @JvmOverloads
@@ -29,43 +38,181 @@ public class CborByteString
             chunked: Boolean = false,
             chunkWriterFlow: Flow<CborByteString>? = null,
             chunks: MutableList<CborByteString>? = null,
-        ) : this(buffer, tag, null, chunked, chunkWriterFlow, chunks, trustedSlice = false)
+        ) : this(buffer, tag, null, 0, -1, chunked, chunkWriterFlow, chunks, trustedSlice = false)
 
         @JvmOverloads
         public constructor(
             bytes: ByteArray,
             tag: CborTag? = null,
-        ) : this(LongByteBuffer.wrap(bytes.copyOf()), tag, null, false, null, null, trustedSlice = false)
+        ) : this(LongByteBuffer.wrap(bytes.copyOf()), tag, null, 0, -1, false, null, null, trustedSlice = false)
 
-        private var cachedBuffer: LongByteBuffer? =
-            buffer?.normalizedSliceOrSelf()
+        private var rawWire: Any? = sanitizeRawWire(rawSlice)
+        private var wireOffset: Int = rawWireOffset
+        private var wireLength: Int = rawWireLength
+
+        @get:JvmSynthetic
+        override val hasRawWire: Boolean
+            get() = rawWire != null
 
         @JvmSynthetic
-        internal fun cachedBufferOrNull(): LongByteBuffer? = cachedBuffer
+        override fun isMultiSlabRawWire(): Boolean = rawWire is MultiSlabSlice
+
+        @JvmSynthetic
+        override fun rawWireOrNull(): Any? = rawWire
+
+        @JvmSynthetic
+        override fun rawWireOffset(): Int = wireOffset
+
+        @JvmSynthetic
+        override fun rawWireLength(): Int = wireLength
+
+        @JvmSynthetic
+        override fun rawByteSizeOrNull(): Long? = compactWireByteSizeOrNull(rawWire, wireLength)
+
+        @JvmSynthetic
+        override fun rawFirstByteOrNull(): Byte? = compactWireFirstByteOrNull(rawWire, wireOffset, wireLength)
+
+        @get:JvmSynthetic
+        override val cbor: MemorySegment?
+            get() =
+                when (val w = rawWire) {
+                    is MultiSlabSlice ->
+                        w.coalesce().also { coalesced ->
+                            if (rawWire === w) {
+                                rawWire = coalesced
+                                wireOffset = 0
+                                wireLength = -1
+                            }
+                        }
+                    else -> compactWireToSegment(w, wireOffset, wireLength)
+                }
+
+        @JvmSynthetic
+        override fun clearRawWire() {
+            rawWire = null
+            wireOffset = 0
+            wireLength = -1
+        }
+
+        @JvmSynthetic
+        override fun writeRawWireToByteArray(
+            dst: ByteArray,
+            startPos: Int,
+        ): Int = writeCompactWireToByteArray(rawWire, wireOffset, wireLength, dst, startPos)
+
+        @JvmSynthetic
+        override fun writeRawWireToSegment(
+            dst: MemorySegment,
+            startPos: Long,
+        ): Long = writeCompactWireToSegment(rawWire, wireOffset, wireLength, dst, startPos)
+
+        @JvmSynthetic
+        internal fun rawPayloadByteArrayOrNull(): ByteArray? =
+            if (!chunked) rawWire as? ByteArray else null
+
+        @JvmSynthetic
+        internal fun rawPayloadByteArrayOffset(): Int {
+            val arr = rawWire as ByteArray
+            val hdr = definiteHeaderLengthFromFirstByte(arr[wireOffset], "Invalid byte string header").toInt()
+            return wireOffset + hdr
+        }
+
+        @JvmSynthetic
+        internal fun rawPayloadByteArrayLength(): Int {
+            val arr = rawWire as ByteArray
+            val hdr = definiteHeaderLengthFromFirstByte(arr[wireOffset], "Invalid byte string header").toInt()
+            return wireLength - hdr
+        }
+
+        public val chunked: Boolean
+            get() = (flags and FLAG_CHUNKED) != 0
+
+        // Either null, LongByteBuffer (definite cached buffer), or ByteStringChunkState (chunked/flow/chunks).
+        private var payloadState: Any? = null
+
+        @get:JvmSynthetic
+        internal val rawChunks: MutableList<CborByteString>?
+            get() = (payloadState as? ByteStringChunkState)?.rawChunks
+
+        @JvmSynthetic
+        internal fun cachedBufferOrNull(): LongByteBuffer? =
+            when (val s = payloadState) {
+                is LongByteBuffer -> s
+                is ByteStringChunkState -> s.cachedBuffer
+                else -> null
+            }
+
+        private fun setCachedBuffer(buf: LongByteBuffer) {
+            val s = payloadState
+            if (s is ByteStringChunkState) {
+                s.cachedBuffer = buf
+            } else {
+                payloadState = buf
+            }
+        }
+
+        @JvmSynthetic
+        override fun parentStateOrNull(): Any? = payloadState as? ContainerAux
+
+        @JvmSynthetic
+        override fun setParentState(state: Any?) {
+            val s = payloadState
+            if (s is ByteStringChunkState) {
+                s.cachedParents = state
+            }
+        }
+
+        @JvmSynthetic
+        override fun ensureContainerAux(): ContainerAux {
+            val s = payloadState
+            if (s is ByteStringChunkState) return s
+            val created = ByteStringChunkState(s as? LongByteBuffer, null, null)
+            payloadState = created
+            return created
+        }
 
         @get:Throws(CborException::class)
         public val longByteBuffer: LongByteBuffer
             get() =
-                cachedBuffer ?: run {
+                cachedBufferOrNull() ?: run {
                     require(!chunked) { "Use chunks for an indefinite-length byte string" }
-                    val encoded = requireNotNull(cbor) { "buffer or cbor must be non-null" }
-                    val offset =
-                        AdditionalInfo.ofByte(encoded.readByte(0))
-                            .definiteHeaderSize("Invalid byte string header")
-                            .toLong()
-                    encoded.asSlice(offset).asLongByteBuffer().also { cachedBuffer = it }
+                    val wire = rawWire
+                    val buf =
+                        if (wire is ByteArray) {
+                            val hdr = definiteHeaderLengthFromFirstByte(wire[wireOffset], "Invalid byte string header").toInt()
+                            MemorySegment.ofArray(wire)
+                                .asSlice((wireOffset + hdr).toLong(), (wireLength - hdr).toLong())
+                                .asLongByteBuffer()
+                        } else {
+                            val encoded = requireNotNull(cbor) { "buffer or cbor must be non-null" }
+                            val offset =
+                                AdditionalInfo.ofByte(encoded.readByte(0))
+                                    .definiteHeaderSize("Invalid byte string header")
+                                    .toLong()
+                            encoded.asSlice(offset).asLongByteBuffer()
+                        }
+                    buf.also { setCachedBuffer(it) }
                 }
 
         public val chunks: MutableList<CborByteString>? =
             rawChunks?.let { list ->
                 InvalidatingMutableList(list) {
-                    if (!chunked && cachedBuffer == null && hasRawWire) {
+                    if (!this.chunked && cachedBufferOrNull() == null && hasRawWire) {
                         longByteBuffer
                     }
                 }.also { it.owner = this }
             }
 
         init {
+            if (chunked) {
+                flags = flags or FLAG_CHUNKED
+            }
+            val normalizedBuf = buffer?.normalizedSliceOrSelf()
+            if (chunked || chunkWriterFlow != null || rawChunks != null) {
+                payloadState = ByteStringChunkState(normalizedBuf, chunkWriterFlow, rawChunks)
+            } else {
+                payloadState = normalizedBuf
+            }
             if (!trustedSlice) {
                 val initialSlice = cbor
                 if (initialSlice != null) {
@@ -83,25 +230,27 @@ public class CborByteString
             }
         }
 
-        private var collectedChunks: MutableList<CborByteString>? = null
-
         @JvmSynthetic
-        internal fun streamingFlowOrNull(): Flow<CborByteString>? =
-            if (chunked && !hasRawWire && (rawChunks == null || rawChunks.isEmpty()) && collectedChunks == null) {
-                chunkWriterFlow
+        internal fun streamingFlowOrNull(): Flow<CborByteString>? {
+            val s = payloadState as? ByteStringChunkState ?: return null
+            return if (chunked && !hasRawWire && (s.rawChunks == null || s.rawChunks.isEmpty()) && s.collectedChunks == null) {
+                s.chunkWriterFlow
             } else {
                 null
             }
+        }
 
         private fun semanticChunks(): List<CborByteString> {
-            if (rawChunks != null && (rawChunks.isNotEmpty() || collectedChunks != null || chunkWriterFlow == null)) {
-                return rawChunks
+            val s = payloadState as? ByteStringChunkState ?: return emptyList()
+            val rc = s.rawChunks
+            if (rc != null && (rc.isNotEmpty() || s.collectedChunks != null || s.chunkWriterFlow == null)) {
+                return rc
             }
-            return collectedChunks ?: mutableListOf<CborByteString>().also { result ->
-                runBlocking { chunkWriterFlow?.collect { result.add(it) } }
+            return s.collectedChunks ?: mutableListOf<CborByteString>().also { result ->
+                runBlocking { s.chunkWriterFlow?.collect { result.add(it) } }
                 result.forEach { require(!it.chunked && it.tag == null) { "Byte string chunks must be untagged and definite" } }
-                collectedChunks = result
-                rawChunks?.addAll(result)
+                s.collectedChunks = result
+                rc?.addAll(result)
             }
         }
 
@@ -148,11 +297,12 @@ public class CborByteString
                             require(!chunk.chunked && chunk.tag == null) { "Byte string chunks must be untagged and definite" }
                             encodeChild(buf, chunk)
                         }
-                        val knownChunks = rawChunks ?: collectedChunks
-                        if (knownChunks != null && (knownChunks.isNotEmpty() || collectedChunks != null || chunkWriterFlow == null)) {
+                        val s = payloadState as? ByteStringChunkState
+                        val knownChunks = s?.rawChunks ?: s?.collectedChunks
+                        if (knownChunks != null && (knownChunks.isNotEmpty() || s?.collectedChunks != null || s?.chunkWriterFlow == null)) {
                             for (chunk in knownChunks) writeChunk(chunk)
                         } else {
-                            chunkWriterFlow?.collect { writeChunk(it) }
+                            s?.chunkWriterFlow?.collect { writeChunk(it) }
                         }
                     }
                 } else {
@@ -163,7 +313,161 @@ public class CborByteString
         /** Total byte length of this byte string across definite or chunked segments. */
         @get:Throws(CborException::class)
         public val byteLength: Long
-            get() = if (chunked) segments().sumOf { it.byteSize() } else longByteBuffer.limit
+            get() =
+                if (chunked) {
+                    segments().sumOf { it.byteSize() }
+                } else {
+                    cachedBufferOrNull()?.limit ?: rawPayloadLengthOrNull() ?: longByteBuffer.limit
+                }
+
+        @JvmSynthetic
+        internal fun rawPayloadLengthOrNull(): Long? {
+            if (chunked) return null
+            val wire = rawWire ?: return null
+            return when (wire) {
+                is ByteArray -> {
+                    val hdr = definiteHeaderLengthFromFirstByte(wire[wireOffset], "Invalid byte string header").toInt()
+                    (wireLength - hdr).toLong()
+                }
+                is MemorySegment -> {
+                    val baseOff = wireOffset.toLong()
+                    val totalLen = if (wireLength >= 0) wireLength.toLong() else wire.byteSize()
+                    val hdr = definiteHeaderLengthFromFirstByte(wire.readByte(baseOff), "Invalid byte string header")
+                    totalLen - hdr
+                }
+                is MultiSlabSlice -> {
+                    val hdr = definiteHeaderLengthFromFirstByte(wire.firstByte, "Invalid byte string header")
+                    wire.byteLength - hdr
+                }
+                else -> null
+            }
+        }
+
+        private fun hashDefinitePayload(seed: Int): Int {
+            val cached = cachedBufferOrNull()
+            if (cached != null) return cached.contentHashCode(seed)
+            return when (val wire = rawWire) {
+                is ByteArray -> {
+                    val hdr = definiteHeaderLengthFromFirstByte(wire[wireOffset], "Invalid byte string header").toInt()
+                    var result = seed
+                    var i = wireOffset + hdr
+                    val end = wireOffset + wireLength
+                    while (i < end) {
+                        result = 31 * result + wire[i].toInt()
+                        i++
+                    }
+                    result
+                }
+                is MemorySegment -> {
+                    val baseOff = wireOffset.toLong()
+                    val totalLen = if (wireLength >= 0) wireLength.toLong() else wire.byteSize()
+                    val hdr = definiteHeaderLengthFromFirstByte(wire.readByte(baseOff), "Invalid byte string header")
+                    hashMemorySegmentRange(wire, baseOff + hdr, baseOff + totalLen, seed)
+                }
+                is MultiSlabSlice -> {
+                    var skip = definiteHeaderLengthFromFirstByte(wire.firstByte, "Invalid byte string header")
+                    var result = seed
+                    for (seg in wire.segments) {
+                        val size = seg.byteSize()
+                        if (skip >= size) {
+                            skip -= size
+                            continue
+                        }
+                        result = hashMemorySegmentRange(seg, skip, size, result)
+                        skip = 0L
+                    }
+                    result
+                }
+                else -> longByteBuffer.contentHashCode(seed)
+            }
+        }
+
+        private fun equalsDefinitePayload(other: CborByteString): Boolean {
+            val cachedA = cachedBufferOrNull()
+            val cachedB = other.cachedBufferOrNull()
+            if (cachedA != null && cachedB != null) {
+                return cachedA.contentEquals(cachedB)
+            }
+            if (cachedA == null && cachedB == null) {
+                val wireA = rawWire
+                val wireB = other.rawWire
+                if (wireA is ByteArray && wireB is ByteArray) {
+                    val offA = wireOffset
+                    val hdrA = definiteHeaderLengthFromFirstByte(wireA[offA], "Invalid byte string header").toInt()
+                    val payStartA = offA + hdrA
+                    val payEndA = offA + wireLength
+                    val offB = other.wireOffset
+                    val hdrB = definiteHeaderLengthFromFirstByte(wireB[offB], "Invalid byte string header").toInt()
+                    val payStartB = offB + hdrB
+                    val payEndB = offB + other.wireLength
+                    return (payEndA - payStartA) == (payEndB - payStartB) &&
+                        Arrays.equals(wireA, payStartA, payEndA, wireB, payStartB, payEndB)
+                }
+            }
+            val segA: MemorySegment
+            val offA: Long
+            val lenA: Long
+            if (cachedA != null) {
+                segA = cachedA.internalSegment()
+                offA = 0L
+                lenA = cachedA.limit
+            } else {
+                when (val wireA = rawWire) {
+                    is ByteArray -> {
+                        val hdr = definiteHeaderLengthFromFirstByte(wireA[wireOffset], "Invalid byte string header").toInt()
+                        segA = MemorySegment.ofArray(wireA)
+                        offA = (wireOffset + hdr).toLong()
+                        lenA = (wireLength - hdr).toLong()
+                    }
+                    is MemorySegment -> {
+                        val baseOff = wireOffset.toLong()
+                        val totalLen = if (wireLength >= 0) wireLength.toLong() else wireA.byteSize()
+                        val hdr = definiteHeaderLengthFromFirstByte(wireA.readByte(baseOff), "Invalid byte string header")
+                        segA = wireA
+                        offA = baseOff + hdr
+                        lenA = totalLen - hdr
+                    }
+                    else -> {
+                        val bufA = longByteBuffer
+                        segA = bufA.internalSegment()
+                        offA = 0L
+                        lenA = bufA.limit
+                    }
+                }
+            }
+            val segB: MemorySegment
+            val offB: Long
+            val lenB: Long
+            if (cachedB != null) {
+                segB = cachedB.internalSegment()
+                offB = 0L
+                lenB = cachedB.limit
+            } else {
+                when (val wireB = other.rawWire) {
+                    is ByteArray -> {
+                        val hdr = definiteHeaderLengthFromFirstByte(wireB[other.wireOffset], "Invalid byte string header").toInt()
+                        segB = MemorySegment.ofArray(wireB)
+                        offB = (other.wireOffset + hdr).toLong()
+                        lenB = (other.wireLength - hdr).toLong()
+                    }
+                    is MemorySegment -> {
+                        val baseOff = other.wireOffset.toLong()
+                        val totalLen = if (other.wireLength >= 0) other.wireLength.toLong() else wireB.byteSize()
+                        val hdr = definiteHeaderLengthFromFirstByte(wireB.readByte(baseOff), "Invalid byte string header")
+                        segB = wireB
+                        offB = baseOff + hdr
+                        lenB = totalLen - hdr
+                    }
+                    else -> {
+                        val bufB = other.longByteBuffer
+                        segB = bufB.internalSegment()
+                        offB = 0L
+                        lenB = bufB.limit
+                    }
+                }
+            }
+            return lenA == lenB && MemorySegment.mismatch(segA, offA, offA + lenA, segB, offB, offB + lenB) < 0L
+        }
 
         /**
          * Returns an unmodifiable snapshot of the definite-length chunks when [chunked] is `true`
@@ -194,6 +498,41 @@ public class CborByteString
          */
         @Throws(CborException::class)
         public fun toByteArray(): ByteArray {
+            if (!chunked) {
+                val cached = cachedBufferOrNull()
+                if (cached != null) {
+                    val lenLong = cached.limit
+                    if (lenLong > Int.MAX_VALUE) {
+                        throw CborException("Byte string length $lenLong exceeds JVM array limit")
+                    }
+                    val len = lenLong.toInt()
+                    val result = ByteArray(len)
+                    if (len > 0) {
+                        MemorySegment.copy(cached.internalSegment(), ValueLayout.JAVA_BYTE, 0L, result, 0, len)
+                    }
+                    return result
+                }
+                val wire = rawWire
+                if (wire is ByteArray) {
+                    val hdr = definiteHeaderLengthFromFirstByte(wire[wireOffset], "Invalid byte string header").toInt()
+                    return wire.copyOfRange(wireOffset + hdr, wireOffset + wireLength)
+                }
+                if (wire is MemorySegment) {
+                    val baseOff = wireOffset.toLong()
+                    val totalLen = if (wireLength >= 0) wireLength.toLong() else wire.byteSize()
+                    val hdr = definiteHeaderLengthFromFirstByte(wire.readByte(baseOff), "Invalid byte string header")
+                    val lenLong = totalLen - hdr
+                    if (lenLong > Int.MAX_VALUE) {
+                        throw CborException("Byte string length $lenLong exceeds JVM array limit")
+                    }
+                    val len = lenLong.toInt()
+                    val result = ByteArray(len)
+                    if (len > 0) {
+                        MemorySegment.copy(wire, ValueLayout.JAVA_BYTE, baseOff + hdr, result, 0, len)
+                    }
+                    return result
+                }
+            }
             val segs = segments()
             val totalLong = segs.sumOf { it.byteSize() }
             if (totalLong > Int.MAX_VALUE) {
@@ -239,19 +578,24 @@ public class CborByteString
 
         @JvmSynthetic
         internal fun copyWithTag(newTag: CborTag?): CborByteString {
-            val slice = rawWireOrNull()
+            val slice = rawWire
+            val chunkState = payloadState as? ByteStringChunkState
             return CborByteString(
-                buffer = cachedBuffer,
+                buffer = cachedBufferOrNull(),
                 tag = newTag,
                 rawSlice = slice,
+                rawWireOffset = wireOffset,
+                rawWireLength = wireLength,
                 chunked = chunked,
-                chunkWriterFlow = chunkWriterFlow,
-                rawChunks = rawChunks,
+                chunkWriterFlow = chunkState?.chunkWriterFlow,
+                rawChunks = chunkState?.rawChunks,
                 trustedSlice = slice != null,
             ).also { copy ->
-                copy.collectedChunks = collectedChunks
-                if (rawChunks != null) {
-                    registerSharedSlicePeer(copy)
+                if (chunkState != null) {
+                    (copy.payloadState as? ByteStringChunkState)?.collectedChunks = chunkState.collectedChunks
+                    if (chunkState.rawChunks != null) {
+                        registerSharedSlicePeer(copy)
+                    }
                 }
             }
         }
@@ -268,7 +612,7 @@ public class CborByteString
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is CborByteString || !super.equals(other)) return false
-            if (!chunked && !other.chunked) return longByteBuffer.contentEquals(other.longByteBuffer)
+            if (!chunked && !other.chunked) return equalsDefinitePayload(other)
             val left = segments()
             val right = other.segments()
             if (left.sumOf { it.byteSize() } != right.sumOf { it.byteSize() }) return false
@@ -296,11 +640,11 @@ public class CborByteString
         }
 
         override fun hashCode(): Int {
-            if (!chunked) return longByteBuffer.contentHashCode(super.hashCode())
+            if (!chunked) return hashDefinitePayload(super.hashCode())
             var result = super.hashCode()
             for (chunk in semanticChunks()) {
                 require(!chunk.chunked && chunk.tag == null) { "Byte string chunks must be untagged and definite" }
-                result = chunk.longByteBuffer.contentHashCode(result)
+                result = chunk.hashDefinitePayload(result)
             }
             return result
         }
@@ -314,7 +658,7 @@ public class CborByteString
                 chunked: Boolean = false,
                 chunkWriterFlow: Flow<CborByteString>? = null,
                 chunks: MutableList<CborByteString>? = null,
-            ): CborByteString = CborByteString(buffer, tag, cbor, chunked, chunkWriterFlow, chunks, trustedSlice = false)
+            ): CborByteString = CborByteString(buffer, tag, cbor, 0, -1, chunked, chunkWriterFlow, chunks, trustedSlice = false)
 
             @JvmSynthetic
             internal fun trusted(
@@ -322,6 +666,46 @@ public class CborByteString
                 cbor: Any,
                 chunked: Boolean = false,
                 chunks: MutableList<CborByteString>? = null,
-            ): CborByteString = CborByteString(null, tag, cbor, chunked, null, chunks, trustedSlice = true)
+            ): CborByteString = CborByteString(null, tag, cbor, 0, -1, chunked, null, chunks, trustedSlice = true)
+
+            @JvmSynthetic
+            internal fun trustedSlice(
+                tag: CborTag?,
+                wire: Any,
+                offset: Int,
+                length: Int,
+                chunked: Boolean = false,
+                chunks: MutableList<CborByteString>? = null,
+            ): CborByteString = CborByteString(null, tag, wire, offset, length, chunked, null, chunks, trustedSlice = true)
         }
     }
+
+@JvmSynthetic
+internal fun definiteHeaderLengthFromFirstByte(
+    firstByte: Byte,
+    invalidMessage: String,
+): Long =
+    when (firstByte.toInt() and 0x1f) {
+        in 0..23 -> 1L
+        24 -> 2L
+        25 -> 3L
+        26 -> 5L
+        27 -> 9L
+        else -> throw CborException(invalidMessage)
+    }
+
+@JvmSynthetic
+internal fun hashMemorySegmentRange(
+    segment: MemorySegment,
+    startOffset: Long,
+    endOffset: Long,
+    seed: Int,
+): Int {
+    var result = seed
+    var off = startOffset
+    while (off < endOffset) {
+        result = 31 * result + segment.get(ValueLayout.JAVA_BYTE, off).toInt()
+        off++
+    }
+    return result
+}

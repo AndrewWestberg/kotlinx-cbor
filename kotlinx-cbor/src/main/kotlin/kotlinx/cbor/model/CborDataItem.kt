@@ -3,80 +3,124 @@ package kotlinx.cbor.model
 import kotlinx.cbor.CborException
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
-import kotlinx.cbor.ktx.readByte
 import java.lang.foreign.MemorySegment
+
+internal const val MAJOR_TYPE_MASK: Int = 0x7
+internal const val FLAG_RAW_SLICE_LOCKED: Int = 1 shl 3
+internal const val FLAG_HAS_CACHED_HASH: Int = 1 shl 4
+internal const val WIRE_WIDTH_SHIFT: Int = 5
+internal const val WIRE_WIDTH_MASK: Int = 0x7 shl WIRE_WIDTH_SHIFT
+internal const val OTHER_TYPE_SHIFT: Int = 8
+internal const val OTHER_TYPE_MASK: Int = 0x7 shl OTHER_TYPE_SHIFT
+internal const val FLAG_CHUNKED: Int = 1 shl 5
+internal const val FLAG_FLOW_COLLECTED: Int = 1 shl 6
+internal const val FLAG_SUBCLASS_EXTRA: Int = 1 shl 7
+internal const val FLAG_UNMODIFIABLE: Int = 1 shl 8
+internal const val FLAG_EXCLUSIVE_RAW_ITEMS: Int = 1 shl 9
+internal const val FLAG_VERIFIED_IMMUTABLE_PLAIN_KEYS: Int = 1 shl 10
+internal const val FLAG_UPDATING_RAW_PAIRS: Int = 1 shl 11
+internal const val PARSED_DEPTH_SHIFT: Int = 12
+internal const val PARSED_DEPTH_MASK: Int = 0xFFFFF
+
+internal open class ContainerAux(
+    var cachedParents: Any? = null,
+    var sharedPeers: ArrayList<CborDataItem>? = null,
+    var cachedHash: Int = 0,
+)
 
 /**
  * Represents a CBOR data item. This class is the base class for all CBOR data items. It contains the major type and
  * tag of the data item. The [encodeCbor] method is used to encode the data item to a CBOR byte array.
  */
 public sealed class CborDataItem protected constructor(
-    public val majorType: CborMajorType,
+    majorType: CborMajorType,
     public val tag: CborTag? = null,
-    rawSlice: Any? = null,
+    @Suppress("UNUSED_PARAMETER") rawSlice: Any? = null,
 ) {
-    private var rawWire: Any? = sanitizeRawWire(rawSlice)
+    @JvmField
+    @JvmSynthetic
+    internal var flags: Int = majorType.value and MAJOR_TYPE_MASK
+
+    public val majorType: CborMajorType
+        get() = CborMajorType.byValue(flags and MAJOR_TYPE_MASK)
 
     @get:JvmSynthetic
-    internal val hasRawWire: Boolean
-        get() = rawWire != null
+    internal open val hasRawWire: Boolean
+        get() = false
 
     @JvmSynthetic
-    internal fun isMultiSlabRawWire(): Boolean = rawWire is MultiSlabSlice
+    internal open fun isMultiSlabRawWire(): Boolean = false
 
     @JvmSynthetic
-    internal fun rawWireOrNull(): Any? = rawWire
+    internal open fun rawWireOrNull(): Any? = null
 
     @JvmSynthetic
-    internal fun rawByteSizeOrNull(): Long? =
-        when (val w = rawWire) {
-            is MemorySegment -> w.byteSize()
-            is MultiSlabSlice -> w.byteLength
-            else -> null
-        }
+    internal open fun rawWireOffset(): Int = 0
 
     @JvmSynthetic
-    internal fun rawFirstByteOrNull(): Byte? =
-        when (val w = rawWire) {
-            is MemorySegment -> if (w.byteSize() > 0L) w.readByte(0L) else null
-            is MultiSlabSlice -> if (w.byteLength > 0L) w.firstByte else null
-            else -> null
-        }
+    internal open fun rawWireLength(): Int = -1
+
+    @JvmSynthetic
+    internal open fun rawByteSizeOrNull(): Long? = null
+
+    @JvmSynthetic
+    internal open fun rawFirstByteOrNull(): Byte? = null
+
+    @get:JvmSynthetic
+    internal open val cbor: MemorySegment?
+        get() = null
+
+    @JvmSynthetic
+    internal open fun clearRawWire() {}
+
+    @JvmSynthetic
+    internal open fun writeRawWireToByteArray(
+        dst: ByteArray,
+        startPos: Int,
+    ): Int = startPos
+
+    @JvmSynthetic
+    internal open fun writeRawWireToSegment(
+        dst: MemorySegment,
+        startPos: Long,
+    ): Long = startPos
 
     @get:JvmSynthetic
     @set:JvmSynthetic
-    internal var cbor: MemorySegment?
-        get() =
-            when (val w = rawWire) {
-                null -> null
-                is MemorySegment -> w
-                is MultiSlabSlice ->
-                    w.coalesce().also { coalesced ->
-                        if (rawWire === w) {
-                            rawWire = coalesced
-                        }
-                    }
-                else -> null
-            }
+    internal var rawSliceLocked: Boolean
+        get() = (flags and FLAG_RAW_SLICE_LOCKED) != 0
         set(value) {
-            rawWire = value
+            flags = if (value) flags or FLAG_RAW_SLICE_LOCKED else flags and FLAG_RAW_SLICE_LOCKED.inv()
         }
 
     @get:JvmSynthetic
     @set:JvmSynthetic
-    internal var rawSliceLocked: Boolean = false
+    internal var hasCachedHash: Boolean
+        get() = (flags and FLAG_HAS_CACHED_HASH) != 0
+        set(value) {
+            flags = if (value) flags or FLAG_HAS_CACHED_HASH else flags and FLAG_HAS_CACHED_HASH.inv()
+        }
 
     @get:JvmSynthetic
     @set:JvmSynthetic
-    internal var cachedHash: Int = 0
+    internal var cachedHash: Int
+        get() = (parentStateOrNull() as? ContainerAux)?.cachedHash ?: 0
+        set(value) {
+            ensureContainerAux().cachedHash = value
+        }
 
-    @get:JvmSynthetic
-    @set:JvmSynthetic
-    internal var hasCachedHash: Boolean = false
+    @JvmSynthetic
+    internal open fun parentStateOrNull(): Any? = null
 
-    private var cachedParents: Any? = null
+    @JvmSynthetic
+    internal open fun setParentState(state: Any?) {}
 
-    private var sharedPeers: ArrayList<CborDataItem>? = null
+    @JvmSynthetic
+    internal open fun ensureContainerAux(): ContainerAux {
+        error("ContainerAux not supported on ${javaClass.simpleName}")
+    }
+
+    private fun sharedPeersOrNull(): ArrayList<CborDataItem>? = (parentStateOrNull() as? ContainerAux)?.sharedPeers
 
     /**
      * Encodes the data item to a CBOR byte array. If a buffer is provided, the data item will be encoded into
@@ -145,42 +189,66 @@ public sealed class CborDataItem protected constructor(
     internal fun canPropagateInvalidation(): Boolean =
         this is CborArray || this is CborMap || (this is CborByteString && rawChunks != null)
 
-    private fun hasLocalOrParentState(): Boolean =
-        hasRawWire || hasCachedHash || rawSliceLocked || cachedParents != null
+    private fun hasLocalOrParentState(): Boolean {
+        if (hasRawWire || (flags and (FLAG_RAW_SLICE_LOCKED or FLAG_HAS_CACHED_HASH)) != 0) return true
+        val state = parentStateOrNull() ?: return false
+        return state is CborDataItem || (state is ContainerAux && state.cachedParents != null)
+    }
 
     @JvmSynthetic
     internal fun addCachedParent(parent: CborDataItem): Boolean =
-        when (val existing = cachedParents) {
+        when (val state = parentStateOrNull()) {
             null -> {
-                cachedParents = parent
+                setParentState(parent)
                 true
             }
             is CborDataItem -> {
-                if (existing === parent) {
+                if (state === parent) {
                     false
                 } else {
                     val list = ArrayList<CborDataItem>(2)
-                    list.add(existing)
+                    list.add(state)
                     list.add(parent)
-                    cachedParents = list
+                    val aux = ensureContainerAux()
+                    aux.cachedParents = list
                     true
                 }
             }
-            is ArrayList<*> -> {
-                @Suppress("UNCHECKED_CAST")
-                val list = existing as ArrayList<CborDataItem>
-                var duplicate = false
-                for (i in 0 until list.size) {
-                    if (list[i] === parent) {
-                        duplicate = true
-                        break
+            is ContainerAux -> {
+                when (val existing = state.cachedParents) {
+                    null -> {
+                        state.cachedParents = parent
+                        true
                     }
-                }
-                if (duplicate) {
-                    false
-                } else {
-                    list.add(parent)
-                    true
+                    is CborDataItem -> {
+                        if (existing === parent) {
+                            false
+                        } else {
+                            val list = ArrayList<CborDataItem>(2)
+                            list.add(existing)
+                            list.add(parent)
+                            state.cachedParents = list
+                            true
+                        }
+                    }
+                    is ArrayList<*> -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val list = existing as ArrayList<CborDataItem>
+                        var duplicate = false
+                        for (i in 0 until list.size) {
+                            if (list[i] === parent) {
+                                duplicate = true
+                                break
+                            }
+                        }
+                        if (duplicate) {
+                            false
+                        } else {
+                            list.add(parent)
+                            true
+                        }
+                    }
+                    else -> false
                 }
             }
             else -> false
@@ -189,29 +257,31 @@ public sealed class CborDataItem protected constructor(
     @JvmSynthetic
     internal fun registerSharedSlicePeer(peer: CborDataItem) {
         if (this === peer) return
-        val myGroup = sharedPeers
-        val peerGroup = peer.sharedPeers
+        val myAux = ensureContainerAux()
+        val peerAux = peer.ensureContainerAux()
+        val myGroup = myAux.sharedPeers
+        val peerGroup = peerAux.sharedPeers
         when {
             myGroup == null && peerGroup == null -> {
                 val group = ArrayList<CborDataItem>(2)
                 group.add(this)
                 group.add(peer)
-                sharedPeers = group
-                peer.sharedPeers = group
+                myAux.sharedPeers = group
+                peerAux.sharedPeers = group
             }
             myGroup != null && peerGroup == null -> {
                 myGroup.add(peer)
-                peer.sharedPeers = myGroup
+                peerAux.sharedPeers = myGroup
             }
             myGroup == null && peerGroup != null -> {
                 peerGroup.add(this)
-                sharedPeers = peerGroup
+                myAux.sharedPeers = peerGroup
             }
             myGroup !== peerGroup -> {
                 for (i in 0 until peerGroup!!.size) {
                     val member = peerGroup[i]
                     myGroup!!.add(member)
-                    member.sharedPeers = myGroup
+                    member.ensureContainerAux().sharedPeers = myGroup
                 }
             }
         }
@@ -225,9 +295,16 @@ public sealed class CborDataItem protected constructor(
         while (true) {
             when (current) {
                 is CborArray -> {
-                    val children = current.rawItems
-                    for (i in 0 until children.size) {
-                        pending = inspectSubtreeChild(root, children[i], pending)
+                    val arr = current.rawArrayOrNull()
+                    if (arr != null) {
+                        for (i in 0 until arr.size) {
+                            pending = inspectSubtreeChild(root, arr[i], pending)
+                        }
+                    } else {
+                        val children = current.rawListOrNull()!!
+                        for (i in 0 until children.size) {
+                            pending = inspectSubtreeChild(root, children[i], pending)
+                        }
                     }
                 }
                 is CborMap -> {
@@ -238,10 +315,23 @@ public sealed class CborDataItem protected constructor(
                             pending = inspectSubtreeChild(root, key, pending)
                             pending = inspectSubtreeChild(root, value, pending)
                         }
-                    } else if (current.rawItems.isNotEmpty()) {
-                        for ((key, value) in current.rawItems) {
-                            pending = inspectSubtreeChild(root, key, pending)
-                            pending = inspectSubtreeChild(root, value, pending)
+                    } else {
+                        val kvs = current.flatKvsOrNull()
+                        if (kvs != null) {
+                            var i = 0
+                            while (i < kvs.size) {
+                                pending = inspectSubtreeChild(root, kvs[i], pending)
+                                pending = inspectSubtreeChild(root, kvs[i + 1], pending)
+                                i += 2
+                            }
+                        } else {
+                            val map = current.mapStorageOrNull()!!
+                            if (map.isNotEmpty()) {
+                                for ((key, value) in map) {
+                                    pending = inspectSubtreeChild(root, key, pending)
+                                    pending = inspectSubtreeChild(root, value, pending)
+                                }
+                            }
                         }
                     }
                 }
@@ -276,7 +366,7 @@ public sealed class CborDataItem protected constructor(
 
     @JvmSynthetic
     internal fun invalidateCbor() {
-        val peers = sharedPeers
+        val peers = sharedPeersOrNull()
         if (!hasLocalOrParentState() && peers == null) return
         var queue: ArrayDeque<CborDataItem>? = null
         queue = clearNodeAndCollect(this, queue)
@@ -297,12 +387,23 @@ public sealed class CborDataItem protected constructor(
         node: CborDataItem,
         queue: ArrayDeque<CborDataItem>?,
     ): ArrayDeque<CborDataItem>? {
-        val parents = node.cachedParents
-        node.rawSliceLocked = false
-        node.rawWire = null
-        node.hasCachedHash = false
-        node.cachedHash = 0
-        node.cachedParents = null
+        val state = node.parentStateOrNull()
+        val parents: Any? =
+            when (state) {
+                is CborDataItem -> {
+                    node.setParentState(null)
+                    state
+                }
+                is ContainerAux -> {
+                    val p = state.cachedParents
+                    state.cachedParents = null
+                    state.cachedHash = 0
+                    p
+                }
+                else -> null
+            }
+        node.flags = node.flags and (FLAG_RAW_SLICE_LOCKED or FLAG_HAS_CACHED_HASH).inv()
+        node.clearRawWire()
         if (node is CborMap) {
             node.verifiedImmutablePlainKeys = false
         }
@@ -310,7 +411,7 @@ public sealed class CborDataItem protected constructor(
         when (parents) {
             null -> {}
             is CborDataItem -> {
-                if (parents.hasLocalOrParentState() || parents.sharedPeers != null) {
+                if (parents.hasLocalOrParentState() || parents.sharedPeersOrNull() != null) {
                     val targetQueue = q ?: ArrayDeque<CborDataItem>(4).also { q = it }
                     targetQueue.addLast(parents)
                 }
@@ -320,7 +421,7 @@ public sealed class CborDataItem protected constructor(
                 val list = parents as ArrayList<CborDataItem>
                 for (i in 0 until list.size) {
                     val parent = list[i]
-                    if (parent.hasLocalOrParentState() || parent.sharedPeers != null) {
+                    if (parent.hasLocalOrParentState() || parent.sharedPeersOrNull() != null) {
                         val targetQueue = q ?: ArrayDeque<CborDataItem>(list.size).also { q = it }
                         targetQueue.addLast(parent)
                     }
@@ -337,7 +438,7 @@ public sealed class CborDataItem protected constructor(
             if (current.hasLocalOrParentState()) {
                 q = clearNodeAndCollect(current, q)
             }
-            val peers = current.sharedPeers
+            val peers = current.sharedPeersOrNull()
             if (peers != null) {
                 for (i in 0 until peers.size) {
                     val peer = peers[i]
@@ -351,7 +452,12 @@ public sealed class CborDataItem protected constructor(
 
     @get:JvmSynthetic
     @set:JvmSynthetic
-    internal var parsedDepth: Int = 0
+    internal var parsedDepth: Int
+        get() = (flags ushr PARSED_DEPTH_SHIFT) and PARSED_DEPTH_MASK
+        set(value) {
+            val clamped = value.coerceIn(0, PARSED_DEPTH_MASK)
+            flags = (flags and (PARSED_DEPTH_MASK shl PARSED_DEPTH_SHIFT).inv()) or (clamped shl PARSED_DEPTH_SHIFT)
+        }
 
     @JvmSynthetic
     internal fun headerAdditionalInfo(): AdditionalInfo = additionalInfo

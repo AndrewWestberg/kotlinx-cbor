@@ -17,62 +17,71 @@ public class CborTag private constructor(
     hasExplicitValue: Boolean,
     public val tag: CborTag?,
     rawSlice: Any?,
+    wireLen: Int,
     trustedSlice: Boolean,
 ) {
-    private var rawWire: Any? = sanitizeRawWire(rawSlice)
+    private val wireWidthCode: Byte =
+        if (wireLen > 0) {
+            wireWidthCodeFromLen(wireLen).toByte()
+        } else {
+            wireWidthCodeFromRawSlice(rawSlice).toByte()
+        }
 
     @get:JvmSynthetic
     internal val hasRawWire: Boolean
-        get() = rawWire != null
+        get() = wireWidthCode != 0.toByte()
 
     @JvmSynthetic
-    internal fun isMultiSlabRawWire(): Boolean = rawWire is MultiSlabSlice
+    internal fun isMultiSlabRawWire(): Boolean = false
 
     @JvmSynthetic
-    internal fun rawWireOrNull(): Any? = rawWire
+    internal fun wireWidthCodeInt(): Int = wireWidthCode.toInt()
 
     @JvmSynthetic
-    internal fun rawByteSizeOrNull(): Long? =
-        when (val w = rawWire) {
-            is MemorySegment -> w.byteSize()
-            is MultiSlabSlice -> w.byteLength
-            else -> null
-        }
+    internal fun rawWireOrNull(): Any? = cbor
 
     @JvmSynthetic
-    internal fun rawFirstByteOrNull(): Byte? =
-        when (val w = rawWire) {
-            is MemorySegment -> if (w.byteSize() > 0L) w.readByte(0L) else null
-            is MultiSlabSlice -> if (w.byteLength > 0L) w.firstByte else null
-            else -> null
-        }
+    internal fun rawByteSizeOrNull(): Long? {
+        val c = wireWidthCode.toInt()
+        return if (c == 0) null else wireLenFromWidthCode(c).toLong()
+    }
+
+    @JvmSynthetic
+    internal fun rawFirstByteOrNull(): Byte? {
+        val c = wireWidthCode.toInt()
+        return if (c == 0) null else wireHeaderFirstByte(CborMajorType.TAG.value, ulongValue, c)
+    }
 
     @get:JvmSynthetic
     internal val cbor: MemorySegment?
-        get() =
-            when (val w = rawWire) {
-                null -> null
-                is MemorySegment -> w
-                is MultiSlabSlice ->
-                    w.coalesce().also { coalesced ->
-                        if (rawWire === w) {
-                            rawWire = coalesced
-                        }
-                    }
-                else -> null
-            }
+        get() {
+            val c = wireWidthCode.toInt()
+            return if (c == 0) null else synthesizeHeaderSegment(CborMajorType.TAG.value, ulongValue, c)
+        }
+
+    @JvmSynthetic
+    internal fun writeRawWireToByteArray(
+        dst: ByteArray,
+        startPos: Int,
+    ): Int = writeHeaderByWidthCodeToByteArray(CborMajorType.TAG.value, ulongValue, wireWidthCode.toInt(), dst, startPos)
+
+    @JvmSynthetic
+    internal fun writeRawWireToSegment(
+        dst: MemorySegment,
+        startPos: Long,
+    ): Long = writeHeaderByWidthCodeToSegment(CborMajorType.TAG.value, ulongValue, wireWidthCode.toInt(), dst, startPos)
 
     @JvmOverloads
     public constructor(
         value: Long,
         tag: CborTag? = null,
-    ) : this(value, true, tag, null, trustedSlice = true)
+    ) : this(value, true, tag, null, 0, trustedSlice = true)
 
     @JvmOverloads
     public constructor(
         value: Int,
         tag: CborTag? = null,
-    ) : this(value.toLong(), true, tag, null, trustedSlice = true)
+    ) : this(value.toLong(), true, tag, null, 0, trustedSlice = true)
 
     /** Unsigned 64-bit CBOR tag number (`0..2^64-1`). */
     @get:JvmName("getUlongValue")
@@ -80,7 +89,10 @@ public class CborTag private constructor(
         if (trustedSlice) {
             explicitBits.toULong()
         } else {
-            decodeOrValidateTag(if (hasExplicitValue) explicitBits.toULong() else null, cbor)
+            decodeOrValidateTag(
+                if (hasExplicitValue) explicitBits.toULong() else null,
+                rawSlice as? MemorySegment,
+            )
         }
 
     /** Signed 64-bit representation of [ulongValue] for Java interoperability (`Long.compareUnsigned` / `Long.toUnsignedString`). */
@@ -230,14 +242,28 @@ public class CborTag private constructor(
             value: ULong? = null,
             tag: CborTag? = null,
             cbor: MemorySegment?,
-        ): CborTag = CborTag(value?.toLong() ?: 0L, value != null, tag, cbor, trustedSlice = false)
+        ): CborTag = CborTag(value?.toLong() ?: 0L, value != null, tag, cbor, 0, trustedSlice = false)
 
         @JvmSynthetic
         internal fun trusted(
             ulongValue: ULong,
             tag: CborTag?,
             cbor: Any,
-        ): CborTag = CborTag(ulongValue.toLong(), true, tag, cbor, trustedSlice = true)
+        ): CborTag = CborTag(ulongValue.toLong(), true, tag, cbor, 0, trustedSlice = true)
+
+        @JvmSynthetic
+        internal fun trusted(
+            ulongValue: ULong,
+            tag: CborTag?,
+            wireLen: Int,
+        ): CborTag = CborTag(ulongValue.toLong(), true, tag, null, wireLen, trustedSlice = true)
+
+        @JvmSynthetic
+        internal fun trustedWithWidthCode(
+            ulongValue: ULong,
+            tag: CborTag?,
+            widthCode: Int,
+        ): CborTag = CborTag(ulongValue.toLong(), true, tag, null, wireLenFromWidthCode(widthCode), trustedSlice = true)
 
         public const val STANDARD_DATE_TIME: Long = 0L
         public const val EPOCH_DATE_TIME: Long = 1L

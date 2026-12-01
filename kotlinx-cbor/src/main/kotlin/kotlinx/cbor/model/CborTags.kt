@@ -181,9 +181,9 @@ public object CborTags {
         orig: CborTag,
         enclosing: CborTag?,
     ): CborTag {
-        val slice = orig.rawWireOrNull()
-        return if (slice != null) {
-            CborTag.trusted(orig.ulongValue, enclosing, slice)
+        val code = orig.wireWidthCodeInt()
+        return if (code != 0) {
+            CborTag.trustedWithWidthCode(orig.ulongValue, enclosing, code)
         } else {
             CborTag(orig.ulongValue, enclosing)
         }

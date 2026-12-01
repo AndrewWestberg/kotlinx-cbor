@@ -4,7 +4,26 @@ package kotlinx.cbor.model
 @JvmSynthetic
 internal fun containerHashCode(root: CborDataItem): Int {
     if (root.hasCachedHash) return root.cachedHash
-    if (root !is CborArray && root !is CborMap) return root.hashCode()
+    if (root is CborArray) {
+        val arr = root.rawArrayOrNull()
+        if (arr != null && arr.size <= 4) {
+            var allScalars = true
+            var h = 1
+            for (i in 0 until arr.size) {
+                val c = arr[i]
+                if (c is CborArray || c is CborMap) {
+                    allScalars = false
+                    break
+                }
+                h = 31 * h + c.hashCode()
+            }
+            if (allScalars) {
+                return 31 * root.headerHashCode() + h
+            }
+        }
+    } else if (root !is CborMap) {
+        return root.hashCode()
+    }
 
     // Flat iterative stack allocated lazily only when descending into an uncached child container.
     // Per pushed frame i:
@@ -42,8 +61,15 @@ internal fun containerHashCode(root: CborDataItem): Int {
             curKeyHash = 0
             curAwaitingKey = false
             if (enterTarget is CborArray) {
-                curKind = 0
-                curSource = enterTarget.readOnlyItems()
+                enterTarget.ensureMaterializedForRead()
+                val arr = enterTarget.rawArrayOrNull()
+                if (arr != null) {
+                    curKind = 4
+                    curSource = arr
+                } else {
+                    curKind = 0
+                    curSource = enterTarget.rawListOrNull()!!
+                }
                 curResult = 1
             } else {
                 val map = enterTarget as CborMap
@@ -53,20 +79,40 @@ internal fun containerHashCode(root: CborDataItem): Int {
                     curKind = 1
                     curSource = pairs
                 } else {
-                    val ro = map.readOnlyItems()
-                    if (ro is SmallUnmodifiableCborMap) {
+                    map.ensureMaterializedForRead()
+                    val kvs = map.flatKvsOrNull()
+                    if (kvs != null) {
                         curKind = 2
-                        curSource = ro.kvs
+                        curSource = kvs
                     } else {
+                        val backing = map.mapStorageOrNull()!!
                         curKind = 3
-                        curSource = if (ro.isEmpty()) null else ro.entries.iterator()
+                        curSource = if (backing.isEmpty()) null else backing.entries.iterator()
                     }
                 }
             }
         }
 
         var descendChild: CborDataItem? = null
-        if (curKind == 0) {
+        if (curKind == 4) {
+            @Suppress("UNCHECKED_CAST")
+            val arr = curSource as Array<CborDataItem>
+            val size = arr.size
+            while (curIndex < size) {
+                val child = arr[curIndex++]
+                if (child.canPropagateInvalidation()) {
+                    child.addCachedParent(curOwner)
+                }
+                if (child.hasCachedHash) {
+                    curResult = 31 * curResult + child.cachedHash
+                } else if (child is CborArray || child is CborMap) {
+                    descendChild = child
+                    break
+                } else {
+                    curResult = 31 * curResult + child.hashCode()
+                }
+            }
+        } else if (curKind == 0) {
             @Suppress("UNCHECKED_CAST")
             val list = curSource as List<CborDataItem>
             val size = list.size
@@ -202,7 +248,7 @@ internal fun containerHashCode(root: CborDataItem): Int {
         curResult = st[base + 2]
         curKeyHash = st[base + 3]
 
-        if (curKind == 0) {
+        if (curKind == 0 || curKind == 4) {
             curResult = 31 * curResult + computed
         } else if (curAwaitingKey) {
             curKeyHash = computed
@@ -277,10 +323,14 @@ internal fun containerEquals(
             val mapB = b as CborMap
             val rawPairsA = mapA.internalEntryPairs()
             val rawPairsB = mapB.internalEntryPairs()
-            val roA = if (rawPairsA == null) mapA.readOnlyItems() else null
-            val roB = if (rawPairsB == null) mapB.readOnlyItems() else null
-            val sizeA = rawPairsA?.size ?: roA!!.size
-            val sizeB = rawPairsB?.size ?: roB!!.size
+            if (rawPairsA == null) mapA.ensureMaterializedForRead()
+            if (rawPairsB == null) mapB.ensureMaterializedForRead()
+            val kvsA = if (rawPairsA == null) mapA.flatKvsOrNull() else null
+            val kvsB = if (rawPairsB == null) mapB.flatKvsOrNull() else null
+            val roA = if (rawPairsA == null && kvsA == null) mapA.mapStorageOrNull() else null
+            val roB = if (rawPairsB == null && kvsB == null) mapB.mapStorageOrNull() else null
+            val sizeA = rawPairsA?.size ?: if (kvsA != null) kvsA.size ushr 1 else roA!!.size
+            val sizeB = rawPairsB?.size ?: if (kvsB != null) kvsB.size ushr 1 else roB!!.size
             if (sizeA != sizeB) {
                 equal = false
             } else if (sizeA == 0) {
@@ -292,9 +342,9 @@ internal fun containerEquals(
                     val p = rawPairsA[0]
                     kA = p.first
                     vA = p.second
-                } else if (roA is SmallUnmodifiableCborMap) {
-                    kA = roA.kvs[0]
-                    vA = roA.kvs[1]
+                } else if (kvsA != null) {
+                    kA = kvsA[0]
+                    vA = kvsA[1]
                 } else {
                     val e = roA!!.entries.iterator().next()
                     kA = e.key
@@ -306,9 +356,9 @@ internal fun containerEquals(
                     val p = rawPairsB[0]
                     kB = p.first
                     vB = p.second
-                } else if (roB is SmallUnmodifiableCborMap) {
-                    kB = roB.kvs[0]
-                    vB = roB.kvs[1]
+                } else if (kvsB != null) {
+                    kB = kvsB[0]
+                    vB = kvsB[1]
                 } else {
                     val e = roB!!.entries.iterator().next()
                     kB = e.key
@@ -342,7 +392,7 @@ internal fun containerEquals(
                     continue
                 }
             } else {
-                val frame = EqualityFrame.forMultiMap(rawPairsA, roA, rawPairsB, roB, sizeA)
+                val frame = EqualityFrame.forMultiMap(rawPairsA, kvsA, roA, rawPairsB, kvsB, roB, sizeA)
                 if (frame.advance(true)) {
                     val s = stack ?: ArrayDeque<EqualityFrame>().also { stack = it }
                     s.addLast(frame)
@@ -513,14 +563,16 @@ private class EqualityFrame private constructor(
 
         fun forMultiMap(
             rawPairsA: List<Pair<CborDataItem, CborDataItem>>?,
+            kvsA: Array<CborDataItem>?,
             roA: Map<CborDataItem, CborDataItem>?,
             rawPairsB: List<Pair<CborDataItem, CborDataItem>>?,
+            kvsB: Array<CborDataItem>?,
             roB: Map<CborDataItem, CborDataItem>?,
             size: Int,
         ): EqualityFrame {
             val f = EqualityFrame(2)
-            val flatA = extractFlatKvs(rawPairsA, roA, size)
-            val flatB = extractFlatKvs(rawPairsB, roB, size)
+            val flatA = extractFlatKvs(rawPairsA, kvsA, roA, size)
+            val flatB = extractFlatKvs(rawPairsB, kvsB, roB, size)
             f.kvsA = flatA
             f.kvsB = flatB
             f.mapSize = size
@@ -548,6 +600,7 @@ private class EqualityFrame private constructor(
 
 private fun extractFlatKvs(
     rawPairs: List<Pair<CborDataItem, CborDataItem>>?,
+    kvs: Array<CborDataItem>?,
     roMap: Map<CborDataItem, CborDataItem>?,
     size: Int,
 ): Array<CborDataItem> {
@@ -562,8 +615,8 @@ private fun extractFlatKvs(
         }
         return out
     }
-    if (roMap is SmallUnmodifiableCborMap) {
-        return roMap.kvs
+    if (kvs != null) {
+        return kvs
     }
     val map = roMap!!
 

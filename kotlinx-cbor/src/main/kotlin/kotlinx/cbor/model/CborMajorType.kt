@@ -48,6 +48,11 @@ public enum class CborMajorType(public val value: Int) {
     OTHER(7), ;
 
     public companion object {
+        private val BY_VALUE: Array<CborMajorType> = entries.toTypedArray()
+
+        @JvmSynthetic
+        internal fun byValue(value: Int): CborMajorType = BY_VALUE[value]
+
         @JvmStatic
         @Throws(CborException::class)
         public fun fromByte(value: Byte): CborMajorType {
