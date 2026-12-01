@@ -89,6 +89,28 @@ public class CborMap
         }
 
         @JvmSynthetic
+        override fun rebaseRawWire(
+            wire: Any?,
+            offset: Int,
+            length: Int,
+        ) {
+            rawWire = sanitizeRawWire(wire)
+            wireOffset = offset
+            wireLength = length
+        }
+
+        @JvmSynthetic
+        internal fun rebaseHeapSlice(
+            wire: ByteArray,
+            offsetDelta: Int,
+        ): Boolean {
+            if (rawWire === wire || rawWire == null) return false
+            rawWire = wire
+            wireOffset += offsetDelta
+            return true
+        }
+
+        @JvmSynthetic
         override fun writeRawWireToByteArray(
             dst: ByteArray,
             startPos: Int,

@@ -31,6 +31,7 @@ import kotlinx.cbor.model.CborTextString
 import org.junit.jupiter.api.Test
 import java.io.ByteArrayOutputStream
 import java.lang.foreign.MemorySegment
+import java.lang.management.ManagementFactory
 import java.lang.reflect.Array as ReflectArray
 import java.lang.reflect.Modifier
 import java.math.BigInteger
@@ -2628,5 +2629,102 @@ class CardanoStreamingBlockAndHeapTest {
             )
         assertNull(compactKeyIndexField.get(smallStreamed.rawFields), "<= 16 entries must not allocate keyIndex")
         assertEquals(smallAst, smallStreamed)
+    }
+
+    @Test
+    fun `multi-asset outputs above 8 policies and 8 assets retain one compact ByteArray without allocation cliff`() {
+        fun buildMultiAssetTxBytes(
+            policies: Int,
+            assetsPerPolicy: Int,
+        ): ByteArray {
+            val txId = ByteArray(32) { 0x42 }
+            val addr = ByteArray(29) { 0x61 }
+            val outerPolicies = linkedMapOf<CborDataItem, CborDataItem>()
+            for (p in 0 until policies) {
+                val policyId = ByteArray(28) { ((p * 17 + it) and 0xff).toByte() }
+                val assets = linkedMapOf<CborDataItem, CborDataItem>()
+                for (a in 0 until assetsPerPolicy) {
+                    val assetName = "asset-$p-$a".encodeToByteArray()
+                    assets[CborByteString(assetName)] = CborInteger((p * 1000 + a + 1).toLong())
+                }
+                outerPolicies[CborByteString(policyId)] = CborMap(assets)
+            }
+            val multiAssetMap = CborMap(outerPolicies)
+            val amountTuple = CborArray(mutableListOf<CborDataItem>(CborInteger(5_000_000L), multiAssetMap))
+            val outMap =
+                CborMap(
+                    linkedMapOf<CborDataItem, CborDataItem>(
+                        CborInteger(0) to CborByteString(addr),
+                        CborInteger(1) to amountTuple,
+                    ),
+                )
+            val bodyMap =
+                CborMap(
+                    linkedMapOf<CborDataItem, CborDataItem>(
+                        CborInteger(0) to
+                            CborArray(
+                                mutableListOf<CborDataItem>(
+                                    CborArray(mutableListOf<CborDataItem>(CborByteString(txId), CborInteger(0))),
+                                ),
+                            ),
+                        CborInteger(1) to CborArray(mutableListOf<CborDataItem>(outMap)),
+                        CborInteger(2) to CborInteger(200_000L),
+                    ),
+                )
+            val txTuple =
+                CborArray(
+                    mutableListOf<CborDataItem>(
+                        bodyMap,
+                        CborMap(linkedMapOf()),
+                        CborSimpleValue(CborSimpleValueType.TRUE),
+                        CborSimpleValue(CborSimpleValueType.NULL),
+                    ),
+                )
+            return Cbor.encodeToByteArray(txTuple, CardanoEra.CONWAY.encoderConfig)
+        }
+
+        val tx8x8 = buildMultiAssetTxBytes(policies = 8, assetsPerPolicy = 8)
+        val tx12x12 = buildMultiAssetTxBytes(policies = 12, assetsPerPolicy = 12)
+
+        val decoded12 = CardanoTransactionReader.decode(tx12x12, CardanoEra.CONWAY).value
+        assertDetachedAndParentFree(listOf(decoded12), tx12x12)
+        val ma12 = decoded12.body.value.outputs.single().multiAsset
+        assertNotNull(ma12)
+        assertEquals(12, ma12.size)
+        assertUnmodifiableCborMap(ma12)
+        for ((_, inner) in ma12) {
+            assertUnmodifiableCborMap(inner as CborMap)
+            assertEquals(12, inner.size)
+        }
+
+        // Verify 12x12 multiAsset retains exactly 1 shared compact ByteArray
+        val maArrays = collectReachableByteArrays(ma12)
+        assertEquals(1, maArrays.size, "12x12 detached multiAsset must retain exactly 1 shared ByteArray")
+        assertFalse(maArrays.single() === tx12x12)
+
+        // Warmup & verify absence of the 1.54x-1.96x allocation cliff above 8 policies / 8 assets
+        repeat(200) {
+            CardanoTransactionReader.decode(tx8x8, CardanoEra.CONWAY)
+            CardanoTransactionReader.decode(tx12x12, CardanoEra.CONWAY)
+        }
+        val mx = ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
+        val tid = Thread.currentThread().threadId()
+        val rounds = 200
+        val b8Start = mx.getThreadAllocatedBytes(tid)
+        repeat(rounds) {
+            CardanoTransactionReader.decode(tx8x8, CardanoEra.CONWAY)
+        }
+        val b8PerAsset = (mx.getThreadAllocatedBytes(tid) - b8Start).toDouble() / (rounds * 64.0)
+
+        val b12Start = mx.getThreadAllocatedBytes(tid)
+        repeat(rounds) {
+            CardanoTransactionReader.decode(tx12x12, CardanoEra.CONWAY)
+        }
+        val b12PerAsset = (mx.getThreadAllocatedBytes(tid) - b12Start).toDouble() / (rounds * 144.0)
+
+        assertTrue(
+            b12PerAsset < b8PerAsset * 1.45,
+            "Expected smooth per-asset allocation scaling from 8x8 ($b8PerAsset B/asset) to 12x12 ($b12PerAsset B/asset)",
+        )
     }
 }

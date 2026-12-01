@@ -1647,7 +1647,7 @@ internal object CardanoStreamDecoders {
                     if (isUntaggedNullAtCurrentToken(parser, ebTok)) {
                         null
                     } else {
-                        EbReferencesAnnouncement.fromDataItem(parser.readCurrentDetachedDataItemBlocking())
+                        EbReferencesAnnouncement.fromDataItem(parser.readCurrentDataItemBlocking())
                     }
                 requireArrayEnd(parser, "$era HeaderBody", 12)
 
@@ -2039,7 +2039,7 @@ internal object CardanoStreamDecoders {
                         14 -> {
                             val pair =
                                 if (era >= CardanoEra.DIJKSTRA) {
-                                    decodeDijkstraGuards(parser.readCurrentDetachedDataItemBlocking(), era)
+                                    decodeDijkstraGuards(parser.readCurrentDataItemBlocking(), era)
                                 } else {
                                     streamPreDijkstraRequiredSignersAtCurrentToken(parser, era)
                                 }
@@ -2073,18 +2073,18 @@ internal object CardanoStreamDecoders {
                                     streamDijkstraSubTransactionKeepRawAtCurrentToken(parser, bytes, baseOffset, effectiveConfig)
                                 }
                         }
-                        24 -> reqTopLevelGuards = decodeRequiredTopLevelGuards(parser.readCurrentDetachedDataItemBlocking(), era)
-                        25 -> directDeposits = decodeDirectDeposits(parser.readCurrentDetachedDataItemBlocking())
+                        24 -> reqTopLevelGuards = decodeRequiredTopLevelGuards(parser.readCurrentDataItemBlocking(), era)
+                        25 -> directDeposits = decodeDirectDeposits(parser.readCurrentDataItemBlocking())
                         26 ->
                             accountIntervals =
                                 decodeAccountBalanceIntervals(
-                                    parser.readCurrentDetachedDataItemBlocking(),
+                                    parser.readCurrentDataItemBlocking(),
                                     "$fieldPrefix.account_balance_intervals",
                                 )
                         27 ->
                             startingAccountIntervals =
                                 decodeAccountBalanceIntervals(
-                                    parser.readCurrentDetachedDataItemBlocking(),
+                                    parser.readCurrentDataItemBlocking(),
                                     "transaction_body.starting_account_balance_intervals",
                                 )
                         else -> parser.skipChildrenBlocking()
@@ -2157,7 +2157,7 @@ internal object CardanoStreamDecoders {
         parser: CborParser,
         era: CardanoEra,
     ): UnitInterval? {
-        val raw20 = parser.readCurrentDetachedDataItemBlocking()
+        val raw20 = parser.readCurrentDataItemBlocking()
         return (raw20 as? CborArray)
             ?.firstOrNull()
             ?.let { proposal -> (proposal as? CborArray)?.getOrNull(2) }
