@@ -3,14 +3,17 @@
 package kotlinx.cbor.cardano
 
 import kotlinx.cbor.Cbor
+import kotlinx.cbor.CborDecoderConfig
 import kotlinx.cbor.CborException
 import kotlinx.cbor.CborStreamConstraints
+import kotlinx.cbor.DuplicateMapKeyPolicy
 import kotlinx.cbor.cardano.ledger.AccountBalanceInterval
 import kotlinx.cbor.cardano.ledger.CardanoCredential
 import kotlinx.cbor.cardano.ledger.CardanoNativeScript
 import kotlinx.cbor.cardano.ledger.CardanoTransaction
 import kotlinx.cbor.cardano.ledger.CardanoTransactionReader
 import kotlinx.cbor.cardano.ledger.CardanoTxBody
+import kotlinx.cbor.cardano.ledger.CardanoTxOutput
 import kotlinx.cbor.cardano.ledger.CardanoWitnessSet
 import kotlinx.cbor.cardano.ledger.DatumOption
 import kotlinx.cbor.cardano.ledger.DijkstraBlock
@@ -26,11 +29,13 @@ import kotlinx.cbor.model.CborSimpleValueType
 import kotlinx.cbor.model.CborTag
 import kotlinx.cbor.model.CborTextString
 import org.junit.jupiter.api.Test
+import java.io.ByteArrayOutputStream
 import java.lang.foreign.MemorySegment
 import java.lang.reflect.Array as ReflectArray
 import java.lang.reflect.Modifier
 import java.math.BigInteger
 import java.util.IdentityHashMap
+import java.util.TreeMap
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -1616,5 +1621,1012 @@ class CardanoStreamingBlockAndHeapTest {
 
         assertEquals(ast, streamed)
         assertDetachedAndParentFree(listOf(streamed), txBytes)
+    }
+
+    // =========================================================================
+    // Isolated output slices, zero-AST hashCode/equals, and indexed rawFields
+    // =========================================================================
+
+    private val abstractLazyMapClass: Class<*> =
+        Class.forName("kotlinx.cbor.cardano.ledger.CardanoStreamDecoders\$AbstractLazyRawFieldsMap")
+
+    private val lazyDecodedValuesField =
+        abstractLazyMapClass.getDeclaredField("decodedValues").apply {
+            isAccessible = true
+        }
+
+    private val lazyBackingBytesField =
+        abstractLazyMapClass.getDeclaredField("backingBytes").apply {
+            isAccessible = true
+        }
+
+    private val lazyHashCachedField =
+        abstractLazyMapClass.getDeclaredField("hashCached").apply {
+            isAccessible = true
+        }
+
+    private val compactKeyIndexField =
+        Class
+            .forName("kotlinx.cbor.cardano.ledger.CardanoStreamDecoders\$CompactIntLazyRawFieldsMap")
+            .getDeclaredField("keyIndex")
+            .apply {
+                isAccessible = true
+            }
+
+    private val detachedKeyIndexField =
+        Class
+            .forName("kotlinx.cbor.cardano.ledger.CardanoStreamDecoders\$LazyDetachedRawFieldsMap")
+            .getDeclaredField("keyIndex")
+            .apply {
+                isAccessible = true
+            }
+
+    private fun lazyDecodedValuesOf(rawFields: Map<Long, CborDataItem>): Array<*>? {
+        assertTrue(abstractLazyMapClass.isInstance(rawFields), "Expected lazy rawFields map, got ${rawFields.javaClass.name}")
+        return lazyDecodedValuesField.get(rawFields) as Array<*>?
+    }
+
+    private fun lazyBackingBytesOf(rawFields: Map<Long, CborDataItem>): ByteArray? {
+        assertTrue(abstractLazyMapClass.isInstance(rawFields), "Expected lazy rawFields map, got ${rawFields.javaClass.name}")
+        return lazyBackingBytesField.get(rawFields) as ByteArray?
+    }
+
+    private fun isLazyHashCached(rawFields: Map<Long, CborDataItem>): Boolean {
+        assertTrue(abstractLazyMapClass.isInstance(rawFields), "Expected lazy rawFields map, got ${rawFields.javaClass.name}")
+        return lazyHashCachedField.getBoolean(rawFields)
+    }
+
+    private fun collectReachableByteArrays(root: Any): List<ByteArray> {
+        val visited = IdentityHashMap<Any, Boolean>()
+        val found = IdentityHashMap<ByteArray, Boolean>()
+        val queue = ArrayDeque<Any>()
+        visited[root] = true
+        queue.addLast(root)
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            if (current is ByteArray) {
+                found[current] = true
+                continue
+            }
+            if (current is MemorySegment) {
+                val base = current.heapBase().orElse(null)
+                if (base is ByteArray) {
+                    found[base] = true
+                }
+                continue
+            }
+            val cls = current.javaClass
+            if (cls == String::class.java ||
+                cls == BigInteger::class.java ||
+                cls.isEnum ||
+                cls == Class::class.java ||
+                cls == IntArray::class.java ||
+                cls == LongArray::class.java ||
+                cls == ShortArray::class.java ||
+                cls == DoubleArray::class.java ||
+                cls == FloatArray::class.java ||
+                cls == BooleanArray::class.java ||
+                cls == CharArray::class.java
+            ) {
+                continue
+            }
+            if (cls.isArray) {
+                val len = ReflectArray.getLength(current)
+                for (i in 0 until len) {
+                    val elem = ReflectArray.get(current, i) ?: continue
+                    if (visited.put(elem, true) == null) {
+                        queue.addLast(elem)
+                    }
+                }
+                continue
+            }
+            val pkg = cls.packageName
+            if (pkg.startsWith("java.lang.ref") || pkg.startsWith("jdk.internal.ref") || pkg.startsWith("sun.")) {
+                continue
+            }
+            var c: Class<*>? = cls
+            while (c != null && c != Any::class.java) {
+                val cPkg = c.packageName
+                if (!cPkg.startsWith("java.") || cPkg.startsWith("java.util") || cPkg.startsWith("java.nio")) {
+                    for (field in c.declaredFields) {
+                        if (Modifier.isStatic(field.modifiers) || field.type.isPrimitive) continue
+                        if (!field.trySetAccessible()) continue
+                        val child = field.get(current) ?: continue
+                        if (visited.put(child, true) == null) {
+                            queue.addLast(child)
+                        }
+                    }
+                }
+                c = c.superclass
+            }
+        }
+        return found.keys.toList()
+    }
+
+    @Test
+    fun `Retained post-Alonzo CardanoTxOutput isolates own wire slice and retains zero parent body bytes`() {
+        assertFailsWith<ClassNotFoundException>("ByteSliceHolder must be removed") {
+            Class.forName("kotlinx.cbor.cardano.ledger.CardanoStreamDecoders\$ByteSliceHolder")
+        }
+
+        val txId = ByteArray(32) { (0x10 + it).toByte() }
+        val addr1 = ByteArray(29) { (0x61 + (it and 0x07)).toByte() }
+        val addr2 = ByteArray(29) { (0x71 + (it and 0x07)).toByte() }
+        val hugeBodyPayload = ByteArray(32_768) { (it and 0xff).toByte() }
+        val hugeSubBodyPayload = ByteArray(24_576) { ((it * 3) and 0xff).toByte() }
+
+        for (era in listOf(CardanoEra.BABBAGE, CardanoEra.CONWAY, CardanoEra.DIJKSTRA)) {
+            val setTag = if (era >= CardanoEra.CONWAY) CborTag(CborSet.SET_TAG) else null
+            val out1Item =
+                CborMap(
+                    linkedMapOf<CborDataItem, CborDataItem>(
+                        CborInteger(0) to CborByteString(addr1),
+                        CborInteger(1) to CborInteger(1_500_000L),
+                        CborInteger(99) to CborTextString("utxo-meta-1"),
+                    ),
+                )
+            val out2Item =
+                CborMap(
+                    linkedMapOf<CborDataItem, CborDataItem>(
+                        CborInteger(0) to CborByteString(addr2),
+                        CborInteger(1) to CborInteger(2_500_000L),
+                        CborInteger(99) to CborTextString("utxo-meta-2"),
+                    ),
+                )
+            val subOutItem =
+                CborMap(
+                    linkedMapOf<CborDataItem, CborDataItem>(
+                        CborInteger(0) to CborByteString(addr1),
+                        CborInteger(1) to CborInteger(3_500_000L),
+                        CborInteger(105) to CborTextString("sub-utxo-meta"),
+                    ),
+                )
+
+            val bodyFields = linkedMapOf<CborDataItem, CborDataItem>()
+            bodyFields[CborInteger(0)] =
+                CborArray(
+                    mutableListOf<CborDataItem>(
+                        CborArray(mutableListOf<CborDataItem>(CborByteString(txId), CborInteger(0))),
+                    ),
+                    tag = setTag,
+                )
+            bodyFields[CborInteger(1)] = CborArray(mutableListOf<CborDataItem>(out1Item, out2Item))
+            bodyFields[CborInteger(2)] = CborInteger(200_000L)
+            bodyFields[CborInteger(777)] = CborByteString(hugeBodyPayload)
+
+            if (era == CardanoEra.DIJKSTRA) {
+                val subBodyItem =
+                    CborMap(
+                        linkedMapOf<CborDataItem, CborDataItem>(
+                            CborInteger(0) to
+                                CborArray(
+                                    mutableListOf<CborDataItem>(
+                                        CborArray(mutableListOf<CborDataItem>(CborByteString(txId), CborInteger(1))),
+                                    ),
+                                    tag = setTag,
+                                ),
+                            CborInteger(1) to CborArray(mutableListOf<CborDataItem>(subOutItem)),
+                            CborInteger(15) to CborInteger(1),
+                            CborInteger(888) to CborByteString(hugeSubBodyPayload),
+                        ),
+                    )
+                val subTxItem =
+                    CborArray(
+                        mutableListOf<CborDataItem>(
+                            subBodyItem,
+                            CborMap(linkedMapOf()),
+                            CborSimpleValue(CborSimpleValueType.NULL),
+                        ),
+                    )
+                bodyFields[CborInteger(23)] = CborArray(mutableListOf<CborDataItem>(subTxItem))
+            }
+
+            val txTuple =
+                CborArray(
+                    mutableListOf<CborDataItem>(
+                        CborMap(bodyFields),
+                        CborMap(linkedMapOf()),
+                        if (era == CardanoEra.DIJKSTRA) {
+                            CborSimpleValue(CborSimpleValueType.NULL)
+                        } else {
+                            CborSimpleValue(CborSimpleValueType.TRUE)
+                        },
+                        if (era == CardanoEra.DIJKSTRA) {
+                            CborSimpleValue(CborSimpleValueType.TRUE)
+                        } else {
+                            CborSimpleValue(CborSimpleValueType.NULL)
+                        },
+                    ),
+                )
+            val txBytes = Cbor.encodeToByteArray(txTuple, era.encoderConfig)
+            val streamedTx = CardanoTransactionReader.decode(txBytes, era).value
+
+            val parentBodyBacking = assertNotNull(lazyBackingBytesOf(streamedTx.body.value.rawFields))
+            assertTrue(parentBodyBacking.size > 32_768, "$era expected large parent body backing slice")
+            val bodyKeepRawBuffers = collectReachableByteArrays(streamedTx.body)
+
+            val outputs = streamedTx.body.value.outputs
+            assertEquals(2, outputs.size)
+            val out0Backing = assertNotNull(lazyBackingBytesOf(outputs[0].rawFields))
+            val out1Backing = assertNotNull(lazyBackingBytesOf(outputs[1].rawFields))
+            assertFalse(out0Backing === out1Backing, "$era sibling outputs must not share backing ByteArray")
+
+            for ((idx, out) in outputs.withIndex()) {
+                assertNoReachableBufferReference(out, txBytes, "$era out[$idx] vs outer txBytes")
+                assertNoReachableBufferReference(out, parentBodyBacking, "$era out[$idx] vs parent body rawFields bytes")
+                for (buf in bodyKeepRawBuffers) {
+                    if (buf !== out0Backing && buf !== out1Backing) {
+                        assertNoReachableBufferReference(out, buf, "$era out[$idx] vs body KeepRaw/sub-buffers")
+                    }
+                }
+                val otherBacking = if (idx == 0) out1Backing else out0Backing
+                assertNoReachableBufferReference(out, otherBacking, "$era out[$idx] vs sibling output bytes")
+                val maxReachableSize = collectReachableByteArrays(out).maxOf { it.size }
+                assertTrue(
+                    maxReachableSize < 256,
+                    "$era out[$idx] retained unexpectedly large ByteArray ($maxReachableSize bytes)",
+                )
+            }
+
+            if (era == CardanoEra.DIJKSTRA) {
+                val subTxKr = streamedTx.body.value.subTransactions!!.single()
+                val subBodyBacking = assertNotNull(lazyBackingBytesOf(subTxKr.value.body.value.rawFields))
+                assertTrue(subBodyBacking.size > 24_576)
+                val subOut: CardanoTxOutput = subTxKr.value.body.value.outputs.single()
+                val subOutBacking = assertNotNull(lazyBackingBytesOf(subOut.rawFields))
+                assertNoReachableBufferReference(subOut, txBytes, "Dijkstra subOut vs outer txBytes")
+                assertNoReachableBufferReference(subOut, parentBodyBacking, "Dijkstra subOut vs outer body bytes")
+                assertNoReachableBufferReference(subOut, subBodyBacking, "Dijkstra subOut vs subBody bytes")
+                for (buf in collectReachableByteArrays(subTxKr)) {
+                    if (buf !== subOutBacking) {
+                        assertNoReachableBufferReference(subOut, buf, "Dijkstra subOut vs subTx buffers")
+                    }
+                }
+                val maxSubOutBuf = collectReachableByteArrays(subOut).maxOf { it.size }
+                assertTrue(maxSubOutBuf < 256, "Dijkstra subOut retained unexpectedly large ByteArray ($maxSubOutBuf bytes)")
+            }
+        }
+    }
+
+    @Test
+    fun `Lazy rawFields hashCode and symmetric equals stream without materializing decodedValues`() {
+        val txIdHex = "22".repeat(32)
+        val addrHex = "61" + "33".repeat(28)
+
+        // Canonical output and body
+        val outCanonicalHex =
+            "a3" +
+                "00581d$addrHex" +
+                "011a001e8480" +
+                "1863a2016568656c6c6f02820a14"
+        // Reordered keys + non-canonical integer/map/array/string widths on identical logical values
+        val validOutNonCanonicalHex =
+            "b803" +
+                "190063bf18029f180a190014ff18017f626865636c6c6fffff" +
+                "18011b00000000001e8480" +
+                "1800581d$addrHex"
+
+        val subBodyCanonicalHex =
+            "a4" +
+                "00d9010281825820${txIdHex}01" +
+                "0181$outCanonicalHex" +
+                "0f01" +
+                "187fa26161016162820203"
+        val subBodyNonCanonicalHex =
+            "bf" +
+                "19007fbf7801629f1802190003ff7801611801ff" +
+                "180f1801" +
+                "0181$validOutNonCanonicalHex" +
+                "00d9010281825820${txIdHex}01" +
+                "ff"
+
+        val bodyCanonicalHex =
+            "a5" +
+                "00d9010281825820${txIdHex}00" +
+                "0181$outCanonicalHex" +
+                "021a00029810" +
+                "178183${subBodyCanonicalHex}a0f6" +
+                "1901f4a20163666f6f0282f4f5"
+        val bodyNonCanonicalHex =
+            "bf" +
+                "1a000001f4bf18029ff4f5ff18017f6166626f6fffff" +
+                "18178183${subBodyNonCanonicalHex}a0f6" +
+                "18021b0000000000029810" +
+                "0181$validOutNonCanonicalHex" +
+                "00d9010281825820${txIdHex}00" +
+                "ff"
+
+        val canonicalBytes = bodyCanonicalHex.hexToByteArray()
+        val nonCanonicalBytes = bodyNonCanonicalHex.hexToByteArray()
+
+        val streamed1 = CardanoTxBody.decodeKeepRaw(canonicalBytes, CardanoEra.DIJKSTRA).value
+        val streamed1Copy = CardanoTxBody.decodeKeepRaw(canonicalBytes, CardanoEra.DIJKSTRA).value
+        val rhsStreamed = CardanoTxBody.decodeKeepRaw(canonicalBytes, CardanoEra.DIJKSTRA).value
+        val streamed2 = CardanoTxBody.decodeKeepRaw(nonCanonicalBytes, CardanoEra.DIJKSTRA).value
+        val ast = CardanoTxBody.fromDataItem(Cbor.decodeFull(canonicalBytes, CardanoEra.DIJKSTRA.decoderConfig), CardanoEra.DIJKSTRA)
+
+        val lazyEntries =
+            listOf(
+                listOf("body", streamed1.rawFields, streamed2.rawFields, rhsStreamed.rawFields, ast.rawFields),
+                listOf(
+                    "output",
+                    streamed1.outputs.single().rawFields,
+                    streamed2.outputs.single().rawFields,
+                    rhsStreamed.outputs.single().rawFields,
+                    ast.outputs.single().rawFields,
+                ),
+                listOf(
+                    "subBody",
+                    streamed1.subTransactions!!.single().value.body.value.rawFields,
+                    streamed2.subTransactions!!.single().value.body.value.rawFields,
+                    rhsStreamed.subTransactions!!.single().value.body.value.rawFields,
+                    ast.subTransactions!!.single().value.body.value.rawFields,
+                ),
+            )
+
+        for (entryRow in lazyEntries) {
+            val label = entryRow[0] as String
+
+            @Suppress("UNCHECKED_CAST")
+            val lazyCanon = entryRow[1] as Map<Long, CborDataItem>
+
+            @Suppress("UNCHECKED_CAST")
+            val lazyNonCanon = entryRow[2] as Map<Long, CborDataItem>
+
+            @Suppress("UNCHECKED_CAST")
+            val rhsLazy = entryRow[3] as Map<Long, CborDataItem>
+
+            @Suppress("UNCHECKED_CAST")
+            val astMap = entryRow[4] as Map<Long, CborDataItem>
+            assertNull(lazyDecodedValuesOf(lazyCanon), "$label initial decodedValues must be null")
+            assertNull(lazyDecodedValuesOf(lazyNonCanon), "$label non-canonical initial decodedValues must be null")
+            assertFalse(isLazyHashCached(lazyCanon), "$label hashCached should start false")
+
+            val hCanon = lazyCanon.hashCode()
+            val hNonCanon = lazyNonCanon.hashCode()
+            assertTrue(isLazyHashCached(lazyCanon), "$label hashCached should flip true after hashCode()")
+            assertEquals(astMap.hashCode(), hCanon, "$label canonical hashCode mismatch")
+            assertEquals(astMap.hashCode(), hNonCanon, "$label non-canonical hashCode mismatch")
+            assertEquals(hCanon, lazyCanon.hashCode(), "$label cached hashCode repeat")
+            assertNull(lazyDecodedValuesOf(lazyCanon), "$label hashCode() must not populate decodedValues")
+            assertNull(lazyDecodedValuesOf(lazyNonCanon), "$label non-canonical hashCode() must not populate decodedValues")
+
+            // Lazy-to-lazy equality (non-canonical wire tokens + reordered keys)
+            assertTrue(lazyCanon == lazyNonCanon, "$label lazyCanon == lazyNonCanon")
+            assertTrue(lazyNonCanon == lazyCanon, "$label lazyNonCanon == lazyCanon")
+            assertNull(lazyDecodedValuesOf(lazyCanon), "$label lazy==lazy must not populate decodedValues")
+            assertNull(lazyDecodedValuesOf(lazyNonCanon), "$label lazy==lazy (rhs) must not populate decodedValues")
+
+            // Lazy-to-AST and Lazy-to-HashMap equality (lazy on LHS keeps decodedValues == null; symmetric RHS tested on rhsLazy)
+            assertTrue(lazyCanon == astMap, "$label lazyCanon == astMap")
+            assertTrue(lazyNonCanon == astMap, "$label lazyNonCanon == astMap")
+            val plainHashMap = HashMap<Long, CborDataItem>(astMap)
+            assertTrue(lazyCanon == plainHashMap, "$label lazyCanon == HashMap")
+            assertNull(lazyDecodedValuesOf(lazyCanon), "$label lazy == Map must not populate decodedValues")
+            assertTrue(astMap == rhsLazy, "$label symmetric astMap == rhsLazy")
+            assertTrue(plainHashMap == rhsLazy, "$label symmetric HashMap == rhsLazy")
+
+            // Edge cases on equals(other): unequal size, missing key, different value, null value, non-Long keys, SortedMap
+            assertFalse(lazyCanon.equals("not-a-map"))
+            assertFalse(lazyCanon.equals(null))
+            assertFalse(lazyCanon == emptyMap<Long, CborDataItem>())
+
+            val wrongValMap = HashMap<Long, CborDataItem>(astMap)
+            val firstKey = astMap.keys.first()
+            wrongValMap[firstKey] = CborInteger(-999_999L)
+            assertFalse(lazyCanon == wrongValMap, "$label unequal value")
+            assertFalse(wrongValMap == rhsLazy, "$label symmetric unequal value")
+
+            val nullValMap = LinkedHashMap<Long, CborDataItem?>()
+            nullValMap[firstKey] = null
+            for (entry in astMap.entries.drop(1)) {
+                nullValMap[entry.key] = entry.value
+            }
+            assertFalse(lazyCanon == nullValMap, "$label null value in other map")
+            assertNull(lazyDecodedValuesOf(lazyCanon), "$label lazyCanon == nullValMap must keep decodedValues null")
+            assertFalse(nullValMap == rhsLazy, "$label symmetric null value in other map")
+
+            val stringKeyMap = LinkedHashMap<Any?, Any?>()
+            for ((idx, entry) in astMap.entries.withIndex()) {
+                stringKeyMap["k$idx"] = entry.value
+            }
+            assertFalse(lazyCanon == stringKeyMap, "$label String keys must return false without throwing")
+            assertFalse(stringKeyMap == lazyCanon, "$label symmetric String keys must return false")
+
+            val nullKeyMap = LinkedHashMap<Any?, Any?>()
+            nullKeyMap[null] = astMap.values.first()
+            for (entry in astMap.entries.drop(1)) {
+                nullKeyMap[entry.key] = entry.value
+            }
+            assertFalse(lazyCanon == nullKeyMap, "$label null key in other map")
+            assertFalse(nullKeyMap == lazyCanon, "$label symmetric null key in other map")
+
+            // TreeMap<String, CborDataItem> throws ClassCastException if queried with Long key without guard
+            val sortedStringMap = TreeMap<String, CborDataItem>()
+            for ((idx, entry) in astMap.entries.withIndex()) {
+                sortedStringMap["s$idx"] = entry.value
+            }
+            assertFalse(lazyCanon == sortedStringMap, "$label TreeMap<String, *> must not throw ClassCastException")
+            assertFalse(sortedStringMap == lazyCanon, "$label symmetric TreeMap<String, *> must not throw")
+
+            assertNull(lazyDecodedValuesOf(lazyCanon), "$label edge-case equals checks must keep decodedValues null")
+        }
+
+        // Top-level model equality (both identical-slice fast path and non-canonical streaming path) keeps decodedValues null
+        assertEquals(streamed1, streamed1Copy)
+        assertEquals(streamed1, ast)
+        assertEquals(ast.hashCode(), streamed1.hashCode())
+        assertEquals(streamed1.outputs, streamed2.outputs)
+        assertEquals(
+            streamed1.subTransactions.single().value.body.value,
+            streamed2.subTransactions.single().value.body.value,
+        )
+        assertEquals(
+            ast.subTransactions.single().value.body.value.hashCode(),
+            streamed2.subTransactions.single().value.body.value.hashCode(),
+        )
+        assertNull(lazyDecodedValuesOf(streamed1.rawFields))
+        assertNull(lazyDecodedValuesOf(streamed1Copy.rawFields))
+        assertNull(lazyDecodedValuesOf(streamed2.rawFields))
+        assertNull(lazyDecodedValuesOf(streamed1.outputs.single().rawFields))
+        assertNull(lazyDecodedValuesOf(streamed2.outputs.single().rawFields))
+        assertNull(lazyDecodedValuesOf(streamed1.subTransactions.single().value.body.value.rawFields))
+        assertNull(lazyDecodedValuesOf(streamed2.subTransactions.single().value.body.value.rawFields))
+
+        // Symmetric RHS equality (`astMap == lazyCopy` and `HashMap == lazyCopy`) plus partial & full materialization
+        val partialCopy = CardanoTxBody.decodeKeepRaw(nonCanonicalBytes, CardanoEra.DIJKSTRA).value
+        assertEquals(CborInteger(200_000L - 30_000L), partialCopy.rawFields[2L])
+        val partialArr = assertNotNull(lazyDecodedValuesOf(partialCopy.rawFields))
+        assertTrue(partialArr.any { it != null } && partialArr.any { it == null }, "Expected partial materialization")
+        assertNotNull(lazyBackingBytesOf(partialCopy.rawFields), "Backing bytes retained while partially materialized")
+        assertEquals(ast.rawFields.hashCode(), partialCopy.rawFields.hashCode())
+        assertTrue(partialCopy.rawFields == streamed1.rawFields)
+        assertTrue(streamed1.rawFields == partialCopy.rawFields)
+        assertTrue(partialCopy.rawFields == ast.rawFields)
+        assertTrue(ast.rawFields == partialCopy.rawFields)
+
+        // Materialize remaining entries and confirm backingBytes is cleared while equals/hashCode remain intact
+        for (k in partialCopy.rawFields.keys) {
+            assertNotNull(partialCopy.rawFields[k])
+        }
+        assertNull(lazyBackingBytesOf(partialCopy.rawFields), "backingBytes must be cleared once all entries materialize")
+        assertEquals(ast.rawFields.hashCode(), partialCopy.rawFields.hashCode())
+        assertTrue(partialCopy.rawFields == streamed1.rawFields)
+        assertTrue(streamed1.rawFields == partialCopy.rawFields)
+        assertTrue(HashMap(ast.rawFields) == partialCopy.rawFields)
+    }
+
+    @Test
+    fun `Lazy rawFields equals and hashCode match fromDataItem across CBOR scalars, floats, tags, UTF-8, chunks, and duplicate-key policies`() {
+        val txIdHex = "44".repeat(32)
+        val addrHex = "61" + "55".repeat(28)
+        val basePrefixHex =
+            "0081825820${txIdHex}00" +
+                "0181a200581d${addrHex}011a000f4240" +
+                "021a000186a0"
+
+        fun wrapSingleExtraFieldBody(
+            fieldKey: Int,
+            valueHex: String,
+        ): ByteArray {
+            val keyHex =
+                when {
+                    fieldKey < 24 -> fieldKey.toByte().toHexString()
+                    fieldKey < 256 -> "18" + fieldKey.toByte().toHexString()
+                    else -> "19" + ((fieldKey ushr 8).toByte().toHexString()) + fieldKey.toByte().toHexString()
+                }
+            return ("a4$basePrefixHex$keyHex$valueHex").hexToByteArray()
+        }
+
+        fun assertParityGroup(
+            groupName: String,
+            equivalentHexes: List<String>,
+            distinctHexes: List<String> = emptyList(),
+            config: CborDecoderConfig = CardanoEra.BABBAGE.decoderConfig,
+        ) {
+            val decodedPairs =
+                equivalentHexes.mapIndexed { idx, hex ->
+                    val bodyBytes = wrapSingleExtraFieldBody(500, hex)
+                    val streamed = CardanoTxBody.decodeKeepRaw(bodyBytes, config, CardanoEra.BABBAGE).value.rawFields
+                    val ast =
+                        CardanoTxBody
+                            .fromDataItem(Cbor.decodeFull(bodyBytes, config), CardanoEra.BABBAGE)
+                            .rawFields
+                    Triple("$groupName[$idx]", streamed, ast)
+                }
+
+            val refAst = decodedPairs.first().third
+            for ((label, streamed, ast) in decodedPairs) {
+                assertEquals(ast.hashCode(), streamed.hashCode(), "$label hashCode vs own AST")
+                assertEquals(refAst.hashCode(), streamed.hashCode(), "$label hashCode vs canonical group AST")
+                assertTrue(streamed == ast, "$label streamed == own AST")
+                assertTrue(streamed == refAst, "$label streamed == canonical group AST")
+                assertNull(lazyDecodedValuesOf(streamed), "$label decodedValues must remain null")
+            }
+            for (i in decodedPairs.indices) {
+                for (j in decodedPairs.indices) {
+                    val (labelI, sI, _) = decodedPairs[i]
+                    val (labelJ, sJ, _) = decodedPairs[j]
+                    assertTrue(sI == sJ, "$labelI == $labelJ")
+                    assertNull(lazyDecodedValuesOf(sI), "$labelI decodedValues after cross-group equals")
+                    assertNull(lazyDecodedValuesOf(sJ), "$labelJ decodedValues after cross-group equals")
+                }
+            }
+
+            for ((dIdx, dHex) in distinctHexes.withIndex()) {
+                val dBytes = wrapSingleExtraFieldBody(500, dHex)
+                val dStreamed = CardanoTxBody.decodeKeepRaw(dBytes, config, CardanoEra.BABBAGE).value.rawFields
+                val dAst = CardanoTxBody.fromDataItem(Cbor.decodeFull(dBytes, config), CardanoEra.BABBAGE).rawFields
+                assertEquals(dAst.hashCode(), dStreamed.hashCode(), "$groupName.distinct[$dIdx] hashCode vs AST")
+                assertFalse(decodedPairs.first().second == dStreamed, "$groupName must not equal distinct[$dIdx]")
+                assertFalse(dStreamed == decodedPairs.first().second, "$groupName symmetric distinct[$dIdx]")
+                assertFalse(dStreamed == refAst, "$groupName distinct[$dIdx] vs refAst")
+                assertNull(lazyDecodedValuesOf(dStreamed))
+            }
+        }
+
+        // 1. Non-canonical unsigned & negative integers + 64-bit ULong boundaries + simple values
+        assertParityGroup(
+            "uint-0",
+            listOf("00", "1800", "190000", "1a00000000", "1b0000000000000000"),
+            distinctHexes = listOf("01", "20", "f90000"),
+        )
+        assertParityGroup(
+            "uint-max-ulong",
+            listOf("1bffffffffffffffff"),
+            distinctHexes = listOf("1bfffffffffffffffe", "3bffffffffffffffff"),
+        )
+        assertParityGroup(
+            "nint-minus-1",
+            listOf("20", "3800", "390000", "3a00000000", "3b0000000000000000"),
+            distinctHexes = listOf("00", "21"),
+        )
+        assertParityGroup(
+            "nint-min-64bit-magnitude",
+            listOf("3bffffffffffffffff"),
+            distinctHexes = listOf("3bfffffffffffffffe", "1bffffffffffffffff"),
+        )
+        assertParityGroup(
+            "simple-values",
+            listOf("86e0f3f4f5f6f7", "9f1800ff".let { "9fe0f3f4f5f6f7ff" }),
+            distinctHexes = listOf("86e0f3f4f5f6f820", "86e1f3f4f5f6f7"),
+        )
+        assertParityGroup(
+            "simple-high-byte",
+            listOf("82f820f8ff", "9ff820f8ffff"),
+            distinctHexes = listOf("82f820f8fe"),
+        )
+
+        // 2. Floats: +0.0 == -0.0 across f16/f32/f64, finite values across widths, +/-Inf, and distinct NaN payloads
+        assertParityGroup(
+            "float-signed-zeros",
+            listOf(
+                "f90000",
+                "f98000",
+                "fa00000000",
+                "fa80000000",
+                "fb0000000000000000",
+                "fb8000000000000000",
+            ),
+            distinctHexes = listOf("f93c00", "00"),
+        )
+        assertParityGroup(
+            "float-1.5-widths",
+            listOf("f93e00", "fa3fc00000", "fb3ff8000000000000"),
+            distinctHexes = listOf("f9be00", "fb3ff8000000000001"),
+        )
+        assertParityGroup(
+            "float-pos-inf",
+            listOf("f97c00", "fa7f800000", "fb7ff0000000000000"),
+            distinctHexes = listOf("f9fc00", "f97e00"),
+        )
+        assertParityGroup(
+            "float-canonical-nan",
+            listOf("f97e00", "fa7fc00000", "fb7ff8000000000000"),
+            distinctHexes = listOf("fb7ff8000000000001", "fbfff8000000000000", "fb7ff0000000000000"),
+        )
+        assertParityGroup(
+            "float-custom-nan-payload-1",
+            listOf("fb7ff8000000000001"),
+            distinctHexes = listOf("fb7ff8000000000002", "fb7ff8000000000000", "fbfff8000000000001"),
+        )
+
+        // 3. Single and multi-layer nested tags (verifying inner-to-outer headerHashCode order and tag width invariance)
+        assertParityGroup(
+            "nested-tags-3-deep",
+            listOf(
+                "d864d8c8d9012c8201626869",
+                "d90064da000000c8db000000000000012c9f18017f61686169ffff",
+            ),
+            distinctHexes =
+                listOf(
+                    // Swapped outer two tags (#6.200(#6.100(#6.300(...))))
+                    "d8c8d864d9012c8201626869",
+                    // Missing innermost tag
+                    "d864d8c88201626869",
+                    // Tagged empty byte string vs untagged empty byte string
+                    "c240",
+                ),
+        )
+
+        // 4. Empty/large/chunked byte strings and UTF-8 text strings (including surrogate pairs across 256B read boundaries)
+        assertParityGroup(
+            "empty-bstr",
+            listOf("40", "5800", "5fff", "5f4040ff"),
+            distinctHexes = listOf("4100", "60", "c240"),
+        )
+        val highBytes = ByteArray(600) { ((0x80 + (it * 7)) and 0xff).toByte() }
+        val defHighBstrHex = Cbor.encodeToByteArray(CborByteString(highBytes)).toHexString()
+        val chunkedHighBstrHex =
+            "5f" +
+                Cbor.encodeToByteArray(CborByteString(highBytes.copyOfRange(0, 255))).toHexString() +
+                "40" +
+                Cbor.encodeToByteArray(CborByteString(highBytes.copyOfRange(255, 600))).toHexString() +
+                "ff"
+        assertParityGroup(
+            "large-chunked-bstr",
+            listOf(defHighBstrHex, chunkedHighBstrHex),
+            distinctHexes = listOf(Cbor.encodeToByteArray(CborByteString(highBytes.copyOf().also { it[599] = 0 })).toHexString()),
+        )
+
+        assertParityGroup(
+            "empty-tstr",
+            listOf("60", "7800", "7fff", "7f6060ff"),
+            distinctHexes = listOf("40", "6120"),
+        )
+        // Build UTF-8 string > 600 bytes where a 4-byte emoji (🚀 = f0 9f 9a 80) straddles byte 254..257
+        // and a 3-byte BMP char (€ = e2 82 ac) straddles byte 510..512!
+        val boundaryStr =
+            buildString {
+                repeat(254) { append('a') } // 254 UTF-8 bytes (0..253)
+                append("\uD83D\uDE80") // 🚀 4 UTF-8 bytes at 254..257!
+                repeat(252) { append('b') } // 252 UTF-8 bytes at 258..509
+                append('\u20AC') // € 3 UTF-8 bytes at 510..512!
+                append("éΩ漢字\uD83C\uDF1F\uD834\uDD1E") // 2-byte, 3-byte, and supplementary code points
+            }
+        val boundaryUtf8 = boundaryStr.encodeToByteArray()
+        assertTrue(boundaryUtf8.size > 530)
+        val defTextHex = Cbor.encodeToByteArray(CborTextString(boundaryStr)).toHexString()
+        // Split into valid UTF-8 chunks at character boundaries (254, 258, 510, end) with an empty chunk between
+        val chunk1 = boundaryStr.substring(0, 254)
+        val chunk2 = boundaryStr.substring(254, 256) // surrogate pair 🚀
+        val chunk3 = boundaryStr.substring(256, 508)
+        val chunk4 = boundaryStr.substring(508)
+        val chunkedTextHex =
+            "7f" +
+                Cbor.encodeToByteArray(CborTextString(chunk1)).toHexString() +
+                "60" +
+                Cbor.encodeToByteArray(CborTextString(chunk2)).toHexString() +
+                Cbor.encodeToByteArray(CborTextString(chunk3)).toHexString() +
+                Cbor.encodeToByteArray(CborTextString(chunk4)).toHexString() +
+                "ff"
+        val alteredBoundaryStr = boundaryStr.dropLast(2) + "\uD83D\uDE81"
+        assertParityGroup(
+            "utf8-surrogates-and-boundaries",
+            listOf(defTextHex, chunkedTextHex),
+            distinctHexes = listOf(Cbor.encodeToByteArray(CborTextString(alteredBoundaryStr)).toHexString()),
+        )
+
+        // 5. Nested containers: 0/1/24-entry maps, container keys, and 1-entry map / array wrapping multi-entry map (drainedFrames)
+        val map24Forward = ByteArrayOutputStream()
+        val map24Reverse = ByteArrayOutputStream()
+        map24Forward.write(byteArrayOf(0xb8.toByte(), 24))
+        map24Reverse.write(byteArrayOf(0xbf.toByte()))
+        for (i in 0 until 24) {
+            // Container key `[1, i]` so keys are non-trivial arrays
+            map24Forward.write(byteArrayOf(0x82.toByte(), 0x01, 0x18, i.toByte()))
+            map24Forward.write(byteArrayOf(0x18, (100 + i).toByte()))
+        }
+        for (i in 23 downTo 0) {
+            // Non-canonical indefinite array key `[_ 0x18 01, 0x19 00 i]`
+            map24Reverse.write(byteArrayOf(0x9f.toByte(), 0x18, 0x01, 0x19, 0x00, i.toByte(), 0xff.toByte()))
+            map24Reverse.write(byteArrayOf(0x19, 0x00, (100 + i).toByte()))
+        }
+        map24Reverse.write(0xff)
+        val map24FwdHex = map24Forward.toByteArray().toHexString()
+        val map24RevHex = map24Reverse.toByteArray().toHexString()
+
+        // Wrap inside `[ { 7: <24-entry map> }, 42 ]` so lockstep enters array + 1-entry map and delegates via drainedFrames!
+        assertParityGroup(
+            "nested-24-entry-container-key-map-inside-1-entry-map-and-array",
+            listOf(
+                "82a107${map24FwdHex}182a",
+                "9fa11807${map24RevHex}19002aff",
+            ),
+            distinctHexes =
+                listOf(
+                    "82a107${map24FwdHex}182b",
+                    "82a108${map24FwdHex}182a",
+                ),
+        )
+
+        // 6. Nested duplicate-key maps under OVERWRITE_WITH_LAST, KEEP_FIRST, and KEEP_ALL (including > 16 entries & non-canonical keys)
+        // Nested map with duplicate key `1` (`01` then `1801`) + 18 extra entries (`2..19`) so bucket table is exercised
+        val dupNestedStream = ByteArrayOutputStream()
+        dupNestedStream.write(byteArrayOf(0xb8.toByte(), 20))
+        dupNestedStream.write(byteArrayOf(0x01, 0x65)) // key 1 -> "first"
+        dupNestedStream.write("first".encodeToByteArray())
+        for (k in 2..19) {
+            dupNestedStream.write(byteArrayOf(0x18, k.toByte(), 0x18, (k + 10).toByte()))
+        }
+        dupNestedStream.write(byteArrayOf(0x18, 0x01, 0x66)) // duplicate key 1 (non-canonical 0x18 0x01) -> "second"
+        dupNestedStream.write("second".encodeToByteArray())
+        val dupNestedHex = dupNestedStream.toByteArray().toHexString()
+        val dupBodyBytes = wrapSingleExtraFieldBody(500, dupNestedHex)
+
+        val cfgLast = CardanoEra.BABBAGE.decoderConfig.copy(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST)
+        val cfgFirst = CardanoEra.BABBAGE.decoderConfig.copy(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_FIRST)
+        val cfgAll = CardanoEra.BABBAGE.decoderConfig.copy(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_ALL)
+
+        val lazyLast = CardanoTxBody.decodeKeepRaw(dupBodyBytes, cfgLast, CardanoEra.BABBAGE).value.rawFields
+        val astLast = CardanoTxBody.fromDataItem(Cbor.decodeFull(dupBodyBytes, cfgLast), CardanoEra.BABBAGE).rawFields
+
+        val lazyFirst = CardanoTxBody.decodeKeepRaw(dupBodyBytes, cfgFirst, CardanoEra.BABBAGE).value.rawFields
+        val astFirst = CardanoTxBody.fromDataItem(Cbor.decodeFull(dupBodyBytes, cfgFirst), CardanoEra.BABBAGE).rawFields
+
+        val lazyAll = CardanoTxBody.decodeKeepRaw(dupBodyBytes, cfgAll, CardanoEra.BABBAGE).value.rawFields
+        val astAll = CardanoTxBody.fromDataItem(Cbor.decodeFull(dupBodyBytes, cfgAll), CardanoEra.BABBAGE).rawFields
+
+        assertEquals(astLast.hashCode(), lazyLast.hashCode(), "OVERWRITE_WITH_LAST hashCode")
+        assertEquals(astFirst.hashCode(), lazyFirst.hashCode(), "KEEP_FIRST hashCode")
+        assertEquals(astAll.hashCode(), lazyAll.hashCode(), "KEEP_ALL hashCode")
+
+        assertTrue(lazyLast == astLast, "OVERWRITE_WITH_LAST lazy == ast")
+        assertTrue(lazyFirst == astFirst, "KEEP_FIRST lazy == ast")
+        assertTrue(lazyAll == astAll, "KEEP_ALL lazy == ast")
+
+        // Cross-policy comparisons on identical wire bytes MUST NOT false-positive via Arrays.equals!
+        assertFalse(lazyLast == lazyFirst, "OVERWRITE_WITH_LAST != KEEP_FIRST when duplicate values differ")
+        assertFalse(lazyFirst == lazyLast, "KEEP_FIRST != OVERWRITE_WITH_LAST symmetric")
+        assertFalse(lazyLast == lazyAll, "OVERWRITE_WITH_LAST != KEEP_ALL")
+        assertFalse(lazyAll == lazyLast, "KEEP_ALL != OVERWRITE_WITH_LAST symmetric")
+        assertFalse(lazyFirst == lazyAll, "KEEP_FIRST != KEEP_ALL")
+        assertFalse(lazyAll == lazyFirst, "KEEP_ALL != KEEP_FIRST symmetric")
+
+        // Confirm decodedValues stayed null across all duplicate-policy hash and equality checks
+        assertNull(lazyDecodedValuesOf(lazyLast))
+        assertNull(lazyDecodedValuesOf(lazyFirst))
+        assertNull(lazyDecodedValuesOf(lazyAll))
+
+        // Also check when duplicate values are equal `{1: "same", 0x18_01: "same"}`:
+        // KEEP_FIRST and OVERWRITE_WITH_LAST agree (`{1: "same"}`), whereas KEEP_ALL has 2 entries!
+        val sameValDupBody = wrapSingleExtraFieldBody(500, "a2016473616d6518016473616d65")
+        val sameLast = CardanoTxBody.decodeKeepRaw(sameValDupBody, cfgLast, CardanoEra.BABBAGE).value.rawFields
+        val sameFirst = CardanoTxBody.decodeKeepRaw(sameValDupBody, cfgFirst, CardanoEra.BABBAGE).value.rawFields
+        val sameAll = CardanoTxBody.decodeKeepRaw(sameValDupBody, cfgAll, CardanoEra.BABBAGE).value.rawFields
+        assertTrue(sameLast == sameFirst, "Identical duplicate values agree between OVERWRITE_WITH_LAST and KEEP_FIRST")
+        assertTrue(sameFirst == sameLast)
+        assertFalse(sameLast == sameAll, "KEEP_ALL retains 2 entries vs 1 deduplicated entry")
+        assertFalse(sameAll == sameLast)
+        assertNull(lazyDecodedValuesOf(sameLast))
+        assertNull(lazyDecodedValuesOf(sameFirst))
+        assertNull(lazyDecodedValuesOf(sameAll))
+    }
+
+    @Test
+    fun `Large 1024-key and 64-bit indexed rawFields maps match fromDataItem without AST materialization`() {
+        val txId = ByteArray(32) { (0x30 + it).toByte() }
+        val addr = ByteArray(29) { (0x61 + (it and 0x07)).toByte() }
+        val setTag = CborTag(CborSet.SET_TAG)
+
+        // 1. 1,024-key compact Int maps on CardanoTxOutput, CardanoTxBody, and DijkstraSubTxBody (forward and reverse key order)
+        fun build1024IntKeyTxBytes(reverseExtraKeys: Boolean): ByteArray {
+            val extraKeys = if (reverseExtraKeys) (1123 downTo 103).toList() else (103..1123).toList()
+            // 3 base keys + 1021 extra keys = 1,024 total keys!
+            assertEquals(1021, extraKeys.size)
+
+            val outFields = linkedMapOf<CborDataItem, CborDataItem>()
+            outFields[CborInteger(0)] = CborByteString(addr)
+            outFields[CborInteger(1)] = CborInteger(5_000_000L)
+            outFields[CborInteger(102)] = CborTextString("out-anchor")
+            for (k in extraKeys) {
+                outFields[CborInteger(k.toLong())] = CborInteger((k * 3).toLong())
+            }
+            assertEquals(1024, outFields.size)
+
+            val subFields = linkedMapOf<CborDataItem, CborDataItem>()
+            subFields[CborInteger(0)] =
+                CborArray(
+                    mutableListOf<CborDataItem>(
+                        CborArray(mutableListOf<CborDataItem>(CborByteString(txId), CborInteger(1))),
+                    ),
+                    tag = setTag,
+                )
+            subFields[CborInteger(1)] = CborArray(mutableListOf<CborDataItem>(CborMap(outFields)))
+            subFields[CborInteger(15)] = CborInteger(1)
+            for (k in extraKeys) {
+                subFields[CborInteger((-k).toLong())] = CborTextString("s$k")
+            }
+            assertEquals(1024, subFields.size)
+
+            val subTxItem =
+                CborArray(
+                    mutableListOf<CborDataItem>(
+                        CborMap(subFields),
+                        CborMap(linkedMapOf()),
+                        CborSimpleValue(CborSimpleValueType.NULL),
+                    ),
+                )
+
+            val bodyFields = linkedMapOf<CborDataItem, CborDataItem>()
+            bodyFields[CborInteger(0)] =
+                CborArray(
+                    mutableListOf<CborDataItem>(
+                        CborArray(mutableListOf<CborDataItem>(CborByteString(txId), CborInteger(0))),
+                    ),
+                    tag = setTag,
+                )
+            bodyFields[CborInteger(1)] = CborArray(mutableListOf<CborDataItem>(CborMap(outFields)))
+            bodyFields[CborInteger(2)] = CborInteger(250_000L)
+            bodyFields[CborInteger(23)] = CborArray(mutableListOf<CborDataItem>(subTxItem))
+            val bodyExtraKeys = if (reverseExtraKeys) (1122 downTo 103).toList() else (103..1122).toList()
+            for (k in bodyExtraKeys) {
+                bodyFields[CborInteger((10_000 + k).toLong())] =
+                    CborArray(mutableListOf<CborDataItem>(CborInteger(k.toLong()), CborSimpleValue(CborSimpleValueType.TRUE)))
+            }
+            assertEquals(1024, bodyFields.size)
+
+            val txTuple =
+                CborArray(
+                    mutableListOf<CborDataItem>(
+                        CborMap(bodyFields),
+                        CborMap(linkedMapOf()),
+                        CborSimpleValue(CborSimpleValueType.NULL),
+                        CborSimpleValue(CborSimpleValueType.TRUE),
+                    ),
+                )
+            return Cbor.encodeToByteArray(txTuple, CardanoEra.DIJKSTRA.encoderConfig)
+        }
+
+        val fwdBytes = build1024IntKeyTxBytes(reverseExtraKeys = false)
+        // Encode reverse-order maps without canonical key sorting so wire key order is genuinely reversed!
+        val nonSortingEncoder = CardanoEra.BYRON.encoderConfig
+        val revTxItem = Cbor.decodeFull(build1024IntKeyTxBytes(reverseExtraKeys = true), CardanoEra.DIJKSTRA.decoderConfig)
+        val revBytes = Cbor.encodeToByteArray(revTxItem, nonSortingEncoder)
+
+        val streamedFwd = CardanoTransactionReader.decode(fwdBytes, CardanoEra.DIJKSTRA).value
+        val streamedRev = CardanoTransactionReader.decode(revBytes, CardanoEra.DIJKSTRA).value
+        val ast1024 =
+            CardanoTransactionReader.fromDataItem(
+                Cbor.decodeFull(fwdBytes, CardanoEra.DIJKSTRA.decoderConfig),
+                CardanoEra.DIJKSTRA,
+            )
+
+        val maps1024 =
+            listOf(
+                Triple("body-1024", streamedFwd.body.value.rawFields, streamedRev.body.value.rawFields) to
+                    ast1024.body.value.rawFields,
+                Triple(
+                    "out-1024",
+                    streamedFwd.body.value.outputs.single().rawFields,
+                    streamedRev.body.value.outputs.single().rawFields,
+                ) to ast1024.body.value.outputs.single().rawFields,
+                Triple(
+                    "sub-1024",
+                    streamedFwd.body.value.subTransactions!!.single().value.body.value.rawFields,
+                    streamedRev.body.value.subTransactions!!.single().value.body.value.rawFields,
+                ) to ast1024.body.value.subTransactions!!.single().value.body.value.rawFields,
+            )
+
+        for ((triple, astMap) in maps1024) {
+            val (label, fwdMap, revMap) = triple
+            assertEquals(1024, fwdMap.size, "$label size")
+            assertNotNull(compactKeyIndexField.get(fwdMap), "$label >16 entries should populate CompactInt keyIndex")
+            assertNotNull(compactKeyIndexField.get(revMap), "$label rev >16 entries should populate CompactInt keyIndex")
+
+            for (k in astMap.keys) {
+                assertTrue(fwdMap.containsKey(k), "$label containsKey($k)")
+                assertTrue(revMap.containsKey(k), "$label rev containsKey($k)")
+            }
+            assertFalse(fwdMap.containsKey(9_999_999L))
+            assertFalse(fwdMap.containsKey(Int.MAX_VALUE.toLong() + 1L))
+            assertFalse(fwdMap.containsKey(Int.MIN_VALUE.toLong() - 1L))
+
+            assertEquals(astMap.hashCode(), fwdMap.hashCode(), "$label hashCode")
+            assertEquals(astMap.hashCode(), revMap.hashCode(), "$label rev hashCode")
+            assertTrue(fwdMap == revMap, "$label fwd == rev")
+            assertTrue(fwdMap == astMap, "$label fwd == ast")
+            assertNull(lazyDecodedValuesOf(fwdMap), "$label decodedValues must stay null before get()")
+            assertNull(lazyDecodedValuesOf(revMap), "$label rev decodedValues must stay null before get()")
+
+            // Verify all 1,024 entries via O(1) indexed get(k)
+            for ((k, expectedVal) in astMap) {
+                assertEquals(expectedVal, fwdMap[k], "$label get($k)")
+            }
+            assertNull(fwdMap[9_999_999L])
+            assertNull(lazyBackingBytesOf(fwdMap), "$label backingBytes released once all 1,024 entries materialize")
+        }
+
+        // 2. 64-bit integer keys outside Int range with > 16 entries (exercising LazyDetachedRawFieldsMap keyIndex)
+        val boundary64Keys =
+            listOf(
+                Int.MAX_VALUE.toLong() + 1L,
+                Int.MAX_VALUE.toLong() + 1_000_000L,
+                Long.MAX_VALUE - 1L,
+                Long.MAX_VALUE,
+                Int.MIN_VALUE.toLong() - 1L,
+                Int.MIN_VALUE.toLong() - 1_000_000L,
+                Long.MIN_VALUE + 1L,
+                Long.MIN_VALUE,
+            ) + (1..20).map { idx -> Int.MAX_VALUE.toLong() + (idx * 65_537L) }
+
+        val out64Fields = linkedMapOf<CborDataItem, CborDataItem>()
+        out64Fields[CborInteger(0)] = CborByteString(addr)
+        out64Fields[CborInteger(1)] = CborInteger(2_000_000L)
+        for ((idx, k) in boundary64Keys.withIndex()) {
+            out64Fields[CborInteger(k)] = CborTextString("v64-$idx")
+        }
+        assertTrue(out64Fields.size > 16)
+
+        val body64Fields = linkedMapOf<CborDataItem, CborDataItem>()
+        body64Fields[CborInteger(0)] =
+            CborArray(
+                mutableListOf<CborDataItem>(
+                    CborArray(mutableListOf<CborDataItem>(CborByteString(txId), CborInteger(0))),
+                ),
+                tag = setTag,
+            )
+        body64Fields[CborInteger(1)] = CborArray(mutableListOf<CborDataItem>(CborMap(out64Fields)))
+        body64Fields[CborInteger(2)] = CborInteger(180_000L)
+        for ((idx, k) in boundary64Keys.withIndex()) {
+            body64Fields[CborInteger(k)] = CborInteger((idx * 17).toLong())
+        }
+        val body64Bytes = Cbor.encodeToByteArray(CborMap(body64Fields), CardanoEra.CONWAY.encoderConfig)
+        val streamed64 = CardanoTxBody.decodeKeepRaw(body64Bytes, CardanoEra.CONWAY).value
+        val ast64 =
+            CardanoTxBody.fromDataItem(
+                Cbor.decodeFull(body64Bytes, CardanoEra.CONWAY.decoderConfig),
+                CardanoEra.CONWAY,
+            )
+
+        for ((label, pair) in listOf(
+            "body64" to (streamed64.rawFields to ast64.rawFields),
+            "out64" to (streamed64.outputs.single().rawFields to ast64.outputs.single().rawFields),
+        )) {
+            val (lazy64, expected64) = pair
+            assertNotNull(detachedKeyIndexField.get(lazy64), "$label >16 64-bit keys must populate LazyDetached keyIndex")
+            for (k in boundary64Keys) {
+                assertTrue(lazy64.containsKey(k), "$label containsKey($k)")
+            }
+            assertFalse(lazy64.containsKey(Int.MAX_VALUE.toLong() + 2L))
+            assertFalse(lazy64.containsKey(Int.MIN_VALUE.toLong() - 2L))
+            assertEquals(expected64.hashCode(), lazy64.hashCode(), "$label hashCode")
+            assertTrue(lazy64 == expected64, "$label equals")
+            assertNull(lazyDecodedValuesOf(lazy64), "$label decodedValues must remain null before get()")
+            for ((k, v) in expected64) {
+                assertEquals(v, lazy64[k], "$label get($k)")
+            }
+        }
+
+        // 3. Immediately decode a small <= 16-entry body on the same thread to confirm pooled RawFieldsSpanBuilder reset
+        val smallBodyFields = linkedMapOf<CborDataItem, CborDataItem>()
+        smallBodyFields[CborInteger(0)] =
+            CborArray(
+                mutableListOf<CborDataItem>(
+                    CborArray(mutableListOf<CborDataItem>(CborByteString(txId), CborInteger(0))),
+                ),
+                tag = setTag,
+            )
+        smallBodyFields[CborInteger(1)] =
+            CborArray(
+                mutableListOf<CborDataItem>(
+                    CborMap(
+                        linkedMapOf<CborDataItem, CborDataItem>(
+                            CborInteger(0) to CborByteString(addr),
+                            CborInteger(1) to CborInteger(1_000_000L),
+                        ),
+                    ),
+                ),
+            )
+        smallBodyFields[CborInteger(2)] = CborInteger(170_000L)
+        val smallBytes = Cbor.encodeToByteArray(CborMap(smallBodyFields), CardanoEra.CONWAY.encoderConfig)
+        val smallStreamed = CardanoTxBody.decodeKeepRaw(smallBytes, CardanoEra.CONWAY).value
+        val smallAst =
+            CardanoTxBody.fromDataItem(
+                Cbor.decodeFull(smallBytes, CardanoEra.CONWAY.decoderConfig),
+                CardanoEra.CONWAY,
+            )
+        assertNull(compactKeyIndexField.get(smallStreamed.rawFields), "<= 16 entries must not allocate keyIndex")
+        assertEquals(smallAst, smallStreamed)
     }
 }
