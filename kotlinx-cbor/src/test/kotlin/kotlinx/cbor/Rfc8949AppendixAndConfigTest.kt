@@ -49,8 +49,12 @@ class Rfc8949AppendixAndConfigTest {
                 assertEquals(vector.hex, Cbor.encodeToByteArray(item, CborEncoderConfig.DEFAULT).toHexString())
                 assertEquals(vector.hex, Cbor.rawBytesOrNull(item)?.toHexString())
 
-                // 3. Diagnostic notation formatting
-                assertEquals(vector.diagnostic, item.toDiagnosticNotation(), "Diagnostic mismatch for ${vector.hex}")
+                // 3. Diagnostic notation formatting (RFC 8949 Section 8 indicator-free)
+                assertEquals(
+                    vector.diagnostic,
+                    item.toDiagnosticNotation(encodingIndicators = false),
+                    "Diagnostic mismatch for ${vector.hex}",
+                )
 
                 // 4. Core Deterministic encoding (RFC 8949 Section 4.2.1)
                 val deterministicBytes = Cbor.CORE_DETERMINISTIC.encodeToByteArray(item)

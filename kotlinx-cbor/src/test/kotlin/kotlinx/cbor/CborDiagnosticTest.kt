@@ -261,14 +261,14 @@ class CborDiagnosticTest {
             val wireDecoded = decode(vector.hex)
             assertEquals(
                 vector.diagnostic,
-                wireDecoded.toDiagnosticNotation(),
-                "Wire toDiagnosticNotation() mismatch for ${vector.hex}",
+                wireDecoded.toDiagnosticNotation(encodingIndicators = false),
+                "Wire toDiagnosticNotation(encodingIndicators = false) mismatch for ${vector.hex}",
             )
-            val withIndicators = wireDecoded.toDiagnosticNotation(encodingIndicators = true)
+            val withIndicators = wireDecoded.toDiagnosticNotation()
             assertEquals(
                 vector.hex,
                 CborDiagnosticNotation.parseToByteArray(withIndicators).toHexString(),
-                "Indicator round-trip wire mismatch for ${vector.hex} ($withIndicators)",
+                "Default toDiagnosticNotation() wire mismatch for ${vector.hex} ($withIndicators)",
             )
 
             val parsed = CborDiagnosticNotation.parse(vector.diagnostic)
@@ -279,8 +279,8 @@ class CborDiagnosticTest {
             )
             assertEquals(
                 vector.diagnostic,
-                parsed.toDiagnosticNotation(),
-                "toDiagnosticNotation() round-trip mismatch for diagnostic: ${vector.diagnostic}",
+                parsed.toDiagnosticNotation(encodingIndicators = false),
+                "toDiagnosticNotation(encodingIndicators = false) round-trip mismatch for diagnostic: ${vector.diagnostic}",
             )
             assertEquals(
                 vector.deterministicHex,
@@ -559,6 +559,7 @@ class CborDiagnosticTest {
         val dup24Hex = "b818" + (0 until 24).joinToString("") { "6161" + it.toByte().toHexString() }
         val decodedDup24 = decode(dup24Hex, keepAllConfig)
         val expectedDup24Diag = "{" + (0 until 24).joinToString(", ") { "\"a\": $it" } + "}"
+        assertEquals(expectedDup24Diag, CborDiagnosticNotation.format(decodedDup24))
         assertEquals(expectedDup24Diag, CborDiagnosticNotation.format(decodedDup24, encodingIndicators = true))
         assertEquals(expectedDup24Diag, decodedDup24.toString())
 
@@ -757,14 +758,59 @@ class CborDiagnosticTest {
                 "(_ 123)",
                 "()",
                 "(\"a\", \"b\")",
-                "(\"a\" h'01')",
-                "(h'01' \"a\")",
+                "(\"a\" h'ff')",
+                "(h'ff' \"a\")",
+                "\"a\" h'ff'",
+                "\"a\" + h'ff'",
+                "\"\" h'eda080'",
+                "\"a\" +",
+                "(\"a\" +)",
+                "\"a\" + + \"b\"",
+                "\"a\" + 123",
+                "\"a\" + \"\"_",
                 "(\"a\" \"\"_)",
                 "(h'01' ''_)",
                 "(1(\"a\"))",
                 "(123)",
                 "(\"a\"",
                 "\"a\"_0 \"b\"",
+                "\"a\"_0 + \"b\"",
+                "h'01 / unclosed'",
+                "b32'CI2F / unclosed'",
+                "float''",
+                "float'01'",
+                "float'010203'",
+                "float'010203040506070809'",
+                "float'7c0'",
+                "float'zzzz'",
+                "float'7c01",
+                "float'7c01'_1",
+                "dt''",
+                "dt'1969-07-21'",
+                "dt'1969-07-21 02:56:16Z'",
+                "dt'1969-02-29T00:00:00Z'",
+                "dt'2016-12-31T22:59:60Z'",
+                "dt'1969-07-21T02:56:16.'",
+                "dt'1969-07-21T02:56:16+24:00'",
+                "dt'1969-07-21T02:56:16Z'_0",
+                "DT'1969-07-21T02:56:16Z'_0",
+                "ip''",
+                "ip'localhost'",
+                "ip'example.com'",
+                "ip'256.0.0.1'",
+                "ip'192.0.02.1'",
+                "ip'192.0.2'",
+                "ip'192.0.2.1.2'",
+                "ip'192.0.2.0/33'",
+                "ip'192.0.2.0/08'",
+                "ip'192.0.2.42/24'",
+                "IP'2001:db8::42/64'",
+                "ip'2001:db8:::1'",
+                "ip'2001:db8::1::2'",
+                "ip'2001:db8:1:2:3:4:5:6:7'",
+                "ip'fe80::1%eth0'",
+                "IP'192.0.2.42'_0",
+                "unknown'abc'",
                 "<< 1, >>",
                 "<< 1",
                 "< 1 >",
@@ -788,5 +834,158 @@ class CborDiagnosticTest {
         assertFailsWith<CborException> { CborDiagnosticNotation.parseSequence(", 1") }
         assertFailsWith<CborException> { CborDiagnosticNotation.parseSequence("1, ") }
         assertFailsWith<CborException> { CborDiagnosticNotation.parseSequence("1, , 2") }
+    }
+
+    @Test
+    fun `EDN quote-terminated hash comments mixed and plus concatenations application literals and sequence formatting round-trip`() {
+        // Requirement 1: quote-terminated # comments inside h'...', b64'...', b32'...', and h32'...'
+        val b64CommentItem = CborDiagnosticNotation.parse("b64'/base64 not a comment/ but one follows # comment'") as CborByteString
+        val expectedB64 = CborDiagnosticNotation.parse("b64'/base64notacomment/butonefollows'") as CborByteString
+        assertEquals(24, b64CommentItem.byteLength.toInt())
+        assertContentEquals(expectedB64.toByteArray(), b64CommentItem.toByteArray())
+        assertContentEquals(
+            byteArrayOf(0x01, 0x02),
+            (CborDiagnosticNotation.parse("h'0102 # eol comment'") as CborByteString).toByteArray(),
+        )
+        assertContentEquals(
+            "12345678".hexToByteArray(),
+            (CborDiagnosticNotation.parse("b32'CI2FM6A # eol'") as CborByteString).toByteArray(),
+        )
+        assertContentEquals(
+            "12321517c0".hexToByteArray(),
+            (CborDiagnosticNotation.parse("h32'28p1a5u0 # eol'") as CborByteString).toByteArray(),
+        )
+
+        // Requirement 2: mixed text/byte concatenation and '+' concatenation in parse and parseSequence
+        for (mixedHello in listOf("\"Hello\" h'20' \"world\"", "\"Hello\" + h'20' + \"world\"", "(\"Hello\" + h'20' + \"world\")")) {
+            assertEquals(CborTextString("Hello world"), CborDiagnosticNotation.parse(mixedHello))
+            assertEquals(listOf(CborTextString("Hello world")), CborDiagnosticNotation.parseSequence(mixedHello))
+        }
+        assertEquals(CborTextString("\uD83D\uDE00"), CborDiagnosticNotation.parse("\"\" h'f09f' h'9880'"))
+        assertEquals(listOf(CborTextString("\uD83D\uDE00")), CborDiagnosticNotation.parseSequence("\"\" h'f09f' h'9880'"))
+        assertEquals(CborTextString("a\u0001"), CborDiagnosticNotation.parse("(\"a\" h'01')"))
+        assertEquals(CborTextString("\u0001a"), CborDiagnosticNotation.parse("(h'01' \"a\")"))
+        assertEquals(
+            CborByteString("hello!".encodeToByteArray()),
+            CborDiagnosticNotation.parse("'hel' + h'6c6f' + b64'IQ=='"),
+        )
+        assertEquals(
+            listOf(CborTextString("a"), CborFloat(Double.POSITIVE_INFINITY, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT)),
+            CborDiagnosticNotation.parseSequence("\"a\" +Infinity"),
+        )
+        assertFailsWith<CborException> { CborDiagnosticNotation.parse("(\"a\" h'ff')") }
+        assertFailsWith<CborException> { CborDiagnosticNotation.parseSequence("(\"a\" h'ff')") }
+
+        // Requirement 3: float'...', dt'...' / DT'...', and ip'...' / IP'...' without DNS lookups
+        assertEquals("f97c01", CborDiagnosticNotation.parseToByteArray("float'7c01'").toHexString())
+        assertEquals("f97c01", CborDiagnosticNotation.parseToByteArray("float'7c 01 # half sNaN'").toHexString())
+        assertEquals("fa7f800001", CborDiagnosticNotation.parseToByteArray("float'7f800001'").toHexString())
+        assertEquals("fb7ff0000000000042", CborDiagnosticNotation.parseToByteArray("float'7ff0000000000042'").toHexString())
+
+        assertEquals(CborInteger(-14159024L), CborDiagnosticNotation.parse("dt'1969-07-21T02:56:16Z'"))
+        assertEquals("3a00d80caf", CborDiagnosticNotation.parseToByteArray("dt'1969-07-21T02:56:16Z'").toHexString())
+        assertEquals(
+            CborInteger(-14159024L, tag = CborTag(1uL)),
+            CborDiagnosticNotation.parse("DT'1969-07-21T02:56:16Z'"),
+        )
+        assertEquals("c13a00d80caf", CborDiagnosticNotation.parseToByteArray("DT'1969-07-21T02:56:16Z'").toHexString())
+        assertEquals(
+            "c1fb41d452d9ec200000",
+            CborDiagnosticNotation.parseToByteArray("DT'2013-03-21T20:04:00.5Z'").toHexString(),
+        )
+        assertEquals(
+            CborInteger(1363896240L, tag = CborTag(1uL)),
+            CborDiagnosticNotation.parse("DT'2013-03-21t21:04:00+01:00 # offset'"),
+        )
+        assertEquals(
+            CborFloat(-14159023.5, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT),
+            CborDiagnosticNotation.parse("dt'1969-07-21T02:56:16.5Z'"),
+        )
+        assertEquals(CborInteger(1483228799L), CborDiagnosticNotation.parse("dt'2016-12-31T23:59:60Z'"))
+
+        assertEquals("44c000022a", CborDiagnosticNotation.parseToByteArray("ip'192.0.2.42'").toHexString())
+        assertEquals("d83444c000022a", CborDiagnosticNotation.parseToByteArray("IP'192.0.2.42'").toHexString())
+        assertEquals(
+            "5020010db8000000000000000000000042",
+            CborDiagnosticNotation.parseToByteArray("ip'2001:db8::42'").toHexString(),
+        )
+        assertEquals(
+            "d8365020010db8000000000000000000000042",
+            CborDiagnosticNotation.parseToByteArray("IP'2001:db8::42'").toHexString(),
+        )
+        assertEquals(
+            "d8365000000000000000000000ffffc000022a",
+            CborDiagnosticNotation.parseToByteArray("IP'::ffff:192.0.2.42 # v4-mapped'").toHexString(),
+        )
+        assertEquals("82181843c00002", CborDiagnosticNotation.parseToByteArray("ip'192.0.2.0/24'").toHexString())
+        assertEquals("d83482181843c00002", CborDiagnosticNotation.parseToByteArray("IP'192.0.2.0/24'").toHexString())
+        assertEquals("d8368218204420010db8", CborDiagnosticNotation.parseToByteArray("IP'2001:db8::/32'").toHexString())
+        assertEquals("d834820040", CborDiagnosticNotation.parseToByteArray("IP'0.0.0.0/0'").toHexString())
+        assertEquals("d836820040", CborDiagnosticNotation.parseToByteArray("IP'::/0'").toHexString())
+        assertEquals("d83482181944c0000280", CborDiagnosticNotation.parseToByteArray("IP'192.0.2.128/25'").toHexString())
+
+        // Requirements 4 & 5: lossless custom NaN formatting and default wire-lossless single-item round-trips
+        val losslessWireVectors =
+            listOf(
+                "f97c01" to "float'7c01'",
+                "f9fe00" to "float'fe00'",
+                "fa7f800001" to "float'7f800001'",
+                "fb7ff0000000000042" to "float'7ff0000000000042'",
+                "fb3ff8000000000000" to "1.5_3",
+                "1800" to "0_0",
+                "d80249010000000000000000" to "2_0(h'010000000000000000')",
+            )
+        for ((wireHex, expectedDiag) in losslessWireVectors) {
+            val decoded = decode(wireHex)
+            val diagFromNotation = CborDiagnosticNotation.format(decoded)
+            val diagFromCbor = Cbor.formatDiagnostic(decoded)
+            val diagFromCodec = Cbor.DEFAULT.formatDiagnostic(decoded)
+            val diagFromExt = decoded.toDiagnosticNotation()
+            assertEquals(expectedDiag, diagFromNotation, "Default format mismatch for $wireHex")
+            assertEquals(expectedDiag, diagFromCbor, "Default Cbor.formatDiagnostic mismatch for $wireHex")
+            assertEquals(expectedDiag, diagFromCodec, "Default CborCodec.formatDiagnostic mismatch for $wireHex")
+            assertEquals(expectedDiag, diagFromExt, "Default toDiagnosticNotation mismatch for $wireHex")
+            assertEquals(
+                wireHex,
+                CborDiagnosticNotation.parseToByteArray(diagFromNotation).toHexString(),
+                "Wire round-trip mismatch for $wireHex via $diagFromNotation",
+            )
+            assertEquals(
+                wireHex,
+                Cbor.encodeToByteArray(Cbor.parseDiagnostic(diagFromCbor)).toHexString(),
+                "Cbor.parseDiagnostic wire round-trip mismatch for $wireHex",
+            )
+        }
+        // Custom NaN omits _1/_2/_3 even when encodingIndicators = false, whereas canonical NaN formats as bare NaN
+        assertEquals("float'7c01'", decode("f97c01").toDiagnosticNotation(encodingIndicators = false))
+        assertEquals("NaN_1", decode("f97e00").toDiagnosticNotation())
+        assertEquals("NaN", decode("f97e00").toDiagnosticNotation(encodingIndicators = false))
+
+        // Requirement 6: RFC 8742 Section 4.2 sequence formatting without merging adjacent strings
+        val stringSeq = listOf(CborTextString("Hello "), CborTextString("world"))
+        val formattedSeq = CborDiagnosticNotation.formatSequence(stringSeq)
+        assertEquals("\"Hello \", \"world\"", formattedSeq)
+        assertEquals(formattedSeq, Cbor.formatDiagnosticSequence(stringSeq))
+        assertEquals(formattedSeq, Cbor.DEFAULT.formatDiagnosticSequence(stringSeq))
+        assertEquals(formattedSeq, stringSeq.toDiagnosticNotationSequence())
+        assertEquals(stringSeq, CborDiagnosticNotation.parseSequence(formattedSeq))
+        assertEquals(stringSeq, Cbor.parseDiagnosticSequence(formattedSeq))
+
+        assertEquals("", CborDiagnosticNotation.formatSequence(emptyList()))
+        assertEquals("", Cbor.formatDiagnosticSequence(emptyList()))
+        assertEquals(emptyList(), CborDiagnosticNotation.parseSequence(CborDiagnosticNotation.formatSequence(emptyList())))
+
+        val mixedWireSeq = listOf(decode("1800"), decode("f97c01"), decode("d80249010000000000000000"))
+        val mixedWireSeqDiag = Cbor.formatDiagnosticSequence(mixedWireSeq)
+        assertEquals("0_0, float'7c01', 2_0(h'010000000000000000')", mixedWireSeqDiag)
+        val reparsedSeq = Cbor.parseDiagnosticSequence(mixedWireSeqDiag)
+        assertEquals(
+            mixedWireSeq.map { Cbor.encodeToByteArray(it).toHexString() },
+            reparsedSeq.map { Cbor.encodeToByteArray(it).toHexString() },
+        )
+        assertEquals(
+            "0, float'7c01', 18446744073709551616",
+            Cbor.formatDiagnosticSequence(mixedWireSeq, interpretBignums = true, encodingIndicators = false),
+        )
     }
 }

@@ -13,17 +13,36 @@ import kotlinx.cbor.DuplicateMapKeyPolicy
  */
 public object CborDiagnosticNotation {
     /**
-     * Formats [item] using RFC 8949 Section 8 Diagnostic Notation.
+     * Formats [item] using RFC 8949 Section 8 / EDN Diagnostic Notation, preserving width indicators
+     * and non-preferred bignum tags by default.
      */
     @JvmStatic
     @JvmOverloads
     public fun format(
         item: CborDataItem,
         interpretBignums: Boolean = true,
-        encodingIndicators: Boolean = false,
+        encodingIndicators: Boolean = true,
     ): String =
         formatCborDiagnostic(
             root = item,
+            includeEncodingIndicators = encodingIndicators,
+            interpretBignums = interpretBignums,
+        )
+
+    /**
+     * Formats [items] as a comma-delimited RFC 8742 Section 4.2 CBOR Sequence in diagnostic notation,
+     * preserving width indicators and non-preferred bignum tags by default.
+     */
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    public fun formatSequence(
+        items: Iterable<CborDataItem>,
+        interpretBignums: Boolean = true,
+        encodingIndicators: Boolean = true,
+    ): String =
+        formatCborDiagnosticSequence(
+            items = items,
             includeEncodingIndicators = encodingIndicators,
             interpretBignums = interpretBignums,
         )
@@ -100,8 +119,14 @@ public object CborDiagnosticNotation {
     }
 }
 
-/** Formats this [CborDataItem] in RFC 8949 section 8 Diagnostic Notation. */
+/** Formats this [CborDataItem] in RFC 8949 section 8 / EDN Diagnostic Notation. */
 public fun CborDataItem.toDiagnosticNotation(
     interpretBignums: Boolean = true,
-    encodingIndicators: Boolean = false,
+    encodingIndicators: Boolean = true,
 ): String = CborDiagnosticNotation.format(this, interpretBignums = interpretBignums, encodingIndicators = encodingIndicators)
+
+/** Formats these [CborDataItem] items as a comma-delimited RFC 8742 section 4.2 CBOR Sequence in Diagnostic Notation. */
+public fun Iterable<CborDataItem>.toDiagnosticNotationSequence(
+    interpretBignums: Boolean = true,
+    encodingIndicators: Boolean = true,
+): String = CborDiagnosticNotation.formatSequence(this, interpretBignums = interpretBignums, encodingIndicators = encodingIndicators)
