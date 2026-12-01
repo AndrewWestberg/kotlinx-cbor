@@ -736,8 +736,9 @@ class Rfc8949AppendixAndConfigTest {
                 )
             assertFailsWith<CborException> { map.getBigInteger("nestedBignum") }
             assertFailsWith<CborException> { map.getBigInteger("taggedInt") }
-            assertNull(map.getBigIntegerOrNull("nestedBignum"))
-            assertNull(map.getBigIntegerOrNull("taggedInt"))
+            assertFailsWith<CborException> { map.getBigIntegerOrNull("nestedBignum") }
+            assertFailsWith<CborException> { map.getBigIntegerOrNull("taggedInt") }
+            assertNull(map.getBigIntegerOrNull("missingBignum"))
             assertEquals(twoPow64, map.getBigInteger("selfDescribedBignum"))
             assertEquals(twoPow64, map.getBigIntegerOrNull("selfDescribedBignum"))
             assertEquals(BigInteger.valueOf(5), map.getBigInteger("selfDescribedInt"))

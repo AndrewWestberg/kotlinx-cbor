@@ -147,7 +147,19 @@ public class CborArrayBuilder internal constructor(
 
     @JvmOverloads
     public fun addMap(
-        canonical: Boolean = true,
+        tag: CborTag? = null,
+        block: CborMapBuilder.() -> Unit,
+    ): Boolean = items.add(cborMap(tag = tag, block = block))
+
+    public fun addMap(
+        tag: CborTag? = null,
+        chunked: Boolean,
+        block: CborMapBuilder.() -> Unit,
+    ): Boolean = items.add(cborMap(tag = tag, chunked = chunked, block = block))
+
+    @JvmOverloads
+    public fun addMap(
+        canonical: Boolean,
         tag: CborTag? = null,
         chunked: Boolean = false,
         block: CborMapBuilder.() -> Unit,
@@ -586,6 +598,423 @@ public class CborMapBuilder private constructor(
         put(key, value)
     }
 
+    // --- Int keys ---
+
+    public fun put(key: Int, value: CborDataItem): CborDataItem? = put(CborInteger(key), value)
+
+    @JvmOverloads
+    public fun put(key: Int, value: Boolean, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmOverloads
+    public fun put(key: Int, value: Byte, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmOverloads
+    public fun put(key: Int, value: Short, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmOverloads
+    public fun put(key: Int, value: Int, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmOverloads
+    public fun put(key: Int, value: Long, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: Int, value: UByte, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: Int, value: UShort, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: Int, value: UInt, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: Int, value: ULong, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmOverloads
+    public fun put(key: Int, value: Float, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmOverloads
+    public fun put(key: Int, value: Double, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmOverloads
+    public fun put(key: Int, value: BigInteger, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmOverloads
+    public fun put(key: Int, value: String, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmOverloads
+    public fun put(key: Int, value: ByteArray, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmOverloads
+    public fun putNull(key: Int, tag: CborTag? = null): CborDataItem? = putNull(CborInteger(key), tag)
+
+    @JvmOverloads
+    public fun putUndefined(key: Int, tag: CborTag? = null): CborDataItem? = putUndefined(CborInteger(key), tag)
+
+    public operator fun set(key: Int, value: CborDataItem) {
+        put(key, value)
+    }
+
+    public operator fun set(key: Int, value: Boolean) {
+        put(key, value)
+    }
+
+    public operator fun set(key: Int, value: Byte) {
+        put(key, value)
+    }
+
+    public operator fun set(key: Int, value: Short) {
+        put(key, value)
+    }
+
+    public operator fun set(key: Int, value: Int) {
+        put(key, value)
+    }
+
+    public operator fun set(key: Int, value: Long) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: Int, value: UByte) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: Int, value: UShort) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: Int, value: UInt) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: Int, value: ULong) {
+        put(key, value)
+    }
+
+    public operator fun set(key: Int, value: Float) {
+        put(key, value)
+    }
+
+    public operator fun set(key: Int, value: Double) {
+        put(key, value)
+    }
+
+    public operator fun set(key: Int, value: BigInteger) {
+        put(key, value)
+    }
+
+    public operator fun set(key: Int, value: String) {
+        put(key, value)
+    }
+
+    public operator fun set(key: Int, value: ByteArray) {
+        put(key, value)
+    }
+
+    // --- UInt keys ---
+
+    @JvmSynthetic
+    public fun put(key: UInt, value: CborDataItem): CborDataItem? = put(CborInteger(key), value)
+
+    @JvmSynthetic
+    public fun put(key: UInt, value: Boolean, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: UInt, value: Byte, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: UInt, value: Short, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: UInt, value: Int, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: UInt, value: Long, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: UInt, value: UByte, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: UInt, value: UShort, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: UInt, value: UInt, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: UInt, value: ULong, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: UInt, value: Float, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: UInt, value: Double, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: UInt, value: BigInteger, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: UInt, value: String, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: UInt, value: ByteArray, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun putNull(key: UInt, tag: CborTag? = null): CborDataItem? = putNull(CborInteger(key), tag)
+
+    @JvmSynthetic
+    public fun putUndefined(key: UInt, tag: CborTag? = null): CborDataItem? = putUndefined(CborInteger(key), tag)
+
+    @JvmSynthetic
+    public operator fun set(key: UInt, value: CborDataItem) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: UInt, value: Boolean) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: UInt, value: Byte) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: UInt, value: Short) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: UInt, value: Int) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: UInt, value: Long) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: UInt, value: UByte) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: UInt, value: UShort) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: UInt, value: UInt) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: UInt, value: ULong) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: UInt, value: Float) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: UInt, value: Double) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: UInt, value: BigInteger) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: UInt, value: String) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: UInt, value: ByteArray) {
+        put(key, value)
+    }
+
+    // --- ULong keys ---
+
+    @JvmSynthetic
+    public fun put(key: ULong, value: CborDataItem): CborDataItem? = put(CborInteger(key), value)
+
+    @JvmSynthetic
+    public fun put(key: ULong, value: Boolean, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: ULong, value: Byte, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: ULong, value: Short, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: ULong, value: Int, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: ULong, value: Long, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: ULong, value: UByte, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: ULong, value: UShort, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: ULong, value: UInt, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: ULong, value: ULong, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: ULong, value: Float, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: ULong, value: Double, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: ULong, value: BigInteger, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: ULong, value: String, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun put(key: ULong, value: ByteArray, tag: CborTag? = null): CborDataItem? = put(CborInteger(key), value, tag)
+
+    @JvmSynthetic
+    public fun putNull(key: ULong, tag: CborTag? = null): CborDataItem? = putNull(CborInteger(key), tag)
+
+    @JvmSynthetic
+    public fun putUndefined(key: ULong, tag: CborTag? = null): CborDataItem? = putUndefined(CborInteger(key), tag)
+
+    @JvmSynthetic
+    public operator fun set(key: ULong, value: CborDataItem) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: ULong, value: Boolean) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: ULong, value: Byte) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: ULong, value: Short) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: ULong, value: Int) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: ULong, value: Long) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: ULong, value: UByte) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: ULong, value: UShort) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: ULong, value: UInt) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: ULong, value: ULong) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: ULong, value: Float) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: ULong, value: Double) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: ULong, value: BigInteger) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: ULong, value: String) {
+        put(key, value)
+    }
+
+    @JvmSynthetic
+    public operator fun set(key: ULong, value: ByteArray) {
+        put(key, value)
+    }
+
+    // --- Unsigned 64-bit Java long key helpers ---
+
+    public fun putUnsignedKey(key: Long, value: CborDataItem): CborDataItem? =
+        put(CborInteger.ofUnsigned(key), value)
+
+    @JvmOverloads
+    public fun putUnsignedKey(key: Long, value: Boolean, tag: CborTag? = null): CborDataItem? =
+        put(CborInteger.ofUnsigned(key), value, tag)
+
+    @JvmOverloads
+    public fun putUnsignedKey(key: Long, value: Byte, tag: CborTag? = null): CborDataItem? =
+        put(CborInteger.ofUnsigned(key), value, tag)
+
+    @JvmOverloads
+    public fun putUnsignedKey(key: Long, value: Short, tag: CborTag? = null): CborDataItem? =
+        put(CborInteger.ofUnsigned(key), value, tag)
+
+    @JvmOverloads
+    public fun putUnsignedKey(key: Long, value: Int, tag: CborTag? = null): CborDataItem? =
+        put(CborInteger.ofUnsigned(key), value, tag)
+
+    @JvmOverloads
+    public fun putUnsignedKey(key: Long, value: Long, tag: CborTag? = null): CborDataItem? =
+        put(CborInteger.ofUnsigned(key), value, tag)
+
+    @JvmOverloads
+    public fun putUnsignedKey(key: Long, value: Float, tag: CborTag? = null): CborDataItem? =
+        put(CborInteger.ofUnsigned(key), value, tag)
+
+    @JvmOverloads
+    public fun putUnsignedKey(key: Long, value: Double, tag: CborTag? = null): CborDataItem? =
+        put(CborInteger.ofUnsigned(key), value, tag)
+
+    @JvmOverloads
+    public fun putUnsignedKey(key: Long, value: BigInteger, tag: CborTag? = null): CborDataItem? =
+        put(CborInteger.ofUnsigned(key), value, tag)
+
+    @JvmOverloads
+    public fun putUnsignedKey(key: Long, value: String, tag: CborTag? = null): CborDataItem? =
+        put(CborInteger.ofUnsigned(key), value, tag)
+
+    @JvmOverloads
+    public fun putUnsignedKey(key: Long, value: ByteArray, tag: CborTag? = null): CborDataItem? =
+        put(CborInteger.ofUnsigned(key), value, tag)
+
     // --- Nested container builders ---
 
     @JvmOverloads
@@ -606,7 +1035,31 @@ public class CborMapBuilder private constructor(
 
     @JvmOverloads
     public fun putArray(
+        key: Int,
+        tag: CborTag? = null,
+        chunked: Boolean = false,
+        block: CborArrayBuilder.() -> Unit,
+    ): CborDataItem? = putArray(CborInteger(key), tag = tag, chunked = chunked, block = block)
+
+    @JvmOverloads
+    public fun putArray(
         key: Long,
+        tag: CborTag? = null,
+        chunked: Boolean = false,
+        block: CborArrayBuilder.() -> Unit,
+    ): CborDataItem? = putArray(CborInteger(key), tag = tag, chunked = chunked, block = block)
+
+    @JvmSynthetic
+    public fun putArray(
+        key: UInt,
+        tag: CborTag? = null,
+        chunked: Boolean = false,
+        block: CborArrayBuilder.() -> Unit,
+    ): CborDataItem? = putArray(CborInteger(key), tag = tag, chunked = chunked, block = block)
+
+    @JvmSynthetic
+    public fun putArray(
+        key: ULong,
         tag: CborTag? = null,
         chunked: Boolean = false,
         block: CborArrayBuilder.() -> Unit,
@@ -615,7 +1068,21 @@ public class CborMapBuilder private constructor(
     @JvmOverloads
     public fun putMap(
         key: CborDataItem,
-        canonical: Boolean = true,
+        tag: CborTag? = null,
+        block: CborMapBuilder.() -> Unit,
+    ): CborDataItem? = put(key, cborMap(tag = tag, block = block))
+
+    public fun putMap(
+        key: CborDataItem,
+        tag: CborTag? = null,
+        chunked: Boolean,
+        block: CborMapBuilder.() -> Unit,
+    ): CborDataItem? = put(key, cborMap(tag = tag, chunked = chunked, block = block))
+
+    @JvmOverloads
+    public fun putMap(
+        key: CborDataItem,
+        canonical: Boolean,
         tag: CborTag? = null,
         chunked: Boolean = false,
         block: CborMapBuilder.() -> Unit,
@@ -624,7 +1091,21 @@ public class CborMapBuilder private constructor(
     @JvmOverloads
     public fun putMap(
         key: String,
-        canonical: Boolean = true,
+        tag: CborTag? = null,
+        block: CborMapBuilder.() -> Unit,
+    ): CborDataItem? = putMap(CborTextString(key), tag = tag, block = block)
+
+    public fun putMap(
+        key: String,
+        tag: CborTag? = null,
+        chunked: Boolean,
+        block: CborMapBuilder.() -> Unit,
+    ): CborDataItem? = putMap(CborTextString(key), tag = tag, chunked = chunked, block = block)
+
+    @JvmOverloads
+    public fun putMap(
+        key: String,
+        canonical: Boolean,
         tag: CborTag? = null,
         chunked: Boolean = false,
         block: CborMapBuilder.() -> Unit,
@@ -632,8 +1113,93 @@ public class CborMapBuilder private constructor(
 
     @JvmOverloads
     public fun putMap(
+        key: Int,
+        tag: CborTag? = null,
+        block: CborMapBuilder.() -> Unit,
+    ): CborDataItem? = putMap(CborInteger(key), tag = tag, block = block)
+
+    public fun putMap(
+        key: Int,
+        tag: CborTag? = null,
+        chunked: Boolean,
+        block: CborMapBuilder.() -> Unit,
+    ): CborDataItem? = putMap(CborInteger(key), tag = tag, chunked = chunked, block = block)
+
+    @JvmOverloads
+    public fun putMap(
+        key: Int,
+        canonical: Boolean,
+        tag: CborTag? = null,
+        chunked: Boolean = false,
+        block: CborMapBuilder.() -> Unit,
+    ): CborDataItem? = putMap(CborInteger(key), canonical = canonical, tag = tag, chunked = chunked, block = block)
+
+    @JvmOverloads
+    public fun putMap(
         key: Long,
-        canonical: Boolean = true,
+        tag: CborTag? = null,
+        block: CborMapBuilder.() -> Unit,
+    ): CborDataItem? = putMap(CborInteger(key), tag = tag, block = block)
+
+    public fun putMap(
+        key: Long,
+        tag: CborTag? = null,
+        chunked: Boolean,
+        block: CborMapBuilder.() -> Unit,
+    ): CborDataItem? = putMap(CborInteger(key), tag = tag, chunked = chunked, block = block)
+
+    @JvmOverloads
+    public fun putMap(
+        key: Long,
+        canonical: Boolean,
+        tag: CborTag? = null,
+        chunked: Boolean = false,
+        block: CborMapBuilder.() -> Unit,
+    ): CborDataItem? = putMap(CborInteger(key), canonical = canonical, tag = tag, chunked = chunked, block = block)
+
+    @JvmSynthetic
+    public fun putMap(
+        key: UInt,
+        tag: CborTag? = null,
+        block: CborMapBuilder.() -> Unit,
+    ): CborDataItem? = putMap(CborInteger(key), tag = tag, block = block)
+
+    @JvmSynthetic
+    public fun putMap(
+        key: UInt,
+        tag: CborTag? = null,
+        chunked: Boolean,
+        block: CborMapBuilder.() -> Unit,
+    ): CborDataItem? = putMap(CborInteger(key), tag = tag, chunked = chunked, block = block)
+
+    @JvmSynthetic
+    public fun putMap(
+        key: UInt,
+        canonical: Boolean,
+        tag: CborTag? = null,
+        chunked: Boolean = false,
+        block: CborMapBuilder.() -> Unit,
+    ): CborDataItem? = putMap(CborInteger(key), canonical = canonical, tag = tag, chunked = chunked, block = block)
+
+    @JvmSynthetic
+    public fun putMap(
+        key: ULong,
+        tag: CborTag? = null,
+        block: CborMapBuilder.() -> Unit,
+    ): CborDataItem? = putMap(CborInteger(key), tag = tag, block = block)
+
+    @JvmSynthetic
+    public fun putMap(
+        key: ULong,
+        tag: CborTag? = null,
+        chunked: Boolean,
+        block: CborMapBuilder.() -> Unit,
+    ): CborDataItem? = putMap(CborInteger(key), tag = tag, chunked = chunked, block = block)
+
+    @JvmSynthetic
+    public fun putMap(
+        key: ULong,
+        canonical: Boolean,
         tag: CborTag? = null,
         chunked: Boolean = false,
         block: CborMapBuilder.() -> Unit,
@@ -654,7 +1220,30 @@ public class CborMapBuilder private constructor(
     ): CborDataItem? = putMap(CborTextString(key), sortOrder = sortOrder, tag = tag, block = block)
 
     public fun putMap(
+        key: Int,
+        sortOrder: CanonicalSortOrder,
+        tag: CborTag? = null,
+        block: CborMapBuilder.() -> Unit,
+    ): CborDataItem? = putMap(CborInteger(key), sortOrder = sortOrder, tag = tag, block = block)
+
+    public fun putMap(
         key: Long,
+        sortOrder: CanonicalSortOrder,
+        tag: CborTag? = null,
+        block: CborMapBuilder.() -> Unit,
+    ): CborDataItem? = putMap(CborInteger(key), sortOrder = sortOrder, tag = tag, block = block)
+
+    @JvmSynthetic
+    public fun putMap(
+        key: UInt,
+        sortOrder: CanonicalSortOrder,
+        tag: CborTag? = null,
+        block: CborMapBuilder.() -> Unit,
+    ): CborDataItem? = putMap(CborInteger(key), sortOrder = sortOrder, tag = tag, block = block)
+
+    @JvmSynthetic
+    public fun putMap(
+        key: ULong,
         sortOrder: CanonicalSortOrder,
         tag: CborTag? = null,
         block: CborMapBuilder.() -> Unit,
@@ -684,11 +1273,26 @@ public fun cborArray(
 
 @JvmOverloads
 public fun cborMap(
-    canonical: Boolean = true,
+    tag: CborTag? = null,
+    block: CborMapBuilder.() -> Unit,
+): CborMap = cborMap(canonical = true, tag = tag, chunked = false, block = block)
+
+public fun cborMap(
+    tag: CborTag? = null,
+    chunked: Boolean,
+    block: CborMapBuilder.() -> Unit,
+): CborMap = cborMap(canonical = !chunked, tag = tag, chunked = chunked, block = block)
+
+@JvmOverloads
+public fun cborMap(
+    canonical: Boolean,
     tag: CborTag? = null,
     chunked: Boolean = false,
     block: CborMapBuilder.() -> Unit,
 ): CborMap {
+    require(!(canonical && chunked)) {
+        "Canonical CBOR maps cannot use indefinite-length (chunked) encoding"
+    }
     val builder =
         if (canonical) {
             CborMapBuilder(CanonicalSortOrder.CORE_DETERMINISTIC)
@@ -698,7 +1302,7 @@ public fun cborMap(
     builder.block()
     return builder.build(
         tag = if (canonical) normalizeTagChain(tag) else tag,
-        chunked = if (canonical) false else chunked,
+        chunked = chunked,
     )
 }
 
