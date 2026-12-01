@@ -9,6 +9,7 @@ import kotlinx.cbor.model.MAX_CONTAINER_PATH_DEPTH
 import kotlinx.cbor.model.previewCborItem
 import kotlinx.cbor.model.simpleIdentifierOrNull
 import java.io.ByteArrayOutputStream
+import java.lang.foreign.MemorySegment
 
 /**
  * Streaming write cursor context exposed by [CborGenerator.writeContext], tracking container
@@ -81,10 +82,30 @@ public class CborWriteContext private constructor(
     @set:JvmSynthetic
     internal var complexKeySpool: ByteArrayOutputStream? = null
 
-    // Canonical map spool when CborEncoderConfig.canonicalMode != CanonicalMode.NONE
+    // Watermarked canonical map spool offsets when CborEncoderConfig.canonicalMode != CanonicalMode.NONE
     @get:JvmSynthetic
     @set:JvmSynthetic
-    internal var canonicalSpool: CanonicalMapSpool? = null
+    internal var useCanonicalSpool: Boolean = false
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
+    internal var spoolEntriesStart: Int = 0
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
+    internal var spoolBaseSlot: Int = 0
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
+    internal var spoolEntryCount: Int = 0
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
+    internal var spoolCurKeyStart: Int = 0
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
+    internal var spoolCurKeyEnd: Int = 0
 
     // Indefinite bignum byte-string spool when normalizeBignums = true and definiteLengthsOnly = false
     @get:JvmSynthetic
@@ -258,12 +279,12 @@ public class CborWriteContext private constructor(
         }
         complexKeySpool?.reset()
 
-        if (useCanonicalSpool && (indefinite || size > 0L)) {
-            val spool = canonicalSpool ?: CanonicalMapSpool.create().also { canonicalSpool = it }
-            spool.reset()
-        } else {
-            canonicalSpool?.reset()
-        }
+        this.useCanonicalSpool = useCanonicalSpool && (indefinite || size > 0L)
+        spoolEntriesStart = 0
+        spoolBaseSlot = 0
+        spoolEntryCount = 0
+        spoolCurKeyStart = 0
+        spoolCurKeyEnd = 0
     }
 
     @JvmSynthetic
@@ -495,61 +516,180 @@ public class CborWriteContext private constructor(
 
     internal class CanonicalMapSpool private constructor() {
         companion object {
+            private const val INITIAL_BYTE_CAPACITY: Int = 256
+            private const val RETAINED_BYTE_CAP_LIMIT: Int = 65_536
+            private const val INITIAL_SLOT_CAPACITY: Int = 16
+
             @JvmSynthetic
             internal fun create(): CanonicalMapSpool = CanonicalMapSpool()
         }
 
         @get:JvmSynthetic
-        val keyBuf = ByteArrayOutputStream(32)
+        var buf: ByteArray = ByteArray(INITIAL_BYTE_CAPACITY)
+            private set
+
+        private var rawSeg: MemorySegment = MemorySegment.ofArray(buf)
 
         @get:JvmSynthetic
-        val valBuf = ByteArrayOutputStream(32)
+        var keyStarts: IntArray = IntArray(INITIAL_SLOT_CAPACITY)
+            private set
 
         @get:JvmSynthetic
-        val entries = ArrayList<Pair<ByteArray, ByteArray>>(8)
-        private val seenKeys = HashSet<CanonicalKeyBytes>(8)
+        var keyEnds: IntArray = IntArray(INITIAL_SLOT_CAPACITY)
+            private set
+
+        @get:JvmSynthetic
+        var valEnds: IntArray = IntArray(INITIAL_SLOT_CAPACITY)
+            private set
+
+        @get:JvmSynthetic
+        var order: IntArray = IntArray(INITIAL_SLOT_CAPACITY)
+            private set
+
+        private var mergeTmp: IntArray = IntArray(INITIAL_SLOT_CAPACITY)
 
         @get:JvmSynthetic
         @set:JvmSynthetic
-        var pendingKeyBytes: ByteArray? = null
+        var slotWatermark: Int = 0
 
         @JvmSynthetic
-        fun reset() {
-            keyBuf.reset()
-            valBuf.reset()
-            entries.clear()
-            seenKeys.clear()
-            pendingKeyBytes = null
-        }
+        fun rawSegment(): Any = rawSeg
 
         @JvmSynthetic
-        fun finishKey(pathProvider: () -> String): ByteArray {
-            val bytes = keyBuf.toByteArray()
-            keyBuf.reset()
-            if (!seenKeys.add(CanonicalKeyBytes(bytes))) {
-                val preview = runCatching { previewCborItem(Cbor.decodeFull(bytes)) }.getOrDefault("h'${bytes.toHexString()}'")
-                throw CborException("Duplicate canonical map key $preview in ${pathProvider()}")
+        fun growForWrite(
+            currentPos: Int,
+            minAdditional: Int = 16,
+        ): ByteArray {
+            val required =
+                try {
+                    Math.addExact(currentPos, maxOf(minAdditional, 16))
+                } catch (_: ArithmeticException) {
+                    throw CborException("Canonical map spool exceeds JVM ByteArray limit")
+                }
+            if (required <= buf.size) return buf
+            var cap = buf.size
+            while (cap < required) {
+                val doubled = cap shl 1
+                cap = if (doubled > 0) doubled else required
+                if (doubled <= 0) break
             }
-            pendingKeyBytes = bytes
-            return bytes
+            val grown = buf.copyOf(cap)
+            buf = grown
+            rawSeg = MemorySegment.ofArray(grown)
+            return grown
         }
 
         @JvmSynthetic
-        fun finishValue() {
-            val kBytes = pendingKeyBytes ?: error("Missing canonical key bytes")
-            val vBytes = valBuf.toByteArray()
-            valBuf.reset()
-            pendingKeyBytes = null
-            entries.add(kBytes to vBytes)
+        fun finishValue(
+            frame: CborWriteContext,
+            valEnd: Int,
+        ) {
+            val slot = slotWatermark
+            if (slot + 1 > keyStarts.size) {
+                val doubled = keyStarts.size shl 1
+                val newCap = if (doubled > 0 && doubled >= slot + 1) doubled else slot + 1
+                keyStarts = keyStarts.copyOf(newCap)
+                keyEnds = keyEnds.copyOf(newCap)
+                valEnds = valEnds.copyOf(newCap)
+                order = order.copyOf(newCap)
+                mergeTmp = IntArray(newCap)
+            }
+            keyStarts[slot] = frame.spoolCurKeyStart
+            keyEnds[slot] = frame.spoolCurKeyEnd
+            valEnds[slot] = valEnd
+            order[slot] = slot
+            slotWatermark = slot + 1
+            frame.spoolEntryCount++
+            frame.spoolCurKeyStart = valEnd
         }
-    }
 
-    private class CanonicalKeyBytes(val bytes: ByteArray) {
-        private val hash: Int = bytes.contentHashCode()
+        @JvmSynthetic
+        fun sortAndVerify(
+            baseSlot: Int,
+            count: Int,
+            sortOrder: CanonicalSortOrder,
+            checkDuplicates: Boolean,
+            frame: CborWriteContext,
+        ) {
+            if (count <= 1) return
+            sortSlotRange(rawSeg, keyStarts, keyEnds, order, mergeTmp, baseSlot, count, sortOrder)
+            if (checkDuplicates) {
+                val dupSlot = findAdjacentDuplicateSlot(rawSeg, keyStarts, keyEnds, order, baseSlot, count)
+                if (dupSlot >= 0) {
+                    val preview = formatDuplicateCanonicalKeyPreview(buf, keyStarts[dupSlot], keyEnds[dupSlot])
+                    throw CborException("Duplicate canonical map key $preview in ${frame.pathAsString()}")
+                }
+            }
+        }
 
-        override fun equals(other: Any?): Boolean = other is CanonicalKeyBytes && bytes.contentEquals(other.bytes)
+        @JvmSynthetic
+        fun compactNestedInPlace(
+            frame: CborWriteContext,
+            currentPos: Int,
+        ): Int {
+            val entriesStart = frame.spoolEntriesStart
+            val baseSlot = frame.spoolBaseSlot
+            val count = frame.spoolEntryCount
+            val entriesLen = currentPos - entriesStart
+            var alreadySorted = true
+            for (i in 0 until count) {
+                if (order[baseSlot + i] != baseSlot + i) {
+                    alreadySorted = false
+                    break
+                }
+            }
+            if (!frame.indefinite && alreadySorted) {
+                slotWatermark = baseSlot
+                return currentPos
+            }
+            val hdrLen = if (frame.indefinite) cborHeaderByteLength(count.toLong()) else 0
+            if (frame.indefinite && alreadySorted) {
+                val b = if (currentPos + hdrLen > buf.size) growForWrite(currentPos, hdrLen) else buf
+                if (entriesLen > 0) {
+                    System.arraycopy(b, entriesStart, b, entriesStart + hdrLen, entriesLen)
+                }
+                writeCborHeaderToArray(b, entriesStart, 5, count.toLong())
+                slotWatermark = baseSlot
+                return currentPos + hdrLen
+            }
+            val compactedLen = hdrLen + entriesLen
+            val b = if (currentPos + compactedLen > buf.size) growForWrite(currentPos, compactedLen) else buf
+            var dstOff = currentPos
+            if (hdrLen > 0) {
+                dstOff = writeCborHeaderToArray(b, dstOff, 5, count.toLong())
+            }
+            var i = 0
+            while (i < count) {
+                val firstSlot = order[baseSlot + i]
+                val runStart = keyStarts[firstSlot]
+                var runEnd = valEnds[firstSlot]
+                i++
+                while (i < count) {
+                    val nextSlot = order[baseSlot + i]
+                    if (keyStarts[nextSlot] != runEnd) break
+                    runEnd = valEnds[nextSlot]
+                    i++
+                }
+                val runLen = runEnd - runStart
+                if (runLen > 0) {
+                    System.arraycopy(b, runStart, b, dstOff, runLen)
+                    dstOff += runLen
+                }
+            }
+            System.arraycopy(b, currentPos, b, entriesStart, compactedLen)
+            slotWatermark = baseSlot
+            return entriesStart + compactedLen
+        }
 
-        override fun hashCode(): Int = hash
+        @JvmSynthetic
+        fun resetAfterOutermost() {
+            slotWatermark = 0
+            if (buf.size > RETAINED_BYTE_CAP_LIMIT) {
+                val shrunk = ByteArray(4096)
+                buf = shrunk
+                rawSeg = MemorySegment.ofArray(shrunk)
+            }
+        }
     }
 
     internal companion object {
