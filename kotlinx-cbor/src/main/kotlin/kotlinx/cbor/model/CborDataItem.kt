@@ -19,13 +19,10 @@ internal const val FLAG_UNMODIFIABLE: Int = 1 shl 8
 internal const val FLAG_EXCLUSIVE_RAW_ITEMS: Int = 1 shl 9
 internal const val FLAG_VERIFIED_IMMUTABLE_PLAIN_KEYS: Int = 1 shl 10
 internal const val FLAG_UPDATING_RAW_PAIRS: Int = 1 shl 11
-internal const val PARSED_DEPTH_SHIFT: Int = 12
-internal const val PARSED_DEPTH_MASK: Int = 0xFFFFF
 
 internal open class ContainerAux(
     var cachedParents: Any? = null,
     var sharedPeers: ArrayList<CborDataItem>? = null,
-    var cachedHash: Int = 0,
 )
 
 /**
@@ -102,22 +99,6 @@ public sealed class CborDataItem protected constructor(
         get() = (flags and FLAG_RAW_SLICE_LOCKED) != 0
         set(value) {
             flags = if (value) flags or FLAG_RAW_SLICE_LOCKED else flags and FLAG_RAW_SLICE_LOCKED.inv()
-        }
-
-    @get:JvmSynthetic
-    @set:JvmSynthetic
-    internal var hasCachedHash: Boolean
-        get() = (flags and FLAG_HAS_CACHED_HASH) != 0
-        set(value) {
-            flags = if (value) flags or FLAG_HAS_CACHED_HASH else flags and FLAG_HAS_CACHED_HASH.inv()
-        }
-
-    @get:JvmSynthetic
-    @set:JvmSynthetic
-    internal var cachedHash: Int
-        get() = (parentStateOrNull() as? ContainerAux)?.cachedHash ?: 0
-        set(value) {
-            ensureContainerAux().cachedHash = value
         }
 
     @JvmSynthetic
@@ -418,18 +399,23 @@ public sealed class CborDataItem protected constructor(
                 is ContainerAux -> {
                     val p = state.cachedParents
                     state.cachedParents = null
-                    state.cachedHash = 0
                     p
                 }
                 else -> null
             }
         node.flags = node.flags and (FLAG_RAW_SLICE_LOCKED or FLAG_HAS_CACHED_HASH).inv()
         node.clearRawWire()
-        if (node is CborArray) {
-            node.headerWidthIndicator = -1
-        } else if (node is CborMap) {
-            node.verifiedImmutablePlainKeys = false
-            node.headerWidthIndicator = -1
+        when (node) {
+            is CborArray -> {
+                node.clearCachedHash()
+                node.headerWidthIndicator = -1
+            }
+            is CborMap -> {
+                node.clearCachedHash()
+                node.verifiedImmutablePlainKeys = false
+                node.headerWidthIndicator = -1
+            }
+            else -> {}
         }
         var q = queue
         when (parents) {
@@ -473,15 +459,6 @@ public sealed class CborDataItem protected constructor(
             }
         }
     }
-
-    @get:JvmSynthetic
-    @set:JvmSynthetic
-    internal var parsedDepth: Int
-        get() = (flags ushr PARSED_DEPTH_SHIFT) and PARSED_DEPTH_MASK
-        set(value) {
-            val clamped = value.coerceIn(0, PARSED_DEPTH_MASK)
-            flags = (flags and (PARSED_DEPTH_MASK shl PARSED_DEPTH_SHIFT).inv()) or (clamped shl PARSED_DEPTH_SHIFT)
-        }
 
     @JvmSynthetic
     internal fun headerAdditionalInfo(): AdditionalInfo = additionalInfo

@@ -76,7 +76,7 @@ public object CborEmbedded {
         ignoreOuterTags: Boolean = false,
     ): CborDataItem {
         val byteString = extractEmbeddedByteString(item, requireTag, ignoreOuterTags)
-        val initialDepth = computeEmbeddedInitialDepth(item)
+        val initialDepth = computeEmbeddedInitialDepth(byteString)
         return CborSliceParsers.decodeFullBuffer(byteString.toLongByteBuffer(), config, initialDepth = initialDepth)
     }
 
@@ -107,7 +107,7 @@ public object CborEmbedded {
         ignoreOuterTags: Boolean = false,
     ): List<CborDataItem> {
         val byteString = extractEmbeddedByteString(item, requireTag, ignoreOuterTags)
-        val initialDepth = computeEmbeddedInitialDepth(item)
+        val initialDepth = computeEmbeddedInitialDepth(byteString)
         return CborSliceParsers.decodeSequenceBuffer(byteString.toLongByteBuffer(), config, initialDepth = initialDepth)
     }
 
@@ -124,15 +124,15 @@ public object CborEmbedded {
         ignoreOuterTags: Boolean = false,
     ): List<CborDataItem> = decodeSequence(Cbor.decodeFull(bytes, config), config, requireTag, ignoreOuterTags)
 
-    private fun computeEmbeddedInitialDepth(item: CborDataItem): Int {
+    private fun computeEmbeddedInitialDepth(byteString: CborByteString): Int {
         var tagCount = 0
-        var cur = item.tag
+        var cur = byteString.tag
         while (cur != null) {
             if (tagCount < Int.MAX_VALUE) tagCount++
             cur = cur.tag
         }
         val effectiveTags = if (tagCount == 0) 1 else tagCount
-        val total = item.parsedDepth.toLong() + effectiveTags.toLong()
+        val total = byteString.parsedDepth.toLong() + effectiveTags.toLong()
         return total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
 

@@ -15,6 +15,7 @@ private class MapAux(
     cachedParents: Any? = null,
     var rawEntryPairs: MutableList<Pair<CborDataItem, CborDataItem>>? = null,
     var chunkWriterFlow: Flow<Pair<CborDataItem, CborDataItem>>? = null,
+    var cachedHash: Int = 0,
 ) : ContainerAux(cachedParents = cachedParents)
 
 /**
@@ -233,6 +234,27 @@ public class CborMap
         }
 
         private fun ensureMapAux(): MapAux = ensureContainerAux() as MapAux
+
+        @get:JvmSynthetic
+        @set:JvmSynthetic
+        internal var hasCachedHash: Boolean
+            get() = (flags and FLAG_HAS_CACHED_HASH) != 0
+            set(value) {
+                flags = if (value) flags or FLAG_HAS_CACHED_HASH else flags and FLAG_HAS_CACHED_HASH.inv()
+            }
+
+        @get:JvmSynthetic
+        @set:JvmSynthetic
+        internal var cachedHash: Int
+            get() = (parentState as? MapAux)?.cachedHash ?: 0
+            set(value) {
+                ensureMapAux().cachedHash = value
+            }
+
+        @JvmSynthetic
+        internal fun clearCachedHash() {
+            (parentState as? MapAux)?.cachedHash = 0
+        }
 
         private fun chunkWriterFlowOrNull(): Flow<Pair<CborDataItem, CborDataItem>>? =
             (parentState as? MapAux)?.chunkWriterFlow

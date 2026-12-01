@@ -617,38 +617,52 @@ public object Cbor {
      */
     @JvmStatic
     public fun rawSliceOrNull(item: CborDataItem): LongByteBuffer? {
-        val body = item.cbor ?: return null
-        val firstTag = item.tag ?: return body.asLongByteBuffer()
-        val tagSegments = ArrayList<MemorySegment>(2)
+        val firstTag = item.tag
+        if (firstTag == null) {
+            val body = item.cbor ?: return null
+            return body.asLongByteBuffer()
+        }
+        if (item.isMultiSlabRawWire() && item.cbor == null) {
+            return null
+        }
+        var totalBytes = item.rawByteSizeOrNull() ?: return null
+        if (firstTag.tag == null) {
+            val tagBytes = firstTag.rawByteSizeOrNull() ?: return null
+            totalBytes += tagBytes
+            if (totalBytes <= Int.MAX_VALUE) {
+                val combined = ByteArray(totalBytes.toInt())
+                val afterTag = firstTag.writeRawWireToByteArray(combined, 0)
+                item.writeRawWireToByteArray(combined, afterTag)
+                return LongByteBuffer.wrap(combined)
+            }
+            val combined = java.lang.foreign.Arena.ofAuto().allocate(totalBytes)
+            val afterTag = firstTag.writeRawWireToSegment(combined, 0L)
+            item.writeRawWireToSegment(combined, afterTag)
+            return combined.asLongByteBuffer()
+        }
+        val tags = ArrayList<CborTag>(4)
         var current: CborTag? = firstTag
-        var totalBytes = body.byteSize()
         while (current != null) {
-            val tagSeg = current.cbor ?: return null
-            tagSegments.add(tagSeg)
-            totalBytes += tagSeg.byteSize()
+            val tagBytes = current.rawByteSizeOrNull() ?: return null
+            tags.add(current)
+            totalBytes += tagBytes
             current = current.tag
         }
         if (totalBytes > Int.MAX_VALUE) {
             val combined = java.lang.foreign.Arena.ofAuto().allocate(totalBytes)
             var pos = 0L
-            for (i in tagSegments.lastIndex downTo 0) {
-                val seg = tagSegments[i]
-                MemorySegment.copy(seg, 0L, combined, pos, seg.byteSize())
-                pos += seg.byteSize()
+            for (i in tags.lastIndex downTo 0) {
+                pos = tags[i].writeRawWireToSegment(combined, pos)
             }
-            MemorySegment.copy(body, 0L, combined, pos, body.byteSize())
+            item.writeRawWireToSegment(combined, pos)
             return combined.asLongByteBuffer()
         }
         val combined = ByteArray(totalBytes.toInt())
         var pos = 0
-        for (i in tagSegments.lastIndex downTo 0) {
-            val seg = tagSegments[i]
-            val len = seg.byteSize().toInt()
-            MemorySegment.copy(seg, ValueLayout.JAVA_BYTE, 0L, combined, pos, len)
-            pos += len
+        for (i in tags.lastIndex downTo 0) {
+            pos = tags[i].writeRawWireToByteArray(combined, pos)
         }
-        val bodyLen = body.byteSize().toInt()
-        MemorySegment.copy(body, ValueLayout.JAVA_BYTE, 0L, combined, pos, bodyLen)
+        item.writeRawWireToByteArray(combined, pos)
         return LongByteBuffer.wrap(combined)
     }
 
@@ -657,7 +671,15 @@ public object Cbor {
      * if [item] was decoded from wire input, or `null` if constructed in memory.
      */
     @JvmStatic
-    public fun rawBytesOrNull(item: CborDataItem): ByteArray? = rawSliceOrNull(item)?.toByteArray()
+    public fun rawBytesOrNull(item: CborDataItem): ByteArray? {
+        if (item.tag == null && (item is CborInteger || item is CborSimpleValue || item is CborFloat)) {
+            val len = item.rawByteSizeOrNull()?.toInt() ?: return null
+            val out = ByteArray(len)
+            item.writeRawWireToByteArray(out, 0)
+            return out
+        }
+        return rawSliceOrNull(item)?.toByteArray()
+    }
 
     /**
      * Locks [item]'s retained wire slice so encoders ([Cbor] and [CborGenerator]) emit its exact parsed CBOR bytes
@@ -1063,26 +1085,7 @@ private fun <T : CborDataItem> detachDataItemTree(
         }
     }
 
-    fun detachTagChain(tag: CborTag?): CborTag? {
-        if (tag == null) return null
-        if (tag.tag == null) {
-            val code = tag.wireWidthCodeInt()
-            return if (code != 0) CborTag.trustedWithWidthCode(tag.ulongValue, null, code) else CborTag(tag.ulongValue, null)
-        }
-        val chain = ArrayList<CborTag>(4)
-        var cur: CborTag? = tag
-        while (cur != null) {
-            chain.add(cur)
-            cur = cur.tag
-        }
-        var acc: CborTag? = null
-        for (i in chain.lastIndex downTo 0) {
-            val t = chain[i]
-            val code = t.wireWidthCodeInt()
-            acc = if (code != 0) CborTag.trustedWithWidthCode(t.ulongValue, acc, code) else CborTag(t.ulongValue, acc)
-        }
-        return acc
-    }
+    fun detachTagChain(tag: CborTag?): CborTag? = tag
 
     fun isLeaf(item: CborDataItem): Boolean =
         when (item) {
@@ -1096,8 +1099,9 @@ private fun <T : CborDataItem> detachDataItemTree(
         orig: CborDataItem,
         cloned: CborDataItem,
     ): CborDataItem {
-        cloned.parsedDepth = orig.parsedDepth
-        if (orig is CborArray && cloned is CborArray) {
+        if (orig is CborByteString && cloned is CborByteString) {
+            cloned.parsedDepth = orig.parsedDepth
+        } else if (orig is CborArray && cloned is CborArray) {
             cloned.headerWidthIndicator = orig.headerWidthIndicator
             if (cloned.headerWidthIndicator >= 0 && !cloned.hasRawWire) {
                 cloned.registerCachedSubtree()

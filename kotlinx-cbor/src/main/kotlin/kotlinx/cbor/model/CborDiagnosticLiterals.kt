@@ -7,7 +7,6 @@ import kotlinx.cbor.halfBitsToDouble
 import kotlinx.cbor.shortestFloatByteWidth
 import kotlinx.cbor.singleBitsToDoublePreservingNaN
 import java.io.ByteArrayOutputStream
-import java.lang.foreign.MemorySegment
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.time.DateTimeException
@@ -437,12 +436,11 @@ internal object CborDiagnosticLiterals {
         return when (bytes.size) {
             2 -> {
                 val halfBits = ((bytes[0].toInt() and 0xff) shl 8) or (bytes[1].toInt() and 0xff)
-                val wire = byteArrayOf(0xf9.toByte(), bytes[0], bytes[1])
                 CborFloat.trusted(
                     halfBitsToDouble(halfBits),
                     CborOtherType.IEEE_754_HALF_PRECISION_FLOAT,
                     tag,
-                    MemorySegment.ofArray(wire),
+                    3,
                 )
             }
             4 -> {
@@ -451,12 +449,11 @@ internal object CborDiagnosticLiterals {
                         ((bytes[1].toInt() and 0xff) shl 16) or
                         ((bytes[2].toInt() and 0xff) shl 8) or
                         (bytes[3].toInt() and 0xff)
-                val wire = byteArrayOf(0xfa.toByte(), bytes[0], bytes[1], bytes[2], bytes[3])
                 CborFloat.trusted(
                     singleBitsToDoublePreservingNaN(singleBits),
                     CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT,
                     tag,
-                    MemorySegment.ofArray(wire),
+                    5,
                 )
             }
             8 -> {
@@ -464,14 +461,11 @@ internal object CborDiagnosticLiterals {
                 for (b in bytes) {
                     doubleBits = (doubleBits shl 8) or (b.toLong() and 0xffL)
                 }
-                val wire = ByteArray(9)
-                wire[0] = 0xfb.toByte()
-                bytes.copyInto(wire, destinationOffset = 1)
                 CborFloat.trusted(
                     Double.fromBits(doubleBits),
                     CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT,
                     tag,
-                    MemorySegment.ofArray(wire),
+                    9,
                 )
             }
             else ->
@@ -781,17 +775,11 @@ internal object CborDiagnosticLiterals {
                     fail("Floating-point literal '$token' overflows IEEE 754 binary16 range", offset, null)
                 }
                 val narrowed = halfBitsToDouble(halfBits)
-                val bytes =
-                    byteArrayOf(
-                        0xf9.toByte(),
-                        ((halfBits ushr 8) and 0xff).toByte(),
-                        (halfBits and 0xff).toByte(),
-                    )
                 return CborFloat.trusted(
                     narrowed,
                     CborOtherType.IEEE_754_HALF_PRECISION_FLOAT,
                     tag,
-                    MemorySegment.ofArray(bytes),
+                    3,
                 )
             }
 
@@ -807,28 +795,21 @@ internal object CborDiagnosticLiterals {
                 }
                 val singleBits = parsed.toRawBits()
                 val narrowed = singleBitsToDoublePreservingNaN(singleBits)
-                val bytes = ByteArray(5)
-                bytes[0] = 0xfa.toByte()
-                writeBigEndianToArray(bytes, 1, singleBits.toUInt().toULong(), 4)
                 return CborFloat.trusted(
                     narrowed,
                     CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT,
                     tag,
-                    MemorySegment.ofArray(bytes),
+                    5,
                 )
             }
 
             3 -> {
                 val parsed = parseCheckedDouble(token, offset, fail)
-                val rawBits = parsed.toRawBits()
-                val bytes = ByteArray(9)
-                bytes[0] = 0xfb.toByte()
-                writeBigEndianToArray(bytes, 1, rawBits.toULong(), 8)
                 return CborFloat.trusted(
                     parsed,
                     CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT,
                     tag,
-                    MemorySegment.ofArray(bytes),
+                    9,
                 )
             }
 
@@ -1209,18 +1190,6 @@ internal object CborDiagnosticLiterals {
 
     private const val IPV4_TAG_ULONG: ULong = 52uL
     private const val IPV6_TAG_ULONG: ULong = 54uL
-
-    private fun writeBigEndianToArray(
-        dest: ByteArray,
-        offset: Int,
-        value: ULong,
-        byteCount: Int,
-    ) {
-        for (i in 0 until byteCount) {
-            val shift = (byteCount - 1 - i) * 8
-            dest[offset + i] = ((value shr shift) and 0xffuL).toByte()
-        }
-    }
 
     private fun isWhitespaceChar(ch: Char): Boolean = ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n'
 
