@@ -318,11 +318,15 @@ public class CborMap
         @JvmSynthetic
         internal fun internalEntryPairs(): List<Pair<CborDataItem, CborDataItem>>? = rawEntryPairsOrNull()
 
+        @get:JvmSynthetic
+        @set:JvmSynthetic
+        internal var headerWidthIndicator: Byte = -1
+
         override val additionalInfo: AdditionalInfo
             get() {
                 if (chunked) return AdditionalInfo.INDEFINITE
                 val count = rawEntryPairsOrNull()?.size ?: rawSize()
-                return AdditionalInfo.ofLength(count.toULong())
+                return AdditionalInfo.ofWidthIndicator(headerWidthIndicator.toInt(), count.toULong())
             }
 
         @JvmSynthetic
@@ -457,6 +461,7 @@ public class CborMap
                     unmodifiable = true,
                 ).also { copy ->
                     copy.flowCollected = flowCollected
+                    copy.headerWidthIndicator = headerWidthIndicator
                     registerSharedSlicePeer(copy)
                 }
             }
@@ -475,6 +480,7 @@ public class CborMap
                 preserveEntryOrder = preserveEntryOrder,
             ).also { copy ->
                 copy.flowCollected = flowCollected
+                copy.headerWidthIndicator = headerWidthIndicator
                 registerSharedSlicePeer(copy)
             }
         }

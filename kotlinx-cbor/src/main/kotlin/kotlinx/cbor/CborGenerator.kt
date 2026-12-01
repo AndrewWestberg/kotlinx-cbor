@@ -2479,13 +2479,9 @@ public class CborGenerator private constructor(
             cursor.push(elements, 0, CURSOR_KIND_ARRAY or keyBit or CURSOR_WRITE_BREAK_BIT)
             return true
         }
-        if (elements.isEmpty()) {
-            if (pos == bufferLimit) flushBufferSync()
-            putByte(0x80)
-            return false
-        }
         ensureHeaderSpaceSync()
-        putHeaderBits(4, elements.size.toLong())
+        putContainerHeaderBits(4, elements.size.toLong(), item.headerWidthIndicator)
+        if (elements.isEmpty()) return false
         cursor.push(elements, 0, CURSOR_KIND_ARRAY or keyBit)
         return true
     }
@@ -2542,13 +2538,9 @@ public class CborGenerator private constructor(
                 cursor.push(rawPairs, 0, CURSOR_KIND_MAP_PAIRS or keyBit or CURSOR_WRITE_BREAK_BIT)
                 return true
             }
-            if (rawPairs.isEmpty()) {
-                if (pos == bufferLimit) flushBufferSync()
-                putByte(0xa0)
-                return false
-            }
             ensureHeaderSpaceSync()
-            putHeaderBits(5, rawPairs.size.toLong())
+            putContainerHeaderBits(5, rawPairs.size.toLong(), item.headerWidthIndicator)
+            if (rawPairs.isEmpty()) return false
             cursor.push(rawPairs, 0, CURSOR_KIND_MAP_PAIRS or keyBit)
             return true
         }
@@ -2568,13 +2560,9 @@ public class CborGenerator private constructor(
             cursor.push(entries.entries.iterator(), 0, CURSOR_KIND_MAP_ITER or keyBit or CURSOR_WRITE_BREAK_BIT)
             return true
         }
-        if (entries.isEmpty()) {
-            if (pos == bufferLimit) flushBufferSync()
-            putByte(0xa0)
-            return false
-        }
         ensureHeaderSpaceSync()
-        putHeaderBits(5, entries.size.toLong())
+        putContainerHeaderBits(5, entries.size.toLong(), item.headerWidthIndicator)
+        if (entries.isEmpty()) return false
         cursor.push(entries.entries.iterator(), 0, CURSOR_KIND_MAP_ITER or keyBit)
         return true
     }
@@ -3103,7 +3091,7 @@ public class CborGenerator private constructor(
             }
         } else {
             if (bufferLimit - pos < 9) flushBufferSuspend()
-            putHeaderBits(4, elements.size.toLong())
+            putContainerHeaderBits(4, elements.size.toLong(), item.headerWidthIndicator)
             if (elements.isNotEmpty()) {
                 cursor.push(elements, 0, CURSOR_KIND_ARRAY or keyBit)
             }
@@ -3143,7 +3131,7 @@ public class CborGenerator private constructor(
                 }
             } else {
                 if (bufferLimit - pos < 9) flushBufferSuspend()
-                putHeaderBits(5, rawPairs.size.toLong())
+                putContainerHeaderBits(5, rawPairs.size.toLong(), item.headerWidthIndicator)
                 if (rawPairs.isNotEmpty()) {
                     cursor.push(rawPairs, 0, CURSOR_KIND_MAP_PAIRS or keyBit)
                 }
@@ -3164,7 +3152,7 @@ public class CborGenerator private constructor(
                 }
             } else {
                 if (bufferLimit - pos < 9) flushBufferSuspend()
-                putHeaderBits(5, entries.size.toLong())
+                putContainerHeaderBits(5, entries.size.toLong(), item.headerWidthIndicator)
                 if (entries.isNotEmpty()) {
                     cursor.push(entries.entries.iterator(), 0, CURSOR_KIND_MAP_ITER or keyBit)
                 }
@@ -4185,6 +4173,40 @@ public class CborGenerator private constructor(
         }
     }
 
+    private fun putContainerHeaderBits(
+        major: Int,
+        count: Long,
+        widthIndicator: Byte,
+    ) {
+        val w = widthIndicator.toInt()
+        if (w in 0..3 && config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE) {
+            val minWidth =
+                when {
+                    count < 0L || count > 0xffffffffL -> 3
+                    count > 0xffffL -> 2
+                    count > 0xffL -> 1
+                    else -> 0
+                }
+            val eff = maxOf(w, minWidth)
+            val prefix = major shl 5
+            when (eff) {
+                0 -> {
+                    val buf = buffer
+                    val p = pos
+                    buf[p] = (prefix or 24).toByte()
+                    buf[p + 1] = count.toByte()
+                    pos = p + 2
+                    bytesWritten += 2L
+                }
+                1 -> putFixedWidth(prefix or 25, count, 2)
+                2 -> putFixedWidth(prefix or 26, count, 4)
+                else -> putFixedWidth(prefix or 27, count, 8)
+            }
+            return
+        }
+        putHeaderBits(major, count)
+    }
+
     private fun putHeaderBits(
         major: Int,
         unsignedBits: Long,
@@ -4920,7 +4942,7 @@ public class CborGenerator private constructor(
                 CborGenerator(
                     output = output,
                     config = config,
-                    chunkSize = 256,
+                    chunkSize = CborBytePipe.DEFAULT_CHUNK_SIZE,
                     closeOutputOnClose = false,
                 )
             gen.writeDataItemTreeSync(item, inMapKey)

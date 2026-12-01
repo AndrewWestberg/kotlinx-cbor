@@ -38,11 +38,12 @@ internal object CanonicalKeyCompare {
         o2: CborDataItem,
         sortOrder: CanonicalSortOrder,
         comparatorName: String,
+        requireCanonicalNaN: Boolean = true,
     ): Int {
         // Tier 1: Zero-allocation scalar fast path for untagged, non-chunked, unlocked scalars.
         if (o1.tag == null && o2.tag == null && !o1.isRawSliceLocked && !o2.isRawSliceLocked) {
             if (o1 !is CborArray && o1 !is CborMap && o2 !is CborArray && o2 !is CborMap) {
-                val fast = tryCompareSimpleScalars(o1, o2, sortOrder, comparatorName)
+                val fast = tryCompareSimpleScalars(o1, o2, sortOrder, comparatorName, requireCanonicalNaN)
                 if (fast != UNHANDLED_FAST_PATH) {
                     return fast
                 }
@@ -61,18 +62,18 @@ internal object CanonicalKeyCompare {
             validateRawEncodedSizeLimit(o2, comparatorName)
         }
 
-        val len1 = validateAndMeasureCanonicalKey(o1, sortOrder, mode, comparatorName)
+        val len1 = validateAndMeasureCanonicalKey(o1, sortOrder, mode, comparatorName, requireCanonicalNaN)
         val len2 =
             if (o2 === o1) {
                 len1
             } else {
-                validateAndMeasureCanonicalKey(o2, sortOrder, mode, comparatorName)
+                validateAndMeasureCanonicalKey(o2, sortOrder, mode, comparatorName, requireCanonicalNaN)
             }
         if (o1 === o2) return 0
         if (sortOrder == CanonicalSortOrder.LENGTH_FIRST && len1 != len2) {
             return len1.compareTo(len2)
         }
-        return compareStreamingCanonicalBytes(o1, o2, sortOrder, mode, comparatorName)
+        return compareStreamingCanonicalBytes(o1, o2, sortOrder, mode, comparatorName, requireCanonicalNaN)
     }
 
     private const val UNHANDLED_FAST_PATH: Int = Int.MIN_VALUE
@@ -82,6 +83,7 @@ internal object CanonicalKeyCompare {
         o2: CborDataItem,
         sortOrder: CanonicalSortOrder,
         comparatorName: String,
+        requireCanonicalNaN: Boolean,
     ): Int {
         if (o1 is CborTextString && o1.chunked) return UNHANDLED_FAST_PATH
         if (o2 is CborTextString && o2.chunked) return UNHANDLED_FAST_PATH
@@ -127,8 +129,8 @@ internal object CanonicalKeyCompare {
         }
 
         // Validate both scalar operands and compute canonical wire lengths + major types
-        val wireLen1 = scalarCanonicalWireLengthAndValidate(o1, mode, comparatorName)
-        val wireLen2 = if (o2 === o1) wireLen1 else scalarCanonicalWireLengthAndValidate(o2, mode, comparatorName)
+        val wireLen1 = scalarCanonicalWireLengthAndValidate(o1, mode, comparatorName, requireCanonicalNaN)
+        val wireLen2 = if (o2 === o1) wireLen1 else scalarCanonicalWireLengthAndValidate(o2, mode, comparatorName, requireCanonicalNaN)
         if (o1 === o2) return 0
 
         if (sortOrder == CanonicalSortOrder.LENGTH_FIRST && wireLen1 != wireLen2) {
@@ -142,13 +144,13 @@ internal object CanonicalKeyCompare {
         // Both have majorType == OTHER (7): CborSimpleValue or CborFloat
         var init1 = 0
         var bits1 = 0uL
-        extractOtherToken(o1, mode) { init, bits ->
+        extractOtherToken(o1, mode, requireCanonicalNaN) { init, bits ->
             init1 = init
             bits1 = bits
         }
         var init2 = 0
         var bits2 = 0uL
-        extractOtherToken(o2, mode) { init, bits ->
+        extractOtherToken(o2, mode, requireCanonicalNaN) { init, bits ->
             init2 = init
             bits2 = bits
         }
@@ -160,6 +162,7 @@ internal object CanonicalKeyCompare {
         item: CborDataItem,
         mode: CanonicalMode,
         comparatorName: String,
+        requireCanonicalNaN: Boolean = true,
     ): Long =
         when (item) {
             is CborInteger -> headerByteLength(item.ulongValue).toLong()
@@ -173,7 +176,7 @@ internal object CanonicalKeyCompare {
             }
             is CborSimpleValue, is CborFloat -> {
                 var width = 0L
-                extractOtherToken(item, mode) { init, _ ->
+                extractOtherToken(item, mode, requireCanonicalNaN) { init, _ ->
                     width =
                         when (init) {
                             in 0xe0..0xf7 -> 1L
@@ -191,6 +194,7 @@ internal object CanonicalKeyCompare {
     private inline fun extractOtherToken(
         item: CborDataItem,
         mode: CanonicalMode,
+        requireCanonicalNaN: Boolean = true,
         onToken: (initialByte: Int, payloadBits: ULong) -> Unit,
     ) {
         when (item) {
@@ -216,7 +220,7 @@ internal object CanonicalKeyCompare {
                 selectShortestFloat(
                     value = effective,
                     canonicalizeNaN = false,
-                    canonicalMode = mode,
+                    canonicalMode = if (requireCanonicalNaN) mode else CanonicalMode.NONE,
                     onHalf = { half -> onToken(0xf9, (half and 0xffff).toULong()) },
                     onSingle = { single -> onToken(0xfa, single.toUInt().toULong()) },
                     onDouble = { dbl -> onToken(0xfb, dbl.toULong()) },
@@ -706,6 +710,7 @@ internal object CanonicalKeyCompare {
         sortOrder: CanonicalSortOrder,
         mode: CanonicalMode,
         comparatorName: String,
+        requireCanonicalNaN: Boolean = true,
     ): Long {
         var total = 0L
         var pending: ArrayList<CborDataItem>? = null
@@ -732,7 +737,7 @@ internal object CanonicalKeyCompare {
                             total = addExactCanonicalLen(total, headerByteLength(cur.ulongValue).toLong())
                         }
                         is CborSimpleValue, is CborFloat -> {
-                            total = addExactCanonicalLen(total, scalarCanonicalWireLengthAndValidate(cur, mode, comparatorName))
+                            total = addExactCanonicalLen(total, scalarCanonicalWireLengthAndValidate(cur, mode, comparatorName, requireCanonicalNaN))
                         }
                         is CborByteString -> {
                             val payloadLen = byteStringTotalLengthValidatingChunks(cur)
@@ -760,7 +765,7 @@ internal object CanonicalKeyCompare {
                             if (rawPairs != null) {
                                 total = addExactCanonicalLen(total, headerByteLength(rawPairs.size.toULong()).toLong())
                                 if (rawPairs.size > 1 && !cur.preserveEntryOrder) {
-                                    validateNestedMapUniqueCanonicalKeys(rawPairs, null, sortOrder, comparatorName)
+                                    validateNestedMapUniqueCanonicalKeys(rawPairs, null, sortOrder, comparatorName, requireCanonicalNaN)
                                 }
                                 if (rawPairs.isNotEmpty()) {
                                     val stack = pending ?: ArrayList<CborDataItem>(rawPairs.size * 2).also { pending = it }
@@ -774,7 +779,7 @@ internal object CanonicalKeyCompare {
                                 val entries = cur.semanticItems()
                                 total = addExactCanonicalLen(total, headerByteLength(entries.size.toULong()).toLong())
                                 if (entries.size > 1 && !cur.preserveEntryOrder && !isCleanNestedCanonicalMap(cur, entries, sortOrder)) {
-                                    validateNestedMapUniqueCanonicalKeys(null, entries, sortOrder, comparatorName)
+                                    validateNestedMapUniqueCanonicalKeys(null, entries, sortOrder, comparatorName, requireCanonicalNaN)
                                 }
                                 if (entries.isNotEmpty()) {
                                     val stack = pending ?: ArrayList<CborDataItem>(entries.size * 2).also { pending = it }
@@ -920,6 +925,7 @@ internal object CanonicalKeyCompare {
         entries: Map<CborDataItem, CborDataItem>?,
         sortOrder: CanonicalSortOrder,
         comparatorName: String,
+        requireCanonicalNaN: Boolean = true,
     ) {
         val count = rawPairs?.size ?: entries!!.size
         val keys = arrayOfNulls<CborDataItem>(count)
@@ -939,7 +945,7 @@ internal object CanonicalKeyCompare {
         }
         val cmp =
             Comparator<CborDataItem> { a, b ->
-                compare(a, b, sortOrder, comparatorName)
+                compare(a, b, sortOrder, comparatorName, requireCanonicalNaN)
             }
         sortAndRejectDuplicates(
             keys = keys,
@@ -996,6 +1002,7 @@ internal object CanonicalKeyCompare {
         private val sortOrder: CanonicalSortOrder,
         private val mode: CanonicalMode,
         private val comparatorName: String,
+        private val requireCanonicalNaN: Boolean = true,
     ) {
         private val stack = ArrayList<CursorFrame>(8)
 
@@ -1352,7 +1359,7 @@ internal object CanonicalKeyCompare {
             when (cur) {
                 is CborInteger -> pushHeaderOntoStack(cur.majorType.value, cur.ulongValue)
                 is CborSimpleValue, is CborFloat -> {
-                    extractOtherToken(cur, mode) { init, bits ->
+                    extractOtherToken(cur, mode, requireCanonicalNaN) { init, bits ->
                         when (init) {
                             in 0xe0..0xf7 -> stack.add(CursorFrame.RawByte(init))
                             0xf8 -> {
@@ -1413,7 +1420,7 @@ internal object CanonicalKeyCompare {
             when (cur) {
                 is CborInteger -> setHeaderSmallBytes(cur.majorType.value, cur.ulongValue)
                 is CborSimpleValue, is CborFloat -> {
-                    extractOtherToken(cur, mode) { init, bits ->
+                    extractOtherToken(cur, mode, requireCanonicalNaN) { init, bits ->
                         when (init) {
                             in 0xe0..0xf7 -> {
                                 smallBits = init.toULong() shl 56
@@ -1582,9 +1589,10 @@ internal object CanonicalKeyCompare {
         sortOrder: CanonicalSortOrder,
         mode: CanonicalMode,
         comparatorName: String,
+        requireCanonicalNaN: Boolean = true,
     ): Int {
-        val c1 = CanonicalByteCursor(o1, sortOrder, mode, comparatorName)
-        val c2 = CanonicalByteCursor(o2, sortOrder, mode, comparatorName)
+        val c1 = CanonicalByteCursor(o1, sortOrder, mode, comparatorName, requireCanonicalNaN)
+        val c2 = CanonicalByteCursor(o2, sortOrder, mode, comparatorName, requireCanonicalNaN)
 
         while (true) {
             val has1 = c1.ensureAvailable()
