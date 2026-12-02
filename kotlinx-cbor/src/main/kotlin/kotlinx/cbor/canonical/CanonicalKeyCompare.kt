@@ -4,7 +4,6 @@ import kotlinx.cbor.CanonicalMode
 import kotlinx.cbor.CanonicalSortOrder
 import kotlinx.cbor.CborEncoderConfig
 import kotlinx.cbor.CborException
-import kotlinx.cbor.doubleToHalfBits
 import kotlinx.cbor.ktx.readByte
 import kotlinx.cbor.model.AdditionalInfo
 import kotlinx.cbor.model.CborArray
@@ -13,7 +12,6 @@ import kotlinx.cbor.model.CborByteString
 import kotlinx.cbor.model.CborDataItem
 import kotlinx.cbor.model.CborFloat
 import kotlinx.cbor.model.CborInteger
-import kotlinx.cbor.model.CborMajorType
 import kotlinx.cbor.model.CborMap
 import kotlinx.cbor.model.CborOtherType
 import kotlinx.cbor.model.CborSimpleValue
@@ -25,6 +23,7 @@ import kotlinx.cbor.model.previewCborItem
 import kotlinx.cbor.selectShortestFloat
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
+import java.util.Arrays
 import java.util.Comparator
 
 /**
@@ -32,6 +31,20 @@ import java.util.Comparator
  * and pre-sorted [CanonicalMap] encoder fast-path checks.
  */
 internal object CanonicalKeyCompare {
+    private const val UNHANDLED_FAST_PATH: Int = Int.MIN_VALUE
+    private const val MAX_TAG_FAST_DEPTH: Int = 8
+    private const val MAX_STRUCTURAL_DEPTH: Int = 6
+    private const val MAX_RETAINED_CAPACITY: Int = 256
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
+    @Volatile
+    internal var debugCountComparisons: Boolean = false
+
+    @get:JvmSynthetic
+    internal val debugComparisonCount: java.util.concurrent.atomic.AtomicLong =
+        java.util.concurrent.atomic.AtomicLong(0L)
+
     @JvmSynthetic
     internal fun compare(
         o1: CborDataItem,
@@ -40,65 +53,78 @@ internal object CanonicalKeyCompare {
         comparatorName: String,
         requireCanonicalNaN: Boolean = true,
     ): Int {
-        // Tier 1: Zero-allocation scalar fast path for untagged, non-chunked, unlocked scalars.
-        if (o1.tag == null && o2.tag == null && !o1.isRawSliceLocked && !o2.isRawSliceLocked) {
-            if (o1 !is CborArray && o1 !is CborMap && o2 !is CborArray && o2 !is CborMap) {
-                val fast = tryCompareSimpleScalars(o1, o2, sortOrder, comparatorName, requireCanonicalNaN)
-                if (fast != UNHANDLED_FAST_PATH) {
-                    return fast
-                }
-            }
+        if (debugCountComparisons) {
+            debugComparisonCount.incrementAndGet()
         }
 
-        // Tier 2: Full iterative validation, length measurement, and bytewise cursor comparison.
         val mode =
-            if (sortOrder == CanonicalSortOrder.CORE_DETERMINISTIC) {
+            if (!requireCanonicalNaN) {
+                CanonicalMode.NONE
+            } else if (sortOrder == CanonicalSortOrder.CORE_DETERMINISTIC) {
                 CanonicalMode.CORE_DETERMINISTIC
             } else {
                 CanonicalMode.LENGTH_FIRST
             }
-        validateRawEncodedSizeLimit(o1, comparatorName)
-        if (o2 !== o1) {
-            validateRawEncodedSizeLimit(o2, comparatorName)
-        }
 
-        val len1 = validateAndMeasureCanonicalKey(o1, sortOrder, mode, comparatorName, requireCanonicalNaN)
-        val len2 =
-            if (o2 === o1) {
-                len1
+        // Tier 1 & Tier 1.5: Zero-allocation fast paths for unlocked scalars, tagged scalars,
+        // normalized bignums, shallow definite arrays, and clean CanonicalMap-backed maps.
+        if (!o1.isRawSliceLocked && !o2.isRawSliceLocked) {
+            if (o1 !is CborArray && o1 !is CborMap && o2 !is CborArray && o2 !is CborMap) {
+                val fastScalar =
+                    if (o1.tag == null && o2.tag == null) {
+                        tryCompareSimpleScalars(o1, o2, sortOrder, mode, comparatorName)
+                    } else {
+                        tryCompareTaggedScalars(o1, o2, sortOrder, mode, comparatorName)
+                    }
+                if (fastScalar != UNHANDLED_FAST_PATH) {
+                    return fastScalar
+                }
             } else {
-                validateAndMeasureCanonicalKey(o2, sortOrder, mode, comparatorName, requireCanonicalNaN)
+                val fastStructural = tryCompareShallowStructural(o1, o2, sortOrder, mode, comparatorName)
+                if (fastStructural != UNHANDLED_FAST_PATH) {
+                    return fastStructural
+                }
             }
-        if (o1 === o2) return 0
-        if (sortOrder == CanonicalSortOrder.LENGTH_FIRST && len1 != len2) {
-            return len1.compareTo(len2)
         }
-        return compareStreamingCanonicalBytes(o1, o2, sortOrder, mode, comparatorName, requireCanonicalNaN)
-    }
 
-    private const val UNHANDLED_FAST_PATH: Int = Int.MIN_VALUE
+        // Tier 2: Pooled iterative validation, length measurement (LENGTH_FIRST only), and bytewise cursor comparison.
+        val scratch = acquireTier2Scratch()
+        try {
+            if (sortOrder == CanonicalSortOrder.CORE_DETERMINISTIC) {
+                scratch.validateCanonicalKeyOnly(o1, sortOrder, mode, comparatorName)
+                if (o1 === o2) return 0
+                scratch.validateCanonicalKeyOnly(o2, sortOrder, mode, comparatorName)
+            } else {
+                val len1 = scratch.validateAndMeasureFused(o1, sortOrder, mode, comparatorName)
+                if (o1 === o2) return 0
+                val len2 = scratch.validateAndMeasureFused(o2, sortOrder, mode, comparatorName)
+                if (len1 != len2) {
+                    return len1.compareTo(len2)
+                }
+            }
+            return compareStreamingCanonicalBytes(scratch, o1, o2, sortOrder, mode, comparatorName)
+        } finally {
+            releaseTier2Scratch(scratch)
+        }
+    }
 
     private fun tryCompareSimpleScalars(
         o1: CborDataItem,
         o2: CborDataItem,
         sortOrder: CanonicalSortOrder,
+        mode: CanonicalMode,
         comparatorName: String,
-        requireCanonicalNaN: Boolean,
     ): Int {
         if (o1 is CborTextString && o1.chunked) return UNHANDLED_FAST_PATH
         if (o2 is CborTextString && o2.chunked) return UNHANDLED_FAST_PATH
         if (o1 is CborByteString && o1.chunked) return UNHANDLED_FAST_PATH
         if (o2 is CborByteString && o2.chunked) return UNHANDLED_FAST_PATH
 
-        val mode =
-            if (sortOrder == CanonicalSortOrder.CORE_DETERMINISTIC) {
-                CanonicalMode.CORE_DETERMINISTIC
-            } else {
-                CanonicalMode.LENGTH_FIRST
-            }
-
         // Same-type fast paths (most common in TreeMap / batch sorting)
         if (o1 is CborInteger && o2 is CborInteger) {
+            if (o1.hasRawWire) validateCompleteRawSliceIfNeeded(o1, comparatorName)
+            if (o2 !== o1 && o2.hasRawWire) validateCompleteRawSliceIfNeeded(o2, comparatorName)
+            if (o1 === o2) return 0
             if (sortOrder == CanonicalSortOrder.LENGTH_FIRST) {
                 val l1 = headerByteLength(o1.ulongValue)
                 val l2 = headerByteLength(o2.ulongValue)
@@ -125,12 +151,12 @@ internal object CanonicalKeyCompare {
             if (o1 === o2) return 0
             if (len1 != len2) return len1.compareTo(len2)
             if (len1 == 0L) return 0
-            return compareUnchunkedByteStringEqualLength(o1, o2, len1)
+            return compareUnchunkedByteStringEqualLength(o1, 0L, o2, 0L, len1)
         }
 
         // Validate both scalar operands and compute canonical wire lengths + major types
-        val wireLen1 = scalarCanonicalWireLengthAndValidate(o1, mode, comparatorName, requireCanonicalNaN)
-        val wireLen2 = if (o2 === o1) wireLen1 else scalarCanonicalWireLengthAndValidate(o2, mode, comparatorName, requireCanonicalNaN)
+        val wireLen1 = scalarCanonicalWireLengthAndValidate(o1, mode, comparatorName)
+        val wireLen2 = if (o2 === o1) wireLen1 else scalarCanonicalWireLengthAndValidate(o2, mode, comparatorName)
         if (o1 === o2) return 0
 
         if (sortOrder == CanonicalSortOrder.LENGTH_FIRST && wireLen1 != wireLen2) {
@@ -144,18 +170,829 @@ internal object CanonicalKeyCompare {
         // Both have majorType == OTHER (7): CborSimpleValue or CborFloat
         var init1 = 0
         var bits1 = 0uL
-        extractOtherToken(o1, mode, requireCanonicalNaN) { init, bits ->
+        extractOtherToken(o1, mode) { init, bits ->
             init1 = init
             bits1 = bits
         }
         var init2 = 0
         var bits2 = 0uL
-        extractOtherToken(o2, mode, requireCanonicalNaN) { init, bits ->
+        extractOtherToken(o2, mode) { init, bits ->
             init2 = init
             bits2 = bits
         }
         if (init1 != init2) return init1.compareTo(init2)
         return bits1.compareTo(bits2)
+    }
+
+    private fun tryCompareTaggedScalars(
+        o1: CborDataItem,
+        o2: CborDataItem,
+        sortOrder: CanonicalSortOrder,
+        mode: CanonicalMode,
+        comparatorName: String,
+    ): Int {
+        if (o1 is CborTextString && o1.chunked) return UNHANDLED_FAST_PATH
+        if (o2 is CborTextString && o2.chunked) return UNHANDLED_FAST_PATH
+        if (o1 is CborByteString && o1.chunked) return UNHANDLED_FAST_PATH
+        if (o2 is CborByteString && o2.chunked) return UNHANDLED_FAST_PATH
+
+        val tagDepthCheck1 = countTagsMax(o1.tag)
+        if (tagDepthCheck1 < 0) return UNHANDLED_FAST_PATH
+        val tagDepthCheck2 = if (o2 === o1) tagDepthCheck1 else countTagsMax(o2.tag)
+        if (tagDepthCheck2 < 0) return UNHANDLED_FAST_PATH
+
+        val wireLen1 = validateAndMeasureUnlockedScalar(o1, mode, comparatorName)
+        val wireLen2 = if (o2 === o1) wireLen1 else validateAndMeasureUnlockedScalar(o2, mode, comparatorName)
+        if (o1 === o2) return 0
+
+        if (sortOrder == CanonicalSortOrder.LENGTH_FIRST && wireLen1 != wireLen2) {
+            return wireLen1.compareTo(wireLen2)
+        }
+
+        return compareValidatedUnlockedScalarsBytewise(o1, o2, mode)
+    }
+
+    private fun countTagsMax(tag: CborTag?): Int {
+        var count = 0
+        var cur = tag
+        while (cur != null) {
+            count++
+            if (count > MAX_TAG_FAST_DEPTH) return -1
+            cur = cur.tag
+        }
+        return count
+    }
+
+    private fun tagAtFromOutermost(
+        innermost: CborTag?,
+        totalDepth: Int,
+        stepFromOutermost: Int,
+    ): ULong {
+        var hops = totalDepth - 1 - stepFromOutermost
+        var cur = innermost!!
+        while (hops > 0) {
+            cur = cur.tag!!
+            hops--
+        }
+        return cur.ulongValue
+    }
+
+    private fun validateCompleteRawSliceIfNeeded(
+        item: CborDataItem,
+        comparatorName: String,
+    ) {
+        if (item.hasCompleteRawSlice()) {
+            val raw = completeRawSliceSize(item)
+            if (raw > Long.MAX_VALUE.toULong()) {
+                throwOversizedKey(comparatorName, raw)
+            }
+        }
+    }
+
+    private fun validateAndMeasureUnlockedScalar(
+        item: CborDataItem,
+        mode: CanonicalMode,
+        comparatorName: String,
+    ): Long {
+        val innerTag = item.tag
+        if (innerTag != null) {
+            CborBignum.validateNormalizableTagChain(item)
+        }
+        if (item.hasCompleteRawSlice()) {
+            val raw = completeRawSliceSize(item)
+            if (raw > Long.MAX_VALUE.toULong()) {
+                throwOversizedKey(comparatorName, raw)
+            }
+        }
+        val rawTagSize = if (!item.hasCompleteRawSlice() && innerTag != null) nonSlicedTagChainSize(innerTag, comparatorName) else 0uL
+
+        return when (item) {
+            is CborInteger -> {
+                if (!item.hasCompleteRawSlice() && innerTag != null) {
+                    val rawBody = rawBodyBytesOr(item, headerByteLength(item.ulongValue).toULong())
+                    addCheckedEncodedSize(rawTagSize, rawBody, comparatorName)
+                }
+                val outerWire = canonicalTagChainWireLength(innerTag)
+                addExactCanonicalLen(outerWire, headerByteLength(item.ulongValue).toLong())
+            }
+            is CborByteString -> {
+                val rawPayloadLen = unchunkedByteStringLengthAndValidate(item, comparatorName)
+                if (!item.hasCompleteRawSlice() && innerTag != null) {
+                    val rawBody =
+                        rawBodyBytesOr(
+                            item,
+                            headerByteLength(rawPayloadLen.toULong()).toULong() + rawPayloadLen.toULong(),
+                        )
+                    addCheckedEncodedSize(rawTagSize, rawBody, comparatorName)
+                }
+                if (innerTag != null && (innerTag.ulongValue == 2uL || innerTag.ulongValue == 3uL)) {
+                    unchunkedBignumCanonicalWireLength(item, innerTag)
+                } else {
+                    val outerWire = canonicalTagChainWireLength(innerTag)
+                    val bodyWire = headerByteLength(rawPayloadLen.toULong()).toLong() + rawPayloadLen
+                    addExactCanonicalLen(outerWire, bodyWire)
+                }
+            }
+            is CborTextString -> {
+                val utf8Len = unchunkedTextUtf8LengthAndValidate(item, comparatorName)
+                if (!item.hasCompleteRawSlice() && innerTag != null) {
+                    val rawBody =
+                        rawBodyBytesOr(
+                            item,
+                            headerByteLength(utf8Len.toULong()).toULong() + utf8Len.toULong(),
+                        )
+                    addCheckedEncodedSize(rawTagSize, rawBody, comparatorName)
+                }
+                val outerWire = canonicalTagChainWireLength(innerTag)
+                val bodyWire = headerByteLength(utf8Len.toULong()).toLong() + utf8Len
+                addExactCanonicalLen(outerWire, bodyWire)
+            }
+            is CborSimpleValue, is CborFloat -> {
+                val bodyWire = scalarCanonicalWireLengthAndValidate(item, mode, comparatorName)
+                if (!item.hasCompleteRawSlice() && innerTag != null) {
+                    val rawBody = rawBodyBytesOr(item, item.encodedSize())
+                    addCheckedEncodedSize(rawTagSize, rawBody, comparatorName)
+                }
+                val outerWire = canonicalTagChainWireLength(innerTag)
+                addExactCanonicalLen(outerWire, bodyWire)
+            }
+            else -> error("Expected scalar item")
+        }
+    }
+
+    private fun unchunkedBignumCanonicalWireLength(
+        item: CborByteString,
+        innerTag: CborTag,
+    ): Long {
+        val outerWire = canonicalTagChainWireLength(innerTag.tag)
+        val rawArr = item.rawPayloadByteArrayOrNull()
+        if (rawArr != null) {
+            val off = item.rawPayloadByteArrayOffset()
+            val end = off + item.rawPayloadByteArrayLength()
+            var p = off
+            while (p < end && rawArr[p] == 0.toByte()) {
+                p++
+            }
+            val strippedLen = (end - p).toLong()
+            if (strippedLen <= 8L) {
+                var mag = 0uL
+                while (p < end) {
+                    mag = (mag shl 8) or (rawArr[p].toULong() and 0xffuL)
+                    p++
+                }
+                return addExactCanonicalLen(outerWire, headerByteLength(mag).toLong())
+            }
+            val bodyBytes = 1L + headerByteLength(strippedLen.toULong()).toLong() + strippedLen
+            return addExactCanonicalLen(outerWire, bodyBytes)
+        }
+
+        val buf = item.cachedBufferOrNull()
+        val seg: MemorySegment
+        var p: Long
+        val end: Long
+        if (buf != null) {
+            seg = buf.contentSlice()
+            p = 0L
+            end = seg.byteSize()
+        } else {
+            val raw = requireNotNull(item.cborSnapshot())
+            seg = raw
+            p = AdditionalInfo.ofByte(raw.readByte(0L)).definiteHeaderSize("Invalid byte string header").toLong()
+            end = raw.byteSize()
+        }
+        while (p < end && seg.get(ValueLayout.JAVA_BYTE, p) == 0.toByte()) {
+            p++
+        }
+        val strippedLen = end - p
+        if (strippedLen <= 8L) {
+            var mag = 0uL
+            while (p < end) {
+                mag = (mag shl 8) or (seg.get(ValueLayout.JAVA_BYTE, p).toULong() and 0xffuL)
+                p++
+            }
+            return addExactCanonicalLen(outerWire, headerByteLength(mag).toLong())
+        }
+        val bodyBytes = 1L + headerByteLength(strippedLen.toULong()).toLong() + strippedLen
+        return addExactCanonicalLen(outerWire, bodyBytes)
+    }
+
+    private inline fun inspectUnlockedScalarBody(
+        item: CborDataItem,
+        mode: CanonicalMode,
+        onInspected: (
+            effOuterTag: CborTag?,
+            effMajor: Int,
+            effArg: ULong,
+            otherInit: Int,
+            bstrSkipZeros: Long,
+        ) -> Unit,
+    ) {
+        val innerTag = item.tag
+        when (item) {
+            is CborInteger -> {
+                onInspected(innerTag, item.majorType.value, item.ulongValue, 0, 0L)
+            }
+            is CborByteString -> {
+                if (innerTag != null && (innerTag.ulongValue == 2uL || innerTag.ulongValue == 3uL)) {
+                    val rawArr = item.rawPayloadByteArrayOrNull()
+                    if (rawArr != null) {
+                        val off = item.rawPayloadByteArrayOffset()
+                        val end = off + item.rawPayloadByteArrayLength()
+                        var p = off
+                        while (p < end && rawArr[p] == 0.toByte()) {
+                            p++
+                        }
+                        val strippedLen = end - p
+                        if (strippedLen <= 8) {
+                            var mag = 0uL
+                            var q = p
+                            while (q < end) {
+                                mag = (mag shl 8) or (rawArr[q].toULong() and 0xffuL)
+                                q++
+                            }
+                            val demotedMajor = if (innerTag.ulongValue == 2uL) 0 else 1
+                            onInspected(innerTag.tag, demotedMajor, mag, 0, 0L)
+                        } else {
+                            onInspected(innerTag, 2, strippedLen.toULong(), 0, (p - off).toLong())
+                        }
+                    } else {
+                        val buf = item.cachedBufferOrNull()
+                        val seg: MemorySegment
+                        val start: Long
+                        val end: Long
+                        if (buf != null) {
+                            seg = buf.contentSlice()
+                            start = 0L
+                            end = seg.byteSize()
+                        } else {
+                            val raw = requireNotNull(item.cborSnapshot())
+                            seg = raw
+                            start = AdditionalInfo.ofByte(raw.readByte(0L)).definiteHeaderSize("Invalid byte string header").toLong()
+                            end = raw.byteSize()
+                        }
+                        var p = start
+                        while (p < end && seg.get(ValueLayout.JAVA_BYTE, p) == 0.toByte()) {
+                            p++
+                        }
+                        val strippedLen = end - p
+                        if (strippedLen <= 8L) {
+                            var mag = 0uL
+                            var q = p
+                            while (q < end) {
+                                mag = (mag shl 8) or (seg.get(ValueLayout.JAVA_BYTE, q).toULong() and 0xffuL)
+                                q++
+                            }
+                            val demotedMajor = if (innerTag.ulongValue == 2uL) 0 else 1
+                            onInspected(innerTag.tag, demotedMajor, mag, 0, 0L)
+                        } else {
+                            onInspected(innerTag, 2, strippedLen.toULong(), 0, p - start)
+                        }
+                    }
+                } else {
+                    val len = unchunkedByteStringFastLength(item)
+                    onInspected(innerTag, 2, len.toULong(), 0, 0L)
+                }
+            }
+            is CborTextString -> {
+                val len = unchunkedTextFastLength(item)
+                onInspected(innerTag, 3, len.toULong(), 0, 0L)
+            }
+            is CborSimpleValue, is CborFloat -> {
+                var initByte = 0
+                var payloadBits = 0uL
+                extractOtherToken(item, mode) { init, bits ->
+                    initByte = init
+                    payloadBits = bits
+                }
+                onInspected(innerTag, 7, payloadBits, initByte, 0L)
+            }
+            else -> error("Expected scalar item")
+        }
+    }
+
+    private fun unchunkedByteStringFastLength(item: CborByteString): Long {
+        val buf = item.cachedBufferOrNull()
+        if (buf != null) return buf.limit
+        val raw = requireNotNull(item.cborSnapshot())
+        val hdr = AdditionalInfo.ofByte(raw.readByte(0L)).definiteHeaderSize("Invalid byte string header").toLong()
+        return raw.byteSize() - hdr
+    }
+
+    private fun unchunkedTextFastLength(item: CborTextString): Long {
+        val buf = item.cachedBufferOrNull()
+        if (buf != null) return buf.limit
+        val str = item.cachedValueOrNull()
+        if (str != null) return computeUtf8ByteLengthValidating(str)
+        val raw = requireNotNull(item.cborSnapshot())
+        val hdr = AdditionalInfo.ofByte(raw.readByte(0L)).definiteHeaderSize("Invalid text string header").toLong()
+        return raw.byteSize() - hdr
+    }
+
+    private fun compareOuterTagChainsAndBodyMajor(
+        outerTag1: CborTag?,
+        bodyMajor1: Int,
+        outerTag2: CborTag?,
+        bodyMajor2: Int,
+    ): Int {
+        if (outerTag1 === outerTag2) {
+            return bodyMajor1.compareTo(bodyMajor2)
+        }
+        // Fast single-tag common case (e.g. Tag 32, Tag 0, Tag 1, Tag 2/3, Tag 121, Tag 102)
+        if (outerTag1 != null && outerTag1.tag == null && outerTag2 != null && outerTag2.tag == null) {
+            val c = outerTag1.ulongValue.compareTo(outerTag2.ulongValue)
+            return if (c != 0) c else bodyMajor1.compareTo(bodyMajor2)
+        }
+        val d1 = countTagsExact(outerTag1)
+        val d2 = countTagsExact(outerTag2)
+        val common = minOf(d1, d2)
+        var step = 0
+        while (step < common) {
+            val t1 = tagAtFromOutermost(outerTag1, d1, step)
+            val t2 = tagAtFromOutermost(outerTag2, d2, step)
+            if (t1 != t2) return t1.compareTo(t2)
+            step++
+        }
+        if (d1 != d2) {
+            return if (d1 > d2) {
+                6.compareTo(bodyMajor2)
+            } else {
+                bodyMajor1.compareTo(6)
+            }
+        }
+        return bodyMajor1.compareTo(bodyMajor2)
+    }
+
+    private fun countTagsExact(tag: CborTag?): Int {
+        var count = 0
+        var cur = tag
+        while (cur != null) {
+            count++
+            cur = cur.tag
+        }
+        return count
+    }
+
+    private fun compareValidatedUnlockedScalarsBytewise(
+        o1: CborDataItem,
+        o2: CborDataItem,
+        mode: CanonicalMode,
+    ): Int {
+        if (o1 === o2) return 0
+        var tag1: CborTag? = null
+        var major1 = 0
+        var arg1 = 0uL
+        var init1 = 0
+        var skip1 = 0L
+        inspectUnlockedScalarBody(o1, mode) { t, m, a, i, s ->
+            tag1 = t
+            major1 = m
+            arg1 = a
+            init1 = i
+            skip1 = s
+        }
+
+        var tag2: CborTag? = null
+        var major2 = 0
+        var arg2 = 0uL
+        var init2 = 0
+        var skip2 = 0L
+        inspectUnlockedScalarBody(o2, mode) { t, m, a, i, s ->
+            tag2 = t
+            major2 = m
+            arg2 = a
+            init2 = i
+            skip2 = s
+        }
+
+        val prefixCmp = compareOuterTagChainsAndBodyMajor(tag1, major1, tag2, major2)
+        if (prefixCmp != 0) return prefixCmp
+
+        return when (major1) {
+            0, 1 -> arg1.compareTo(arg2)
+            2 -> {
+                val lenCmp = arg1.compareTo(arg2)
+                if (lenCmp != 0) return lenCmp
+                val len = arg1.toLong()
+                if (len == 0L) return 0
+                compareUnchunkedByteStringEqualLength(o1 as CborByteString, skip1, o2 as CborByteString, skip2, len)
+            }
+            3 -> {
+                val lenCmp = arg1.compareTo(arg2)
+                if (lenCmp != 0) return lenCmp
+                val len = arg1.toLong()
+                if (len == 0L) return 0
+                compareEqualLengthUnchunkedText(o1 as CborTextString, o2 as CborTextString, len)
+            }
+            7 -> {
+                if (init1 != init2) return init1.compareTo(init2)
+                arg1.compareTo(arg2)
+            }
+            else -> error("Unexpected scalar major type: $major1")
+        }
+    }
+
+    // --- Tier 1.5: Zero-Allocation Shallow Structural Fast Path ---
+
+    private const val SHALLOW_UNHANDLED: Long = -1L
+    private const val SHALLOW_OVERSIZED_CHECK_THRESHOLD: Long = 1L shl 30
+
+    private fun tryCompareShallowStructural(
+        o1: CborDataItem,
+        o2: CborDataItem,
+        sortOrder: CanonicalSortOrder,
+        mode: CanonicalMode,
+        comparatorName: String,
+    ): Int {
+        val checkRawLimit1 = o1.hasRawWire
+        val len1 = validateAndMeasureShallow(o1, sortOrder, mode, comparatorName, 0)
+        if (len1 == SHALLOW_UNHANDLED) return UNHANDLED_FAST_PATH
+        if (checkRawLimit1 || len1 >= SHALLOW_OVERSIZED_CHECK_THRESHOLD) {
+            rawEncodedSizeValidating(o1, comparatorName)
+        }
+        if (o1 === o2) return 0
+
+        val checkRawLimit2 = o2.hasRawWire
+        val len2 = validateAndMeasureShallow(o2, sortOrder, mode, comparatorName, 0)
+        if (len2 == SHALLOW_UNHANDLED) return UNHANDLED_FAST_PATH
+        if (checkRawLimit2 || len2 >= SHALLOW_OVERSIZED_CHECK_THRESHOLD) {
+            rawEncodedSizeValidating(o2, comparatorName)
+        }
+
+        if (sortOrder == CanonicalSortOrder.LENGTH_FIRST && len1 != len2) {
+            return len1.compareTo(len2)
+        }
+
+        return compareShallowValidatedBytewise(o1, o2, mode)
+    }
+
+    private fun validateAndMeasureShallow(
+        item: CborDataItem,
+        sortOrder: CanonicalSortOrder,
+        mode: CanonicalMode,
+        comparatorName: String,
+        depth: Int,
+    ): Long {
+        if (item.isRawSliceLocked) return SHALLOW_UNHANDLED
+        if (countTagsMax(item.tag) < 0) return SHALLOW_UNHANDLED
+
+        if (item !is CborArray && item !is CborMap) {
+            if (item is CborTextString && item.chunked) return SHALLOW_UNHANDLED
+            if (item is CborByteString && item.chunked) return SHALLOW_UNHANDLED
+            if (item is CborByteString) {
+                val buf = item.cachedBufferOrNull()
+                if (buf != null && buf.limit >= SHALLOW_OVERSIZED_CHECK_THRESHOLD) {
+                    return SHALLOW_UNHANDLED
+                }
+            }
+            return validateAndMeasureUnlockedScalar(item, mode, comparatorName)
+        }
+
+        if (depth >= MAX_STRUCTURAL_DEPTH) return SHALLOW_UNHANDLED
+        if (item.tag != null) {
+            CborBignum.validateNormalizableTagChain(item)
+        }
+        val outerWire = canonicalTagChainWireLength(item.tag)
+
+        when (item) {
+            is CborArray -> {
+                if (item.chunked && item.preserveIndefiniteFraming) return SHALLOW_UNHANDLED
+                item.ensureMaterializedForRead()
+                val arr = item.rawArrayOrNull()
+                if (arr != null) {
+                    val n = arr.size
+                    var total = addExactCanonicalLen(outerWire, headerByteLength(n.toULong()).toLong())
+                    for (i in 0 until n) {
+                        val childLen = validateAndMeasureShallow(arr[i], sortOrder, mode, comparatorName, depth + 1)
+                        if (childLen == SHALLOW_UNHANDLED) return SHALLOW_UNHANDLED
+                        total = addExactCanonicalLen(total, childLen)
+                    }
+                    return total
+                }
+                val list = item.rawListOrNull() ?: return SHALLOW_UNHANDLED
+                val n = list.size
+                var total = addExactCanonicalLen(outerWire, headerByteLength(n.toULong()).toLong())
+                for (i in 0 until n) {
+                    val childLen = validateAndMeasureShallow(list[i], sortOrder, mode, comparatorName, depth + 1)
+                    if (childLen == SHALLOW_UNHANDLED) return SHALLOW_UNHANDLED
+                    total = addExactCanonicalLen(total, childLen)
+                }
+                return total
+            }
+
+            is CborMap -> {
+                if (item.preserveEntryOrder || item.internalEntryPairs() != null) return SHALLOW_UNHANDLED
+                item.ensureMaterializedForRead()
+                val backing = item.mapStorageOrNull()
+                if (backing == null) {
+                    val flat = item.flatKvsOrNull() ?: return SHALLOW_UNHANDLED
+                    if (flat.isEmpty()) {
+                        return addExactCanonicalLen(outerWire, 1L)
+                    }
+                    if (flat.size == 2) {
+                        var total = addExactCanonicalLen(outerWire, 1L)
+                        val kLen = validateAndMeasureShallow(flat[0], sortOrder, mode, comparatorName, depth + 1)
+                        if (kLen == SHALLOW_UNHANDLED) return SHALLOW_UNHANDLED
+                        val vLen = validateAndMeasureShallow(flat[1], sortOrder, mode, comparatorName, depth + 1)
+                        if (vLen == SHALLOW_UNHANDLED) return SHALLOW_UNHANDLED
+                        total = addExactCanonicalLen(total, kLen)
+                        return addExactCanonicalLen(total, vLen)
+                    }
+                    return SHALLOW_UNHANDLED
+                }
+                if (backing.isEmpty()) {
+                    return addExactCanonicalLen(outerWire, 1L)
+                }
+                if (backing !is CanonicalMap) {
+                    return SHALLOW_UNHANDLED
+                }
+                val sameOrder = backing.isCleanForSortOrder(sortOrder)
+                if (!sameOrder && !backing.isCleanForAnyStandardSortOrder()) {
+                    return SHALLOW_UNHANDLED
+                }
+                val n = backing.ensureCleanSnapshot()
+                val ks = backing.cleanSnapshotKeysOrNull() ?: return SHALLOW_UNHANDLED
+                val vs = backing.cleanSnapshotValuesOrNull() ?: return SHALLOW_UNHANDLED
+                var total = addExactCanonicalLen(outerWire, headerByteLength(n.toULong()).toLong())
+                var prevK: CborDataItem? = null
+                var prevKLen = 0L
+                for (i in 0 until n) {
+                    val k = ks[i]!!
+                    val kLen = validateAndMeasureShallow(k, sortOrder, mode, comparatorName, depth + 1)
+                    if (kLen == SHALLOW_UNHANDLED) return SHALLOW_UNHANDLED
+                    if (!sameOrder && prevK != null) {
+                        val ord =
+                            if (sortOrder == CanonicalSortOrder.LENGTH_FIRST && prevKLen != kLen) {
+                                prevKLen.compareTo(kLen)
+                            } else {
+                                compareShallowValidatedBytewise(prevK, k, mode)
+                            }
+                        if (ord >= 0) return SHALLOW_UNHANDLED
+                    }
+                    val vLen = validateAndMeasureShallow(vs[i]!!, sortOrder, mode, comparatorName, depth + 1)
+                    if (vLen == SHALLOW_UNHANDLED) return SHALLOW_UNHANDLED
+                    total = addExactCanonicalLen(total, kLen)
+                    total = addExactCanonicalLen(total, vLen)
+                    prevK = k
+                    prevKLen = kLen
+                }
+                return total
+            }
+        }
+    }
+
+    private fun compareShallowValidatedBytewise(
+        a: CborDataItem,
+        b: CborDataItem,
+        mode: CanonicalMode,
+    ): Int {
+        if (a === b) return 0
+        val aIsContainer = a is CborArray || a is CborMap
+        val bIsContainer = b is CborArray || b is CborMap
+        if (!aIsContainer && !bIsContainer) {
+            return compareValidatedUnlockedScalarsBytewise(a, b, mode)
+        }
+
+        val outerTagA: CborTag?
+        val majorA: Int
+        if (aIsContainer) {
+            outerTagA = a.tag
+            majorA = if (a is CborArray) 4 else 5
+        } else {
+            var t: CborTag? = null
+            var m = 0
+            inspectUnlockedScalarBody(a, mode) { tag, maj, _, _, _ ->
+                t = tag
+                m = maj
+            }
+            outerTagA = t
+            majorA = m
+        }
+
+        val outerTagB: CborTag?
+        val majorB: Int
+        if (bIsContainer) {
+            outerTagB = b.tag
+            majorB = if (b is CborArray) 4 else 5
+        } else {
+            var t: CborTag? = null
+            var m = 0
+            inspectUnlockedScalarBody(b, mode) { tag, maj, _, _, _ ->
+                t = tag
+                m = maj
+            }
+            outerTagB = t
+            majorB = m
+        }
+
+        val prefixCmp = compareOuterTagChainsAndBodyMajor(outerTagA, majorA, outerTagB, majorB)
+        if (prefixCmp != 0) return prefixCmp
+
+        return when (majorA) {
+            4 -> {
+                val arrA = a as CborArray
+                val arrB = b as CborArray
+                val rawArrA = arrA.rawArrayOrNull()
+                val rawArrB = arrB.rawArrayOrNull()
+                val listA = if (rawArrA == null) arrA.rawListOrNull()!! else null
+                val listB = if (rawArrB == null) arrB.rawListOrNull()!! else null
+                val sizeA = rawArrA?.size ?: listA!!.size
+                val sizeB = rawArrB?.size ?: listB!!.size
+                if (sizeA != sizeB) return sizeA.toULong().compareTo(sizeB.toULong())
+                for (i in 0 until sizeA) {
+                    val elemA = rawArrA?.get(i) ?: listA!![i]
+                    val elemB = rawArrB?.get(i) ?: listB!![i]
+                    val cmp = compareShallowValidatedBytewise(elemA, elemB, mode)
+                    if (cmp != 0) return cmp
+                }
+                0
+            }
+            5 -> {
+                val mapA = a as CborMap
+                val mapB = b as CborMap
+                val countA = shallowMapCount(mapA)
+                val countB = shallowMapCount(mapB)
+                if (countA != countB) return countA.toULong().compareTo(countB.toULong())
+                if (countA == 0) return 0
+                if (countA == 1) {
+                    val kA = shallowMapKeyAt(mapA, 0)
+                    val kB = shallowMapKeyAt(mapB, 0)
+                    val kc = compareShallowValidatedBytewise(kA, kB, mode)
+                    if (kc != 0) return kc
+                    val vA = shallowMapValAt(mapA, 0)
+                    val vB = shallowMapValAt(mapB, 0)
+                    return compareShallowValidatedBytewise(vA, vB, mode)
+                }
+                val ksA = (mapA.mapStorageOrNull() as CanonicalMap).cleanSnapshotKeysOrNull()!!
+                val vsA = (mapA.mapStorageOrNull() as CanonicalMap).cleanSnapshotValuesOrNull()!!
+                val ksB = (mapB.mapStorageOrNull() as CanonicalMap).cleanSnapshotKeysOrNull()!!
+                val vsB = (mapB.mapStorageOrNull() as CanonicalMap).cleanSnapshotValuesOrNull()!!
+                for (i in 0 until countA) {
+                    val kc = compareShallowValidatedBytewise(ksA[i]!!, ksB[i]!!, mode)
+                    if (kc != 0) return kc
+                    val vc = compareShallowValidatedBytewise(vsA[i]!!, vsB[i]!!, mode)
+                    if (vc != 0) return vc
+                }
+                0
+            }
+            else -> error("Unexpected container major type: $majorA")
+        }
+    }
+
+    private fun shallowMapCount(map: CborMap): Int {
+        val backing = map.mapStorageOrNull()
+        if (backing != null) return backing.size
+        return map.flatKvsOrNull()!!.size ushr 1
+    }
+
+    private fun shallowMapKeyAt(
+        map: CborMap,
+        index: Int,
+    ): CborDataItem {
+        val backing = map.mapStorageOrNull()
+        if (backing is CanonicalMap) {
+            return backing.cleanSnapshotKeysOrNull()!![index]!!
+        }
+        return map.flatKvsOrNull()!![index shl 1]
+    }
+
+    private fun shallowMapValAt(
+        map: CborMap,
+        index: Int,
+    ): CborDataItem {
+        val backing = map.mapStorageOrNull()
+        if (backing is CanonicalMap) {
+            return backing.cleanSnapshotValuesOrNull()!![index]!!
+        }
+        return map.flatKvsOrNull()!![(index shl 1) + 1]
+    }
+
+    // --- Scalar Validation Helpers for CanonicalMap Single-Pass Normalization ---
+
+    @JvmSynthetic
+    internal fun validateScalarTagChainSize(
+        item: CborDataItem,
+        comparatorName: String,
+        bodyBytes: ULong,
+    ) {
+        if (item.hasCompleteRawSlice()) {
+            val raw = completeRawSliceSize(item)
+            if (raw > Long.MAX_VALUE.toULong()) {
+                throwOversizedKey(comparatorName, raw)
+            }
+            return
+        }
+        val tagBytes = nonSlicedTagChainSize(item.tag, comparatorName)
+        addCheckedEncodedSize(tagBytes, bodyBytes, comparatorName)
+    }
+
+    private fun rawBodyBytesOr(
+        item: CborDataItem,
+        fallback: ULong,
+    ): ULong {
+        val rb = item.rawByteSizeOrNull()
+        return if (rb != null) rb.toULong() else fallback
+    }
+
+    @JvmSynthetic
+    internal fun validateByteStringSizeForKey(
+        item: CborByteString,
+        comparatorName: String,
+    ) {
+        if (!item.chunked) {
+            val payloadLen = unchunkedByteStringLengthAndValidate(item, comparatorName)
+            if (!item.hasCompleteRawSlice() && item.tag != null) {
+                val tagBytes = nonSlicedTagChainSize(item.tag, comparatorName)
+                val bodyBytes =
+                    rawBodyBytesOr(
+                        item,
+                        headerByteLength(payloadLen.toULong()).toULong() + payloadLen.toULong(),
+                    )
+                addCheckedEncodedSize(tagBytes, bodyBytes, comparatorName)
+            }
+            return
+        }
+        if (item.hasCompleteRawSlice()) {
+            val raw = completeRawSliceSize(item)
+            if (raw > Long.MAX_VALUE.toULong()) {
+                throwOversizedKey(comparatorName, raw)
+            }
+        }
+        var rawTotal =
+            if (item.hasCompleteRawSlice()) {
+                0uL
+            } else {
+                val tagBytes = nonSlicedTagChainSize(item.tag, comparatorName)
+                addCheckedEncodedSize(tagBytes, rawBodyBytesOr(item, 2uL), comparatorName)
+            }
+        var canonicalPayload = 0L
+        val chunks = item.previewChunks()
+        for (i in 0 until chunks.size) {
+            val chunk = chunks[i]
+            if (chunk.chunked || chunk.tag != null) {
+                throw CborException("Byte string chunks must be untagged and definite")
+            }
+            val chunkLen = unchunkedByteStringLengthAndValidate(chunk, comparatorName)
+            canonicalPayload = addExactCanonicalLen(canonicalPayload, chunkLen)
+            if (!item.hasCompleteRawSlice() && item.rawByteSizeOrNull() == null) {
+                val chunkRaw =
+                    rawBodyBytesOr(
+                        chunk,
+                        headerByteLength(chunkLen.toULong()).toULong() + chunkLen.toULong(),
+                    )
+                rawTotal = addCheckedEncodedSize(rawTotal, chunkRaw, comparatorName)
+            }
+        }
+    }
+
+    @JvmSynthetic
+    internal fun validateTextStringForKey(
+        item: CborTextString,
+        comparatorName: String,
+    ) {
+        if (!item.chunked) {
+            val utf8Len = unchunkedTextUtf8LengthAndValidate(item, comparatorName)
+            if (!item.hasCompleteRawSlice() && item.tag != null) {
+                val tagBytes = nonSlicedTagChainSize(item.tag, comparatorName)
+                val bodyBytes =
+                    rawBodyBytesOr(
+                        item,
+                        headerByteLength(utf8Len.toULong()).toULong() + utf8Len.toULong(),
+                    )
+                addCheckedEncodedSize(tagBytes, bodyBytes, comparatorName)
+            }
+            return
+        }
+        if (item.hasCompleteRawSlice()) {
+            val raw = completeRawSliceSize(item)
+            if (raw > Long.MAX_VALUE.toULong()) {
+                throwOversizedKey(comparatorName, raw)
+            }
+        }
+        var rawTotal =
+            if (item.hasCompleteRawSlice()) {
+                0uL
+            } else {
+                val tagBytes = nonSlicedTagChainSize(item.tag, comparatorName)
+                addCheckedEncodedSize(tagBytes, rawBodyBytesOr(item, 2uL), comparatorName)
+            }
+        var canonicalPayload = 0L
+        val chunks = item.previewChunks()
+        for (i in 0 until chunks.size) {
+            val chunk = chunks[i]
+            if (chunk.chunked || chunk.tag != null) {
+                throw CborException("Text string chunks must be untagged and definite")
+            }
+            val chunkLen = unchunkedTextUtf8LengthAndValidate(chunk, comparatorName)
+            canonicalPayload = addExactCanonicalLen(canonicalPayload, chunkLen)
+            if (!item.hasCompleteRawSlice() && item.rawByteSizeOrNull() == null) {
+                val chunkRaw =
+                    rawBodyBytesOr(
+                        chunk,
+                        headerByteLength(chunkLen.toULong()).toULong() + chunkLen.toULong(),
+                    )
+                rawTotal = addCheckedEncodedSize(rawTotal, chunkRaw, comparatorName)
+            }
+        }
     }
 
     private fun scalarCanonicalWireLengthAndValidate(
@@ -452,19 +1289,42 @@ internal object CanonicalKeyCompare {
 
     private fun compareUnchunkedByteStringEqualLength(
         a: CborByteString,
+        skipA: Long,
         b: CborByteString,
+        skipB: Long,
         byteLen: Long,
     ): Int {
+        if (byteLen <= 0L) return 0
+        val arrA = a.rawPayloadByteArrayOrNull()
+        val arrB = b.rawPayloadByteArrayOrNull()
+        if (arrA != null && arrB != null && byteLen <= Int.MAX_VALUE.toLong()) {
+            val startA = a.rawPayloadByteArrayOffset() + skipA.toInt()
+            val startB = b.rawPayloadByteArrayOffset() + skipB.toInt()
+            val n = byteLen.toInt()
+            val b0A = arrA[startA].toInt() and 0xff
+            val b0B = arrB[startB].toInt() and 0xff
+            if (b0A != b0B) return b0A.compareTo(b0B)
+            if (n > 1) {
+                val mismatch = Arrays.mismatch(arrA, startA + 1, startA + n, arrB, startB + 1, startB + n)
+                if (mismatch >= 0) {
+                    val ba = arrA[startA + 1 + mismatch].toInt() and 0xff
+                    val bb = arrB[startB + 1 + mismatch].toInt() and 0xff
+                    return ba.compareTo(bb)
+                }
+            }
+            return 0
+        }
+
         val segA: MemorySegment
         val offA: Long
         val bufA = a.cachedBufferOrNull()
         if (bufA != null) {
             segA = bufA.contentSlice()
-            offA = 0L
+            offA = skipA
         } else {
             val rawA = requireNotNull(a.cborSnapshot())
             segA = rawA
-            offA = AdditionalInfo.ofByte(rawA.readByte(0L)).definiteHeaderSize("Invalid byte string header").toLong()
+            offA = AdditionalInfo.ofByte(rawA.readByte(0L)).definiteHeaderSize("Invalid byte string header").toLong() + skipA
         }
 
         val segB: MemorySegment
@@ -472,11 +1332,11 @@ internal object CanonicalKeyCompare {
         val bufB = b.cachedBufferOrNull()
         if (bufB != null) {
             segB = bufB.contentSlice()
-            offB = 0L
+            offB = skipB
         } else {
             val rawB = requireNotNull(b.cborSnapshot())
             segB = rawB
-            offB = AdditionalInfo.ofByte(rawB.readByte(0L)).definiteHeaderSize("Invalid byte string header").toLong()
+            offB = AdditionalInfo.ofByte(rawB.readByte(0L)).definiteHeaderSize("Invalid byte string header").toLong() + skipB
         }
 
         return compareSegmentsEqualLength(segA, offA, segB, offB, byteLen)
@@ -521,6 +1381,24 @@ internal object CanonicalKeyCompare {
             else -> 9
         }
 
+    private fun rawContainerHeaderBytes(
+        chunked: Boolean,
+        count: Int,
+        headerWidthIndicator: Byte,
+    ): ULong {
+        if (chunked) return 2uL
+        val minBytes = headerByteLength(count.toULong()).toULong()
+        val explicitBytes =
+            when (headerWidthIndicator.toInt()) {
+                0 -> 2uL
+                1 -> 3uL
+                2 -> 5uL
+                3 -> 9uL
+                else -> return minBytes
+            }
+        return maxOf(minBytes, explicitBytes)
+    }
+
     private fun throwOversizedKey(
         comparatorName: String,
         invalidSize: ULong,
@@ -530,127 +1408,676 @@ internal object CanonicalKeyCompare {
         )
     }
 
-    /**
-     * Validates `root.encodedSize() <= Long.MAX_VALUE` iteratively without materializing
-     * `CborTextString.longByteBuffer` `ByteArray` allocations.
-     */
-    private fun validateRawEncodedSizeLimit(
+    // --- Tier 2 Pooled Validation & Length Measurement ---
+
+    private val tier2Pool: ThreadLocal<Tier2Scratch> = ThreadLocal.withInitial { Tier2Scratch(pooled = true) }
+
+    private fun acquireTier2Scratch(): Tier2Scratch {
+        val tl = tier2Pool.get()
+        if (!tl.inUse) {
+            tl.inUse = true
+            return tl
+        }
+        return Tier2Scratch(pooled = false).also { it.inUse = true }
+    }
+
+    private fun releaseTier2Scratch(scratch: Tier2Scratch) {
+        scratch.resetAfterUse()
+    }
+
+    @JvmSynthetic
+    internal fun debugCurrentThreadTier2MaxCapacity(): Int = tier2Pool.get().maxRetainedCapacity()
+
+    @JvmSynthetic
+    internal fun rawEncodedSizeValidating(
         root: CborDataItem,
         comparatorName: String,
-    ) {
-        var total = 0uL
-        var pending: ArrayList<CborDataItem>? = null
-        var cur: CborDataItem? = root
-        while (cur != null) {
-            if (cur.hasCompleteRawSlice()) {
-                val rawBytes = completeRawSliceSize(cur)
-                total = addCheckedEncodedSize(total, rawBytes, comparatorName)
+    ): ULong {
+        val scratch = acquireTier2Scratch()
+        try {
+            return scratch.validateRawEncodedSizeLimit(root, comparatorName)
+        } finally {
+            releaseTier2Scratch(scratch)
+        }
+    }
+
+    @JvmSynthetic
+    internal fun validateSingleCanonicalKey(
+        root: CborDataItem,
+        sortOrder: CanonicalSortOrder,
+        comparatorName: String,
+    ): Int {
+        val mode =
+            if (sortOrder == CanonicalSortOrder.CORE_DETERMINISTIC) {
+                CanonicalMode.CORE_DETERMINISTIC
             } else {
-                val tagBytes = nonSlicedTagChainSize(cur.tag, comparatorName)
-                total = addCheckedEncodedSize(total, tagBytes, comparatorName)
-                when (cur) {
-                    is CborInteger -> {
-                        val sz =
-                            cur.rawByteSizeOrNull()?.toULong()
-                                ?: headerByteLength(cur.ulongValue).toULong()
-                        total = addCheckedEncodedSize(total, sz, comparatorName)
-                    }
-                    is CborSimpleValue, is CborFloat -> {
-                        val sz = cur.rawByteSizeOrNull()?.toULong() ?: cur.encodedSize()
-                        total = addCheckedEncodedSize(total, sz, comparatorName)
-                    }
-                    is CborTextString -> {
-                        val rawBody = cur.rawByteSizeOrNull()
-                        if (rawBody != null) {
-                            total = addCheckedEncodedSize(total, rawBody.toULong(), comparatorName)
-                        } else if (cur.chunked) {
-                            total = addCheckedEncodedSize(total, 2uL, comparatorName)
-                            val chunks = cur.previewChunks()
-                            if (chunks.isNotEmpty()) {
-                                val stack = pending ?: ArrayList<CborDataItem>(8).also { pending = it }
-                                for (i in chunks.size - 1 downTo 0) {
-                                    stack.add(chunks[i])
+                CanonicalMode.LENGTH_FIRST
+            }
+        val scratch = acquireTier2Scratch()
+        try {
+            return scratch.validateCanonicalKeyOnly(root, sortOrder, mode, comparatorName)
+        } finally {
+            releaseTier2Scratch(scratch)
+        }
+    }
+
+    private class Tier2Scratch(
+        val pooled: Boolean,
+    ) {
+        var inUse: Boolean = false
+        private var valItems: Array<CborDataItem?> = arrayOfNulls(16)
+        private var valCountRaw: BooleanArray = BooleanArray(16)
+        private var valTop: Int = 0
+        private var chunkPayloadLen: Long = 0L
+
+        val cursor1: PooledByteCursor = PooledByteCursor()
+        val cursor2: PooledByteCursor = PooledByteCursor()
+
+        fun resetAfterUse() {
+            if (valTop > 0) {
+                Arrays.fill(valItems, 0, valTop, null)
+                valTop = 0
+            }
+            if (pooled && valItems.size > MAX_RETAINED_CAPACITY) {
+                valItems = arrayOfNulls(16)
+                valCountRaw = BooleanArray(16)
+            }
+            cursor1.resetForPool(if (pooled) MAX_RETAINED_CAPACITY else 0)
+            cursor2.resetForPool(if (pooled) MAX_RETAINED_CAPACITY else 0)
+            inUse = false
+        }
+
+        fun maxRetainedCapacity(): Int = maxOf(valItems.size, cursor1.maxRetainedCapacity(), cursor2.maxRetainedCapacity())
+
+        private fun pushVal(
+            item: CborDataItem,
+            countRaw: Boolean,
+        ) {
+            val idx = valTop
+            if (idx == valItems.size) {
+                val nextCap = valItems.size shl 1
+                valItems = valItems.copyOf(nextCap)
+                valCountRaw = valCountRaw.copyOf(nextCap)
+            }
+            valItems[idx] = item
+            valCountRaw[idx] = countRaw
+            valTop = idx + 1
+        }
+
+        private fun clearValFrom(savedTop: Int) {
+            if (valTop > savedTop) {
+                Arrays.fill(valItems, savedTop, valTop, null)
+                valTop = savedTop
+            }
+        }
+
+        fun validateRawEncodedSizeLimit(
+            root: CborDataItem,
+            comparatorName: String,
+        ): ULong {
+            val savedTop = valTop
+            try {
+                var total = 0uL
+                var cur: CborDataItem? = root
+                while (cur != null) {
+                    if (cur.hasCompleteRawSlice()) {
+                        val rawBytes = completeRawSliceSize(cur)
+                        total = addCheckedEncodedSize(total, rawBytes, comparatorName)
+                    } else {
+                        val tagBytes = nonSlicedTagChainSize(cur.tag, comparatorName)
+                        total = addCheckedEncodedSize(total, tagBytes, comparatorName)
+                        when (cur) {
+                            is CborInteger -> {
+                                val sz = rawBodyBytesOr(cur, headerByteLength(cur.ulongValue).toULong())
+                                total = addCheckedEncodedSize(total, sz, comparatorName)
+                            }
+                            is CborSimpleValue, is CborFloat -> {
+                                val sz = rawBodyBytesOr(cur, cur.encodedSize())
+                                total = addCheckedEncodedSize(total, sz, comparatorName)
+                            }
+                            is CborTextString -> {
+                                val rawBody = cur.rawByteSizeOrNull()
+                                if (rawBody != null) {
+                                    total = addCheckedEncodedSize(total, rawBody.toULong(), comparatorName)
+                                } else if (cur.chunked) {
+                                    total = addCheckedEncodedSize(total, 2uL, comparatorName)
+                                    val chunks = cur.previewChunks()
+                                    for (i in chunks.size - 1 downTo 0) {
+                                        pushVal(chunks[i], true)
+                                    }
+                                } else {
+                                    val utf8Len =
+                                        cur.cachedBufferOrNull()?.limit
+                                            ?: computeUtf8ByteLengthValidating(requireNotNull(cur.cachedValueOrNull()))
+                                    val sz = headerByteLength(utf8Len.toULong()).toULong() + utf8Len.toULong()
+                                    total = addCheckedEncodedSize(total, sz, comparatorName)
                                 }
                             }
-                        } else {
-                            val utf8Len =
-                                cur.cachedBufferOrNull()?.limit
-                                    ?: computeUtf8ByteLengthValidating(requireNotNull(cur.cachedValueOrNull()))
-                            val sz = headerByteLength(utf8Len.toULong()).toULong() + utf8Len.toULong()
-                            total = addCheckedEncodedSize(total, sz, comparatorName)
-                        }
-                    }
-                    is CborByteString -> {
-                        val rawBody = cur.rawByteSizeOrNull()
-                        if (rawBody != null) {
-                            total = addCheckedEncodedSize(total, rawBody.toULong(), comparatorName)
-                        } else if (cur.chunked) {
-                            total = addCheckedEncodedSize(total, 2uL, comparatorName)
-                            val chunks = cur.previewChunks()
-                            if (chunks.isNotEmpty()) {
-                                val stack = pending ?: ArrayList<CborDataItem>(8).also { pending = it }
-                                for (i in chunks.size - 1 downTo 0) {
-                                    stack.add(chunks[i])
+                            is CborByteString -> {
+                                val rawBody = cur.rawByteSizeOrNull()
+                                if (rawBody != null) {
+                                    total = addCheckedEncodedSize(total, rawBody.toULong(), comparatorName)
+                                } else if (cur.chunked) {
+                                    total = addCheckedEncodedSize(total, 2uL, comparatorName)
+                                    val chunks = cur.previewChunks()
+                                    for (i in chunks.size - 1 downTo 0) {
+                                        pushVal(chunks[i], true)
+                                    }
+                                } else {
+                                    val len = cur.cachedBufferOrNull()!!.limit
+                                    val sz = headerByteLength(len.toULong()).toULong() + len.toULong()
+                                    total = addCheckedEncodedSize(total, sz, comparatorName)
                                 }
                             }
-                        } else {
-                            val len = cur.cachedBufferOrNull()!!.limit
-                            val sz = headerByteLength(len.toULong()).toULong() + len.toULong()
-                            total = addCheckedEncodedSize(total, sz, comparatorName)
-                        }
-                    }
-                    is CborArray -> {
-                        val rawBody = cur.rawByteSizeOrNull()
-                        if (rawBody != null) {
-                            total = addCheckedEncodedSize(total, rawBody.toULong(), comparatorName)
-                        } else {
-                            cur.semanticItems()
-                            val elems = cur.rawItems
-                            val hdr = if (cur.chunked) 2uL else headerByteLength(elems.size.toULong()).toULong()
-                            total = addCheckedEncodedSize(total, hdr, comparatorName)
-                            if (elems.isNotEmpty()) {
-                                val stack = pending ?: ArrayList<CborDataItem>(8).also { pending = it }
-                                for (i in elems.size - 1 downTo 0) {
-                                    stack.add(elems[i])
-                                }
-                            }
-                        }
-                    }
-                    is CborMap -> {
-                        val rawBody = cur.rawByteSizeOrNull()
-                        if (rawBody != null) {
-                            total = addCheckedEncodedSize(total, rawBody.toULong(), comparatorName)
-                        } else {
-                            val pairs = cur.internalEntryPairs()
-                            if (pairs != null) {
-                                val hdr = if (cur.chunked) 2uL else headerByteLength(pairs.size.toULong()).toULong()
-                                total = addCheckedEncodedSize(total, hdr, comparatorName)
-                                if (pairs.isNotEmpty()) {
-                                    val stack = pending ?: ArrayList<CborDataItem>(pairs.size * 2).also { pending = it }
-                                    for (i in pairs.size - 1 downTo 0) {
-                                        val (k, v) = pairs[i]
-                                        stack.add(v)
-                                        stack.add(k)
+                            is CborArray -> {
+                                val rawBody = cur.rawByteSizeOrNull()
+                                if (rawBody != null) {
+                                    total = addCheckedEncodedSize(total, rawBody.toULong(), comparatorName)
+                                } else {
+                                    cur.ensureMaterializedForRead()
+                                    val arr = cur.rawArrayOrNull()
+                                    if (arr != null) {
+                                        val hdr = rawContainerHeaderBytes(cur.chunked, arr.size, cur.headerWidthIndicator)
+                                        total = addCheckedEncodedSize(total, hdr, comparatorName)
+                                        for (i in arr.size - 1 downTo 0) {
+                                            pushVal(arr[i], true)
+                                        }
+                                    } else {
+                                        val elems = cur.rawListOrNull()!!
+                                        val hdr = rawContainerHeaderBytes(cur.chunked, elems.size, cur.headerWidthIndicator)
+                                        total = addCheckedEncodedSize(total, hdr, comparatorName)
+                                        for (i in elems.size - 1 downTo 0) {
+                                            pushVal(elems[i], true)
+                                        }
                                     }
                                 }
-                            } else {
-                                val entries = cur.semanticItems()
-                                val hdr = if (cur.chunked) 2uL else headerByteLength(entries.size.toULong()).toULong()
-                                total = addCheckedEncodedSize(total, hdr, comparatorName)
-                                if (entries.isNotEmpty()) {
-                                    val stack = pending ?: ArrayList<CborDataItem>(entries.size * 2).also { pending = it }
-                                    for ((k, v) in entries) {
-                                        stack.add(v)
-                                        stack.add(k)
+                            }
+                            is CborMap -> {
+                                val rawBody = cur.rawByteSizeOrNull()
+                                if (rawBody != null) {
+                                    total = addCheckedEncodedSize(total, rawBody.toULong(), comparatorName)
+                                } else {
+                                    val pairs = cur.internalEntryPairs()
+                                    if (pairs != null) {
+                                        val hdr = rawContainerHeaderBytes(cur.chunked, pairs.size, cur.headerWidthIndicator)
+                                        total = addCheckedEncodedSize(total, hdr, comparatorName)
+                                        for (i in pairs.size - 1 downTo 0) {
+                                            val (k, v) = pairs[i]
+                                            pushVal(v, true)
+                                            pushVal(k, true)
+                                        }
+                                    } else {
+                                        cur.ensureMaterializedForRead()
+                                        val backing = cur.mapStorageOrNull()
+                                        if (backing is CanonicalMap && backing.hasCleanSnapshot()) {
+                                            val n = backing.cleanSnapshotCount()
+                                            val hdr = rawContainerHeaderBytes(cur.chunked, n, cur.headerWidthIndicator)
+                                            total = addCheckedEncodedSize(total, hdr, comparatorName)
+                                            val ks = backing.cleanSnapshotKeysOrNull()!!
+                                            val vs = backing.cleanSnapshotValuesOrNull()!!
+                                            for (i in n - 1 downTo 0) {
+                                                pushVal(vs[i]!!, true)
+                                                pushVal(ks[i]!!, true)
+                                            }
+                                        } else {
+                                            val entries = cur.semanticItems()
+                                            val hdr = rawContainerHeaderBytes(cur.chunked, entries.size, cur.headerWidthIndicator)
+                                            total = addCheckedEncodedSize(total, hdr, comparatorName)
+                                            for ((k, v) in entries) {
+                                                pushVal(v, true)
+                                                pushVal(k, true)
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
+                    }
+                    if (valTop > savedTop) {
+                        val nextIdx = --valTop
+                        cur = valItems[nextIdx]
+                        valItems[nextIdx] = null
+                    } else {
+                        cur = null
                     }
                 }
+                return total
+            } finally {
+                clearValFrom(savedTop)
             }
-            val stack = pending
-            cur = if (stack != null && stack.isNotEmpty()) stack.removeAt(stack.size - 1) else null
+        }
+
+        /**
+         * Single-pass fused raw-size-limit + canonical-key validation for `CORE_DETERMINISTIC`
+         * (skips canonical wire-length measurement, bignum leading-zero scanning, and tag wire-length sums).
+         * Returns [SUBTREE_HAS_NAN] if any float NaN is encountered.
+         */
+        fun validateCanonicalKeyOnly(
+            root: CborDataItem,
+            sortOrder: CanonicalSortOrder,
+            mode: CanonicalMode,
+            comparatorName: String,
+        ): Int {
+            val savedTop = valTop
+            try {
+                var rawTotal = 0uL
+                var outFlags = 0
+                var cur: CborDataItem? = root
+                var countRaw = true
+
+                while (cur != null) {
+                    var childCountRaw = false
+                    if (countRaw) {
+                        if (cur.hasCompleteRawSlice()) {
+                            rawTotal = addCheckedEncodedSize(rawTotal, completeRawSliceSize(cur), comparatorName)
+                            childCountRaw = false
+                        } else {
+                            rawTotal = addCheckedEncodedSize(rawTotal, nonSlicedTagChainSize(cur.tag, comparatorName), comparatorName)
+                            val rawBody = cur.rawByteSizeOrNull()
+                            if (rawBody != null) {
+                                rawTotal = addCheckedEncodedSize(rawTotal, rawBody.toULong(), comparatorName)
+                                childCountRaw = false
+                            } else {
+                                childCountRaw = true
+                            }
+                        }
+                    }
+
+                    if (cur is CborFloat && cur.value.isNaN()) {
+                        outFlags = outFlags or SUBTREE_HAS_NAN
+                    }
+
+                    if (!(cur.isRawSliceLocked && cur.hasCompleteRawSlice())) {
+                        val innerTag = cur.tag
+                        if (innerTag != null) {
+                            CborBignum.validateNormalizableTagChain(cur)
+                        }
+                        when (cur) {
+                            is CborInteger -> {
+                                if (childCountRaw) {
+                                    rawTotal = addCheckedEncodedSize(rawTotal, headerByteLength(cur.ulongValue).toULong(), comparatorName)
+                                }
+                            }
+                            is CborSimpleValue, is CborFloat -> {
+                                if (childCountRaw) {
+                                    rawTotal = addCheckedEncodedSize(rawTotal, cur.encodedSize(), comparatorName)
+                                }
+                                scalarCanonicalWireLengthAndValidate(cur, mode, comparatorName)
+                            }
+                            is CborByteString -> {
+                                if (cur.chunked) {
+                                    if (childCountRaw) {
+                                        rawTotal = addCheckedEncodedSize(rawTotal, 2uL, comparatorName)
+                                    }
+                                    rawTotal = validateByteStringChunks(cur, childCountRaw, rawTotal, comparatorName)
+                                    headerByteLength(chunkPayloadLen.toULong())
+                                } else if (childCountRaw) {
+                                    val len = cur.cachedBufferOrNull()!!.limit
+                                    val sz = headerByteLength(len.toULong()).toULong() + len.toULong()
+                                    rawTotal = addCheckedEncodedSize(rawTotal, sz, comparatorName)
+                                }
+                            }
+                            is CborTextString -> {
+                                if (cur.chunked) {
+                                    if (childCountRaw) {
+                                        rawTotal = addCheckedEncodedSize(rawTotal, 2uL, comparatorName)
+                                    }
+                                    rawTotal = validateTextStringChunks(cur, childCountRaw, rawTotal, comparatorName)
+                                } else {
+                                    val utf8Len = unchunkedTextUtf8LengthAndValidate(cur, comparatorName)
+                                    if (childCountRaw) {
+                                        val sz = headerByteLength(utf8Len.toULong()).toULong() + utf8Len.toULong()
+                                        rawTotal = addCheckedEncodedSize(rawTotal, sz, comparatorName)
+                                    }
+                                }
+                            }
+                            is CborArray -> {
+                                cur.ensureMaterializedForRead()
+                                val arr = cur.rawArrayOrNull()
+                                if (arr != null) {
+                                    if (childCountRaw) {
+                                        val hdr = rawContainerHeaderBytes(cur.chunked, arr.size, cur.headerWidthIndicator)
+                                        rawTotal = addCheckedEncodedSize(rawTotal, hdr, comparatorName)
+                                    }
+                                    for (i in arr.size - 1 downTo 0) {
+                                        pushVal(arr[i], childCountRaw)
+                                    }
+                                } else {
+                                    val elems = cur.rawListOrNull()!!
+                                    if (childCountRaw) {
+                                        val hdr = rawContainerHeaderBytes(cur.chunked, elems.size, cur.headerWidthIndicator)
+                                        rawTotal = addCheckedEncodedSize(rawTotal, hdr, comparatorName)
+                                    }
+                                    for (i in elems.size - 1 downTo 0) {
+                                        pushVal(elems[i], childCountRaw)
+                                    }
+                                }
+                            }
+                            is CborMap -> {
+                                val rawPairs = cur.internalEntryPairs()
+                                if (rawPairs != null) {
+                                    if (childCountRaw) {
+                                        val hdr = rawContainerHeaderBytes(cur.chunked, rawPairs.size, cur.headerWidthIndicator)
+                                        rawTotal = addCheckedEncodedSize(rawTotal, hdr, comparatorName)
+                                    }
+                                    if (rawPairs.size > 1 && !cur.preserveEntryOrder) {
+                                        validateNestedMapUniqueCanonicalKeys(rawPairs, null, sortOrder, comparatorName, mode != CanonicalMode.NONE)
+                                    }
+                                    for (i in rawPairs.size - 1 downTo 0) {
+                                        val (k, v) = rawPairs[i]
+                                        pushVal(v, childCountRaw)
+                                        pushVal(k, childCountRaw)
+                                    }
+                                } else {
+                                    cur.ensureMaterializedForRead()
+                                    val backing = cur.mapStorageOrNull()
+                                    if (backing is CanonicalMap && isCleanNestedCanonicalMap(cur, backing, sortOrder)) {
+                                        val n = backing.ensureCleanSnapshot()
+                                        if (childCountRaw) {
+                                            val hdr = rawContainerHeaderBytes(cur.chunked, n, cur.headerWidthIndicator)
+                                            rawTotal = addCheckedEncodedSize(rawTotal, hdr, comparatorName)
+                                        }
+                                        val ks = backing.cleanSnapshotKeysOrNull()!!
+                                        val vs = backing.cleanSnapshotValuesOrNull()!!
+                                        for (i in n - 1 downTo 0) {
+                                            pushVal(vs[i]!!, childCountRaw)
+                                            pushVal(ks[i]!!, childCountRaw)
+                                        }
+                                    } else {
+                                        val entries = cur.semanticItems()
+                                        if (childCountRaw) {
+                                            val hdr = rawContainerHeaderBytes(cur.chunked, entries.size, cur.headerWidthIndicator)
+                                            rawTotal = addCheckedEncodedSize(rawTotal, hdr, comparatorName)
+                                        }
+                                        if (entries.size > 1 && !cur.preserveEntryOrder) {
+                                            validateNestedMapUniqueCanonicalKeys(null, entries, sortOrder, comparatorName, mode != CanonicalMode.NONE)
+                                        }
+                                        for ((k, v) in entries) {
+                                            pushVal(v, childCountRaw)
+                                            pushVal(k, childCountRaw)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (valTop > savedTop) {
+                        val nextIdx = --valTop
+                        cur = valItems[nextIdx]
+                        countRaw = valCountRaw[nextIdx]
+                        valItems[nextIdx] = null
+                    } else {
+                        cur = null
+                    }
+                }
+                return outFlags
+            } finally {
+                clearValFrom(savedTop)
+            }
+        }
+
+        /**
+         * Single-pass fused raw-size-limit + canonical-wire-length validator/measurer for `LENGTH_FIRST`.
+         */
+        fun validateAndMeasureFused(
+            root: CborDataItem,
+            sortOrder: CanonicalSortOrder,
+            mode: CanonicalMode,
+            comparatorName: String,
+        ): Long {
+            val savedTop = valTop
+            try {
+                var rawTotal = 0uL
+                var total = 0L
+                var cur: CborDataItem? = root
+                var countRaw = true
+
+                while (cur != null) {
+                    var childCountRaw = false
+                    if (countRaw) {
+                        if (cur.hasCompleteRawSlice()) {
+                            rawTotal = addCheckedEncodedSize(rawTotal, completeRawSliceSize(cur), comparatorName)
+                            childCountRaw = false
+                        } else {
+                            rawTotal = addCheckedEncodedSize(rawTotal, nonSlicedTagChainSize(cur.tag, comparatorName), comparatorName)
+                            val rawBody = cur.rawByteSizeOrNull()
+                            if (rawBody != null) {
+                                rawTotal = addCheckedEncodedSize(rawTotal, rawBody.toULong(), comparatorName)
+                                childCountRaw = false
+                            } else {
+                                childCountRaw = true
+                            }
+                        }
+                    }
+
+                    if (cur.isRawSliceLocked && cur.hasCompleteRawSlice()) {
+                        total = addExactCanonicalLen(total, completeRawSliceSize(cur).toLong())
+                    } else {
+                        val innerTag = cur.tag
+                        if (innerTag != null) {
+                            CborBignum.validateNormalizableTagChain(cur)
+                        }
+                        if (cur is CborByteString && innerTag != null &&
+                            (innerTag.ulongValue == 2uL || innerTag.ulongValue == 3uL)
+                        ) {
+                            if (childCountRaw) {
+                                if (cur.chunked) {
+                                    rawTotal = addCheckedEncodedSize(rawTotal, 2uL, comparatorName)
+                                    rawTotal = validateByteStringChunks(cur, true, rawTotal, comparatorName)
+                                } else {
+                                    val len = cur.cachedBufferOrNull()!!.limit
+                                    val sz = headerByteLength(len.toULong()).toULong() + len.toULong()
+                                    rawTotal = addCheckedEncodedSize(rawTotal, sz, comparatorName)
+                                }
+                            }
+                            val bignumLen = canonicalBignumWireLength(cur, innerTag)
+                            total = addExactCanonicalLen(total, bignumLen)
+                        } else {
+                            if (innerTag != null) {
+                                total = addExactCanonicalLen(total, canonicalTagChainWireLength(innerTag))
+                            }
+                            when (cur) {
+                                is CborInteger -> {
+                                    val hdr = headerByteLength(cur.ulongValue)
+                                    if (childCountRaw) {
+                                        rawTotal = addCheckedEncodedSize(rawTotal, hdr.toULong(), comparatorName)
+                                    }
+                                    total = addExactCanonicalLen(total, hdr.toLong())
+                                }
+                                is CborSimpleValue, is CborFloat -> {
+                                    if (childCountRaw) {
+                                        rawTotal = addCheckedEncodedSize(rawTotal, cur.encodedSize(), comparatorName)
+                                    }
+                                    total = addExactCanonicalLen(total, scalarCanonicalWireLengthAndValidate(cur, mode, comparatorName))
+                                }
+                                is CborByteString -> {
+                                    val payloadLen =
+                                        if (cur.chunked) {
+                                            if (childCountRaw) {
+                                                rawTotal = addCheckedEncodedSize(rawTotal, 2uL, comparatorName)
+                                            }
+                                            rawTotal = validateByteStringChunks(cur, childCountRaw, rawTotal, comparatorName)
+                                            chunkPayloadLen
+                                        } else {
+                                            val len = unchunkedByteStringLengthAndValidate(cur, comparatorName)
+                                            if (childCountRaw) {
+                                                val sz = headerByteLength(len.toULong()).toULong() + len.toULong()
+                                                rawTotal = addCheckedEncodedSize(rawTotal, sz, comparatorName)
+                                            }
+                                            len
+                                        }
+                                    total = addExactCanonicalLen(total, headerByteLength(payloadLen.toULong()).toLong() + payloadLen)
+                                }
+                                is CborTextString -> {
+                                    val payloadLen =
+                                        if (cur.chunked) {
+                                            if (childCountRaw) {
+                                                rawTotal = addCheckedEncodedSize(rawTotal, 2uL, comparatorName)
+                                            }
+                                            rawTotal = validateTextStringChunks(cur, childCountRaw, rawTotal, comparatorName)
+                                            chunkPayloadLen
+                                        } else {
+                                            val utf8Len = unchunkedTextUtf8LengthAndValidate(cur, comparatorName)
+                                            if (childCountRaw) {
+                                                val sz = headerByteLength(utf8Len.toULong()).toULong() + utf8Len.toULong()
+                                                rawTotal = addCheckedEncodedSize(rawTotal, sz, comparatorName)
+                                            }
+                                            utf8Len
+                                        }
+                                    total = addExactCanonicalLen(total, headerByteLength(payloadLen.toULong()).toLong() + payloadLen)
+                                }
+                                is CborArray -> {
+                                    val indefinite = cur.chunked && cur.preserveIndefiniteFraming
+                                    cur.ensureMaterializedForRead()
+                                    val arr = cur.rawArrayOrNull()
+                                    if (arr != null) {
+                                        if (childCountRaw) {
+                                            val rawHdr = rawContainerHeaderBytes(cur.chunked, arr.size, cur.headerWidthIndicator)
+                                            rawTotal = addCheckedEncodedSize(rawTotal, rawHdr, comparatorName)
+                                        }
+                                        val hdr = if (indefinite) 2L else headerByteLength(arr.size.toULong()).toLong()
+                                        total = addExactCanonicalLen(total, hdr)
+                                        for (i in arr.size - 1 downTo 0) {
+                                            pushVal(arr[i], childCountRaw)
+                                        }
+                                    } else {
+                                        val elems = cur.rawListOrNull()!!
+                                        if (childCountRaw) {
+                                            val rawHdr = rawContainerHeaderBytes(cur.chunked, elems.size, cur.headerWidthIndicator)
+                                            rawTotal = addCheckedEncodedSize(rawTotal, rawHdr, comparatorName)
+                                        }
+                                        val hdr = if (indefinite) 2L else headerByteLength(elems.size.toULong()).toLong()
+                                        total = addExactCanonicalLen(total, hdr)
+                                        for (i in elems.size - 1 downTo 0) {
+                                            pushVal(elems[i], childCountRaw)
+                                        }
+                                    }
+                                }
+                                is CborMap -> {
+                                    val rawPairs = cur.internalEntryPairs()
+                                    if (rawPairs != null) {
+                                        if (childCountRaw) {
+                                            val rawHdr = rawContainerHeaderBytes(cur.chunked, rawPairs.size, cur.headerWidthIndicator)
+                                            rawTotal = addCheckedEncodedSize(rawTotal, rawHdr, comparatorName)
+                                        }
+                                        total = addExactCanonicalLen(total, headerByteLength(rawPairs.size.toULong()).toLong())
+                                        if (rawPairs.size > 1 && !cur.preserveEntryOrder) {
+                                            validateNestedMapUniqueCanonicalKeys(rawPairs, null, sortOrder, comparatorName, mode != CanonicalMode.NONE)
+                                        }
+                                        for (i in rawPairs.size - 1 downTo 0) {
+                                            val (k, v) = rawPairs[i]
+                                            pushVal(v, childCountRaw)
+                                            pushVal(k, childCountRaw)
+                                        }
+                                    } else {
+                                        cur.ensureMaterializedForRead()
+                                        val backing = cur.mapStorageOrNull()
+                                        if (backing is CanonicalMap && isCleanNestedCanonicalMap(cur, backing, sortOrder)) {
+                                            val n = backing.ensureCleanSnapshot()
+                                            if (childCountRaw) {
+                                                val rawHdr = rawContainerHeaderBytes(cur.chunked, n, cur.headerWidthIndicator)
+                                                rawTotal = addCheckedEncodedSize(rawTotal, rawHdr, comparatorName)
+                                            }
+                                            total = addExactCanonicalLen(total, headerByteLength(n.toULong()).toLong())
+                                            val ks = backing.cleanSnapshotKeysOrNull()!!
+                                            val vs = backing.cleanSnapshotValuesOrNull()!!
+                                            for (i in n - 1 downTo 0) {
+                                                pushVal(vs[i]!!, childCountRaw)
+                                                pushVal(ks[i]!!, childCountRaw)
+                                            }
+                                        } else {
+                                            val entries = cur.semanticItems()
+                                            if (childCountRaw) {
+                                                val rawHdr = rawContainerHeaderBytes(cur.chunked, entries.size, cur.headerWidthIndicator)
+                                                rawTotal = addCheckedEncodedSize(rawTotal, rawHdr, comparatorName)
+                                            }
+                                            total = addExactCanonicalLen(total, headerByteLength(entries.size.toULong()).toLong())
+                                            if (entries.size > 1 && !cur.preserveEntryOrder) {
+                                                validateNestedMapUniqueCanonicalKeys(null, entries, sortOrder, comparatorName, mode != CanonicalMode.NONE)
+                                            }
+                                            for ((k, v) in entries) {
+                                                pushVal(v, childCountRaw)
+                                                pushVal(k, childCountRaw)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (valTop > savedTop) {
+                        val nextIdx = --valTop
+                        cur = valItems[nextIdx]
+                        countRaw = valCountRaw[nextIdx]
+                        valItems[nextIdx] = null
+                    } else {
+                        cur = null
+                    }
+                }
+                return total
+            } finally {
+                clearValFrom(savedTop)
+            }
+        }
+
+        private fun validateByteStringChunks(
+            item: CborByteString,
+            countRaw: Boolean,
+            initialRaw: ULong,
+            comparatorName: String,
+        ): ULong {
+            var raw = initialRaw
+            var sum = 0L
+            val chunks = item.previewChunks()
+            for (i in 0 until chunks.size) {
+                val chunk = chunks[i]
+                if (chunk.chunked || chunk.tag != null) {
+                    throw CborException("Byte string chunks must be untagged and definite")
+                }
+                val chunkLen = unchunkedByteStringLengthAndValidate(chunk, comparatorName)
+                sum = addExactCanonicalLen(sum, chunkLen)
+                if (countRaw) {
+                    val chunkRaw =
+                        rawBodyBytesOr(
+                            chunk,
+                            headerByteLength(chunkLen.toULong()).toULong() + chunkLen.toULong(),
+                        )
+                    raw = addCheckedEncodedSize(raw, chunkRaw, comparatorName)
+                }
+            }
+            chunkPayloadLen = sum
+            return raw
+        }
+
+        private fun validateTextStringChunks(
+            item: CborTextString,
+            countRaw: Boolean,
+            initialRaw: ULong,
+            comparatorName: String,
+        ): ULong {
+            var raw = initialRaw
+            var sum = 0L
+            val chunks = item.previewChunks()
+            for (i in 0 until chunks.size) {
+                val chunk = chunks[i]
+                if (chunk.chunked || chunk.tag != null) {
+                    throw CborException("Text string chunks must be untagged and definite")
+                }
+                val chunkLen = unchunkedTextUtf8LengthAndValidate(chunk, comparatorName)
+                sum = addExactCanonicalLen(sum, chunkLen)
+                if (countRaw) {
+                    val chunkRaw =
+                        rawBodyBytesOr(
+                            chunk,
+                            headerByteLength(chunkLen.toULong()).toULong() + chunkLen.toULong(),
+                        )
+                    raw = addCheckedEncodedSize(raw, chunkRaw, comparatorName)
+                }
+            }
+            chunkPayloadLen = sum
+            return raw
         }
     }
 
@@ -671,7 +2098,8 @@ internal object CanonicalKeyCompare {
         var sum = 0uL
         var t = tag
         while (t != null) {
-            val sz = t.rawByteSizeOrNull()?.toULong() ?: headerByteLength(t.ulongValue).toULong()
+            val rb = t.rawByteSizeOrNull()
+            val sz = if (rb != null) rb.toULong() else headerByteLength(t.ulongValue).toULong()
             sum = addCheckedEncodedSize(sum, sz, comparatorName)
             t = t.tag
         }
@@ -699,104 +2127,6 @@ internal object CanonicalKeyCompare {
             throw CborException("Canonical key wire length exceeds Long.MAX_VALUE")
         }
         return sum
-    }
-
-    /**
-     * Validates all items inside [root] under canonical map-key rules (`inMapKey = true`)
-     * and returns its exact canonical deterministic wire byte length.
-     */
-    private fun validateAndMeasureCanonicalKey(
-        root: CborDataItem,
-        sortOrder: CanonicalSortOrder,
-        mode: CanonicalMode,
-        comparatorName: String,
-        requireCanonicalNaN: Boolean = true,
-    ): Long {
-        var total = 0L
-        var pending: ArrayList<CborDataItem>? = null
-        var cur: CborDataItem? = root
-        while (cur != null) {
-            if (cur.isRawSliceLocked && cur.hasCompleteRawSlice()) {
-                total = addExactCanonicalLen(total, completeRawSliceSize(cur).toLong())
-            } else {
-                val innerTag = cur.tag
-                if (innerTag != null) {
-                    CborBignum.validateNormalizableTagChain(cur)
-                }
-                if (cur is CborByteString && innerTag != null &&
-                    (innerTag.ulongValue == 2uL || innerTag.ulongValue == 3uL)
-                ) {
-                    val bignumLen = canonicalBignumWireLength(cur, innerTag)
-                    total = addExactCanonicalLen(total, bignumLen)
-                } else {
-                    if (innerTag != null) {
-                        total = addExactCanonicalLen(total, canonicalTagChainWireLength(innerTag))
-                    }
-                    when (cur) {
-                        is CborInteger -> {
-                            total = addExactCanonicalLen(total, headerByteLength(cur.ulongValue).toLong())
-                        }
-                        is CborSimpleValue, is CborFloat -> {
-                            total = addExactCanonicalLen(total, scalarCanonicalWireLengthAndValidate(cur, mode, comparatorName, requireCanonicalNaN))
-                        }
-                        is CborByteString -> {
-                            val payloadLen = byteStringTotalLengthValidatingChunks(cur)
-                            total = addExactCanonicalLen(total, headerByteLength(payloadLen.toULong()).toLong() + payloadLen)
-                        }
-                        is CborTextString -> {
-                            val payloadLen = textStringTotalUtf8LengthValidating(cur, comparatorName)
-                            total = addExactCanonicalLen(total, headerByteLength(payloadLen.toULong()).toLong() + payloadLen)
-                        }
-                        is CborArray -> {
-                            val indefinite = cur.chunked && cur.preserveIndefiniteFraming
-                            cur.semanticItems()
-                            val elems = cur.rawItems
-                            val hdr = if (indefinite) 2L else headerByteLength(elems.size.toULong()).toLong()
-                            total = addExactCanonicalLen(total, hdr)
-                            if (elems.isNotEmpty()) {
-                                val stack = pending ?: ArrayList<CborDataItem>(8).also { pending = it }
-                                for (i in elems.size - 1 downTo 0) {
-                                    stack.add(elems[i])
-                                }
-                            }
-                        }
-                        is CborMap -> {
-                            val rawPairs = cur.internalEntryPairs()
-                            if (rawPairs != null) {
-                                total = addExactCanonicalLen(total, headerByteLength(rawPairs.size.toULong()).toLong())
-                                if (rawPairs.size > 1 && !cur.preserveEntryOrder) {
-                                    validateNestedMapUniqueCanonicalKeys(rawPairs, null, sortOrder, comparatorName, requireCanonicalNaN)
-                                }
-                                if (rawPairs.isNotEmpty()) {
-                                    val stack = pending ?: ArrayList<CborDataItem>(rawPairs.size * 2).also { pending = it }
-                                    for (i in rawPairs.size - 1 downTo 0) {
-                                        val (k, v) = rawPairs[i]
-                                        stack.add(v)
-                                        stack.add(k)
-                                    }
-                                }
-                            } else {
-                                val entries = cur.semanticItems()
-                                total = addExactCanonicalLen(total, headerByteLength(entries.size.toULong()).toLong())
-                                if (entries.size > 1 && !cur.preserveEntryOrder && !isCleanNestedCanonicalMap(cur, entries, sortOrder)) {
-                                    validateNestedMapUniqueCanonicalKeys(null, entries, sortOrder, comparatorName, requireCanonicalNaN)
-                                }
-                                if (entries.isNotEmpty()) {
-                                    val stack = pending ?: ArrayList<CborDataItem>(entries.size * 2).also { pending = it }
-                                    for ((k, v) in entries) {
-                                        stack.add(v)
-                                        stack.add(k)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            val stack = pending
-            cur = if (stack != null && stack.isNotEmpty()) stack.removeAt(stack.size - 1) else null
-        }
-        return total
     }
 
     private fun canonicalTagChainWireLength(tag: CborTag?): Long {
@@ -956,57 +2286,34 @@ internal object CanonicalKeyCompare {
         )
     }
 
-    // --- Iterative Zero-ByteArray Canonical Byte Cursor ---
+    // --- Pooled Flat-Array Canonical Byte Cursor ---
 
-    private sealed class CursorFrame {
-        class RawByte(val value: Int) : CursorFrame()
+    private const val FRAME_RAW_BYTE: Int = 1
+    private const val FRAME_ITEM: Int = 2
+    private const val FRAME_SLICE: Int = 3
+    private const val FRAME_ARRAY_ARRAY: Int = 4
+    private const val FRAME_ARRAY_LIST: Int = 5
+    private const val FRAME_MAP_ITER: Int = 6
+    private const val FRAME_MAP_SORTED_ARRAYS: Int = 7
+    private const val FRAME_BYTE_CHUNKS: Int = 8
+    private const val FRAME_TEXT_CHUNKS: Int = 9
+    private const val FRAME_SINGLE_TEXT: Int = 10
 
-        class Item(val item: CborDataItem) : CursorFrame()
+    private class PooledByteCursor {
+        private var frameKind: IntArray = IntArray(16)
+        private var frameObj1: Array<Any?> = arrayOfNulls(16)
+        private var frameObj2: Array<Any?> = arrayOfNulls(16)
+        private var frameLong1: LongArray = LongArray(16)
+        private var frameLong2: LongArray = LongArray(16)
+        private var top: Int = 0
+        private var tagScratch: LongArray = LongArray(8)
 
-        class Slice(
-            val rawSeg: Any,
-            val start: Long,
-            val end: Long,
-        ) : CursorFrame()
+        fun maxRetainedCapacity(): Int = maxOf(frameKind.size, tagScratch.size)
 
-        class ArrayElements(
-            val elements: List<CborDataItem>,
-            var index: Int,
-        ) : CursorFrame()
+        private var sortOrder: CanonicalSortOrder = CanonicalSortOrder.CORE_DETERMINISTIC
+        private var mode: CanonicalMode = CanonicalMode.CORE_DETERMINISTIC
+        private var comparatorName: String = ""
 
-        class MapEntriesIter(
-            val iter: Iterator<Map.Entry<CborDataItem, CborDataItem>>,
-        ) : CursorFrame()
-
-        class MapSortedArrays(
-            val keys: Array<CborDataItem?>,
-            val values: Array<CborDataItem?>,
-            val count: Int,
-            var index: Int,
-        ) : CursorFrame()
-
-        class ByteChunks(
-            val chunks: List<CborByteString>,
-            var index: Int,
-            var skipLeadingZeros: Boolean,
-        ) : CursorFrame()
-
-        class TextChunks(
-            val chunks: List<CborTextString>,
-            var index: Int,
-        ) : CursorFrame()
-    }
-
-    private class CanonicalByteCursor(
-        root: CborDataItem,
-        private val sortOrder: CanonicalSortOrder,
-        private val mode: CanonicalMode,
-        private val comparatorName: String,
-        private val requireCanonicalNaN: Boolean = true,
-    ) {
-        private val stack = ArrayList<CursorFrame>(8)
-
-        // Active chunk state (at most one active at a time: smallBytes, activeSeg, or activeStr)
         var smallBits: ULong = 0uL
         var smallRem: Int = 0
 
@@ -1018,53 +2325,200 @@ internal object CanonicalKeyCompare {
         var strIdx: Int = 0
         var strLen: Int = 0
 
-        init {
-            stack.add(CursorFrame.Item(root))
+        fun initForRoot(
+            root: CborDataItem,
+            sortOrder: CanonicalSortOrder,
+            mode: CanonicalMode,
+            comparatorName: String,
+        ) {
+            this.sortOrder = sortOrder
+            this.mode = mode
+            this.comparatorName = comparatorName
+            this.smallBits = 0uL
+            this.smallRem = 0
+            this.activeSeg = null
+            this.segPos = 0L
+            this.segEnd = 0L
+            this.activeStr = null
+            this.strIdx = 0
+            this.strLen = 0
+            if (top > 0) {
+                Arrays.fill(frameObj1, 0, top, null)
+                Arrays.fill(frameObj2, 0, top, null)
+                top = 0
+            }
+            pushFrame(FRAME_ITEM, root, null, 0L, 0L)
         }
 
+        fun resetForPool(maxRetainedCapacity: Int) {
+            activeSeg = null
+            activeStr = null
+            segPos = 0L
+            segEnd = 0L
+            strIdx = 0
+            strLen = 0
+            smallBits = 0uL
+            smallRem = 0
+            comparatorName = ""
+            if (top > 0) {
+                Arrays.fill(frameObj1, 0, top, null)
+                Arrays.fill(frameObj2, 0, top, null)
+                top = 0
+            }
+            if (maxRetainedCapacity > 0) {
+                if (frameKind.size > maxRetainedCapacity) {
+                    frameKind = IntArray(16)
+                    frameObj1 = arrayOfNulls(16)
+                    frameObj2 = arrayOfNulls(16)
+                    frameLong1 = LongArray(16)
+                    frameLong2 = LongArray(16)
+                }
+                if (tagScratch.size > maxRetainedCapacity) {
+                    tagScratch = LongArray(8)
+                }
+            }
+        }
+
+        private fun pushFrame(
+            kind: Int,
+            obj1: Any?,
+            obj2: Any?,
+            long1: Long,
+            long2: Long,
+        ) {
+            val idx = top
+            if (idx == frameKind.size) {
+                val nextCap = frameKind.size shl 1
+                frameKind = frameKind.copyOf(nextCap)
+                frameObj1 = frameObj1.copyOf(nextCap)
+                frameObj2 = frameObj2.copyOf(nextCap)
+                frameLong1 = frameLong1.copyOf(nextCap)
+                frameLong2 = frameLong2.copyOf(nextCap)
+            }
+            frameKind[idx] = kind
+            frameObj1[idx] = obj1
+            frameObj2[idx] = obj2
+            frameLong1[idx] = long1
+            frameLong2[idx] = long2
+            top = idx + 1
+        }
+
+        private fun pushRawByte(value: Int) {
+            pushFrame(FRAME_RAW_BYTE, null, null, value.toLong(), 0L)
+        }
+
+        private fun pushItem(item: CborDataItem) {
+            pushFrame(FRAME_ITEM, item, null, 0L, 0L)
+        }
+
+        @Suppress("UNCHECKED_CAST")
         fun ensureAvailable(): Boolean {
             while (smallRem == 0 && segPos >= segEnd && strIdx >= strLen) {
                 activeSeg = null
                 activeStr = null
-                if (stack.isEmpty()) return false
-                when (val frame = stack.removeAt(stack.size - 1)) {
-                    is CursorFrame.RawByte -> {
-                        smallBits = (frame.value.toULong() and 0xffuL) shl 56
+                if (top == 0) return false
+                val idx = top - 1
+                when (frameKind[idx]) {
+                    FRAME_RAW_BYTE -> {
+                        val b = frameLong1[idx].toInt()
+                        top = idx
+                        smallBits = (b.toULong() and 0xffuL) shl 56
                         smallRem = 1
                     }
-                    is CursorFrame.Slice -> {
-                        if (frame.start < frame.end) {
-                            activeSeg = frame.rawSeg as MemorySegment
-                            segPos = frame.start
-                            segEnd = frame.end
+                    FRAME_SLICE -> {
+                        val seg = frameObj1[idx] as MemorySegment
+                        val start = frameLong1[idx]
+                        val end = frameLong2[idx]
+                        frameObj1[idx] = null
+                        top = idx
+                        if (start < end) {
+                            activeSeg = seg
+                            segPos = start
+                            segEnd = end
                         }
                     }
-                    is CursorFrame.ArrayElements -> {
-                        if (frame.index < frame.elements.size) {
-                            val child = frame.elements[frame.index++]
-                            if (frame.index < frame.elements.size) stack.add(frame)
+                    FRAME_ARRAY_ARRAY -> {
+                        val arr = frameObj1[idx] as Array<CborDataItem>
+                        val elemIdx = frameLong1[idx].toInt()
+                        if (elemIdx < arr.size) {
+                            val child = arr[elemIdx]
+                            val nextIdx = elemIdx + 1
+                            if (nextIdx < arr.size) {
+                                frameLong1[idx] = nextIdx.toLong()
+                            } else {
+                                frameObj1[idx] = null
+                                top = idx
+                            }
                             expandItem(child)
+                        } else {
+                            frameObj1[idx] = null
+                            top = idx
                         }
                     }
-                    is CursorFrame.MapEntriesIter -> {
-                        if (frame.iter.hasNext()) {
-                            val entry = frame.iter.next()
-                            if (frame.iter.hasNext()) stack.add(frame)
-                            stack.add(CursorFrame.Item(entry.value))
+                    FRAME_ARRAY_LIST -> {
+                        val elems = frameObj1[idx] as List<CborDataItem>
+                        val elemIdx = frameLong1[idx].toInt()
+                        if (elemIdx < elems.size) {
+                            val child = elems[elemIdx]
+                            val nextIdx = elemIdx + 1
+                            if (nextIdx < elems.size) {
+                                frameLong1[idx] = nextIdx.toLong()
+                            } else {
+                                frameObj1[idx] = null
+                                top = idx
+                            }
+                            expandItem(child)
+                        } else {
+                            frameObj1[idx] = null
+                            top = idx
+                        }
+                    }
+                    FRAME_MAP_ITER -> {
+                        val iter = frameObj1[idx] as Iterator<Map.Entry<CborDataItem, CborDataItem>>
+                        if (iter.hasNext()) {
+                            val entry = iter.next()
+                            if (!iter.hasNext()) {
+                                frameObj1[idx] = null
+                                top = idx
+                            }
+                            pushItem(entry.value)
                             expandItem(entry.key)
+                        } else {
+                            frameObj1[idx] = null
+                            top = idx
                         }
                     }
-                    is CursorFrame.MapSortedArrays -> {
-                        if (frame.index < frame.count) {
-                            val i = frame.index++
-                            if (frame.index < frame.count) stack.add(frame)
-                            stack.add(CursorFrame.Item(frame.values[i]!!))
-                            expandItem(frame.keys[i]!!)
+                    FRAME_MAP_SORTED_ARRAYS -> {
+                        val keys = frameObj1[idx] as Array<CborDataItem?>
+                        val vals = frameObj2[idx] as Array<CborDataItem?>
+                        val entryIdx = frameLong1[idx].toInt()
+                        val count = frameLong2[idx].toInt()
+                        if (entryIdx < count) {
+                            val k = keys[entryIdx]!!
+                            val v = vals[entryIdx]!!
+                            val nextIdx = entryIdx + 1
+                            if (nextIdx < count) {
+                                frameLong1[idx] = nextIdx.toLong()
+                            } else {
+                                frameObj1[idx] = null
+                                frameObj2[idx] = null
+                                top = idx
+                            }
+                            pushItem(v)
+                            expandItem(k)
+                        } else {
+                            frameObj1[idx] = null
+                            frameObj2[idx] = null
+                            top = idx
                         }
                     }
-                    is CursorFrame.ByteChunks -> {
-                        while (frame.index < frame.chunks.size) {
-                            val chunk = frame.chunks[frame.index++]
+                    FRAME_BYTE_CHUNKS -> {
+                        val chunks = frameObj1[idx] as List<CborByteString>
+                        var cIdx = frameLong1[idx].toInt()
+                        var skipZeros = frameLong2[idx] != 0L
+                        var emitted = false
+                        while (cIdx < chunks.size) {
+                            val chunk = chunks[cIdx++]
                             val seg: MemorySegment
                             var sPos: Long
                             val sEnd: Long
@@ -1079,33 +2533,59 @@ internal object CanonicalKeyCompare {
                                 sPos = AdditionalInfo.ofByte(raw.readByte(0L)).definiteHeaderSize("Invalid byte string header").toLong()
                                 sEnd = raw.byteSize()
                             }
-                            if (frame.skipLeadingZeros) {
+                            if (skipZeros) {
                                 while (sPos < sEnd && seg.get(ValueLayout.JAVA_BYTE, sPos) == 0.toByte()) {
                                     sPos++
                                 }
                                 if (sPos < sEnd) {
-                                    frame.skipLeadingZeros = false
+                                    skipZeros = false
                                 }
                             }
                             if (sPos < sEnd) {
-                                if (frame.index < frame.chunks.size) stack.add(frame)
+                                if (cIdx < chunks.size) {
+                                    frameLong1[idx] = cIdx.toLong()
+                                    frameLong2[idx] = if (skipZeros) 1L else 0L
+                                } else {
+                                    frameObj1[idx] = null
+                                    top = idx
+                                }
                                 activeSeg = seg
                                 segPos = sPos
                                 segEnd = sEnd
+                                emitted = true
                                 break
                             }
                         }
+                        if (!emitted) {
+                            frameObj1[idx] = null
+                            top = idx
+                        }
                     }
-                    is CursorFrame.TextChunks -> {
-                        while (frame.index < frame.chunks.size) {
-                            val chunk = frame.chunks[frame.index++]
+                    FRAME_SINGLE_TEXT -> {
+                        val item = frameObj1[idx] as CborTextString
+                        frameObj1[idx] = null
+                        top = idx
+                        activateSingleTextChunk(item)
+                    }
+                    FRAME_TEXT_CHUNKS -> {
+                        val chunks = frameObj1[idx] as List<CborTextString>
+                        var cIdx = frameLong1[idx].toInt()
+                        var emitted = false
+                        while (cIdx < chunks.size) {
+                            val chunk = chunks[cIdx++]
                             val s = chunk.cachedValueOrNull()
                             if (s != null) {
                                 if (s.isNotEmpty()) {
-                                    if (frame.index < frame.chunks.size) stack.add(frame)
+                                    if (cIdx < chunks.size) {
+                                        frameLong1[idx] = cIdx.toLong()
+                                    } else {
+                                        frameObj1[idx] = null
+                                        top = idx
+                                    }
                                     activeStr = s
                                     strIdx = 0
                                     strLen = s.length
+                                    emitted = true
                                     break
                                 }
                             } else {
@@ -1113,19 +2593,54 @@ internal object CanonicalKeyCompare {
                                 val off = unchunkedTextSegmentOffset(chunk, seg)
                                 val end = seg.byteSize()
                                 if (off < end) {
-                                    if (frame.index < frame.chunks.size) stack.add(frame)
+                                    if (cIdx < chunks.size) {
+                                        frameLong1[idx] = cIdx.toLong()
+                                    } else {
+                                        frameObj1[idx] = null
+                                        top = idx
+                                    }
                                     activeSeg = seg
                                     segPos = off
                                     segEnd = end
+                                    emitted = true
                                     break
                                 }
                             }
                         }
+                        if (!emitted) {
+                            frameObj1[idx] = null
+                            top = idx
+                        }
                     }
-                    is CursorFrame.Item -> expandItem(frame.item)
+                    FRAME_ITEM -> {
+                        val item = frameObj1[idx] as CborDataItem
+                        frameObj1[idx] = null
+                        top = idx
+                        expandItem(item)
+                    }
                 }
             }
             return true
+        }
+
+        private fun activateSingleTextChunk(chunk: CborTextString) {
+            val s = chunk.cachedValueOrNull()
+            if (s != null) {
+                if (s.isNotEmpty()) {
+                    activeStr = s
+                    strIdx = 0
+                    strLen = s.length
+                }
+            } else {
+                val seg = requireNotNull(unchunkedTextSegmentOrNull(chunk))
+                val off = unchunkedTextSegmentOffset(chunk, seg)
+                val end = seg.byteSize()
+                if (off < end) {
+                    activeSeg = seg
+                    segPos = off
+                    segEnd = end
+                }
+            }
         }
 
         fun readSingleByte(): Int {
@@ -1191,11 +2706,6 @@ internal object CanonicalKeyCompare {
                     smallRem = 5
                 }
                 else -> {
-                    // 9 bytes: emit initial byte now, push 8-byte payload via smallBits?
-                    // Wait: smallBits holds up to 8 bytes! Read initial byte via smallBits after 1-byte?
-                    // Even cleaner: push nothing; emit initial byte as smallRem=1? No, we need the 8 arg bytes AFTER initial byte!
-                    // We can push the 8 bytes or handle 9-byte header by setting smallRem=1 ONLY if we push the remaining 8 bytes,
-                    // OR store smallHighByte: Int + smallBits: ULong! Let's check: storing 1 byte in stack or having 9-byte support!
                     pushBigEndian8BytesToStack(arg)
                     smallBits = (prefix or 27uL) shl 56
                     smallRem = 1
@@ -1204,9 +2714,8 @@ internal object CanonicalKeyCompare {
         }
 
         private fun pushBigEndian8BytesToStack(bits: ULong) {
-            // Push in reverse order onto stack so top of stack is most-significant byte
             for (shift in 0..56 step 8) {
-                stack.add(CursorFrame.RawByte(((bits shr shift) and 0xffuL).toInt()))
+                pushRawByte(((bits shr shift) and 0xffuL).toInt())
             }
         }
 
@@ -1217,9 +2726,6 @@ internal object CanonicalKeyCompare {
             }
 
             val innerTag = cur.tag
-            if (innerTag != null) {
-                CborBignum.validateNormalizableTagChain(cur)
-            }
             if (cur is CborByteString && innerTag != null &&
                 (innerTag.ulongValue == 2uL || innerTag.ulongValue == 3uL)
             ) {
@@ -1228,9 +2734,6 @@ internal object CanonicalKeyCompare {
             }
 
             if (innerTag != null) {
-                // Push body without tags, or handle outermost tag now and push remaining tags + body?
-                // Wait: cur has innerTag! If we push body emission frames onto LIFO stack FIRST,
-                // then push tags innermost-to-outermost, outermost tag is emitted FIRST!
                 pushBodyFramesOntoStack(cur)
                 emitTagChainOutermostFirst(innerTag)
                 return
@@ -1252,7 +2755,7 @@ internal object CanonicalKeyCompare {
                     }
                     else -> {
                         val bodySeg = cur.cborSnapshot()!!
-                        stack.add(CursorFrame.Slice(bodySeg, 0L, bodySeg.byteSize()))
+                        pushFrame(FRAME_SLICE, bodySeg, null, 0L, bodySeg.byteSize())
                     }
                 }
                 return
@@ -1268,7 +2771,7 @@ internal object CanonicalKeyCompare {
                 }
                 else -> {
                     val bodySeg = cur.cborSnapshot()!!
-                    stack.add(CursorFrame.Slice(bodySeg, 0L, bodySeg.byteSize()))
+                    pushFrame(FRAME_SLICE, bodySeg, null, 0L, bodySeg.byteSize())
                 }
             }
 
@@ -1320,27 +2823,27 @@ internal object CanonicalKeyCompare {
         ) {
             val prefix = major shl 5
             when (widthCode) {
-                1 -> stack.add(CursorFrame.RawByte(prefix or (arg.toInt() and 0x1f)))
+                1 -> pushRawByte(prefix or (arg.toInt() and 0x1f))
                 2 -> {
-                    stack.add(CursorFrame.RawByte(arg.toInt() and 0xff))
-                    stack.add(CursorFrame.RawByte(prefix or 24))
+                    pushRawByte(arg.toInt() and 0xff)
+                    pushRawByte(prefix or 24)
                 }
                 3 -> {
                     val v = arg.toInt()
-                    stack.add(CursorFrame.RawByte(v and 0xff))
-                    stack.add(CursorFrame.RawByte((v ushr 8) and 0xff))
-                    stack.add(CursorFrame.RawByte(prefix or 25))
+                    pushRawByte(v and 0xff)
+                    pushRawByte((v ushr 8) and 0xff)
+                    pushRawByte(prefix or 25)
                 }
                 4 -> {
                     val v = arg.toLong()
                     for (shift in 0..24 step 8) {
-                        stack.add(CursorFrame.RawByte(((v ushr shift) and 0xffL).toInt()))
+                        pushRawByte(((v ushr shift) and 0xffL).toInt())
                     }
-                    stack.add(CursorFrame.RawByte(prefix or 26))
+                    pushRawByte(prefix or 26)
                 }
                 else -> {
                     pushBigEndian8BytesToStack(arg)
-                    stack.add(CursorFrame.RawByte(prefix or 27))
+                    pushRawByte(prefix or 27)
                 }
             }
         }
@@ -1351,26 +2854,19 @@ internal object CanonicalKeyCompare {
                 setHeaderSmallBytes(6, innermostTag.ulongValue)
                 return
             }
-            // Count depth; push inner tags onto stack (innermost first) and emit outermost directly
             var depth = 0
             var t: CborTag? = innermostTag
             while (t != null) {
-                depth++
+                if (depth == tagScratch.size) {
+                    tagScratch = tagScratch.copyOf(tagScratch.size shl 1)
+                }
+                tagScratch[depth++] = t.ulongValue.toLong()
                 t = t.tag
             }
-            val tags = LongArray(depth)
-            var idx = 0
-            t = innermostTag
-            while (t != null) {
-                tags[idx++] = t.ulongValue.toLong()
-                t = t.tag
-            }
-            // tags[0] is innermost, tags[depth - 1] is outermost.
-            // Push tags[0 .. depth - 2] as header bytes onto LIFO stack:
             for (i in 0 until depth - 1) {
-                pushHeaderOntoStack(6, tags[i].toULong())
+                pushHeaderOntoStack(6, tagScratch[i].toULong())
             }
-            setHeaderSmallBytes(6, tags[depth - 1].toULong())
+            setHeaderSmallBytes(6, tagScratch[depth - 1].toULong())
         }
 
         private fun pushHeaderOntoStack(
@@ -1380,28 +2876,28 @@ internal object CanonicalKeyCompare {
             val prefix = (major shl 5)
             when {
                 arg < 24uL -> {
-                    stack.add(CursorFrame.RawByte(prefix or arg.toInt()))
+                    pushRawByte(prefix or arg.toInt())
                 }
                 arg <= 0xffuL -> {
-                    stack.add(CursorFrame.RawByte(arg.toInt() and 0xff))
-                    stack.add(CursorFrame.RawByte(prefix or 24))
+                    pushRawByte(arg.toInt() and 0xff)
+                    pushRawByte(prefix or 24)
                 }
                 arg <= 0xffffuL -> {
                     val v = arg.toInt()
-                    stack.add(CursorFrame.RawByte(v and 0xff))
-                    stack.add(CursorFrame.RawByte((v ushr 8) and 0xff))
-                    stack.add(CursorFrame.RawByte(prefix or 25))
+                    pushRawByte(v and 0xff)
+                    pushRawByte((v ushr 8) and 0xff)
+                    pushRawByte(prefix or 25)
                 }
                 arg <= 0xffffffffuL -> {
                     val v = arg.toLong()
                     for (shift in 0..24 step 8) {
-                        stack.add(CursorFrame.RawByte(((v ushr shift) and 0xffL).toInt()))
+                        pushRawByte(((v ushr shift) and 0xffL).toInt())
                     }
-                    stack.add(CursorFrame.RawByte(prefix or 26))
+                    pushRawByte(prefix or 26)
                 }
                 else -> {
                     pushBigEndian8BytesToStack(arg)
-                    stack.add(CursorFrame.RawByte(prefix or 27))
+                    pushRawByte(prefix or 27)
                 }
             }
         }
@@ -1446,7 +2942,6 @@ internal object CanonicalKeyCompare {
                     emitTagChainOutermostFirst(outerTag)
                 }
             } else {
-                // Push stripped byte-string payload onto stack, then byte-string header, then Tag 2/3 (+ outer tags)
                 pushByteStringPayloadOntoStack(item, skipLeadingZeros = true)
                 pushHeaderOntoStack(2, strippedLen.toULong())
                 emitTagChainOutermostFirst(innerTag)
@@ -1457,29 +2952,29 @@ internal object CanonicalKeyCompare {
             when (cur) {
                 is CborInteger -> pushHeaderOntoStack(cur.majorType.value, cur.ulongValue)
                 is CborSimpleValue, is CborFloat -> {
-                    extractOtherToken(cur, mode, requireCanonicalNaN) { init, bits ->
+                    extractOtherToken(cur, mode) { init, bits ->
                         when (init) {
-                            in 0xe0..0xf7 -> stack.add(CursorFrame.RawByte(init))
+                            in 0xe0..0xf7 -> pushRawByte(init)
                             0xf8 -> {
-                                stack.add(CursorFrame.RawByte(bits.toInt() and 0xff))
-                                stack.add(CursorFrame.RawByte(0xf8))
+                                pushRawByte(bits.toInt() and 0xff)
+                                pushRawByte(0xf8)
                             }
                             0xf9 -> {
                                 val v = bits.toInt()
-                                stack.add(CursorFrame.RawByte(v and 0xff))
-                                stack.add(CursorFrame.RawByte((v ushr 8) and 0xff))
-                                stack.add(CursorFrame.RawByte(0xf9))
+                                pushRawByte(v and 0xff)
+                                pushRawByte((v ushr 8) and 0xff)
+                                pushRawByte(0xf9)
                             }
                             0xfa -> {
                                 val v = bits.toLong()
                                 for (shift in 0..24 step 8) {
-                                    stack.add(CursorFrame.RawByte(((v ushr shift) and 0xffL).toInt()))
+                                    pushRawByte(((v ushr shift) and 0xffL).toInt())
                                 }
-                                stack.add(CursorFrame.RawByte(0xfa))
+                                pushRawByte(0xfa)
                             }
                             else -> {
                                 pushBigEndian8BytesToStack(bits)
-                                stack.add(CursorFrame.RawByte(0xfb))
+                                pushRawByte(0xfb)
                             }
                         }
                     }
@@ -1496,15 +2991,27 @@ internal object CanonicalKeyCompare {
                 }
                 is CborArray -> {
                     val indefinite = cur.chunked && cur.preserveIndefiniteFraming
-                    cur.semanticItems()
-                    val elems = cur.rawItems
-                    if (indefinite) {
-                        stack.add(CursorFrame.RawByte(0xff))
-                        if (elems.isNotEmpty()) stack.add(CursorFrame.ArrayElements(elems, 0))
-                        stack.add(CursorFrame.RawByte(0x9f))
+                    cur.ensureMaterializedForRead()
+                    val arr = cur.rawArrayOrNull()
+                    if (arr != null) {
+                        if (indefinite) {
+                            pushRawByte(0xff)
+                            if (arr.isNotEmpty()) pushFrame(FRAME_ARRAY_ARRAY, arr, null, 0L, 0L)
+                            pushRawByte(0x9f)
+                        } else {
+                            if (arr.isNotEmpty()) pushFrame(FRAME_ARRAY_ARRAY, arr, null, 0L, 0L)
+                            pushHeaderOntoStack(4, arr.size.toULong())
+                        }
                     } else {
-                        if (elems.isNotEmpty()) stack.add(CursorFrame.ArrayElements(elems, 0))
-                        pushHeaderOntoStack(4, elems.size.toULong())
+                        val elems = cur.rawListOrNull()!!
+                        if (indefinite) {
+                            pushRawByte(0xff)
+                            if (elems.isNotEmpty()) pushFrame(FRAME_ARRAY_LIST, elems, null, 0L, 0L)
+                            pushRawByte(0x9f)
+                        } else {
+                            if (elems.isNotEmpty()) pushFrame(FRAME_ARRAY_LIST, elems, null, 0L, 0L)
+                            pushHeaderOntoStack(4, elems.size.toULong())
+                        }
                     }
                 }
                 is CborMap -> {
@@ -1518,7 +3025,7 @@ internal object CanonicalKeyCompare {
             when (cur) {
                 is CborInteger -> setHeaderSmallBytes(cur.majorType.value, cur.ulongValue)
                 is CborSimpleValue, is CborFloat -> {
-                    extractOtherToken(cur, mode, requireCanonicalNaN) { init, bits ->
+                    extractOtherToken(cur, mode) { init, bits ->
                         when (init) {
                             in 0xe0..0xf7 -> {
                                 smallBits = init.toULong() shl 56
@@ -1556,16 +3063,29 @@ internal object CanonicalKeyCompare {
                 }
                 is CborArray -> {
                     val indefinite = cur.chunked && cur.preserveIndefiniteFraming
-                    cur.semanticItems()
-                    val elems = cur.rawItems
-                    if (indefinite) {
-                        stack.add(CursorFrame.RawByte(0xff))
-                        if (elems.isNotEmpty()) stack.add(CursorFrame.ArrayElements(elems, 0))
-                        smallBits = 0x9fuL shl 56
-                        smallRem = 1
+                    cur.ensureMaterializedForRead()
+                    val arr = cur.rawArrayOrNull()
+                    if (arr != null) {
+                        if (indefinite) {
+                            pushRawByte(0xff)
+                            if (arr.isNotEmpty()) pushFrame(FRAME_ARRAY_ARRAY, arr, null, 0L, 0L)
+                            smallBits = 0x9fuL shl 56
+                            smallRem = 1
+                        } else {
+                            if (arr.isNotEmpty()) pushFrame(FRAME_ARRAY_ARRAY, arr, null, 0L, 0L)
+                            setHeaderSmallBytes(4, arr.size.toULong())
+                        }
                     } else {
-                        if (elems.isNotEmpty()) stack.add(CursorFrame.ArrayElements(elems, 0))
-                        setHeaderSmallBytes(4, elems.size.toULong())
+                        val elems = cur.rawListOrNull()!!
+                        if (indefinite) {
+                            pushRawByte(0xff)
+                            if (elems.isNotEmpty()) pushFrame(FRAME_ARRAY_LIST, elems, null, 0L, 0L)
+                            smallBits = 0x9fuL shl 56
+                            smallRem = 1
+                        } else {
+                            if (elems.isNotEmpty()) pushFrame(FRAME_ARRAY_LIST, elems, null, 0L, 0L)
+                            setHeaderSmallBytes(4, elems.size.toULong())
+                        }
                     }
                 }
                 is CborMap -> {
@@ -1600,23 +3120,23 @@ internal object CanonicalKeyCompare {
                     }
                 }
                 if (sPos < sEnd) {
-                    stack.add(CursorFrame.Slice(seg, sPos, sEnd))
+                    pushFrame(FRAME_SLICE, seg, null, sPos, sEnd)
                 }
             } else {
                 val chunks = item.previewChunks()
                 if (chunks.isNotEmpty()) {
-                    stack.add(CursorFrame.ByteChunks(chunks, 0, skipLeadingZeros))
+                    pushFrame(FRAME_BYTE_CHUNKS, chunks, null, 0L, if (skipLeadingZeros) 1L else 0L)
                 }
             }
         }
 
         private fun pushTextStringPayloadOntoStack(item: CborTextString) {
             if (!item.chunked) {
-                stack.add(CursorFrame.TextChunks(listOf(item), 0))
+                pushFrame(FRAME_SINGLE_TEXT, item, null, 0L, 0L)
             } else {
                 val chunks = item.previewChunks()
                 if (chunks.isNotEmpty()) {
-                    stack.add(CursorFrame.TextChunks(chunks, 0))
+                    pushFrame(FRAME_TEXT_CHUNKS, chunks, null, 0L, 0L)
                 }
             }
         }
@@ -1628,8 +3148,8 @@ internal object CanonicalKeyCompare {
                 if (count == 0) return 0
                 if (count == 1) {
                     val (k, v) = rawPairs[0]
-                    stack.add(CursorFrame.Item(v))
-                    stack.add(CursorFrame.Item(k))
+                    pushItem(v)
+                    pushItem(k)
                     return 1
                 }
                 val keys = arrayOfNulls<CborDataItem>(count)
@@ -1639,7 +3159,7 @@ internal object CanonicalKeyCompare {
                     vals[i] = rawPairs[i].second
                 }
                 if (!cur.preserveEntryOrder) {
-                    val cmp = Comparator<CborDataItem> { a, b -> compare(a, b, sortOrder, comparatorName) }
+                    val cmp = Comparator<CborDataItem> { a, b -> compare(a, b, sortOrder, comparatorName, mode != CanonicalMode.NONE) }
                     sortAndRejectDuplicates(
                         keys = keys,
                         values = vals,
@@ -1648,15 +3168,56 @@ internal object CanonicalKeyCompare {
                         duplicateMessagePrefix = "Duplicate canonical map key produced during deterministic normalization",
                     )
                 }
-                stack.add(CursorFrame.MapSortedArrays(keys, vals, count, 0))
+                pushFrame(FRAME_MAP_SORTED_ARRAYS, keys, vals, 0L, count.toLong())
                 return count
             }
 
-            val entries = cur.semanticItems()
+            cur.ensureMaterializedForRead()
+            val backing = cur.mapStorageOrNull()
+            if (backing is CanonicalMap && isCleanNestedCanonicalMap(cur, backing, sortOrder)) {
+                val count = backing.ensureCleanSnapshot()
+                if (count == 0) return 0
+                val ks = backing.cleanSnapshotKeysOrNull()!!
+                val vs = backing.cleanSnapshotValuesOrNull()!!
+                pushFrame(FRAME_MAP_SORTED_ARRAYS, ks, vs, 0L, count.toLong())
+                return count
+            }
+
+            val flat = if (backing == null) cur.flatKvsOrNull() else null
+            if (flat != null) {
+                val count = flat.size ushr 1
+                if (count == 0) return 0
+                if (count == 1) {
+                    pushItem(flat[1])
+                    pushItem(flat[0])
+                    return 1
+                }
+                val keys = arrayOfNulls<CborDataItem>(count)
+                val vals = arrayOfNulls<CborDataItem>(count)
+                for (i in 0 until count) {
+                    val base = i shl 1
+                    keys[i] = flat[base]
+                    vals[i] = flat[base + 1]
+                }
+                if (!cur.preserveEntryOrder) {
+                    val cmp = Comparator<CborDataItem> { a, b -> compare(a, b, sortOrder, comparatorName, mode != CanonicalMode.NONE) }
+                    sortAndRejectDuplicates(
+                        keys = keys,
+                        values = vals,
+                        count = count,
+                        comparator = cmp,
+                        duplicateMessagePrefix = "Duplicate canonical map key produced during deterministic normalization",
+                    )
+                }
+                pushFrame(FRAME_MAP_SORTED_ARRAYS, keys, vals, 0L, count.toLong())
+                return count
+            }
+
+            val entries = backing!!
             val count = entries.size
             if (count == 0) return 0
-            if (count == 1 || cur.preserveEntryOrder || isCleanNestedCanonicalMap(cur, entries, sortOrder)) {
-                stack.add(CursorFrame.MapEntriesIter(entries.entries.iterator()))
+            if (count == 1 || cur.preserveEntryOrder) {
+                pushFrame(FRAME_MAP_ITER, entries.entries.iterator(), null, 0L, 0L)
                 return count
             }
 
@@ -1668,7 +3229,7 @@ internal object CanonicalKeyCompare {
                 vals[idx] = v
                 idx++
             }
-            val cmp = Comparator<CborDataItem> { a, b -> compare(a, b, sortOrder, comparatorName) }
+            val cmp = Comparator<CborDataItem> { a, b -> compare(a, b, sortOrder, comparatorName, mode != CanonicalMode.NONE) }
             sortAndRejectDuplicates(
                 keys = keys,
                 values = vals,
@@ -1676,21 +3237,23 @@ internal object CanonicalKeyCompare {
                 comparator = cmp,
                 duplicateMessagePrefix = "Duplicate canonical map key produced during deterministic normalization",
             )
-            stack.add(CursorFrame.MapSortedArrays(keys, vals, count, 0))
+            pushFrame(FRAME_MAP_SORTED_ARRAYS, keys, vals, 0L, count.toLong())
             return count
         }
     }
 
     private fun compareStreamingCanonicalBytes(
+        scratch: Tier2Scratch,
         o1: CborDataItem,
         o2: CborDataItem,
         sortOrder: CanonicalSortOrder,
         mode: CanonicalMode,
         comparatorName: String,
-        requireCanonicalNaN: Boolean = true,
     ): Int {
-        val c1 = CanonicalByteCursor(o1, sortOrder, mode, comparatorName, requireCanonicalNaN)
-        val c2 = CanonicalByteCursor(o2, sortOrder, mode, comparatorName, requireCanonicalNaN)
+        val c1 = scratch.cursor1
+        val c2 = scratch.cursor2
+        c1.initForRoot(o1, sortOrder, mode, comparatorName)
+        c2.initForRoot(o2, sortOrder, mode, comparatorName)
 
         while (true) {
             val has1 = c1.ensureAvailable()
@@ -1705,7 +3268,6 @@ internal object CanonicalKeyCompare {
                 }
             }
 
-            // Vectorized bulk slice fast path when both cursors sit on MemorySegments
             if (c1.smallRem == 0 && c2.smallRem == 0) {
                 val seg1 = c1.activeSeg
                 val seg2 = c2.activeSeg
@@ -1736,12 +3298,12 @@ internal object CanonicalKeyCompare {
         }
     }
 
-    // --- Pre-Sorted CanonicalMap Encoder Fast Path & Nested Map Check ---
+    // --- O(1) Pre-Sorted CanonicalMap Encoder Fast Path & Nested Map Check ---
 
     @JvmSynthetic
     internal fun canStreamCanonicalMapDirectly(
         map: CborMap,
-        entries: Map<CborDataItem, CborDataItem>,
+        entries: Map<CborDataItem, CborDataItem>?,
         config: CborEncoderConfig,
     ): Boolean {
         if (map.internalEntryPairs() != null) return false
@@ -1754,174 +3316,16 @@ internal object CanonicalKeyCompare {
                 CanonicalMode.LENGTH_FIRST -> CanonicalSortOrder.LENGTH_FIRST
                 CanonicalMode.NONE -> return false
             }
-        val expectedComparator =
-            if (expectedOrder == CanonicalSortOrder.CORE_DETERMINISTIC) {
-                CoreDeterministicComparator
-            } else {
-                CanonicalComparator
-            }
-        if (entries.comparator() !== expectedComparator) return false
-        if (entries.size <= 1) {
-            if (entries.isEmpty()) return true
-            val onlyKey = entries.keys.iterator().next()
-            return isKeySafeForPreSortedFastPath(onlyKey, expectedOrder, disallowNaN = config.canonicalizeNaN)
-        }
-
-        val disallowNaN = config.canonicalizeNaN
-        var prevKey: CborDataItem? = null
-        var verifyOrderFromHere = false
-        for (k in entries.keys) {
-            if (!isKeySafeForPreSortedFastPath(k, expectedOrder, disallowNaN)) {
-                return false
-            }
-            if (k is CborArray || k is CborMap) {
-                verifyOrderFromHere = true
-            }
-            if (verifyOrderFromHere && prevKey != null) {
-                if (expectedComparator.compare(prevKey, k) >= 0) {
-                    return false
-                }
-            }
-            prevKey = k
-        }
-        return true
+        return entries.isCleanForPreSortedEncoding(expectedOrder, disallowNaN = config.canonicalizeNaN)
     }
 
     private fun isCleanNestedCanonicalMap(
         map: CborMap,
-        entries: Map<CborDataItem, CborDataItem>,
+        entries: Map<CborDataItem, CborDataItem>?,
         sortOrder: CanonicalSortOrder,
     ): Boolean {
         if (map.internalEntryPairs() != null) return false
-        if (entries !is CanonicalMap) return false
-        val expectedComparator =
-            if (sortOrder == CanonicalSortOrder.CORE_DETERMINISTIC) {
-                CoreDeterministicComparator
-            } else {
-                CanonicalComparator
-            }
-        if (entries.comparator() !== expectedComparator) return false
-        var prevKey: CborDataItem? = null
-        var verifyOrder = false
-        for (k in entries.keys) {
-            if (!isKeySafeForPreSortedFastPath(k, sortOrder, disallowNaN = false)) {
-                return false
-            }
-            if (k is CborArray || k is CborMap) {
-                verifyOrder = true
-            }
-            if (verifyOrder && prevKey != null && expectedComparator.compare(prevKey, k) >= 0) {
-                return false
-            }
-            prevKey = k
-        }
-        return true
-    }
-
-    private fun isKeySafeForPreSortedFastPath(
-        rootKey: CborDataItem,
-        expectedOrder: CanonicalSortOrder,
-        disallowNaN: Boolean,
-    ): Boolean {
-        if (rootKey !is CborArray && rootKey !is CborMap) {
-            return isCleanNormalizedScalarKey(rootKey, disallowNaN)
-        }
-        // Composite key: verify entire subtree is still clean/normalized (not mutated after insertion)
-        val stack = ArrayList<CborDataItem>(8)
-        stack.add(rootKey)
-        while (stack.isNotEmpty()) {
-            val cur = stack.removeAt(stack.size - 1)
-            if (cur.hasRawWire || cur.isRawSliceLocked || !isCleanNormalizedTagChain(cur.tag)) {
-                return false
-            }
-            when (cur) {
-                is CborArray -> {
-                    if (cur.chunked) return false
-                    val elems = cur.rawItems
-                    for (i in 0 until elems.size) {
-                        stack.add(elems[i])
-                    }
-                }
-                is CborMap -> {
-                    if (cur.chunked || cur.internalEntryPairs() != null) return false
-                    val nested = cur.rawItems
-                    if (nested !is CanonicalMap) return false
-                    val expectedComparator =
-                        if (expectedOrder == CanonicalSortOrder.CORE_DETERMINISTIC) {
-                            CoreDeterministicComparator
-                        } else {
-                            CanonicalComparator
-                        }
-                    if (nested.comparator() !== expectedComparator) return false
-                    var prevNestedKey: CborDataItem? = null
-                    for ((nk, nv) in nested) {
-                        if (prevNestedKey != null && (nk is CborArray || nk is CborMap || prevNestedKey is CborArray || prevNestedKey is CborMap)) {
-                            if (expectedComparator.compare(prevNestedKey, nk) >= 0) return false
-                        }
-                        prevNestedKey = nk
-                        stack.add(nv)
-                        stack.add(nk)
-                    }
-                }
-                else -> {
-                    if (!isCleanNormalizedScalarKey(cur, disallowNaN)) return false
-                }
-            }
-        }
-        return true
-    }
-
-    private fun isCleanNormalizedScalarKey(
-        item: CborDataItem,
-        disallowNaN: Boolean,
-    ): Boolean {
-        if (item.hasRawWire || item.isRawSliceLocked || !isCleanNormalizedTagChain(item.tag)) {
-            return false
-        }
-        return when (item) {
-            is CborInteger, is CborSimpleValue -> true
-            is CborTextString -> !item.chunked
-            is CborByteString -> {
-                if (item.chunked || item.rawChunks != null) return false
-                val tagVal = item.tag?.ulongValue
-                if (tagVal == 2uL || tagVal == 3uL) {
-                    val seg = item.cachedBufferOrNull()?.contentSlice() ?: return false
-                    val len = seg.byteSize()
-                    len > 8L && seg.get(ValueLayout.JAVA_BYTE, 0L) != 0.toByte()
-                } else {
-                    true
-                }
-            }
-            is CborFloat -> {
-                val bits = item.value.toRawBits()
-                if (bits == Long.MIN_VALUE) return false // -0.0 in key is unnormalized
-                if (item.value.isNaN()) {
-                    if (disallowNaN) return false
-                    item.type == CborOtherType.IEEE_754_HALF_PRECISION_FLOAT &&
-                        bits == 0x7ff8000000000000L &&
-                        (doubleToHalfBits(item.value) and 0xffff) == 0x7e00
-                } else {
-                    var expectedType: CborOtherType? = null
-                    selectShortestFloat(
-                        value = item.value,
-                        onHalf = { expectedType = CborOtherType.IEEE_754_HALF_PRECISION_FLOAT },
-                        onSingle = { expectedType = CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT },
-                        onDouble = { expectedType = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT },
-                    )
-                    item.type == expectedType
-                }
-            }
-            else -> false
-        }
-    }
-
-    private fun isCleanNormalizedTagChain(tag: CborTag?): Boolean {
-        var t = tag
-        while (t != null) {
-            if (t.hasRawWire) return false
-            t = t.tag
-        }
-        return true
+        return entries is CanonicalMap && entries.isCleanForSortOrder(sortOrder)
     }
 
     // --- Flat Parallel-Array Sort & Duplicate Detection ---

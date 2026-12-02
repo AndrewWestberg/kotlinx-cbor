@@ -1661,14 +1661,21 @@ internal fun validatePlainCborMapUniqueKeys(
     canonicalizeNaN: Boolean = false,
 ) {
     if (!canonicalizeNaN && !normalizeBignums && map.exclusiveRawItems && map.verifiedImmutablePlainKeys) return
-    if (entries.size <= 1 || entries is CanonicalMap) {
-        if (!canonicalizeNaN && !normalizeBignums && map.exclusiveRawItems && entries.isEmpty()) map.verifiedImmutablePlainKeys = true
+    val backing =
+        if (entries is CborMap) {
+            entries.ensureMaterializedForRead()
+            entries.mapStorageOrNull() ?: entries
+        } else {
+            entries
+        }
+    if (backing.size <= 1 || (backing is CanonicalMap && backing.isCleanForPlainUniqueKeys(canonicalizeNaN))) {
+        if (!canonicalizeNaN && !normalizeBignums && map.exclusiveRawItems && backing.isEmpty()) map.verifiedImmutablePlainKeys = true
         return
     }
-    if (entries is java.util.HashMap<*, *>) {
+    if (backing is java.util.HashMap<*, *>) {
         var needsFullCheck = false
         var allStrictlyImmutable = true
-        for (entry in entries.entries) {
+        for (entry in backing.entries) {
             val k = entry.key
             when (k) {
                 is CborInteger, is CborSimpleValue -> {
@@ -1718,7 +1725,7 @@ internal fun validatePlainCborMapUniqueKeys(
             return
         }
     }
-    validatePlainMapUniqueKeysSlow(entries, normalizeBignums, canonicalizeNaN)
+    validatePlainMapUniqueKeysSlow(backing, normalizeBignums, canonicalizeNaN)
 }
 
 @JvmSynthetic
@@ -1727,11 +1734,18 @@ internal fun validatePlainMapUniqueKeys(
     normalizeBignums: Boolean,
     canonicalizeNaN: Boolean = false,
 ) {
-    if (entries.size <= 1 || entries is CanonicalMap) return
-    val cls = entries.javaClass
+    val backing =
+        if (entries is CborMap) {
+            entries.ensureMaterializedForRead()
+            entries.mapStorageOrNull() ?: entries
+        } else {
+            entries
+        }
+    if (backing.size <= 1 || (backing is CanonicalMap && backing.isCleanForPlainUniqueKeys(canonicalizeNaN))) return
+    val cls = backing.javaClass
     if (cls === LinkedHashMap::class.java || cls === HashMap::class.java) {
         var needsFullCheck = false
-        for (entry in entries.entries) {
+        for (entry in backing.entries) {
             val k = entry.key
             when (k) {
                 is CborInteger, is CborSimpleValue -> {
@@ -1774,7 +1788,7 @@ internal fun validatePlainMapUniqueKeys(
         }
         if (!needsFullCheck) return
     }
-    validatePlainMapUniqueKeysSlow(entries, normalizeBignums, canonicalizeNaN)
+    validatePlainMapUniqueKeysSlow(backing, normalizeBignums, canonicalizeNaN)
 }
 
 private fun validatePlainMapUniqueKeysSlow(

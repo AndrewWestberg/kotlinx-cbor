@@ -3,6 +3,7 @@ package kotlinx.cbor
 import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import kotlinx.cbor.canonical.CanonicalKeyCompare
+import kotlinx.cbor.canonical.CanonicalMap
 import kotlinx.cbor.model.CborArray
 import kotlinx.cbor.model.CborBignum
 import kotlinx.cbor.model.CborByteString
@@ -619,6 +620,18 @@ internal object CborDirectEncoder {
                 } else {
                     containerHeaderSizeLong(entries.size.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
                 }
+            if (entries is CanonicalMap) {
+                val snapKeys = entries.cleanSnapshotKeysOrNull()
+                val snapVals = entries.cleanSnapshotValuesOrNull()
+                if (snapKeys != null && snapVals != null) {
+                    val n = entries.size
+                    for (i in 0 until n) {
+                        total = addExactSize(total, computeLength(ctx, snapKeys[i]!!, true, depth + 1))
+                        total = addExactSize(total, computeLength(ctx, snapVals[i]!!, curInMapKey, depth + 1))
+                    }
+                    return total
+                }
+            }
             for ((k, v) in entries) {
                 total = addExactSize(total, computeLength(ctx, k, true, depth + 1))
                 total = addExactSize(total, computeLength(ctx, v, curInMapKey, depth + 1))
@@ -650,6 +663,18 @@ internal object CborDirectEncoder {
         }
         val entries = cur.mapStorageOrNull()!!
         var total = headerSizeLong(entries.size.toULong())
+        if (entries is CanonicalMap) {
+            val snapKeys = entries.cleanSnapshotKeysOrNull()
+            val snapVals = entries.cleanSnapshotValuesOrNull()
+            if (snapKeys != null && snapVals != null) {
+                val n = entries.size
+                for (i in 0 until n) {
+                    total = addExactSize(total, computeLength(ctx, snapKeys[i]!!, true, depth + 1))
+                    total = addExactSize(total, computeLength(ctx, snapVals[i]!!, curInMapKey, depth + 1))
+                }
+                return total
+            }
+        }
         for ((k, v) in entries) {
             total = addExactSize(total, computeLength(ctx, k, true, depth + 1))
             total = addExactSize(total, computeLength(ctx, v, curInMapKey, depth + 1))
@@ -1131,6 +1156,302 @@ internal object CborDirectEncoder {
         }
     }
 
+    private fun maxScratchTagChainBytes(tag: CborTag?): Int {
+        if (tag == null) return 0
+        var count = 0
+        var cur = tag
+        while (cur != null) {
+            count++
+            if (count > 64) return -1
+            cur = cur.tag
+        }
+        return count * 9
+    }
+
+    private fun writeCanonicalTagChainToScratch(
+        ctx: EncoderContext,
+        tag: CborTag?,
+        scratch: CanonicalScratch,
+        startPos: Int,
+    ): Int {
+        if (tag == null) return startPos
+        val seg = scratch.seg
+        val p1 = tag.tag ?: return writeHeaderSegment(seg, startPos.toLong(), 6, tag.ulongValue).toInt()
+        val p2 = p1.tag
+        if (p2 == null) {
+            val mid = writeHeaderSegment(seg, startPos.toLong(), 6, p1.ulongValue)
+            return writeHeaderSegment(seg, mid, 6, tag.ulongValue).toInt()
+        }
+        return writeTagChainSegment(ctx, tag, false, seg, startPos.toLong()).toInt()
+    }
+
+    private fun commitScratchSlot(
+        scratch: CanonicalScratch,
+        slot: Int,
+        kStart: Int,
+        endPos: Int,
+        value: CborDataItem,
+    ) {
+        scratch.byteWatermark = endPos
+        scratch.starts[slot] = kStart
+        scratch.ends[slot] = endPos
+        scratch.order[slot] = slot
+        scratch.values[slot] = value
+    }
+
+    private fun tryInlineBignumIntoScratchSlot(
+        ctx: EncoderContext,
+        key: CborByteString,
+        innerTag: CborTag,
+        value: CborDataItem,
+        scratch: CanonicalScratch,
+        slot: Int,
+    ): Boolean {
+        if (key.chunked) return false
+        val outerTag = innerTag.tag
+        val outerMax = maxScratchTagChainBytes(outerTag)
+        if (outerMax < 0) return false
+        val negative = innerTag.ulongValue == 3uL
+
+        val cached = key.cachedBufferOrNull()
+        if (cached == null) {
+            val rawArr = key.rawPayloadByteArrayOrNull()
+            if (rawArr != null) {
+                val base = key.rawPayloadByteArrayOffset()
+                val pLen = key.rawPayloadByteArrayLength()
+                var skip = 0
+                while (skip < pLen && rawArr[base + skip] == 0.toByte()) {
+                    skip++
+                }
+                val minLen = pLen - skip
+                if (minLen <= 8) {
+                    var u = 0uL
+                    for (i in 0 until minLen) {
+                        u = (u shl 8) or (rawArr[base + skip + i].toInt() and 0xff).toULong()
+                    }
+                    val kStart = scratch.ensureHeadroom(outerMax + 9)
+                    val p = writeCanonicalTagChainToScratch(ctx, outerTag, scratch, kStart)
+                    val endPos = writeHeaderSegment(scratch.seg, p.toLong(), if (negative) 1 else 0, u).toInt()
+                    commitScratchSlot(scratch, slot, kStart, endPos, value)
+                    return true
+                }
+                if (minLen <= Int.MAX_VALUE - 10 - outerMax) {
+                    val kStart = scratch.ensureHeadroom(outerMax + 10 + minLen)
+                    var p = writeCanonicalTagChainToScratch(ctx, outerTag, scratch, kStart)
+                    scratch.buf[p++] = (if (negative) 0xc3 else 0xc2).toByte()
+                    p = writeHeaderSegment(scratch.seg, p.toLong(), 2, minLen.toULong()).toInt()
+                    System.arraycopy(rawArr, base + skip, scratch.buf, p, minLen)
+                    commitScratchSlot(scratch, slot, kStart, p + minLen, value)
+                    return true
+                }
+                return false
+            }
+        }
+
+        val seg: MemorySegment
+        val baseOffset: Long
+        val payloadLen: Long
+        if (cached != null) {
+            seg = cached.internalSegment()
+            baseOffset = 0L
+            payloadLen = cached.limit
+        } else {
+            val encoded = requireNotNull(key.cbor) { "buffer or cbor must be non-null" }
+            baseOffset = definiteStringPayloadOffset(encoded, "Invalid byte string header")
+            seg = encoded
+            payloadLen = encoded.byteSize() - baseOffset
+        }
+        var skip = 0L
+        while (skip < payloadLen && seg.get(ValueLayout.JAVA_BYTE, baseOffset + skip) == 0.toByte()) {
+            skip++
+        }
+        val minLen = payloadLen - skip
+        if (minLen <= 8L) {
+            var u = 0uL
+            for (i in 0L until minLen) {
+                u = (u shl 8) or (seg.get(ValueLayout.JAVA_BYTE, baseOffset + skip + i).toInt() and 0xff).toULong()
+            }
+            val kStart = scratch.ensureHeadroom(outerMax + 9)
+            val p = writeCanonicalTagChainToScratch(ctx, outerTag, scratch, kStart)
+            val endPos = writeHeaderSegment(scratch.seg, p.toLong(), if (negative) 1 else 0, u).toInt()
+            commitScratchSlot(scratch, slot, kStart, endPos, value)
+            return true
+        }
+        if (minLen <= (Int.MAX_VALUE - 10 - outerMax).toLong()) {
+            val copyLen = minLen.toInt()
+            val kStart = scratch.ensureHeadroom(outerMax + 10 + copyLen)
+            var p = writeCanonicalTagChainToScratch(ctx, outerTag, scratch, kStart)
+            scratch.buf[p++] = (if (negative) 0xc3 else 0xc2).toByte()
+            p = writeHeaderSegment(scratch.seg, p.toLong(), 2, minLen.toULong()).toInt()
+            MemorySegment.copy(seg, ValueLayout.JAVA_BYTE, baseOffset + skip, scratch.buf, p, copyLen)
+            commitScratchSlot(scratch, slot, kStart, p + copyLen, value)
+            return true
+        }
+        return false
+    }
+
+    private fun tryInlineScalarIntoScratchSlot(
+        ctx: EncoderContext,
+        key: CborDataItem,
+        value: CborDataItem,
+        scratch: CanonicalScratch,
+        slot: Int,
+    ): Boolean {
+        if (key.isRawSliceLocked || key is CborArray || key is CborMap) return false
+        val tag = key.tag
+        if (tag != null && ctx.config.normalizeBignums) {
+            CborBignum.validateNormalizableTagChain(key)
+            if (key is CborByteString && (tag.ulongValue == 2uL || tag.ulongValue == 3uL)) {
+                return tryInlineBignumIntoScratchSlot(ctx, key, tag, value, scratch, slot)
+            }
+        }
+        val outerMax = maxScratchTagChainBytes(tag)
+        if (outerMax < 0) return false
+        val maxPayload = (Int.MAX_VALUE - 9 - outerMax).toLong()
+
+        when (key) {
+            is CborInteger -> {
+                val kStart = scratch.ensureHeadroom(outerMax + 9)
+                val p = writeCanonicalTagChainToScratch(ctx, tag, scratch, kStart)
+                val endPos = writeHeaderSegment(scratch.seg, p.toLong(), key.majorType.value, key.ulongValue).toInt()
+                commitScratchSlot(scratch, slot, kStart, endPos, value)
+                return true
+            }
+            is CborSimpleValue -> {
+                if (key.cborSimpleValueType == CborSimpleValueType.RESERVED) {
+                    throw CborException("Reserved simple value type")
+                }
+                val kStart = scratch.ensureHeadroom(outerMax + 2)
+                val p = writeCanonicalTagChainToScratch(ctx, tag, scratch, kStart)
+                val endPos = writeSimpleValueBodySegment(key, scratch.seg, p.toLong()).toInt()
+                commitScratchSlot(scratch, slot, kStart, endPos, value)
+                return true
+            }
+            is CborFloat -> {
+                if (!ctx.config.narrowFloats && key.value.isNaN() && !ctx.config.canonicalizeNaN) {
+                    return false
+                }
+                val kStart = scratch.ensureHeadroom(outerMax + 9)
+                val p = writeCanonicalTagChainToScratch(ctx, tag, scratch, kStart)
+                val endPos = writeFloatBodySegment(key, true, ctx.config, scratch.seg, p.toLong()).toInt()
+                commitScratchSlot(scratch, slot, kStart, endPos, value)
+                return true
+            }
+            is CborTextString -> {
+                if (key.chunked) return false
+                val cached = key.cachedBufferOrNull()
+                if (cached != null) {
+                    val pLenLong = cached.limit
+                    if (pLenLong <= maxPayload) {
+                        val pLen = pLenLong.toInt()
+                        val kStart = scratch.ensureHeadroom(outerMax + 9 + pLen)
+                        val pTag = writeCanonicalTagChainToScratch(ctx, tag, scratch, kStart)
+                        val p = writeHeaderSegment(scratch.seg, pTag.toLong(), 3, pLenLong.toULong()).toInt()
+                        if (pLen > 0) {
+                            MemorySegment.copy(cached.internalSegment(), ValueLayout.JAVA_BYTE, 0L, scratch.buf, p, pLen)
+                        }
+                        commitScratchSlot(scratch, slot, kStart, p + pLen, value)
+                        return true
+                    }
+                    return false
+                }
+                val rawArr = key.rawPayloadByteArrayOrNull()
+                if (rawArr != null) {
+                    val pLen = key.rawPayloadByteArrayLength()
+                    if (pLen.toLong() <= maxPayload) {
+                        val kStart = scratch.ensureHeadroom(outerMax + 9 + pLen)
+                        val pTag = writeCanonicalTagChainToScratch(ctx, tag, scratch, kStart)
+                        val p = writeHeaderSegment(scratch.seg, pTag.toLong(), 3, pLen.toULong()).toInt()
+                        if (pLen > 0) {
+                            System.arraycopy(rawArr, key.rawPayloadByteArrayOffset(), scratch.buf, p, pLen)
+                        }
+                        commitScratchSlot(scratch, slot, kStart, p + pLen, value)
+                        return true
+                    }
+                    return false
+                }
+                val encoded = key.cbor
+                if (encoded != null) {
+                    val offset = definiteStringPayloadOffset(encoded, "Invalid text string header")
+                    val pLenLong = encoded.byteSize() - offset
+                    if (pLenLong <= maxPayload) {
+                        val pLen = pLenLong.toInt()
+                        val kStart = scratch.ensureHeadroom(outerMax + 9 + pLen)
+                        val pTag = writeCanonicalTagChainToScratch(ctx, tag, scratch, kStart)
+                        val p = writeHeaderSegment(scratch.seg, pTag.toLong(), 3, pLenLong.toULong()).toInt()
+                        if (pLen > 0) {
+                            MemorySegment.copy(encoded, ValueLayout.JAVA_BYTE, offset, scratch.buf, p, pLen)
+                        }
+                        commitScratchSlot(scratch, slot, kStart, p + pLen, value)
+                        return true
+                    }
+                    return false
+                }
+                val text = key.cachedValueOrNull()
+                if (text != null) {
+                    val pLenLong = utf8ByteLength(text)
+                    if (pLenLong <= maxPayload) {
+                        val pLen = pLenLong.toInt()
+                        val kStart = scratch.ensureHeadroom(outerMax + 9 + pLen)
+                        val pTag = writeCanonicalTagChainToScratch(ctx, tag, scratch, kStart)
+                        val p = writeHeaderSegment(scratch.seg, pTag.toLong(), 3, pLenLong.toULong()).toInt()
+                        val endPos = writeUtf8ToSegment(text, scratch.seg, p.toLong()).toInt()
+                        commitScratchSlot(scratch, slot, kStart, endPos, value)
+                        return true
+                    }
+                }
+                return false
+            }
+            is CborByteString -> {
+                if (key.chunked) return false
+                val cached = key.cachedBufferOrNull()
+                if (cached == null) {
+                    val rawArr = key.rawPayloadByteArrayOrNull()
+                    if (rawArr != null) {
+                        val pLen = key.rawPayloadByteArrayLength()
+                        if (pLen.toLong() <= maxPayload) {
+                            val kStart = scratch.ensureHeadroom(outerMax + 9 + pLen)
+                            val pTag = writeCanonicalTagChainToScratch(ctx, tag, scratch, kStart)
+                            val p = writeHeaderSegment(scratch.seg, pTag.toLong(), 2, pLen.toULong()).toInt()
+                            if (pLen > 0) {
+                                System.arraycopy(rawArr, key.rawPayloadByteArrayOffset(), scratch.buf, p, pLen)
+                            }
+                            commitScratchSlot(scratch, slot, kStart, p + pLen, value)
+                            return true
+                        }
+                        return false
+                    }
+                }
+                val pLenLong: Long
+                val srcSeg: MemorySegment
+                val srcOffset: Long
+                if (cached != null) {
+                    srcSeg = cached.internalSegment()
+                    srcOffset = 0L
+                    pLenLong = cached.limit
+                } else {
+                    val encoded = requireNotNull(key.cbor) { "buffer or cbor must be non-null" }
+                    srcOffset = definiteStringPayloadOffset(encoded, "Invalid byte string header")
+                    srcSeg = encoded
+                    pLenLong = encoded.byteSize() - srcOffset
+                }
+                if (pLenLong <= maxPayload) {
+                    val pLen = pLenLong.toInt()
+                    val kStart = scratch.ensureHeadroom(outerMax + 9 + pLen)
+                    val pTag = writeCanonicalTagChainToScratch(ctx, tag, scratch, kStart)
+                    val p = writeHeaderSegment(scratch.seg, pTag.toLong(), 2, pLenLong.toULong()).toInt()
+                    if (pLen > 0) {
+                        MemorySegment.copy(srcSeg, ValueLayout.JAVA_BYTE, srcOffset, scratch.buf, p, pLen)
+                    }
+                    commitScratchSlot(scratch, slot, kStart, p + pLen, value)
+                    return true
+                }
+                return false
+            }
+            else -> return false
+        }
+    }
+
     private fun encodeKeyIntoScratchSlot(
         ctx: EncoderContext,
         key: CborDataItem,
@@ -1139,150 +1460,8 @@ internal object CborDirectEncoder {
         slot: Int,
         depth: Int,
     ) {
-        if (!key.isRawSliceLocked && key.tag == null) {
-            when (key) {
-                is CborInteger -> {
-                    val kStart = scratch.ensureHeadroom(9)
-                    val endPos = writeHeaderSegment(scratch.seg, kStart.toLong(), key.majorType.value, key.ulongValue).toInt()
-                    scratch.byteWatermark = endPos
-                    scratch.starts[slot] = kStart
-                    scratch.ends[slot] = endPos
-                    scratch.order[slot] = slot
-                    scratch.values[slot] = value
-                    return
-                }
-                is CborTextString -> {
-                    if (!key.chunked) {
-                        val cached = key.cachedBufferOrNull()
-                        if (cached != null) {
-                            val pLenLong = cached.limit
-                            if (pLenLong <= Int.MAX_VALUE - 9) {
-                                val pLen = pLenLong.toInt()
-                                val kStart = scratch.ensureHeadroom(9 + pLen)
-                                val p = writeHeaderSegment(scratch.seg, kStart.toLong(), 3, pLenLong.toULong())
-                                if (pLen > 0) {
-                                    MemorySegment.copy(cached.internalSegment(), 0L, scratch.seg, p, pLenLong)
-                                }
-                                val endPos = (p + pLenLong).toInt()
-                                scratch.byteWatermark = endPos
-                                scratch.starts[slot] = kStart
-                                scratch.ends[slot] = endPos
-                                scratch.order[slot] = slot
-                                scratch.values[slot] = value
-                                return
-                            }
-                        } else {
-                            val rawArr = key.rawPayloadByteArrayOrNull()
-                            if (rawArr != null) {
-                                val pLen = key.rawPayloadByteArrayLength()
-                                if (pLen <= Int.MAX_VALUE - 9) {
-                                    val kStart = scratch.ensureHeadroom(9 + pLen)
-                                    val p = writeHeaderSegment(scratch.seg, kStart.toLong(), 3, pLen.toULong())
-                                    if (pLen > 0) {
-                                        MemorySegment.copy(
-                                            rawArr,
-                                            key.rawPayloadByteArrayOffset(),
-                                            scratch.seg,
-                                            ValueLayout.JAVA_BYTE,
-                                            p,
-                                            pLen,
-                                        )
-                                    }
-                                    val endPos = (p + pLen.toLong()).toInt()
-                                    scratch.byteWatermark = endPos
-                                    scratch.starts[slot] = kStart
-                                    scratch.ends[slot] = endPos
-                                    scratch.order[slot] = slot
-                                    scratch.values[slot] = value
-                                    return
-                                }
-                            } else {
-                                val encoded = key.cbor
-                                if (encoded != null) {
-                                    val offset = definiteStringPayloadOffset(encoded, "Invalid text string header")
-                                    val pLenLong = encoded.byteSize() - offset
-                                    if (pLenLong <= Int.MAX_VALUE - 9) {
-                                        val pLen = pLenLong.toInt()
-                                        val kStart = scratch.ensureHeadroom(9 + pLen)
-                                        val p = writeHeaderSegment(scratch.seg, kStart.toLong(), 3, pLenLong.toULong())
-                                        if (pLen > 0) {
-                                            MemorySegment.copy(encoded, offset, scratch.seg, p, pLenLong)
-                                        }
-                                        val endPos = (p + pLenLong).toInt()
-                                        scratch.byteWatermark = endPos
-                                        scratch.starts[slot] = kStart
-                                        scratch.ends[slot] = endPos
-                                        scratch.order[slot] = slot
-                                        scratch.values[slot] = value
-                                        return
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                is CborByteString -> {
-                    if (!key.chunked) {
-                        val cached = key.cachedBufferOrNull()
-                        if (cached == null) {
-                            val rawArr = key.rawPayloadByteArrayOrNull()
-                            if (rawArr != null) {
-                                val pLen = key.rawPayloadByteArrayLength()
-                                if (pLen <= Int.MAX_VALUE - 9) {
-                                    val kStart = scratch.ensureHeadroom(9 + pLen)
-                                    val p = writeHeaderSegment(scratch.seg, kStart.toLong(), 2, pLen.toULong())
-                                    if (pLen > 0) {
-                                        MemorySegment.copy(
-                                            rawArr,
-                                            key.rawPayloadByteArrayOffset(),
-                                            scratch.seg,
-                                            ValueLayout.JAVA_BYTE,
-                                            p,
-                                            pLen,
-                                        )
-                                    }
-                                    val endPos = (p + pLen.toLong()).toInt()
-                                    scratch.byteWatermark = endPos
-                                    scratch.starts[slot] = kStart
-                                    scratch.ends[slot] = endPos
-                                    scratch.order[slot] = slot
-                                    scratch.values[slot] = value
-                                    return
-                                }
-                            }
-                        }
-                        val pLenLong: Long
-                        val srcSeg: MemorySegment
-                        val srcOffset: Long
-                        if (cached != null) {
-                            srcSeg = cached.internalSegment()
-                            srcOffset = 0L
-                            pLenLong = cached.limit
-                        } else {
-                            val encoded = requireNotNull(key.cbor) { "buffer or cbor must be non-null" }
-                            srcOffset = definiteStringPayloadOffset(encoded, "Invalid byte string header")
-                            srcSeg = encoded
-                            pLenLong = encoded.byteSize() - srcOffset
-                        }
-                        if (pLenLong <= Int.MAX_VALUE - 9) {
-                            val pLen = pLenLong.toInt()
-                            val kStart = scratch.ensureHeadroom(9 + pLen)
-                            val p = writeHeaderSegment(scratch.seg, kStart.toLong(), 2, pLenLong.toULong())
-                            if (pLen > 0) {
-                                MemorySegment.copy(srcSeg, srcOffset, scratch.seg, p, pLenLong)
-                            }
-                            val endPos = (p + pLenLong).toInt()
-                            scratch.byteWatermark = endPos
-                            scratch.starts[slot] = kStart
-                            scratch.ends[slot] = endPos
-                            scratch.order[slot] = slot
-                            scratch.values[slot] = value
-                            return
-                        }
-                    }
-                }
-                else -> {}
-            }
+        if (tryInlineScalarIntoScratchSlot(ctx, key, value, scratch, slot)) {
+            return
         }
         val kLenLong = computeLength(ctx, key, true, depth + 1)
         if (kLenLong > Int.MAX_VALUE.toLong()) {
@@ -1926,6 +2105,19 @@ internal object CborDirectEncoder {
                 } else {
                     writeContainerHeaderSegment(dst, pos, 5, entries.size.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
                 }
+            if (entries is CanonicalMap) {
+                val snapKeys = entries.cleanSnapshotKeysOrNull()
+                val snapVals = entries.cleanSnapshotValuesOrNull()
+                if (snapKeys != null && snapVals != null) {
+                    val n = entries.size
+                    for (i in 0 until n) {
+                        p = writeSegment(ctx, snapKeys[i]!!, true, dst, p, depth + 1)
+                        p = writeSegment(ctx, snapVals[i]!!, curInMapKey, dst, p, depth + 1)
+                    }
+                    if (indefinite) dst.set(ValueLayout.JAVA_BYTE, p++, 0xff.toByte())
+                    return p
+                }
+            }
             for ((k, v) in entries) {
                 p = writeSegment(ctx, k, true, dst, p, depth + 1)
                 p = writeSegment(ctx, v, curInMapKey, dst, p, depth + 1)
@@ -1953,6 +2145,9 @@ internal object CborDirectEncoder {
             } else if (flatKvs != null) {
                 pAfterKey = writeSegment(ctx, flatKvs[0], true, dst, pos + 1L, depth + 1)
                 singleVal = flatKvs[1]
+            } else if (entriesMap is CanonicalMap && entriesMap.hasCleanSnapshot()) {
+                pAfterKey = writeSegment(ctx, entriesMap.cleanSnapshotKeysOrNull()!![0]!!, true, dst, pos + 1L, depth + 1)
+                singleVal = entriesMap.cleanSnapshotValuesOrNull()!![0]!!
             } else {
                 val entry = entriesMap!!.entries.iterator().next()
                 pAfterKey = writeSegment(ctx, entry.key, true, dst, pos + 1L, depth + 1)
@@ -1963,6 +2158,17 @@ internal object CborDirectEncoder {
 
         if (entriesMap != null && CanonicalKeyCompare.canStreamCanonicalMapDirectly(cur, entriesMap, config)) {
             var p = writeHeaderSegment(dst, pos, 5, count.toULong())
+            if (entriesMap is CanonicalMap) {
+                val snapKeys = entriesMap.cleanSnapshotKeysOrNull()
+                val snapVals = entriesMap.cleanSnapshotValuesOrNull()
+                if (snapKeys != null && snapVals != null) {
+                    for (i in 0 until count) {
+                        p = writeSegment(ctx, snapKeys[i]!!, true, dst, p, depth + 1)
+                        p = writeSegment(ctx, snapVals[i]!!, curInMapKey, dst, p, depth + 1)
+                    }
+                    return p
+                }
+            }
             for ((k, v) in entriesMap) {
                 p = writeSegment(ctx, k, true, dst, p, depth + 1)
                 p = writeSegment(ctx, v, curInMapKey, dst, p, depth + 1)
