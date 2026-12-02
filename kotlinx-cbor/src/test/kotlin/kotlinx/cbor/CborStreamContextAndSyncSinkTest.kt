@@ -1,6 +1,7 @@
 package kotlinx.cbor
 
 import kotlinx.cbor.buffer.LongByteBuffer
+import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import kotlinx.cbor.buffer.MappedLongByteBuffer
 import kotlinx.cbor.ktx.cborArray
 import kotlinx.cbor.ktx.cborMap
@@ -1028,6 +1029,115 @@ class CborStreamContextAndSyncSinkTest {
             innerView.position(innerPayloadLen - 1L)
             assertEquals(0xa5.toByte(), innerView.get())
         }
+    }
+
+    @Test
+    fun `CborParser reset with LongByteBuffer rebinds heap native mapped and ByteArray sources matching fromBuffer contract`(
+        @TempDir tempDir: Path,
+    ) {
+        val doc1 =
+            Cbor.encodeToByteArray(
+                cborArray {
+                    add("heap")
+                    add(101L)
+                },
+            )
+        val doc2 =
+            Cbor.encodeToByteArray(
+                cborMap {
+                    put("kind", "direct")
+                    put("nested", cborArray { add(cborArray { add(7L) }) })
+                },
+            )
+        val doc3 =
+            Cbor.encodeToByteArray(
+                cborArray {
+                    add("mapped")
+                    add(byteArrayOf(9, 8, 7, 6))
+                },
+            )
+        val doc4 = Cbor.encodeToByteArray(CborTextString("back-to-bytes"))
+
+        val parser = CborParser.fromBytes(ByteArray(0))
+
+        // 1. Rebind to heap LongByteBuffer with non-zero position and limit < capacity (advances position to limit, preserves mark)
+        val paddedHeap = byteArrayOf(0xaa.toByte(), 0xbb.toByte()) + doc1 + byteArrayOf(0xcc.toByte())
+        val heapBuf =
+            LongByteBuffer.wrap(paddedHeap).apply {
+                position(2L)
+                limit((2 + doc1.size).toLong())
+                mark()
+            }
+        parser.reset(heapBuf)
+        assertEquals((2 + doc1.size).toLong(), heapBuf.position)
+        assertEquals((2 + doc1.size).toLong(), heapBuf.limit)
+        assertEquals(2L, heapBuf.mark)
+        val parsed1 = parser.readDataItemBlocking() as CborArray
+        assertEquals("heap", (parsed1[0] as CborTextString).value)
+        assertEquals(101L, (parsed1[1] as CborInteger).longValueExact())
+        assertNull(parser.nextTokenBlocking())
+
+        // 2. Rebind same parser to native Arena -> LongByteBuffer with custom CborDecoderConfig
+        java.lang.foreign.Arena.ofConfined().use { arena ->
+            val seg = arena.allocate((4 + doc2.size + 2).toLong())
+            java.lang.foreign.MemorySegment.copy(
+                byteArrayOf(1, 2, 3, 4) + doc2 + byteArrayOf(5, 6),
+                0,
+                seg,
+                java.lang.foreign.ValueLayout.JAVA_BYTE,
+                0L,
+                4 + doc2.size + 2,
+            )
+            val directLbb =
+                seg.asLongByteBuffer().apply {
+                    position(4L)
+                    limit((4 + doc2.size).toLong())
+                }
+            val shallowConfig =
+                CborDecoderConfig(
+                    maxNestingDepth = 2,
+                    streamConstraints = CborStreamConstraints(maxNestingDepth = 2),
+                )
+            parser.reset(directLbb, shallowConfig)
+            assertEquals((4 + doc2.size).toLong(), directLbb.position)
+            assertEquals((4 + doc2.size).toLong(), directLbb.limit)
+            assertFailsWith<CborException> {
+                parser.readDataItemBlocking()
+            }
+
+            // Rewind buffer slice and rebind with sufficient depth
+            directLbb.position(4L)
+            parser.reset(directLbb, CborDecoderConfig.DEFAULT)
+            assertEquals((4 + doc2.size).toLong(), directLbb.position)
+            val parsed2 = parser.readDataItemBlocking() as CborMap
+            assertEquals("direct", parsed2.getString("kind"))
+            parser.close()
+        }
+
+        // 3. Rebind same parser to MappedLongByteBuffer, then close parser before closing mapped file
+        val mappedFile = tempDir.resolve("parser-reset-mapped.cbor")
+        java.nio.file.Files.write(mappedFile, byteArrayOf(0x55) + doc3 + byteArrayOf(0x66))
+        LongByteBuffer.mapReadOnly(mappedFile).use { mapped ->
+            mapped.buffer.position(1L)
+            mapped.buffer.limit((1 + doc3.size).toLong())
+            parser.reset(mapped.buffer)
+            assertEquals((1 + doc3.size).toLong(), mapped.buffer.position)
+            assertEquals((1 + doc3.size).toLong(), mapped.buffer.limit)
+            assertEquals(CborTokenType.START_ARRAY, parser.nextTokenBlocking())
+            assertEquals(CborTokenType.TEXT_STRING, parser.nextTokenBlocking())
+            assertEquals("mapped", parser.readTextBlocking())
+            assertEquals(CborTokenType.BYTE_STRING, parser.nextTokenBlocking())
+            assertContentEquals(byteArrayOf(9, 8, 7, 6), parser.readBytesBlocking())
+            assertEquals(CborTokenType.END_ARRAY, parser.nextTokenBlocking())
+            assertNull(parser.nextTokenBlocking())
+            parser.close()
+        }
+
+        // 4. Rebind closed parser back to ByteArray and verify clean reuse
+        parser.reset(doc4)
+        assertFalse(parser.isClosed)
+        assertEquals(CborTextString("back-to-bytes"), parser.readDataItemBlocking())
+        parser.close()
     }
 
     @Test

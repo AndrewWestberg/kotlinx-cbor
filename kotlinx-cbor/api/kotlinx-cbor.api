@@ -642,10 +642,13 @@ public final class kotlinx/cbor/CborParser : java/io/Closeable {
 	public final fun readText (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun readTextBlocking ()Ljava/lang/String;
 	public final fun reset ()V
+	public final fun reset (Lkotlinx/cbor/buffer/LongByteBuffer;)V
+	public final fun reset (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)V
 	public final fun reset ([B)V
 	public final fun reset ([BI)V
 	public final fun reset ([BII)V
 	public final fun reset ([BIILkotlinx/cbor/CborDecoderConfig;)V
+	public static synthetic fun reset$default (Lkotlinx/cbor/CborParser;Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;ILjava/lang/Object;)V
 	public static synthetic fun reset$default (Lkotlinx/cbor/CborParser;[BIILkotlinx/cbor/CborDecoderConfig;ILjava/lang/Object;)V
 	public final fun skipBytes (JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun skipBytesBlocking (J)J
@@ -807,9 +810,11 @@ public final class kotlinx/cbor/buffer/LongByteBuffer {
 	public static synthetic fun asString$default (Lkotlinx/cbor/buffer/LongByteBuffer;ZILjava/lang/Object;)Ljava/lang/String;
 	public final fun capacity ()J
 	public final fun clear ()Lkotlinx/cbor/buffer/LongByteBuffer;
+	public final fun copyRange (JI)[B
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun flip ()Lkotlinx/cbor/buffer/LongByteBuffer;
 	public final fun get ()B
+	public final fun get (J)B
 	public final fun getCapacity ()J
 	public final fun getInt ()I
 	public final fun getLimit ()J

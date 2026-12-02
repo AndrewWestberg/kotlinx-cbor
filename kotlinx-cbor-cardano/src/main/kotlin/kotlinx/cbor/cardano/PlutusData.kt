@@ -198,9 +198,33 @@ public sealed class PlutusData : Comparable<PlutusData> {
         @Suppress("UNUSED_PARAMETER")
         unsignedMarker: Boolean,
         copyFields: Boolean = true,
+        alreadyImmutable: Boolean = false,
     ) : PlutusData() {
         public val fields: kotlin.collections.List<PlutusData> =
-            if (copyFields) fields.toList() else wrapOwnedList(fields)
+            when {
+                alreadyImmutable -> fields
+                copyFields -> fields.toList()
+                else -> wrapOwnedList(fields)
+            }
+
+        private var cachedHash: kotlin.Int = 0
+        private var hashIsZero: Boolean = false
+
+        @JvmSynthetic
+        internal fun hasCachedHash(): Boolean = cachedHash != 0 || hashIsZero
+
+        @JvmSynthetic
+        internal fun rawCachedHash(): kotlin.Int = cachedHash
+
+        @JvmSynthetic
+        internal fun storeCachedHash(h: kotlin.Int): kotlin.Int {
+            if (h == 0) {
+                hashIsZero = true
+            } else {
+                cachedHash = h
+            }
+            return h
+        }
 
         /** Signed view of the unsigned 64-bit constructor alternative (`0..Long.MAX_VALUE` for standard indices). */
         public val alternative: Long
@@ -234,10 +258,16 @@ public sealed class PlutusData : Comparable<PlutusData> {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is Constr) return false
+            if (rawAlternativeBits != other.rawAlternativeBits || fields.size != other.fields.size) return false
+            if (hasCachedHash() && other.hasCachedHash() && cachedHash != other.cachedHash) return false
             return plutusEqualsIterative(this, other)
         }
 
-        override fun hashCode(): kotlin.Int = plutusHashCodeIterative(this)
+        override fun hashCode(): kotlin.Int {
+            val h = cachedHash
+            if (h != 0 || hashIsZero) return h
+            return plutusHashCodeIterative(this)
+        }
 
         override fun toString(): String = plutusToStringIterative(this)
 
@@ -263,6 +293,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
                 useGeneralTag102: Boolean,
                 generalOuterChunked: Boolean,
                 fieldsChunked: Boolean,
+                alreadyImmutable: Boolean = false,
             ): Constr =
                 Constr(
                     rawAlternativeBits = alternative.toLong(),
@@ -272,6 +303,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
                     fieldsChunked = fieldsChunked,
                     unsignedMarker = true,
                     copyFields = false,
+                    alreadyImmutable = alreadyImmutable,
                 )
         }
     }
@@ -286,9 +318,33 @@ public sealed class PlutusData : Comparable<PlutusData> {
         @Suppress("UNUSED_PARAMETER")
         wireMarker: Boolean,
         copyEntries: Boolean = true,
+        alreadyImmutable: Boolean = false,
     ) : PlutusData() {
         public val entries: kotlin.collections.List<Pair<PlutusData, PlutusData>> =
-            if (copyEntries) entries.toList() else wrapOwnedList(entries)
+            when {
+                alreadyImmutable -> entries
+                copyEntries -> entries.toList()
+                else -> wrapOwnedList(entries)
+            }
+
+        private var cachedHash: kotlin.Int = 0
+        private var hashIsZero: Boolean = false
+
+        @JvmSynthetic
+        internal fun hasCachedHash(): Boolean = cachedHash != 0 || hashIsZero
+
+        @JvmSynthetic
+        internal fun rawCachedHash(): kotlin.Int = cachedHash
+
+        @JvmSynthetic
+        internal fun storeCachedHash(h: kotlin.Int): kotlin.Int {
+            if (h == 0) {
+                hashIsZero = true
+            } else {
+                cachedHash = h
+            }
+            return h
+        }
 
         public constructor(entries: kotlin.collections.List<Pair<PlutusData, PlutusData>>) : this(
             entries = entries,
@@ -307,10 +363,16 @@ public sealed class PlutusData : Comparable<PlutusData> {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is Map) return false
+            if (entries.size != other.entries.size) return false
+            if (hasCachedHash() && other.hasCachedHash() && cachedHash != other.cachedHash) return false
             return plutusEqualsIterative(this, other)
         }
 
-        override fun hashCode(): kotlin.Int = plutusHashCodeIterative(this)
+        override fun hashCode(): kotlin.Int {
+            val h = cachedHash
+            if (h != 0 || hashIsZero) return h
+            return plutusHashCodeIterative(this)
+        }
 
         override fun toString(): String = plutusToStringIterative(this)
 
@@ -319,7 +381,8 @@ public sealed class PlutusData : Comparable<PlutusData> {
             internal fun fromDecoded(
                 entries: kotlin.collections.List<Pair<PlutusData, PlutusData>>,
                 chunked: Boolean,
-            ): Map = Map(entries = entries, chunked = chunked, wireMarker = true, copyEntries = false)
+                alreadyImmutable: Boolean = false,
+            ): Map = Map(entries = entries, chunked = chunked, wireMarker = true, copyEntries = false, alreadyImmutable = alreadyImmutable)
         }
     }
 
@@ -333,9 +396,33 @@ public sealed class PlutusData : Comparable<PlutusData> {
         @Suppress("UNUSED_PARAMETER")
         wireMarker: Boolean,
         copyItems: Boolean = true,
+        alreadyImmutable: Boolean = false,
     ) : PlutusData() {
         public val items: kotlin.collections.List<PlutusData> =
-            if (copyItems) items.toList() else wrapOwnedList(items)
+            when {
+                alreadyImmutable -> items
+                copyItems -> items.toList()
+                else -> wrapOwnedList(items)
+            }
+
+        private var cachedHash: kotlin.Int = 0
+        private var hashIsZero: Boolean = false
+
+        @JvmSynthetic
+        internal fun hasCachedHash(): Boolean = cachedHash != 0 || hashIsZero
+
+        @JvmSynthetic
+        internal fun rawCachedHash(): kotlin.Int = cachedHash
+
+        @JvmSynthetic
+        internal fun storeCachedHash(h: kotlin.Int): kotlin.Int {
+            if (h == 0) {
+                hashIsZero = true
+            } else {
+                cachedHash = h
+            }
+            return h
+        }
 
         public constructor(items: kotlin.collections.List<PlutusData>) : this(
             items = items,
@@ -346,10 +433,16 @@ public sealed class PlutusData : Comparable<PlutusData> {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is List) return false
+            if (items.size != other.items.size) return false
+            if (hasCachedHash() && other.hasCachedHash() && cachedHash != other.cachedHash) return false
             return plutusEqualsIterative(this, other)
         }
 
-        override fun hashCode(): kotlin.Int = plutusHashCodeIterative(this)
+        override fun hashCode(): kotlin.Int {
+            val h = cachedHash
+            if (h != 0 || hashIsZero) return h
+            return plutusHashCodeIterative(this)
+        }
 
         override fun toString(): String = plutusToStringIterative(this)
 
@@ -358,7 +451,8 @@ public sealed class PlutusData : Comparable<PlutusData> {
             internal fun fromDecoded(
                 items: kotlin.collections.List<PlutusData>,
                 chunked: Boolean,
-            ): List = List(items = items, chunked = chunked, wireMarker = true, copyItems = false)
+                alreadyImmutable: Boolean = false,
+            ): List = List(items = items, chunked = chunked, wireMarker = true, copyItems = false, alreadyImmutable = alreadyImmutable)
         }
     }
 
@@ -509,6 +603,9 @@ public sealed class PlutusData : Comparable<PlutusData> {
         @Suppress("UNUSED_PARAMETER")
         trustedMarker: Boolean,
     ) : PlutusData() {
+        private var cachedHash: kotlin.Int = 0
+        private var hashIsZero: Boolean = false
+
         public constructor(bytes: ByteArray) : this(bytes.copyOf(), true)
 
         public val size: kotlin.Int
@@ -518,13 +615,28 @@ public sealed class PlutusData : Comparable<PlutusData> {
 
         public fun toHex(): String = rawBytes.toHexString()
 
+        @JvmSynthetic
+        internal fun hasCachedHash(): Boolean = cachedHash != 0 || hashIsZero
+
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is Bytes) return false
+            if (rawBytes.size != other.rawBytes.size) return false
+            if (hasCachedHash() && other.hasCachedHash() && cachedHash != other.cachedHash) return false
             return rawBytes.contentEquals(other.rawBytes)
         }
 
-        override fun hashCode(): kotlin.Int = rawBytes.contentHashCode()
+        override fun hashCode(): kotlin.Int {
+            val h = cachedHash
+            if (h != 0 || hashIsZero) return h
+            val computed = rawBytes.contentHashCode()
+            if (computed == 0) {
+                hashIsZero = true
+            } else {
+                cachedHash = computed
+            }
+            return computed
+        }
 
         override fun toString(): String = "PlutusData.Bytes(hex=${rawBytes.toHexString()})"
 
@@ -659,16 +771,17 @@ public sealed class PlutusData : Comparable<PlutusData> {
             if (bytes.size.toLong() > maxMessageBytes) {
                 throw CborException("PlutusData CBOR payload length (${bytes.size} bytes) exceeds maxMessageBytes ($maxMessageBytes)")
             }
-            val parser = CborParser.fromBytes(bytes, config = effectiveConfig)
-            val result = readFromBlocking(parser, era)
-            if (parser.nextTokenBlocking() != null) {
-                throw CborException(
-                    "Trailing bytes after PlutusData item at offset ${parser.currentOffset}",
-                    offset = parser.currentOffset,
-                    containerPath = "$",
-                )
+            return CardanoParserPool.withBorrowedParser(bytes, 0, bytes.size, effectiveConfig) { parser ->
+                val result = readFromBlocking(parser, era)
+                if (parser.nextTokenBlocking() != null) {
+                    throw CborException(
+                        "Trailing bytes after PlutusData item at offset ${parser.currentOffset}",
+                        offset = parser.currentOffset,
+                        containerPath = "$",
+                    )
+                }
+                result
             }
-            return result
         }
 
         /**
@@ -696,21 +809,29 @@ public sealed class PlutusData : Comparable<PlutusData> {
             maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
         ): PlutusData {
             val effectiveConfig = plutusDecoderConfig(config, maxMessageBytes)
+            val startPos = buffer.position()
+            val oldLimit = buffer.limit()
             val remaining = buffer.remaining()
             if (remaining > maxMessageBytes) {
                 throw CborException("PlutusData CBOR payload length ($remaining bytes) exceeds maxMessageBytes ($maxMessageBytes)")
             }
-            val parser = CborParser.fromBuffer(buffer, config = effectiveConfig)
-            val result = readFromBlocking(parser, era)
-            if (parser.nextTokenBlocking() != null) {
-                throw CborException(
-                    "Trailing bytes after PlutusData item at offset ${parser.currentOffset}",
-                    offset = parser.currentOffset,
-                    containerPath = "$",
-                )
+            try {
+                return CardanoParserPool.withBorrowedParser(buffer, effectiveConfig) { parser ->
+                    val result = readFromBlocking(parser, era)
+                    if (parser.nextTokenBlocking() != null) {
+                        throw CborException(
+                            "Trailing bytes after PlutusData item at offset ${parser.currentOffset}",
+                            offset = parser.currentOffset,
+                            containerPath = "$",
+                        )
+                    }
+                    result
+                }
+            } catch (t: Throwable) {
+                buffer.limit(oldLimit)
+                buffer.position(startPos)
+                throw t
             }
-            buffer.position(buffer.limit())
-            return result
         }
 
         /**
@@ -738,13 +859,14 @@ public sealed class PlutusData : Comparable<PlutusData> {
             maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
         ): PlutusData {
             val effectiveConfig = plutusDecoderConfig(config, maxMessageBytes)
-            val parser = CborParser.fromBytes(bytes, config = effectiveConfig)
-            val result = readFromBlocking(parser, era)
-            val consumed = parser.streamOffset
-            if (consumed > maxMessageBytes) {
-                throw CborException("PlutusData CBOR item length ($consumed bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+            return CardanoParserPool.withBorrowedParser(bytes, 0, bytes.size, effectiveConfig) { parser ->
+                val result = readFromBlocking(parser, era)
+                val consumed = parser.streamOffset
+                if (consumed > maxMessageBytes) {
+                    throw CborException("PlutusData CBOR item length ($consumed bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+                }
+                result
             }
-            return result
         }
 
         /**
@@ -774,16 +896,20 @@ public sealed class PlutusData : Comparable<PlutusData> {
         ): PlutusData {
             val effectiveConfig = plutusDecoderConfig(config, maxMessageBytes)
             val startPos = buffer.position()
+            val oldLimit = buffer.limit()
             try {
-                val parser = CborParser.fromBuffer(buffer, config = effectiveConfig)
-                val result = readFromBlocking(parser, era)
-                val consumed = parser.streamOffset
-                if (consumed > maxMessageBytes) {
-                    throw CborException("PlutusData CBOR item length ($consumed bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+                return CardanoParserPool.withBorrowedParser(buffer, effectiveConfig) { parser ->
+                    val result = readFromBlocking(parser, era)
+                    val consumed = parser.streamOffset
+                    if (consumed > maxMessageBytes) {
+                        throw CborException("PlutusData CBOR item length ($consumed bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+                    }
+                    buffer.limit(oldLimit)
+                    buffer.position(startPos + consumed)
+                    result
                 }
-                buffer.position(startPos + consumed)
-                return result
             } catch (t: Throwable) {
+                buffer.limit(oldLimit)
                 buffer.position(startPos)
                 throw t
             }
@@ -1243,6 +1369,42 @@ public sealed class PlutusData : Comparable<PlutusData> {
 
         private val plutusScratchThreadPool = ThreadLocal.withInitial { PlutusScratchPool() }
 
+        private fun <T : Any> popImmutableList(
+            stackList: ArrayList<T>,
+            start: kotlin.Int,
+            count: kotlin.Int,
+        ): kotlin.collections.List<T> =
+            when (count) {
+                0 -> emptyList()
+                1 -> java.util.List.of(stackList.removeAt(start))
+                2 -> {
+                    val e1 = stackList.removeAt(start + 1)
+                    val e0 = stackList.removeAt(start)
+                    java.util.List.of(e0, e1)
+                }
+                3 -> {
+                    val e2 = stackList.removeAt(start + 2)
+                    val e1 = stackList.removeAt(start + 1)
+                    val e0 = stackList.removeAt(start)
+                    java.util.List.of(e0, e1, e2)
+                }
+                4 -> {
+                    val e3 = stackList.removeAt(start + 3)
+                    val e2 = stackList.removeAt(start + 2)
+                    val e1 = stackList.removeAt(start + 1)
+                    val e0 = stackList.removeAt(start)
+                    java.util.List.of(e0, e1, e2, e3)
+                }
+                else -> {
+                    val arr = arrayOfNulls<Any>(count)
+                    for (i in count - 1 downTo 0) {
+                        arr[i] = stackList.removeAt(start + i)
+                    }
+                    @Suppress("UNCHECKED_CAST")
+                    Collections.unmodifiableList(java.util.Arrays.asList(*arr) as kotlin.collections.List<T>)
+                }
+            }
+
         private fun readFromBlockingIterative(
             parser: CborParser,
             @Suppress("UNUSED_PARAMETER")
@@ -1291,21 +1453,9 @@ public sealed class PlutusData : Comparable<PlutusData> {
                                 val flags = scratch.frameFlags[topIdx]
                                 val start = scratch.frameStarts[topIdx]
                                 val count = scratch.items.size - start
-                                val ownedItems: kotlin.collections.List<PlutusData> =
-                                    when (count) {
-                                        0 -> emptyList()
-                                        1 -> Collections.singletonList(scratch.items.removeAt(start))
-                                        else -> {
-                                            val list = ArrayList<PlutusData>(count)
-                                            for (i in start until scratch.items.size) {
-                                                list.add(scratch.items[i])
-                                            }
-                                            scratch.items.subList(start, scratch.items.size).clear()
-                                            list
-                                        }
-                                    }
+                                val ownedItems = popImmutableList(scratch.items, start, count)
                                 if (kind == PLUTUS_FRAME_LIST) {
-                                    List.fromDecoded(ownedItems, chunked = (flags and PLUTUS_FLAG_CHUNKED) != 0)
+                                    List.fromDecoded(ownedItems, chunked = (flags and PLUTUS_FLAG_CHUNKED) != 0, alreadyImmutable = true)
                                 } else {
                                     val useTag102 = (flags and PLUTUS_FLAG_TAG102) != 0
                                     if (useTag102) {
@@ -1323,6 +1473,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
                                         useGeneralTag102 = useTag102,
                                         generalOuterChunked = (flags and PLUTUS_FLAG_OUTER_CHUNKED) != 0,
                                         fieldsChunked = (flags and PLUTUS_FLAG_CHUNKED) != 0,
+                                        alreadyImmutable = true,
                                     )
                                 }
                             }
@@ -1338,20 +1489,8 @@ public sealed class PlutusData : Comparable<PlutusData> {
                                 val flags = scratch.frameFlags[topIdx]
                                 val start = scratch.frameStarts[topIdx]
                                 val count = scratch.pairs.size - start
-                                val ownedEntries: kotlin.collections.List<Pair<PlutusData, PlutusData>> =
-                                    when (count) {
-                                        0 -> emptyList()
-                                        1 -> Collections.singletonList(scratch.pairs.removeAt(start))
-                                        else -> {
-                                            val list = ArrayList<Pair<PlutusData, PlutusData>>(count)
-                                            for (i in start until scratch.pairs.size) {
-                                                list.add(scratch.pairs[i])
-                                            }
-                                            scratch.pairs.subList(start, scratch.pairs.size).clear()
-                                            list
-                                        }
-                                    }
-                                Map.fromDecoded(ownedEntries, chunked = (flags and PLUTUS_FLAG_CHUNKED) != 0)
+                                val ownedEntries = popImmutableList(scratch.pairs, start, count)
+                                Map.fromDecoded(ownedEntries, chunked = (flags and PLUTUS_FLAG_CHUNKED) != 0, alreadyImmutable = true)
                             }
                             CborTokenType.UNSIGNED_INTEGER -> {
                                 val u = parser.ulongValue
@@ -2563,6 +2702,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
 
         private sealed class HashFrame {
             class ListHashFrame(
+                val owner: PlutusData,
                 val items: kotlin.collections.List<PlutusData>,
                 val constrAltHash: kotlin.Int?,
                 var nextIndex: kotlin.Int,
@@ -2570,6 +2710,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
             ) : HashFrame()
 
             class MapHashFrame(
+                val owner: Map,
                 val entries: kotlin.collections.List<Pair<PlutusData, PlutusData>>,
                 var nextIndex: kotlin.Int,
                 var keyHash: kotlin.Int = 0,
@@ -2578,80 +2719,251 @@ public sealed class PlutusData : Comparable<PlutusData> {
             ) : HashFrame()
         }
 
+        private const val UNRESOLVED_HASH_PACKED: Long = 0L
+
+        private fun packResolvedHash(h: kotlin.Int): Long = (1L shl 32) or (h.toLong() and 0xffffffffL)
+
+        private fun fastLeafOrCachedHash(item: PlutusData): Long =
+            when (item) {
+                is Int -> packResolvedHash(item.hashCode())
+                is Bytes -> packResolvedHash(item.hashCode())
+                is List -> {
+                    if (item.hasCachedHash()) {
+                        packResolvedHash(item.rawCachedHash())
+                    } else if (item.items.isEmpty()) {
+                        packResolvedHash(item.storeCachedHash(1))
+                    } else {
+                        UNRESOLVED_HASH_PACKED
+                    }
+                }
+                is Constr -> {
+                    if (item.hasCachedHash()) {
+                        packResolvedHash(item.rawCachedHash())
+                    } else if (item.fields.isEmpty()) {
+                        packResolvedHash(item.storeCachedHash(31 * item.ulongAlternative.hashCode() + 1))
+                    } else {
+                        UNRESOLVED_HASH_PACKED
+                    }
+                }
+                is Map -> {
+                    if (item.hasCachedHash()) {
+                        packResolvedHash(item.rawCachedHash())
+                    } else if (item.entries.isEmpty()) {
+                        packResolvedHash(item.storeCachedHash(1))
+                    } else {
+                        UNRESOLVED_HASH_PACKED
+                    }
+                }
+            }
+
         @JvmSynthetic
         internal fun plutusHashCodeIterative(root: PlutusData): kotlin.Int {
-            val stack = ArrayDeque<HashFrame>()
+            val immediate = fastLeafOrCachedHash(root)
+            if (immediate != UNRESOLVED_HASH_PACKED) return immediate.toInt()
+
+            var stack: ArrayDeque<HashFrame>? = null
             var current: PlutusData = root
             while (true) {
                 var completedHash: kotlin.Int =
                     when (current) {
                         is Int -> current.hashCode()
-                        is Bytes -> current.rawBytes.contentHashCode()
+                        is Bytes -> current.hashCode()
                         is List -> {
-                            if (current.items.isEmpty()) {
-                                1
+                            if (current.hasCachedHash()) {
+                                current.rawCachedHash()
                             } else {
-                                stack.addLast(HashFrame.ListHashFrame(current.items, constrAltHash = null, nextIndex = 1))
-                                current = current.items[0]
-                                continue
+                                val items = current.items
+                                var acc = 1
+                                var idx = 0
+                                var pushedChild: PlutusData? = null
+                                while (idx < items.size) {
+                                    val child = items[idx++]
+                                    val ch = fastLeafOrCachedHash(child)
+                                    if (ch != UNRESOLVED_HASH_PACKED) {
+                                        acc = 31 * acc + ch.toInt()
+                                    } else {
+                                        val s = stack ?: ArrayDeque<HashFrame>().also { stack = it }
+                                        s.addLast(
+                                            HashFrame.ListHashFrame(
+                                                owner = current,
+                                                items = items,
+                                                constrAltHash = null,
+                                                nextIndex = idx,
+                                                acc = acc,
+                                            ),
+                                        )
+                                        pushedChild = child
+                                        break
+                                    }
+                                }
+                                if (pushedChild != null) {
+                                    current = pushedChild
+                                    continue
+                                }
+                                current.storeCachedHash(acc)
                             }
                         }
                         is Constr -> {
-                            val altHash = current.ulongAlternative.hashCode()
-                            if (current.fields.isEmpty()) {
-                                31 * altHash + 1
+                            if (current.hasCachedHash()) {
+                                current.rawCachedHash()
                             } else {
-                                stack.addLast(HashFrame.ListHashFrame(current.fields, constrAltHash = altHash, nextIndex = 1))
-                                current = current.fields[0]
-                                continue
+                                val altHash = current.ulongAlternative.hashCode()
+                                val fields = current.fields
+                                var acc = 1
+                                var idx = 0
+                                var pushedChild: PlutusData? = null
+                                while (idx < fields.size) {
+                                    val child = fields[idx++]
+                                    val ch = fastLeafOrCachedHash(child)
+                                    if (ch != UNRESOLVED_HASH_PACKED) {
+                                        acc = 31 * acc + ch.toInt()
+                                    } else {
+                                        val s = stack ?: ArrayDeque<HashFrame>().also { stack = it }
+                                        s.addLast(
+                                            HashFrame.ListHashFrame(
+                                                owner = current,
+                                                items = fields,
+                                                constrAltHash = altHash,
+                                                nextIndex = idx,
+                                                acc = acc,
+                                            ),
+                                        )
+                                        pushedChild = child
+                                        break
+                                    }
+                                }
+                                if (pushedChild != null) {
+                                    current = pushedChild
+                                    continue
+                                }
+                                current.storeCachedHash(31 * altHash + acc)
                             }
                         }
                         is Map -> {
-                            if (current.entries.isEmpty()) {
-                                1
+                            if (current.hasCachedHash()) {
+                                current.rawCachedHash()
                             } else {
-                                stack.addLast(HashFrame.MapHashFrame(current.entries, nextIndex = 0))
-                                current = current.entries[0].first
-                                continue
+                                val entries = current.entries
+                                var acc = 1
+                                var idx = 0
+                                var pushedChild: PlutusData? = null
+                                while (idx < entries.size) {
+                                    val pair = entries[idx]
+                                    val kh = fastLeafOrCachedHash(pair.first)
+                                    if (kh == UNRESOLVED_HASH_PACKED) {
+                                        val s = stack ?: ArrayDeque<HashFrame>().also { stack = it }
+                                        s.addLast(
+                                            HashFrame.MapHashFrame(
+                                                owner = current,
+                                                entries = entries,
+                                                nextIndex = idx,
+                                                keyHash = 0,
+                                                awaitingValue = false,
+                                                acc = acc,
+                                            ),
+                                        )
+                                        pushedChild = pair.first
+                                        break
+                                    }
+                                    val vh = fastLeafOrCachedHash(pair.second)
+                                    if (vh == UNRESOLVED_HASH_PACKED) {
+                                        val s = stack ?: ArrayDeque<HashFrame>().also { stack = it }
+                                        s.addLast(
+                                            HashFrame.MapHashFrame(
+                                                owner = current,
+                                                entries = entries,
+                                                nextIndex = idx,
+                                                keyHash = kh.toInt(),
+                                                awaitingValue = true,
+                                                acc = acc,
+                                            ),
+                                        )
+                                        pushedChild = pair.second
+                                        break
+                                    }
+                                    acc = 31 * acc + (31 * kh.toInt() + vh.toInt())
+                                    idx++
+                                }
+                                if (pushedChild != null) {
+                                    current = pushedChild
+                                    continue
+                                }
+                                current.storeCachedHash(acc)
                             }
                         }
                     }
 
                 while (true) {
-                    if (stack.isEmpty()) return completedHash
-                    when (val parent = stack.last()) {
+                    val s = stack
+                    if (s == null || s.isEmpty()) return completedHash
+                    when (val parent = s.last()) {
                         is HashFrame.ListHashFrame -> {
                             parent.acc = 31 * parent.acc + completedHash
-                            if (parent.nextIndex < parent.items.size) {
-                                current = parent.items[parent.nextIndex++]
+                            var pushedNext: PlutusData? = null
+                            while (parent.nextIndex < parent.items.size) {
+                                val nextItem = parent.items[parent.nextIndex++]
+                                val ch = fastLeafOrCachedHash(nextItem)
+                                if (ch != UNRESOLVED_HASH_PACKED) {
+                                    parent.acc = 31 * parent.acc + ch.toInt()
+                                } else {
+                                    pushedNext = nextItem
+                                    break
+                                }
+                            }
+                            if (pushedNext != null) {
+                                current = pushedNext
                                 break
                             }
-                            stack.removeLast()
+                            s.removeLast()
                             completedHash =
                                 if (parent.constrAltHash != null) {
-                                    31 * parent.constrAltHash + parent.acc
+                                    (parent.owner as Constr).storeCachedHash(31 * parent.constrAltHash + parent.acc)
                                 } else {
-                                    parent.acc
+                                    (parent.owner as List).storeCachedHash(parent.acc)
                                 }
                         }
                         is HashFrame.MapHashFrame -> {
                             if (!parent.awaitingValue) {
-                                parent.keyHash = completedHash
-                                parent.awaitingValue = true
-                                current = parent.entries[parent.nextIndex].second
-                                break
+                                val valItem = parent.entries[parent.nextIndex].second
+                                val vh = fastLeafOrCachedHash(valItem)
+                                if (vh == UNRESOLVED_HASH_PACKED) {
+                                    parent.keyHash = completedHash
+                                    parent.awaitingValue = true
+                                    current = valItem
+                                    break
+                                }
+                                parent.acc = 31 * parent.acc + (31 * completedHash + vh.toInt())
+                                parent.nextIndex++
                             } else {
                                 val pairHash = 31 * parent.keyHash + completedHash
                                 parent.acc = 31 * parent.acc + pairHash
                                 parent.awaitingValue = false
                                 parent.nextIndex++
-                                if (parent.nextIndex < parent.entries.size) {
-                                    current = parent.entries[parent.nextIndex].first
+                            }
+                            var pushedNext: PlutusData? = null
+                            while (parent.nextIndex < parent.entries.size) {
+                                val pair = parent.entries[parent.nextIndex]
+                                val kh = fastLeafOrCachedHash(pair.first)
+                                if (kh == UNRESOLVED_HASH_PACKED) {
+                                    pushedNext = pair.first
                                     break
                                 }
-                                stack.removeLast()
-                                completedHash = parent.acc
+                                val vh = fastLeafOrCachedHash(pair.second)
+                                if (vh == UNRESOLVED_HASH_PACKED) {
+                                    parent.keyHash = kh.toInt()
+                                    parent.awaitingValue = true
+                                    pushedNext = pair.second
+                                    break
+                                }
+                                parent.acc = 31 * parent.acc + (31 * kh.toInt() + vh.toInt())
+                                parent.nextIndex++
                             }
+                            if (pushedNext != null) {
+                                current = pushedNext
+                                break
+                            }
+                            s.removeLast()
+                            completedHash = parent.owner.storeCachedHash(parent.acc)
                         }
                     }
                 }
@@ -3694,6 +4006,48 @@ internal object CardanoParserPool {
     }
 
     @JvmSynthetic
+    internal fun acquire(
+        buffer: LongByteBuffer,
+        config: CborDecoderConfig,
+    ): CborParser {
+        val pool = threadPool.get()
+        return if (pool.count > 0) {
+            val idx = --pool.count
+            val parser = pool.slots[idx]!!
+            pool.slots[idx] = null
+            parser.reset(buffer, config)
+            parser
+        } else {
+            CborParser.fromBuffer(buffer, config)
+        }
+    }
+
+    @JvmSynthetic
+    internal fun acquireSlice(
+        buffer: LongByteBuffer,
+        offset: Long,
+        length: Long,
+        config: CborDecoderConfig,
+    ): CborParser {
+        val savedPos = buffer.position()
+        val savedLimit = buffer.limit()
+        val cap = buffer.capacity()
+        if (offset < 0L || length < 0L || offset > cap - length) {
+            throw CborException("Buffer slice (offset=$offset, length=$length) out of bounds for capacity $cap")
+        }
+        try {
+            buffer.limit(cap)
+            buffer.position(offset)
+            buffer.limit(offset + length)
+            return acquire(buffer, config)
+        } finally {
+            buffer.limit(cap)
+            buffer.position(savedPos)
+            buffer.limit(savedLimit)
+        }
+    }
+
+    @JvmSynthetic
     internal fun release(parser: CborParser) {
         parser.reset(EMPTY_BYTES, 0, 0, parser.config)
         val pool = threadPool.get()
@@ -3711,6 +4065,36 @@ internal object CardanoParserPool {
         block: (CborParser) -> T,
     ): T {
         val parser = acquire(bytes, offset, length, config)
+        try {
+            return block(parser)
+        } finally {
+            release(parser)
+        }
+    }
+
+    @JvmSynthetic
+    internal inline fun <T> withBorrowedParser(
+        buffer: LongByteBuffer,
+        config: CborDecoderConfig,
+        block: (CborParser) -> T,
+    ): T {
+        val parser = acquire(buffer, config)
+        try {
+            return block(parser)
+        } finally {
+            release(parser)
+        }
+    }
+
+    @JvmSynthetic
+    internal inline fun <T> withBorrowedParser(
+        buffer: LongByteBuffer,
+        offset: Long,
+        length: Long,
+        config: CborDecoderConfig,
+        block: (CborParser) -> T,
+    ): T {
+        val parser = acquireSlice(buffer, offset, length, config)
         try {
             return block(parser)
         } finally {
