@@ -1,7 +1,7 @@
 package technology.westberg.kotlinx.cbor
 
 /**
- * Policy governing how [Cbor] and [CborChannel] handle duplicate keys within a CBOR map (RFC 8949 section 5.6).
+ * Policy governing how [Cbor], [CborCodec], [CborParser], and [CborChannel] handle duplicate keys within a CBOR map (RFC 8949 section 5.6).
  */
 public enum class DuplicateMapKeyPolicy {
     /** Reject duplicate map keys by throwing [CborException] (RFC 8949 generic data model default). */
@@ -19,6 +19,15 @@ public enum class DuplicateMapKeyPolicy {
 
 /**
  * Resource bounds enforced during CBOR token and tree decoding (RFC 8949 section 10).
+ *
+ * @constructor Creates a new [CborStreamConstraints] instance with the specified limits.
+ * @property maxNestingDepth Maximum allowed container and tag nesting depth.
+ * @property maxPreallocationBytes Upper bound in bytes on eager buffer preallocation before incremental growth.
+ * @property maxCollectionLength Maximum allowed number of elements in a CBOR array or entries in a CBOR map.
+ * @property maxStringBytes Maximum allowed byte length of a single definite or indefinite byte/text string.
+ * @property maxChunks Maximum allowed number of chunks in an indefinite-length byte or text string.
+ * @property maxDocumentBytes Maximum allowed total wire byte length of a single decoded CBOR document.
+ * @throws IllegalArgumentException If any limit is negative or [maxPreallocationBytes] is not positive.
  */
 public class CborStreamConstraints
     @JvmOverloads
@@ -39,6 +48,18 @@ public class CborStreamConstraints
             require(maxDocumentBytes >= 0L) { "maxDocumentBytes must be non-negative, got $maxDocumentBytes" }
         }
 
+        /**
+         * Returns a copy of these constraints with the specified fields overridden.
+         *
+         * @param maxNestingDepth Replacement maximum nesting depth.
+         * @param maxPreallocationBytes Replacement eager preallocation cap in bytes.
+         * @param maxCollectionLength Replacement maximum array element or map entry count.
+         * @param maxStringBytes Replacement maximum string payload size in bytes.
+         * @param maxChunks Replacement maximum indefinite string chunk count.
+         * @param maxDocumentBytes Replacement maximum single-document byte size.
+         * @return A new [CborStreamConstraints] instance reflecting the requested overrides.
+         * @throws IllegalArgumentException If any resulting limit is invalid.
+         */
         @JvmOverloads
         public fun copy(
             maxNestingDepth: Int = this.maxNestingDepth,
@@ -57,6 +78,12 @@ public class CborStreamConstraints
                 maxDocumentBytes = maxDocumentBytes,
             )
 
+        /**
+         * Compares this instance with [other] for equality across all constraint fields.
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is a [CborStreamConstraints] with identical limit values.
+         */
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is CborStreamConstraints) return false
@@ -68,6 +95,11 @@ public class CborStreamConstraints
                 maxDocumentBytes == other.maxDocumentBytes
         }
 
+        /**
+         * Computes a hash code from all constraint fields of this instance.
+         *
+         * @return Hash code consistent with [equals].
+         */
         override fun hashCode(): Int {
             var result = maxNestingDepth
             result = 31 * result + maxPreallocationBytes
@@ -78,17 +110,34 @@ public class CborStreamConstraints
             return result
         }
 
+        /**
+         * Returns a human-readable string listing all configured stream constraint limits.
+         *
+         * @return String representation of this [CborStreamConstraints].
+         */
         override fun toString(): String =
             "CborStreamConstraints(maxNestingDepth=$maxNestingDepth, maxPreallocationBytes=$maxPreallocationBytes, " +
                 "maxCollectionLength=$maxCollectionLength, maxStringBytes=$maxStringBytes, " +
                 "maxChunks=$maxChunks, maxDocumentBytes=$maxDocumentBytes)"
 
+        /** Default constants and preset [CborStreamConstraints] instances. */
         public companion object {
+            /** Default maximum nesting depth (`1_000`). */
             public const val DEFAULT_MAX_NESTING_DEPTH: Int = 1_000
+
+            /** Default eager preallocation cap in bytes (`65_536`). */
             public const val DEFAULT_MAX_PREALLOCATION_BYTES: Int = 65_536
+
+            /** Default maximum array length or map entry count (`33_554_432`). */
             public const val DEFAULT_MAX_COLLECTION_LENGTH: Long = 33_554_432L
+
+            /** Default maximum byte or text string payload size in bytes (`134_217_728`). */
             public const val DEFAULT_MAX_STRING_BYTES: Long = 134_217_728L
+
+            /** Default maximum chunk count for an indefinite-length byte or text string (`1_048_576`). */
             public const val DEFAULT_MAX_CHUNKS: Long = 1_048_576L
+
+            /** Default maximum single-document wire byte length (`17_179_869_184`). */
             public const val DEFAULT_MAX_DOCUMENT_BYTES: Long = 17_179_869_184L
 
             /** Default RFC 8949 section 10 resource bounds for untrusted CBOR streams. */
@@ -114,14 +163,16 @@ public class CborStreamConstraints
  */
 public enum class CanonicalSortOrder {
     /**
-     * RFC 8949 section 4.2.1 Core Deterministic Encoding order:
-     * unsigned bytewise lexicographic order of deterministically encoded map keys.
+     * RFC 8949 section 4.2.1 Core Deterministic Encoding order.
+     *
+     * Orders deterministically encoded map keys by unsigned bytewise lexicographic order.
      */
     CORE_DETERMINISTIC,
 
     /**
-     * RFC 8949 section 4.2.3 / RFC 7049 section 3.9 Canonical CBOR order:
-     * shorter encoded key first, breaking ties by unsigned bytewise lexicographic order.
+     * RFC 8949 section 4.2.3 and RFC 7049 section 3.9 Canonical CBOR order.
+     *
+     * Orders shorter encoded map keys first, breaking ties by unsigned bytewise lexicographic order.
      */
     LENGTH_FIRST,
 }
@@ -147,7 +198,12 @@ public enum class MapKeyTracking {
     /** Track all keys within each open map to enforce full RFC 8949 semantic duplicate-key detection. */
     FULL,
 
-    /** Track up to [CborDecoderConfig.maxTrackedMapKeys] keys per open map so giant maps stay bounded in memory. */
+    /**
+     * Track up to [CborDecoderConfig.maxTrackedMapKeys] keys per open map using a bounded 128-bit semantic-hash LRU table.
+     *
+     * When a map contains more unique keys than [CborDecoderConfig.maxTrackedMapKeys], the least recently
+     * seen key hashes are evicted so giant maps stay bounded in memory while recent duplicates are still detected.
+     */
     BOUNDED,
 
     /** Skip duplicate-key set storage during token traversal for strictly O(1) constant-memory map streaming. */
@@ -156,6 +212,19 @@ public enum class MapKeyTracking {
 
 /**
  * Configuration controlling CBOR decoding behavior, strictness, duplicate map key handling, and structural limits.
+ *
+ * @constructor Creates a new [CborDecoderConfig], synchronizing `maxNestingDepth` with `streamConstraints`.
+ * @property duplicateMapKeyPolicy Policy applied when duplicate map keys are encountered.
+ * @property allowIndefiniteLength Whether indefinite-length byte strings, text strings, arrays, and maps are permitted.
+ * @property requirePreferredSerialization Whether non-preferred integer, length, tag, or floating-point encodings are rejected.
+ * @property mapOrderValidation Optional canonical map key sort order enforced on decoded maps, or `null` to skip order checks.
+ * @property validateBignumTags Whether `Tag 2` and `Tag 3` bignums must wrap a byte string payload (and conform to preferred rules when enabled).
+ * @param maxNestingDepth Maximum container and tag nesting depth; synchronized into `streamConstraints`.
+ * @property mapKeyTracking Strategy used by [CborParser] to track map keys during streaming token traversal.
+ * @property maxTrackedMapKeys Maximum number of 128-bit key hashes retained per open map when [mapKeyTracking] is [MapKeyTracking.BOUNDED].
+ * @param streamConstraints Resource bounds enforced during decoding; its `maxNestingDepth` is synchronized with `maxNestingDepth`.
+ * @property requireCanonicalNaN Whether non-canonical IEEE 754 NaN payloads are rejected on decode.
+ * @throws IllegalArgumentException If `maxNestingDepth` or [maxTrackedMapKeys] is negative.
  */
 public class CborDecoderConfig
     @JvmOverloads
@@ -171,7 +240,10 @@ public class CborDecoderConfig
         streamConstraints: CborStreamConstraints = CborStreamConstraints.DEFAULT,
         public val requireCanonicalNaN: Boolean = requirePreferredSerialization || mapOrderValidation != null,
     ) {
+        /** Effective resource bounds enforced during decoding, synchronized with [maxNestingDepth]. */
         public val streamConstraints: CborStreamConstraints
+
+        /** Effective maximum allowed container and tag nesting depth. */
         public val maxNestingDepth: Int
 
         init {
@@ -193,6 +265,22 @@ public class CborDecoderConfig
             this.maxNestingDepth = syncedConstraints.maxNestingDepth
         }
 
+        /**
+         * Returns a copy of this decoder configuration with the specified fields overridden.
+         *
+         * @param duplicateMapKeyPolicy Replacement duplicate map key policy.
+         * @param allowIndefiniteLength Replacement indefinite-length allowance flag.
+         * @param requirePreferredSerialization Replacement preferred-serialization enforcement flag.
+         * @param mapOrderValidation Replacement canonical map key ordering validation mode, or `null`.
+         * @param validateBignumTags Replacement `Tag 2` / `Tag 3` bignum payload validation flag.
+         * @param maxNestingDepth Replacement maximum nesting depth.
+         * @param mapKeyTracking Replacement streaming map-key tracking policy.
+         * @param maxTrackedMapKeys Replacement LRU key-hash capacity for [MapKeyTracking.BOUNDED].
+         * @param streamConstraints Replacement resource bounds.
+         * @param requireCanonicalNaN Replacement canonical NaN enforcement flag.
+         * @return A new [CborDecoderConfig] instance with the requested overrides applied.
+         * @throws IllegalArgumentException If [maxNestingDepth] or [maxTrackedMapKeys] is negative.
+         */
         @JvmOverloads
         public fun copy(
             duplicateMapKeyPolicy: DuplicateMapKeyPolicy = this.duplicateMapKeyPolicy,
@@ -235,6 +323,12 @@ public class CborDecoderConfig
             )
         }
 
+        /**
+         * Compares this decoder configuration with [other] for equality across all option fields.
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is a [CborDecoderConfig] with identical configuration values.
+         */
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is CborDecoderConfig) return false
@@ -250,6 +344,11 @@ public class CborDecoderConfig
                 requireCanonicalNaN == other.requireCanonicalNaN
         }
 
+        /**
+         * Computes a hash code from all option fields of this decoder configuration.
+         *
+         * @return Hash code consistent with [equals].
+         */
         override fun hashCode(): Int {
             var result = duplicateMapKeyPolicy.hashCode()
             result = 31 * result + allowIndefiniteLength.hashCode()
@@ -264,6 +363,11 @@ public class CborDecoderConfig
             return result
         }
 
+        /**
+         * Returns a human-readable string listing all configured decoder options.
+         *
+         * @return String representation of this [CborDecoderConfig].
+         */
         override fun toString(): String =
             "CborDecoderConfig(duplicateMapKeyPolicy=$duplicateMapKeyPolicy, allowIndefiniteLength=$allowIndefiniteLength, " +
                 "requirePreferredSerialization=$requirePreferredSerialization, mapOrderValidation=$mapOrderValidation, " +
@@ -271,7 +375,9 @@ public class CborDecoderConfig
                 "mapKeyTracking=$mapKeyTracking, maxTrackedMapKeys=$maxTrackedMapKeys, " +
                 "streamConstraints=$streamConstraints, requireCanonicalNaN=$requireCanonicalNaN)"
 
+        /** Default constants and preset [CborDecoderConfig] instances. */
         public companion object {
+            /** Default maximum number of tracked map key hashes per open map in [MapKeyTracking.BOUNDED] mode (`4096`). */
             public const val DEFAULT_MAX_TRACKED_MAP_KEYS: Int = 4096
 
             /** Default RFC 8949 generic data model decoder configuration. */
@@ -313,6 +419,17 @@ public class CborDecoderConfig
 /**
  * Configuration controlling CBOR encoding, canonical map sorting, definite-length conversion,
  * bignum normalization, and IEEE 754 shortest floating-point narrowing.
+ *
+ * @constructor Creates a new [CborEncoderConfig] with the specified encoding options.
+ * @property canonicalMode Deterministic canonicalization mode applied to maps and scalar widths.
+ * @property narrowFloats Whether IEEE 754 floats are narrowed to their shortest lossless width (half, single, or double).
+ * @property definiteLengthsOnly Whether indefinite-length strings, arrays, and maps are converted to definite-length encodings.
+ * @property normalizeBignums Whether `Tag 2` and `Tag 3` bignums are normalized by stripping leading zero bytes and demoting 64-bit values to basic integers.
+ * @property retainParsedSlices Whether unchanged decoded items may emit their retained original wire slices verbatim.
+ * @property canonicalizeNaN Whether IEEE 754 NaN values are encoded as canonical half-precision quiet NaN (`0xf97e00`).
+ * @property canonicalizeNegativeZero Whether `-0.0` is canonicalized to `+0.0` when encoding floating-point values.
+ * @property allowDuplicateMapKeys Whether [CborGenerator] permits duplicate keys within a map (only valid when [canonicalMode] is [CanonicalMode.NONE]).
+ * @throws IllegalArgumentException If [allowDuplicateMapKeys] is `true` while [canonicalMode] is not [CanonicalMode.NONE].
  */
 public class CborEncoderConfig
     @JvmOverloads
@@ -336,6 +453,23 @@ public class CborEncoderConfig
             }
         }
 
+        /**
+         * Returns a copy of this encoder configuration with the specified fields overridden.
+         *
+         * Changing [canonicalMode] updates derived defaults for [narrowFloats], [definiteLengthsOnly],
+         * [normalizeBignums], and [retainParsedSlices] unless those parameters are supplied explicitly.
+         *
+         * @param canonicalMode Replacement canonical encoding mode.
+         * @param narrowFloats Replacement floating-point narrowing flag.
+         * @param definiteLengthsOnly Replacement definite-length conversion flag.
+         * @param normalizeBignums Replacement bignum normalization flag.
+         * @param retainParsedSlices Replacement retained-slice reuse flag.
+         * @param canonicalizeNaN Replacement canonical NaN encoding flag.
+         * @param canonicalizeNegativeZero Replacement negative-zero canonicalization flag.
+         * @param allowDuplicateMapKeys Replacement duplicate map key allowance flag.
+         * @return A new [CborEncoderConfig] instance reflecting the requested overrides.
+         * @throws IllegalArgumentException If [allowDuplicateMapKeys] is `true` while [canonicalMode] is not [CanonicalMode.NONE].
+         */
         @JvmOverloads
         public fun copy(
             canonicalMode: CanonicalMode = this.canonicalMode,
@@ -385,6 +519,12 @@ public class CborEncoderConfig
                 allowDuplicateMapKeys = allowDuplicateMapKeys,
             )
 
+        /**
+         * Compares this encoder configuration with [other] for equality across all option fields.
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is a [CborEncoderConfig] with identical configuration values.
+         */
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is CborEncoderConfig) return false
@@ -398,6 +538,11 @@ public class CborEncoderConfig
                 allowDuplicateMapKeys == other.allowDuplicateMapKeys
         }
 
+        /**
+         * Computes a hash code from all option fields of this encoder configuration.
+         *
+         * @return Hash code consistent with [equals].
+         */
         override fun hashCode(): Int {
             var result = canonicalMode.hashCode()
             result = 31 * result + narrowFloats.hashCode()
@@ -410,12 +555,18 @@ public class CborEncoderConfig
             return result
         }
 
+        /**
+         * Returns a human-readable string listing all configured encoder options.
+         *
+         * @return String representation of this [CborEncoderConfig].
+         */
         override fun toString(): String =
             "CborEncoderConfig(canonicalMode=$canonicalMode, narrowFloats=$narrowFloats, " +
                 "definiteLengthsOnly=$definiteLengthsOnly, normalizeBignums=$normalizeBignums, " +
                 "retainParsedSlices=$retainParsedSlices, canonicalizeNaN=$canonicalizeNaN, " +
                 "canonicalizeNegativeZero=$canonicalizeNegativeZero, allowDuplicateMapKeys=$allowDuplicateMapKeys)"
 
+        /** Preset [CborEncoderConfig] instances. */
         public companion object {
             /** Default encoder preserving parsed wire snapshots, chunking, float widths, and map order. */
             @JvmField

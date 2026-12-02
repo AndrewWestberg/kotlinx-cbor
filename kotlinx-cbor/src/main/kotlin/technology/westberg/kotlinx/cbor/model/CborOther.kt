@@ -7,6 +7,12 @@ import java.lang.foreign.MemorySegment
 
 /**
  * Sealed base class for CBOR major-type-7 data items ([CborSimpleValue] and [CborFloat]).
+ *
+ * @constructor Creates a major-type-7 CBOR item with the given wire encoding `type` and optional enclosing `tag`.
+ * @param type Major-type-7 wire encoding category.
+ * @param tag Optional innermost semantic tag enclosing this item.
+ * @param rawSlice Optional retained raw wire slice.
+ * @param trustedSlice Whether `rawSlice` has already been validated.
  */
 public sealed class CborOther protected constructor(
     type: CborOtherType,
@@ -14,6 +20,7 @@ public sealed class CborOther protected constructor(
     rawSlice: Any?,
     trustedSlice: Boolean,
 ) : CborDataItem(CborMajorType.OTHER, tag, rawSlice) {
+    /** Major-type-7 wire encoding category for this item. */
     public val type: CborOtherType
         get() = CborOtherType.byOrdinal((flags ushr OTHER_TYPE_SHIFT) and 0x7)
 
@@ -100,11 +107,24 @@ public sealed class CborOther protected constructor(
             }
         }
 
+    /**
+     * Compares this major-type-7 item with [other] by runtime class, [majorType], and enclosing [tag] chain.
+     *
+     * Subclasses override this method to also compare their simple value or floating-point payload.
+     *
+     * @param other Object to compare against.
+     * @return `true` if [other] has the same runtime class, [majorType], and [tag] chain.
+     */
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (javaClass != other?.javaClass) return false
         return super.equals(other)
     }
 
+    /**
+     * Computes a hash code from this item's [majorType] and enclosing [tag] chain.
+     *
+     * @return Hash code consistent with [equals].
+     */
     override fun hashCode(): Int = super.hashCode()
 }

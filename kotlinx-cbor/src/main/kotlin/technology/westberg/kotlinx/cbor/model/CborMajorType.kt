@@ -4,7 +4,9 @@ import technology.westberg.kotlinx.cbor.CborException
 import technology.westberg.kotlinx.cbor.formatHexByte
 
 /**
- * Major types are the high-order 3 bits of the initial byte of a CBOR data item.
+ * Represents the high-order 3-bit major type encoded in the initial byte of a CBOR data item (RFC 8949 Section 3.1).
+ *
+ * @property value Numeric major type code from `0` through `7`.
  */
 public enum class CborMajorType(public val value: Int) {
     /**
@@ -47,12 +49,20 @@ public enum class CborMajorType(public val value: Int) {
      */
     OTHER(7), ;
 
+    /** Factory methods for decoding [CborMajorType] from a CBOR initial byte. */
     public companion object {
         private val BY_VALUE: Array<CborMajorType> = entries.toTypedArray()
 
         @JvmSynthetic
         internal fun byValue(value: Int): CborMajorType = BY_VALUE[value]
 
+        /**
+         * Decodes the [CborMajorType] from the high-order 3 bits of a CBOR initial [value].
+         *
+         * @param value Initial byte of a CBOR data item.
+         * @return The decoded [CborMajorType].
+         * @throws CborException If the extracted major type code is invalid.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun fromByte(value: Byte): CborMajorType {

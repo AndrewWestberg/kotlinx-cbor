@@ -24,6 +24,12 @@ import java.util.Collections
 /**
  * Dijkstra `eb_references_announcement = [eb_hash : hash32, eb_size : uint .size 4]` in `header_body`,
  * plus helpers for `eb_references = nonempty_omap<hash32, uint .size 4>`.
+ *
+ * @constructor Creates an endorsement-block references announcement, defensively copying `ebHash`.
+ * @param ebHash 32-byte endorsement-block hash (defensively copied).
+ * @property ebSize Endorsement-block size in bytes fitting in an unsigned 32-bit integer (`0` through `4_294_967_295`).
+ * @throws CborException If `ebHash.size != 32`.
+ * @throws IllegalArgumentException If [ebSize] is outside the unsigned 32-bit range `0` through `4_294_967_295`.
  */
 public class EbReferencesAnnouncement
     @Throws(CborException::class)
@@ -40,10 +46,25 @@ public class EbReferencesAnnouncement
             }
         }
 
+        /**
+         * Returns a defensive copy of the 32-byte endorsement-block hash.
+         *
+         * @return Fresh copy of the 32-byte endorsement-block hash.
+         */
         public fun ebHash(): ByteArray = hashBytes.copyOf()
 
+        /**
+         * Returns the lowercase hexadecimal encoding of the 32-byte endorsement-block hash.
+         *
+         * @return 64-character lowercase hexadecimal hash string.
+         */
         public fun ebHashHex(): String = hashBytes.toHexString()
 
+        /**
+         * Converts this announcement into its canonical 2-element CBOR array `[eb_hash, eb_size]`.
+         *
+         * @return CBOR array representing this announcement.
+         */
         public fun toDataItem(): CborArray =
             CborArray(
                 mutableListOf(
@@ -52,15 +73,39 @@ public class EbReferencesAnnouncement
                 ),
             )
 
+        /**
+         * Compares this announcement to [other] by [ebHash] bytes and [ebSize].
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is an [EbReferencesAnnouncement] with identical hash bytes and size, or `false` otherwise.
+         */
         override fun equals(other: Any?): Boolean =
             this === other ||
                 (other is EbReferencesAnnouncement && ebSize == other.ebSize && hashBytes.contentEquals(other.hashBytes))
 
+        /**
+         * Computes a hash code consistent with [equals] from the endorsement-block hash bytes and [ebSize].
+         *
+         * @return Hash code for this [EbReferencesAnnouncement].
+         */
         override fun hashCode(): Int = 31 * hashBytes.contentHashCode() + ebSize.hashCode()
 
+        /**
+         * Returns a string representation containing [ebHashHex] and [ebSize].
+         *
+         * @return Human-readable representation of this [EbReferencesAnnouncement].
+         */
         override fun toString(): String = "EbReferencesAnnouncement(ebHash=${ebHashHex()}, ebSize=$ebSize)"
 
+        /** Factory, decoding, and encoding helpers for [EbReferencesAnnouncement] and `eb_references`. */
         public companion object {
+            /**
+             * Decodes a 2-element `[eb_hash, eb_size]` CBOR array into an [EbReferencesAnnouncement].
+             *
+             * @param item Parsed 2-element CBOR array containing a 32-byte hash and an unsigned 32-bit size.
+             * @return Decoded [EbReferencesAnnouncement].
+             * @throws CborException If [item] does not match `[hash32, uint32]`.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun fromDataItem(item: CborDataItem): EbReferencesAnnouncement {
@@ -71,8 +116,14 @@ public class EbReferencesAnnouncement
             }
 
             /**
-             * Decodes Dijkstra `eb_references = nonempty_omap<hash32, uint .size 4>`, preserving
-             * exact wire entry order and rejecting empty maps or duplicate transaction hashes.
+             * Decodes a complete Dijkstra `eb_references = nonempty_omap<hash32, uint .size 4>` map from [bytes],
+             * preserving exact wire entry order and rejecting empty maps or duplicate transaction hashes.
+             *
+             * @param bytes Complete CBOR-encoded `eb_references` map bytes.
+             * @param era Era preset supplying default decoder configuration (defaults to [CardanoEra.DIJKSTRA]).
+             * @return Ordered map of lowercase hex 32-byte transaction hashes to unsigned 32-bit sizes.
+             * @throws CborException If [bytes] is empty, malformed, has trailing data, contains duplicate keys,
+             * or has invalid hash or uint32 size entries.
              */
             @JvmStatic
             @JvmOverloads
@@ -82,6 +133,17 @@ public class EbReferencesAnnouncement
                 era: CardanoEra = CardanoEra.DIJKSTRA,
             ): CborOrderedMap<String, Long> = CardanoStreamDecoders.decodeEbReferences(bytes, era.decoderConfig)
 
+            /**
+             * Decodes a complete Dijkstra `eb_references` map from [bytes] under explicit [config] and [maxMessageBytes],
+             * preserving wire entry order and enforcing non-empty, duplicate-free map semantics.
+             *
+             * @param bytes Complete CBOR-encoded `eb_references` map bytes.
+             * @param config Custom [CborDecoderConfig] governing parsing (duplicate map keys are always rejected).
+             * @param maxMessageBytes Maximum permitted message size in bytes.
+             * @return Ordered map of lowercase hex 32-byte transaction hashes to unsigned 32-bit sizes.
+             * @throws CborException If [bytes] exceeds [maxMessageBytes], is malformed, has trailing data,
+             * is empty, or contains duplicate keys or invalid entries.
+             */
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
@@ -91,6 +153,16 @@ public class EbReferencesAnnouncement
                 maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
             ): CborOrderedMap<String, Long> = CardanoStreamDecoders.decodeEbReferences(bytes, config, maxMessageBytes)
 
+            /**
+             * Decodes a complete Dijkstra `eb_references` map from [bytes] using [config], which overrides
+             * `era.decoderConfig`.
+             *
+             * @param bytes Complete CBOR-encoded `eb_references` map bytes.
+             * @param era Era parameter retained for overload parity; [config] overrides `era.decoderConfig`.
+             * @param config Explicit [CborDecoderConfig] used to decode [bytes] (overrides `era.decoderConfig`).
+             * @return Ordered map of lowercase hex 32-byte transaction hashes to unsigned 32-bit sizes.
+             * @throws CborException If [bytes] is malformed, has trailing data, is empty, or contains duplicate keys or invalid entries.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun decodeEbReferences(
@@ -99,6 +171,15 @@ public class EbReferencesAnnouncement
                 config: CborDecoderConfig,
             ): CborOrderedMap<String, Long> = CardanoStreamDecoders.decodeEbReferences(bytes, config)
 
+            /**
+             * Decodes a complete Dijkstra `eb_references` map from [buffer] under [era] decoder defaults,
+             * advancing the buffer position to its limit.
+             *
+             * @param buffer Readable buffer containing a complete CBOR-encoded `eb_references` map.
+             * @param era Era preset supplying default decoder configuration (defaults to [CardanoEra.DIJKSTRA]).
+             * @return Ordered map of lowercase hex 32-byte transaction hashes to unsigned 32-bit sizes.
+             * @throws CborException If [buffer] is malformed, has trailing data, is empty, or contains duplicate keys or invalid entries.
+             */
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
@@ -107,6 +188,17 @@ public class EbReferencesAnnouncement
                 era: CardanoEra = CardanoEra.DIJKSTRA,
             ): CborOrderedMap<String, Long> = CardanoStreamDecoders.decodeEbReferences(buffer, era.decoderConfig)
 
+            /**
+             * Decodes a complete Dijkstra `eb_references` map from [buffer] under explicit [config] and [maxMessageBytes],
+             * advancing the buffer position to its limit.
+             *
+             * @param buffer Readable buffer containing a complete CBOR-encoded `eb_references` map.
+             * @param config Custom [CborDecoderConfig] governing parsing (duplicate map keys are always rejected).
+             * @param maxMessageBytes Maximum permitted message size in bytes.
+             * @return Ordered map of lowercase hex 32-byte transaction hashes to unsigned 32-bit sizes.
+             * @throws CborException If [buffer] exceeds [maxMessageBytes], is malformed, has trailing data,
+             * is empty, or contains duplicate keys or invalid entries.
+             */
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
@@ -116,6 +208,16 @@ public class EbReferencesAnnouncement
                 maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
             ): CborOrderedMap<String, Long> = CardanoStreamDecoders.decodeEbReferences(buffer, config, maxMessageBytes)
 
+            /**
+             * Decodes a complete Dijkstra `eb_references` map from [buffer] using [config], which overrides
+             * `era.decoderConfig`, advancing the buffer position to its limit.
+             *
+             * @param buffer Readable buffer containing a complete CBOR-encoded `eb_references` map.
+             * @param era Era parameter retained for overload parity; [config] overrides `era.decoderConfig`.
+             * @param config Explicit [CborDecoderConfig] used to decode [buffer] (overrides `era.decoderConfig`).
+             * @return Ordered map of lowercase hex 32-byte transaction hashes to unsigned 32-bit sizes.
+             * @throws CborException If [buffer] is malformed, has trailing data, is empty, or contains duplicate keys or invalid entries.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun decodeEbReferences(
@@ -124,6 +226,15 @@ public class EbReferencesAnnouncement
                 config: CborDecoderConfig,
             ): CborOrderedMap<String, Long> = CardanoStreamDecoders.decodeEbReferences(buffer, config)
 
+            /**
+             * Decodes the first Dijkstra `eb_references` map from [bytes] under [era] decoder defaults,
+             * ignoring any trailing bytes after the map.
+             *
+             * @param bytes CBOR bytes starting with an `eb_references` map.
+             * @param era Era preset supplying default decoder configuration (defaults to [CardanoEra.DIJKSTRA]).
+             * @return Ordered map of lowercase hex 32-byte transaction hashes to unsigned 32-bit sizes.
+             * @throws CborException If the leading map is malformed, empty, or contains duplicate keys or invalid entries.
+             */
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
@@ -133,6 +244,17 @@ public class EbReferencesAnnouncement
             ): CborOrderedMap<String, Long> =
                 CardanoStreamDecoders.decodeEbReferences(bytes, era.decoderConfig, requireFullInput = false)
 
+            /**
+             * Decodes the first Dijkstra `eb_references` map from [bytes] under explicit [config] and [maxMessageBytes],
+             * ignoring any trailing bytes after the map.
+             *
+             * @param bytes CBOR bytes starting with an `eb_references` map.
+             * @param config Custom [CborDecoderConfig] governing parsing (duplicate map keys are always rejected).
+             * @param maxMessageBytes Maximum permitted message size in bytes.
+             * @return Ordered map of lowercase hex 32-byte transaction hashes to unsigned 32-bit sizes.
+             * @throws CborException If the leading map exceeds [maxMessageBytes], is malformed, empty,
+             * or contains duplicate keys or invalid entries.
+             */
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
@@ -143,6 +265,16 @@ public class EbReferencesAnnouncement
             ): CborOrderedMap<String, Long> =
                 CardanoStreamDecoders.decodeEbReferences(bytes, config, maxMessageBytes, requireFullInput = false)
 
+            /**
+             * Decodes the first Dijkstra `eb_references` map from [bytes] using [config], which overrides
+             * `era.decoderConfig`, ignoring any trailing bytes after the map.
+             *
+             * @param bytes CBOR bytes starting with an `eb_references` map.
+             * @param era Era parameter retained for overload parity; [config] overrides `era.decoderConfig`.
+             * @param config Explicit [CborDecoderConfig] used to decode [bytes] (overrides `era.decoderConfig`).
+             * @return Ordered map of lowercase hex 32-byte transaction hashes to unsigned 32-bit sizes.
+             * @throws CborException If the leading map is malformed, empty, or contains duplicate keys or invalid entries.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun decodeFirstEbReferences(
@@ -152,6 +284,15 @@ public class EbReferencesAnnouncement
             ): CborOrderedMap<String, Long> =
                 CardanoStreamDecoders.decodeEbReferences(bytes, config, requireFullInput = false)
 
+            /**
+             * Decodes the first Dijkstra `eb_references` map from [buffer] under [era] decoder defaults,
+             * advancing the buffer position past the consumed map while leaving trailing bytes unread.
+             *
+             * @param buffer Readable buffer starting with an `eb_references` map.
+             * @param era Era preset supplying default decoder configuration (defaults to [CardanoEra.DIJKSTRA]).
+             * @return Ordered map of lowercase hex 32-byte transaction hashes to unsigned 32-bit sizes.
+             * @throws CborException If the leading map is malformed, empty, or contains duplicate keys or invalid entries.
+             */
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
@@ -161,6 +302,17 @@ public class EbReferencesAnnouncement
             ): CborOrderedMap<String, Long> =
                 CardanoStreamDecoders.decodeEbReferences(buffer, era.decoderConfig, requireFullInput = false)
 
+            /**
+             * Decodes the first Dijkstra `eb_references` map from [buffer] under explicit [config] and [maxMessageBytes],
+             * advancing the buffer position past the consumed map while leaving trailing bytes unread.
+             *
+             * @param buffer Readable buffer starting with an `eb_references` map.
+             * @param config Custom [CborDecoderConfig] governing parsing (duplicate map keys are always rejected).
+             * @param maxMessageBytes Maximum permitted message size in bytes.
+             * @return Ordered map of lowercase hex 32-byte transaction hashes to unsigned 32-bit sizes.
+             * @throws CborException If the leading map exceeds [maxMessageBytes], is malformed, empty,
+             * or contains duplicate keys or invalid entries.
+             */
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
@@ -171,6 +323,16 @@ public class EbReferencesAnnouncement
             ): CborOrderedMap<String, Long> =
                 CardanoStreamDecoders.decodeEbReferences(buffer, config, maxMessageBytes, requireFullInput = false)
 
+            /**
+             * Decodes the first Dijkstra `eb_references` map from [buffer] using [config], which overrides
+             * `era.decoderConfig`, advancing the buffer position past the consumed map.
+             *
+             * @param buffer Readable buffer starting with an `eb_references` map.
+             * @param era Era parameter retained for overload parity; [config] overrides `era.decoderConfig`.
+             * @param config Explicit [CborDecoderConfig] used to decode [buffer] (overrides `era.decoderConfig`).
+             * @return Ordered map of lowercase hex 32-byte transaction hashes to unsigned 32-bit sizes.
+             * @throws CborException If the leading map is malformed, empty, or contains duplicate keys or invalid entries.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun decodeFirstEbReferences(
@@ -183,6 +345,12 @@ public class EbReferencesAnnouncement
             /**
              * Encodes Dijkstra `eb_references = nonempty_omap<hash32, uint .size 4>` while strictly
              * preserving entry order on the wire.
+             *
+             * @param references Non-empty ordered map of hex-encoded 32-byte transaction hashes to unsigned 32-bit sizes.
+             * @return CBOR-encoded `eb_references` byte array.
+             * @throws IllegalArgumentException If any key in [references] is not a valid even-length hexadecimal string.
+             * @throws CborException If [references] is empty, any decoded key is not 32 bytes, or any size is outside
+             * the unsigned 32-bit range `0` through `4_294_967_295`.
              */
             @JvmStatic
             @Throws(CborException::class)
@@ -212,12 +380,28 @@ public class EbReferencesAnnouncement
  * governance credentials, native `script_require_guard` (`(6, credential)`), and Dijkstra `guards`.
  */
 public sealed class CardanoCredential {
+    /** Discriminator tag (`0` for [KeyHash], `1` for [ScriptHash]). */
     public abstract val tag: Int
 
+    /**
+     * Returns a defensive copy of the 28-byte credential hash.
+     *
+     * @return Fresh copy of the 28-byte hash.
+     */
     public abstract fun hash(): ByteArray
 
+    /**
+     * Returns the lowercase hexadecimal encoding of the 28-byte credential hash.
+     *
+     * @return 56-character lowercase hexadecimal hash string.
+     */
     public fun hashHex(): String = hash().toHexString()
 
+    /**
+     * Converts this credential into its canonical 2-element CBOR array `[tag, hash28]`.
+     *
+     * @return CBOR array representing this credential.
+     */
     public fun toDataItem(): CborArray =
         CborArray(
             mutableListOf(
@@ -226,6 +410,13 @@ public sealed class CardanoCredential {
             ),
         )
 
+    /**
+     * Verification key hash credential `[0, addr_keyhash]`.
+     *
+     * @constructor Creates a key-hash credential from a 28-byte `addr_keyhash`.
+     * @param hash 28-byte verification key hash (defensively copied).
+     * @throws CborException If `hash.size != 28`.
+     */
     public class KeyHash
         @Throws(CborException::class)
         constructor(
@@ -237,19 +428,48 @@ public sealed class CardanoCredential {
                 checkHashSize(hashBytes, 28, "CardanoCredential.KeyHash")
             }
 
+            /** Always returns `0` (`addr_keyhash` discriminator). */
             override val tag: Int
                 get() = 0
 
+            /**
+             * Returns a defensive copy of the 28-byte verification key hash.
+             *
+             * @return Fresh copy of the 28-byte key hash.
+             */
             override fun hash(): ByteArray = hashBytes.copyOf()
 
+            /**
+             * Compares this key-hash credential to [other] by [hash] byte content.
+             *
+             * @param other Object to compare against.
+             * @return `true` if [other] is a [KeyHash] with identical 28-byte hash contents, or `false` otherwise.
+             */
             override fun equals(other: Any?): Boolean =
                 this === other || (other is KeyHash && hashBytes.contentEquals(other.hashBytes))
 
+            /**
+             * Computes a hash code consistent with [equals] over the key-hash discriminator and 28-byte hash content.
+             *
+             * @return Hash code for this [KeyHash].
+             */
             override fun hashCode(): Int = 31 * 0 + hashBytes.contentHashCode()
 
+            /**
+             * Returns a string representation containing the lowercase hex [hashHex].
+             *
+             * @return Human-readable representation of this [KeyHash].
+             */
             override fun toString(): String = "CardanoCredential.KeyHash(${hashBytes.toHexString()})"
         }
 
+    /**
+     * Script hash credential `[1, script_hash]`.
+     *
+     * @constructor Creates a script-hash credential from a 28-byte `script_hash`.
+     * @param hash 28-byte script hash (defensively copied).
+     * @throws CborException If `hash.size != 28`.
+     */
     public class ScriptHash
         @Throws(CborException::class)
         constructor(
@@ -261,20 +481,50 @@ public sealed class CardanoCredential {
                 checkHashSize(hashBytes, 28, "CardanoCredential.ScriptHash")
             }
 
+            /** Always returns `1` (`script_hash` discriminator). */
             override val tag: Int
                 get() = 1
 
+            /**
+             * Returns a defensive copy of the 28-byte script hash.
+             *
+             * @return Fresh copy of the 28-byte script hash.
+             */
             override fun hash(): ByteArray = hashBytes.copyOf()
 
+            /**
+             * Compares this script-hash credential to [other] by [hash] byte content.
+             *
+             * @param other Object to compare against.
+             * @return `true` if [other] is a [ScriptHash] with identical 28-byte hash contents, or `false` otherwise.
+             */
             override fun equals(other: Any?): Boolean =
                 this === other || (other is ScriptHash && hashBytes.contentEquals(other.hashBytes))
 
+            /**
+             * Computes a hash code consistent with [equals] over the script-hash discriminator and 28-byte hash content.
+             *
+             * @return Hash code for this [ScriptHash].
+             */
             override fun hashCode(): Int = 31 * 1 + hashBytes.contentHashCode()
 
+            /**
+             * Returns a string representation containing the lowercase hex [hashHex].
+             *
+             * @return Human-readable representation of this [ScriptHash].
+             */
             override fun toString(): String = "CardanoCredential.ScriptHash(${hashBytes.toHexString()})"
         }
 
+    /** Factory and decoding helpers for [CardanoCredential]. */
     public companion object {
+        /**
+         * Decodes a 2-element `[0, addr_keyhash]` or `[1, script_hash]` CBOR array into a [CardanoCredential].
+         *
+         * @param item Parsed 2-element CBOR array representing a credential.
+         * @return Decoded [KeyHash] or [ScriptHash].
+         * @throws CborException If [item] is not a 2-element array, uses an unknown tag, or has a hash length other than 28 bytes.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun fromDataItem(item: CborDataItem): CardanoCredential {
@@ -289,17 +539,31 @@ public sealed class CardanoCredential {
 }
 
 /**
- * Dijkstra `account_balance_interval` CDDL (`dijkstra.cddl` keys `26` and `27`):
- * - `Exact`: `coin`
- * - `LowerBound`: `[inclusive_lower_bound : coin, nil]`
- * - `UpperBound`: `[nil, exclusive_upper_bound : coin]`
- * - `BothBounds`: `[inclusive_lower_bound : coin, exclusive_upper_bound : coin]`
+ * Dijkstra `account_balance_interval` CDDL model used by `transaction_body` keys `26` and `27`.
+ *
+ * Supported variants match `dijkstra.cddl`:
+ * - [Exact]: `coin`
+ * - [LowerBound]: `[inclusive_lower_bound : coin, nil]`
+ * - [UpperBound]: `[nil, exclusive_upper_bound : coin]`
+ * - [BothBounds]: `[inclusive_lower_bound : coin, exclusive_upper_bound : coin]`
  *
  * Rejects `[nil, nil]` per `dijkstra.cddl` and `Cardano.Ledger.Dijkstra.Scripts`.
  */
 public sealed class AccountBalanceInterval {
+    /**
+     * Converts this interval into its canonical CBOR representation (unsigned integer for [Exact] or 2-element array).
+     *
+     * @return CBOR data item representing this interval.
+     */
     public abstract fun toDataItem(): CborDataItem
 
+    /**
+     * Exact reward-account balance constraint encoded directly as a `coin` unsigned 64-bit integer.
+     *
+     * @constructor Creates an exact balance constraint from a [BigInteger] coin value in `0` through `2^64 - 1`.
+     * @property coin Exact required account balance in lovelace (`0` through `2^64 - 1`).
+     * @throws CborException If [coin] is negative or exceeds `2^64 - 1`.
+     */
     public class Exact
         @Throws(CborException::class)
         constructor(
@@ -309,18 +573,52 @@ public sealed class AccountBalanceInterval {
                 validateCoin(coin, "AccountBalanceInterval.Exact")
             }
 
+            /**
+             * Creates an exact balance constraint from a non-negative `Long` lovelace value.
+             *
+             * @param coin Non-negative lovelace balance.
+             * @throws CborException If `coin < 0`.
+             */
             @Throws(CborException::class)
             public constructor(coin: Long) : this(nonNegativeLongToBigInt(coin, "AccountBalanceInterval.Exact"))
 
+            /**
+             * Converts this exact balance constraint to a [CborInteger].
+             *
+             * @return Unsigned CBOR integer for [coin].
+             */
             override fun toDataItem(): CborDataItem = CborInteger(coin)
 
+            /**
+             * Compares this exact balance constraint to [other] by [coin].
+             *
+             * @param other Object to compare against.
+             * @return `true` if [other] is an [Exact] with equal [coin], or `false` otherwise.
+             */
             override fun equals(other: Any?): Boolean = this === other || (other is Exact && coin == other.coin)
 
+            /**
+             * Computes a hash code from [coin].
+             *
+             * @return Hash code for this [Exact].
+             */
             override fun hashCode(): Int = coin.hashCode()
 
+            /**
+             * Returns a string representation containing [coin].
+             *
+             * @return Human-readable representation of this [Exact].
+             */
             override fun toString(): String = "AccountBalanceInterval.Exact($coin)"
         }
 
+    /**
+     * Lower-bounded reward-account balance constraint `[inclusive_lower_bound : coin, nil]`.
+     *
+     * @constructor Creates a lower-bound constraint from a [BigInteger] coin value in `0` through `2^64 - 1`.
+     * @property inclusiveLower Inclusive lower balance bound in lovelace (`0` through `2^64 - 1`).
+     * @throws CborException If [inclusiveLower] is negative or exceeds `2^64 - 1`.
+     */
     public class LowerBound
         @Throws(CborException::class)
         constructor(
@@ -330,20 +628,54 @@ public sealed class AccountBalanceInterval {
                 validateCoin(inclusiveLower, "AccountBalanceInterval.LowerBound")
             }
 
+            /**
+             * Creates a lower-bound constraint from a non-negative `Long` lovelace value.
+             *
+             * @param inclusiveLower Non-negative inclusive lower bound in lovelace.
+             * @throws CborException If `inclusiveLower < 0`.
+             */
             @Throws(CborException::class)
             public constructor(inclusiveLower: Long) : this(nonNegativeLongToBigInt(inclusiveLower, "AccountBalanceInterval.LowerBound"))
 
+            /**
+             * Converts this lower-bound constraint to `[inclusiveLower, nil]`.
+             *
+             * @return 2-element [CborArray] with `nil` as the upper bound.
+             */
             override fun toDataItem(): CborDataItem =
                 CborArray(mutableListOf(CborInteger(inclusiveLower), CborSimpleValue.NULL))
 
+            /**
+             * Compares this lower-bound constraint to [other] by [inclusiveLower].
+             *
+             * @param other Object to compare against.
+             * @return `true` if [other] is a [LowerBound] with equal [inclusiveLower], or `false` otherwise.
+             */
             override fun equals(other: Any?): Boolean =
                 this === other || (other is LowerBound && inclusiveLower == other.inclusiveLower)
 
+            /**
+             * Computes a hash code consistent with [equals] from [inclusiveLower].
+             *
+             * @return Hash code for this [LowerBound].
+             */
             override fun hashCode(): Int = 31 * 1 + inclusiveLower.hashCode()
 
+            /**
+             * Returns a string representation containing [inclusiveLower].
+             *
+             * @return Human-readable representation of this [LowerBound].
+             */
             override fun toString(): String = "AccountBalanceInterval.LowerBound($inclusiveLower)"
         }
 
+    /**
+     * Upper-bounded reward-account balance constraint `[nil, exclusive_upper_bound : coin]`.
+     *
+     * @constructor Creates an upper-bound constraint from a [BigInteger] coin value in `0` through `2^64 - 1`.
+     * @property exclusiveUpper Exclusive upper balance bound in lovelace (`0` through `2^64 - 1`).
+     * @throws CborException If [exclusiveUpper] is negative or exceeds `2^64 - 1`.
+     */
     public class UpperBound
         @Throws(CborException::class)
         constructor(
@@ -353,20 +685,55 @@ public sealed class AccountBalanceInterval {
                 validateCoin(exclusiveUpper, "AccountBalanceInterval.UpperBound")
             }
 
+            /**
+             * Creates an upper-bound constraint from a non-negative `Long` lovelace value.
+             *
+             * @param exclusiveUpper Non-negative exclusive upper bound in lovelace.
+             * @throws CborException If `exclusiveUpper < 0`.
+             */
             @Throws(CborException::class)
             public constructor(exclusiveUpper: Long) : this(nonNegativeLongToBigInt(exclusiveUpper, "AccountBalanceInterval.UpperBound"))
 
+            /**
+             * Converts this upper-bound constraint to `[nil, exclusiveUpper]`.
+             *
+             * @return 2-element [CborArray] with `nil` as the lower bound.
+             */
             override fun toDataItem(): CborDataItem =
                 CborArray(mutableListOf(CborSimpleValue.NULL, CborInteger(exclusiveUpper)))
 
+            /**
+             * Compares this upper-bound constraint to [other] by [exclusiveUpper].
+             *
+             * @param other Object to compare against.
+             * @return `true` if [other] is an [UpperBound] with equal [exclusiveUpper], or `false` otherwise.
+             */
             override fun equals(other: Any?): Boolean =
                 this === other || (other is UpperBound && exclusiveUpper == other.exclusiveUpper)
 
+            /**
+             * Computes a hash code consistent with [equals] from [exclusiveUpper].
+             *
+             * @return Hash code for this [UpperBound].
+             */
             override fun hashCode(): Int = 31 * 2 + exclusiveUpper.hashCode()
 
+            /**
+             * Returns a string representation containing [exclusiveUpper].
+             *
+             * @return Human-readable representation of this [UpperBound].
+             */
             override fun toString(): String = "AccountBalanceInterval.UpperBound($exclusiveUpper)"
         }
 
+    /**
+     * Two-sided reward-account balance interval `[inclusive_lower_bound : coin, exclusive_upper_bound : coin]`.
+     *
+     * @constructor Creates a two-sided interval from [BigInteger] coin values in `0` through `2^64 - 1`.
+     * @property inclusiveLower Inclusive lower balance bound in lovelace (`0` through `2^64 - 1`).
+     * @property exclusiveUpper Exclusive upper balance bound in lovelace (`0` through `2^64 - 1`).
+     * @throws CborException If [inclusiveLower] or [exclusiveUpper] is negative or exceeds `2^64 - 1`.
+     */
     public class BothBounds
         @Throws(CborException::class)
         constructor(
@@ -378,6 +745,13 @@ public sealed class AccountBalanceInterval {
                 validateCoin(exclusiveUpper, "AccountBalanceInterval.BothBounds.upper")
             }
 
+            /**
+             * Creates a two-sided interval from non-negative `Long` lovelace values.
+             *
+             * @param inclusiveLower Non-negative inclusive lower bound in lovelace.
+             * @param exclusiveUpper Non-negative exclusive upper bound in lovelace.
+             * @throws CborException If either bound is negative.
+             */
             @Throws(CborException::class)
             public constructor(
                 inclusiveLower: Long,
@@ -387,19 +761,48 @@ public sealed class AccountBalanceInterval {
                 nonNegativeLongToBigInt(exclusiveUpper, "AccountBalanceInterval.BothBounds.upper"),
             )
 
+            /**
+             * Converts this two-sided interval to `[inclusiveLower, exclusiveUpper]`.
+             *
+             * @return 2-element [CborArray] containing both coin bounds.
+             */
             override fun toDataItem(): CborDataItem =
                 CborArray(mutableListOf(CborInteger(inclusiveLower), CborInteger(exclusiveUpper)))
 
+            /**
+             * Compares this two-sided interval to [other] by [inclusiveLower] and [exclusiveUpper].
+             *
+             * @param other Object to compare against.
+             * @return `true` if [other] is a [BothBounds] with equal bounds, or `false` otherwise.
+             */
             override fun equals(other: Any?): Boolean =
                 this === other ||
                     (other is BothBounds && inclusiveLower == other.inclusiveLower && exclusiveUpper == other.exclusiveUpper)
 
+            /**
+             * Computes a hash code consistent with [equals] from [inclusiveLower] and [exclusiveUpper].
+             *
+             * @return Hash code for this [BothBounds].
+             */
             override fun hashCode(): Int = 31 * inclusiveLower.hashCode() + exclusiveUpper.hashCode()
 
+            /**
+             * Returns a string representation showing the half-open interval `[inclusiveLower, exclusiveUpper)`.
+             *
+             * @return Human-readable representation of this [BothBounds].
+             */
             override fun toString(): String = "AccountBalanceInterval.BothBounds([$inclusiveLower, $exclusiveUpper))"
         }
 
+    /** Factory and decoding helpers for [AccountBalanceInterval]. */
     public companion object {
+        /**
+         * Decodes an `account_balance_interval` [CborDataItem] into [Exact], [LowerBound], [UpperBound], or [BothBounds].
+         *
+         * @param item Parsed CBOR unsigned integer or 2-element bound array.
+         * @return Decoded [AccountBalanceInterval].
+         * @throws CborException If [item] is `[nil, nil]` or does not match a valid `account_balance_interval` encoding.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun fromDataItem(item: CborDataItem): AccountBalanceInterval {
@@ -437,19 +840,40 @@ public sealed class AccountBalanceInterval {
 }
 
 /**
- * Cardano Plutus script language version (`language = 0 .. 3` in `dijkstra.cddl`).
+ * Cardano Plutus script language version (`language` tags `0` through `3` in `dijkstra.cddl`).
+ *
+ * @property languageId Wire integer language identifier (`0` for V1 through `3` for V4).
+ * @property scriptHashPrefixByte Domain-separation prefix byte prepended when hashing scripts of this version.
+ * @property introducedInEra Earliest [CardanoEra] in which this Plutus language version is valid.
  */
 public enum class PlutusLanguage(
     public val languageId: Int,
     public val scriptHashPrefixByte: Byte,
     public val introducedInEra: CardanoEra,
 ) {
+    /** Plutus V1 (`language = 0`, hash prefix `0x01`), introduced in [CardanoEra.ALONZO]. */
     PLUTUS_V1(0, 0x01, CardanoEra.ALONZO),
+
+    /** Plutus V2 (`language = 1`, hash prefix `0x02`), introduced in [CardanoEra.BABBAGE]. */
     PLUTUS_V2(1, 0x02, CardanoEra.BABBAGE),
+
+    /** Plutus V3 (`language = 2`, hash prefix `0x03`), introduced in [CardanoEra.CONWAY]. */
     PLUTUS_V3(2, 0x03, CardanoEra.CONWAY),
+
+    /** Plutus V4 (`language = 3`, hash prefix `0x04`), introduced in [CardanoEra.DIJKSTRA]. */
     PLUTUS_V4(3, 0x04, CardanoEra.DIJKSTRA), ;
 
+    /** Lookup helpers for [PlutusLanguage]. */
     public companion object {
+        /**
+         * Resolves a wire `language` integer ID (`0` through `3`) to its [PlutusLanguage], verifying it is
+         * supported in [era].
+         *
+         * @param languageId Wire Plutus language identifier (`0` through `3`).
+         * @param era Target ledger era to validate language availability against (defaults to [CardanoEra.DIJKSTRA]).
+         * @return Matching [PlutusLanguage].
+         * @throws CborException If [languageId] is unknown or not supported in [era].
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -469,17 +893,31 @@ public enum class PlutusLanguage(
 }
 
 /**
- * Cardano native script AST (`native_script` in `dijkstra.cddl`), supporting Allegra..Conway
- * variants `0..5` plus Dijkstra's 7th variant `script_require_guard = (6, credential)`.
+ * Cardano native script AST (`native_script` in `dijkstra.cddl`), supporting Allegra through Conway
+ * variants `0` through `5` plus Dijkstra's 7th variant `script_require_guard = (6, credential)`.
  */
 public sealed class CardanoNativeScript {
+    /**
+     * Converts this native script AST into its canonical CBOR array representation.
+     *
+     * @return CBOR array representing this native script.
+     */
     public abstract fun toDataItem(): CborArray
 
+    /**
+     * Signature requirement script `script_pubkey = (0, addr_keyhash)`.
+     */
     public class PubKey private constructor(
         private val hashBytes: ByteArray,
         @Suppress("UNUSED_PARAMETER")
         trustedMarker: Boolean,
     ) : CardanoNativeScript() {
+        /**
+         * Creates a `script_pubkey` native script requiring a signature for the 28-byte `keyHash`.
+         *
+         * @param keyHash 28-byte verification key hash (defensively copied).
+         * @throws CborException If `keyHash.size != 28`.
+         */
         @Throws(CborException::class)
         public constructor(keyHash: ByteArray) : this(keyHash.copyOf(), true)
 
@@ -487,14 +925,35 @@ public sealed class CardanoNativeScript {
             checkHashSize(hashBytes, 28, "CardanoNativeScript.PubKey")
         }
 
+        /**
+         * Returns a defensive copy of the 28-byte verification key hash.
+         *
+         * @return Fresh copy of the 28-byte key hash.
+         */
         public fun keyHash(): ByteArray = hashBytes.copyOf()
 
+        /**
+         * Converts this script to `[0, keyHash]`.
+         *
+         * @return 2-element CBOR array representing `script_pubkey`.
+         */
         override fun toDataItem(): CborArray =
             CborArray(mutableListOf(CborInteger(0), CborByteString(LongByteBuffer.wrap(hashBytes.copyOf()))))
 
+        /**
+         * Compares this `script_pubkey` node to [other] by `keyHash` byte content.
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is a [PubKey] with identical 28-byte key hash contents, or `false` otherwise.
+         */
         override fun equals(other: Any?): Boolean =
             this === other || (other is PubKey && hashBytes.contentEquals(other.hashBytes))
 
+        /**
+         * Computes a content hash code over the 28-byte verification key hash.
+         *
+         * @return Hash code for this [PubKey].
+         */
         override fun hashCode(): Int = hashBytes.contentHashCode()
 
         internal companion object {
@@ -503,18 +962,44 @@ public sealed class CardanoNativeScript {
         }
     }
 
+    /**
+     * Conjunction script `script_all = (1, [ * native_script ])` requiring all child `scripts` to succeed.
+     *
+     * @property scripts Immutable list of child native scripts that must all be satisfied.
+     */
     public class All private constructor(
         public val scripts: List<CardanoNativeScript>,
         @Suppress("UNUSED_PARAMETER")
         trustedMarker: Boolean,
     ) : CardanoNativeScript() {
+        /**
+         * Creates a `script_all` conjunction script, defensively copying `scripts`.
+         *
+         * @param scripts Child native scripts that must all be satisfied.
+         */
         public constructor(scripts: List<CardanoNativeScript>) : this(scripts.toList(), true)
 
+        /**
+         * Iteratively converts this `script_all` AST into `[1, [ * native_script ]]`.
+         *
+         * @return CBOR array representing `script_all`.
+         */
         override fun toDataItem(): CborArray = encodeNativeScriptIterative(this)
 
+        /**
+         * Iteratively compares this `script_all` AST to [other] for structural equality over `scripts`.
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is an [All] with structurally equal child `scripts`, or `false` otherwise.
+         */
         override fun equals(other: Any?): Boolean =
             this === other || (other is All && nativeScriptEqualsIterative(this, other))
 
+        /**
+         * Iteratively computes a hash code consistent with [equals] over this [All] script and its child `scripts`.
+         *
+         * @return Hash code for this [All].
+         */
         override fun hashCode(): Int = nativeScriptHashCodeIterative(this)
 
         internal companion object {
@@ -523,18 +1008,44 @@ public sealed class CardanoNativeScript {
         }
     }
 
+    /**
+     * Disjunction script `script_any = (2, [ * native_script ])` requiring at least one child script to succeed.
+     *
+     * @property scripts Immutable list of child native scripts of which at least one must be satisfied.
+     */
     public class AnyScript private constructor(
         public val scripts: List<CardanoNativeScript>,
         @Suppress("UNUSED_PARAMETER")
         trustedMarker: Boolean,
     ) : CardanoNativeScript() {
+        /**
+         * Creates a `script_any` disjunction script, defensively copying `scripts`.
+         *
+         * @param scripts Child native scripts of which at least one must be satisfied.
+         */
         public constructor(scripts: List<CardanoNativeScript>) : this(scripts.toList(), true)
 
+        /**
+         * Iteratively converts this `script_any` AST into `[2, [ * native_script ]]`.
+         *
+         * @return CBOR array representing `script_any`.
+         */
         override fun toDataItem(): CborArray = encodeNativeScriptIterative(this)
 
+        /**
+         * Iteratively compares this `script_any` AST to [other] for structural equality over `scripts`.
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is an [AnyScript] with structurally equal child `scripts`, or `false` otherwise.
+         */
         override fun equals(other: Any?): Boolean =
             this === other || (other is AnyScript && nativeScriptEqualsIterative(this, other))
 
+        /**
+         * Iteratively computes a hash code consistent with [equals] over this [AnyScript] and its child `scripts`.
+         *
+         * @return Hash code for this [AnyScript].
+         */
         override fun hashCode(): Int = nativeScriptHashCodeIterative(this)
 
         internal companion object {
@@ -543,22 +1054,51 @@ public sealed class CardanoNativeScript {
         }
     }
 
+    /**
+     * Threshold script `script_n_of_k = (3, n : int64, [ * native_script ])` requiring at least [requiredCount]
+     * child scripts to succeed.
+     *
+     * @property requiredCount Signed 64-bit minimum number of child scripts that must be satisfied (`n`).
+     * @property scripts Immutable list of candidate child native scripts.
+     */
     public class NOfK private constructor(
         public val requiredCount: Long,
         public val scripts: List<CardanoNativeScript>,
         @Suppress("UNUSED_PARAMETER")
         trustedMarker: Boolean,
     ) : CardanoNativeScript() {
+        /**
+         * Creates a `script_n_of_k` threshold script, defensively copying `scripts`.
+         *
+         * @param requiredCount Signed 64-bit threshold `n` of child scripts required to succeed.
+         * @param scripts Candidate child native scripts.
+         */
         public constructor(
             requiredCount: Long,
             scripts: List<CardanoNativeScript>,
         ) : this(requiredCount, scripts.toList(), true)
 
+        /**
+         * Iteratively converts this `script_n_of_k` AST into `[3, requiredCount, [ * native_script ]]`.
+         *
+         * @return CBOR array representing `script_n_of_k`.
+         */
         override fun toDataItem(): CborArray = encodeNativeScriptIterative(this)
 
+        /**
+         * Iteratively compares this `script_n_of_k` AST to [other] by [requiredCount] and child [scripts].
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is an [NOfK] with equal [requiredCount] and structurally equal [scripts], or `false` otherwise.
+         */
         override fun equals(other: Any?): Boolean =
             this === other || (other is NOfK && nativeScriptEqualsIterative(this, other))
 
+        /**
+         * Iteratively computes a hash code consistent with [equals] over [requiredCount] and child [scripts].
+         *
+         * @return Hash code for this [NOfK].
+         */
         override fun hashCode(): Int = nativeScriptHashCodeIterative(this)
 
         internal companion object {
@@ -570,41 +1110,105 @@ public sealed class CardanoNativeScript {
         }
     }
 
+    /**
+     * Timelock lower-bound script `script_invalid_before = (4, slot)`.
+     *
+     * @constructor Creates a `script_invalid_before` timelock from raw 64-bit [slot] bits.
+     * @property slot Signed 64-bit representation of the slot bound (use [slotU64] for full unsigned `uint64` range).
+     */
     public class InvalidBefore(
         public val slot: Long,
     ) : CardanoNativeScript() {
-        /** Unsigned 64-bit view of [slot] (`0..2^64-1`). */
+        /** Unsigned 64-bit view of [slot] spanning `0` through `2^64 - 1`. */
         @get:JvmName("getSlotU64")
         public val slotU64: ULong
             get() = slot.toULong()
 
+        /**
+         * Converts this timelock script to `[4, slotU64]`.
+         *
+         * @return 2-element CBOR array representing `script_invalid_before`.
+         */
         override fun toDataItem(): CborArray = CborArray(mutableListOf(CborInteger(4), CborInteger(slotU64)))
 
+        /**
+         * Compares this `script_invalid_before` timelock to [other] by [slot].
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is an [InvalidBefore] with equal [slot], or `false` otherwise.
+         */
         override fun equals(other: Any?): Boolean = this === other || (other is InvalidBefore && slot == other.slot)
 
+        /**
+         * Computes a hash code consistent with [equals] from the variant tag and [slot].
+         *
+         * @return Hash code for this [InvalidBefore].
+         */
         override fun hashCode(): Int = 31 * 4 + slot.hashCode()
 
+        /**
+         * Companion object for [InvalidBefore] providing a Kotlin-only `@JvmSynthetic` unsigned [ULong]
+         * factory operator.
+         */
         public companion object {
+            /**
+             * Kotlin-only (`@JvmSynthetic`) factory creating an [InvalidBefore] script with an unsigned 64-bit [slot].
+             *
+             * @param slot Unsigned 64-bit lower slot bound.
+             * @return Newly constructed [InvalidBefore].
+             */
             @JvmSynthetic
             public operator fun invoke(slot: ULong): InvalidBefore = InvalidBefore(slot.toLong())
         }
     }
 
+    /**
+     * Timelock upper-bound script `script_invalid_hereafter = (5, slot)`.
+     *
+     * @constructor Creates a `script_invalid_hereafter` timelock from raw 64-bit [slot] bits.
+     * @property slot Signed 64-bit representation of the slot bound (use [slotU64] for full unsigned `uint64` range).
+     */
     public class InvalidHereafter(
         public val slot: Long,
     ) : CardanoNativeScript() {
-        /** Unsigned 64-bit view of [slot] (`0..2^64-1`). */
+        /** Unsigned 64-bit view of [slot] spanning `0` through `2^64 - 1`. */
         @get:JvmName("getSlotU64")
         public val slotU64: ULong
             get() = slot.toULong()
 
+        /**
+         * Converts this timelock script to `[5, slotU64]`.
+         *
+         * @return 2-element CBOR array representing `script_invalid_hereafter`.
+         */
         override fun toDataItem(): CborArray = CborArray(mutableListOf(CborInteger(5), CborInteger(slotU64)))
 
+        /**
+         * Compares this `script_invalid_hereafter` timelock to [other] by [slot].
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is an [InvalidHereafter] with equal [slot], or `false` otherwise.
+         */
         override fun equals(other: Any?): Boolean = this === other || (other is InvalidHereafter && slot == other.slot)
 
+        /**
+         * Computes a hash code consistent with [equals] from the variant tag and [slot].
+         *
+         * @return Hash code for this [InvalidHereafter].
+         */
         override fun hashCode(): Int = 31 * 5 + slot.hashCode()
 
+        /**
+         * Companion object for [InvalidHereafter] providing a Kotlin-only `@JvmSynthetic` unsigned [ULong]
+         * factory operator.
+         */
         public companion object {
+            /**
+             * Kotlin-only (`@JvmSynthetic`) factory creating an [InvalidHereafter] script with an unsigned 64-bit [slot].
+             *
+             * @param slot Unsigned 64-bit upper slot bound.
+             * @return Newly constructed [InvalidHereafter].
+             */
             @JvmSynthetic
             public operator fun invoke(slot: ULong): InvalidHereafter = InvalidHereafter(slot.toLong())
         }
@@ -612,17 +1216,37 @@ public sealed class CardanoNativeScript {
 
     /**
      * Dijkstra `script_require_guard = (6, credential)`.
+     *
+     * @constructor Creates a `script_require_guard` native script requiring [credential] to guard the transaction.
+     * @property credential Guard [CardanoCredential] required by this script.
      */
     public class RequireGuard(
         public val credential: CardanoCredential,
     ) : CardanoNativeScript() {
+        /**
+         * Converts this guard script to `[6, credential]`.
+         *
+         * @return 2-element CBOR array representing `script_require_guard`.
+         */
         override fun toDataItem(): CborArray = CborArray(mutableListOf(CborInteger(6), credential.toDataItem()))
 
+        /**
+         * Compares this `script_require_guard` node to [other] by [credential].
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is a [RequireGuard] with equal [credential], or `false` otherwise.
+         */
         override fun equals(other: Any?): Boolean = this === other || (other is RequireGuard && credential == other.credential)
 
+        /**
+         * Computes a hash code consistent with [equals] from the variant tag and [credential].
+         *
+         * @return Hash code for this [RequireGuard].
+         */
         override fun hashCode(): Int = 31 * 6 + credential.hashCode()
     }
 
+    /** Factory and iterative decoding helpers for [CardanoNativeScript]. */
     public companion object {
         private class DecodeFrame(
             val kind: Int,
@@ -648,6 +1272,16 @@ public sealed class CardanoNativeScript {
             var listHash: Int = 1,
         )
 
+        /**
+         * Iteratively decodes a `native_script` [CborDataItem] under [era] rules without recursion stack overflow.
+         *
+         * Rejects Dijkstra's tag `6` ([RequireGuard]) when [era] precedes [CardanoEra.DIJKSTRA].
+         *
+         * @param item Parsed CBOR array representing a `native_script`.
+         * @param era Target ledger era governing variant availability (defaults to [CardanoEra.DIJKSTRA]).
+         * @return Decoded [CardanoNativeScript].
+         * @throws CborException If [item] has an invalid tag, arity, or field encoding for [era].
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -921,30 +1555,74 @@ public sealed class CardanoNativeScript {
 }
 
 /**
- * Multi-era Cardano `script` union (`script = [0, native_script // 1..4, plutus_v1..v4_script]`),
- * used inside `script_ref = #6.24(bytes .cbor script)`.
+ * Multi-era Cardano `script` union combining tag `0` (`native_script`) and tags `1` through `4`
+ * (`plutus_v1_script` through `plutus_v4_script`), used inside `script_ref = #6.24(bytes .cbor script)`.
  */
 public sealed class CardanoScript {
+    /**
+     * Converts this script into its canonical 2-element CBOR array `[tag, payload]`.
+     *
+     * @return CBOR array representing this script.
+     */
     public abstract fun toDataItem(): CborArray
 
+    /**
+     * Native script variant `[0, native_script]`.
+     *
+     * @constructor Creates a native script wrapper around [script].
+     * @property script Underlying [CardanoNativeScript] AST.
+     */
     public class Native(
         public val script: CardanoNativeScript,
     ) : CardanoScript() {
+        /**
+         * Converts this native script wrapper to `[0, script]`.
+         *
+         * @return 2-element CBOR array representing a native script.
+         */
         override fun toDataItem(): CborArray = CborArray(mutableListOf(CborInteger(0), script.toDataItem()))
 
+        /**
+         * Compares this native script wrapper to [other] by [script].
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is a [Native] wrapping an equal [script], or `false` otherwise.
+         */
         override fun equals(other: Any?): Boolean = this === other || (other is Native && script == other.script)
 
+        /**
+         * Computes a hash code from [script].
+         *
+         * @return Hash code for this [Native].
+         */
         override fun hashCode(): Int = script.hashCode()
     }
 
+    /**
+     * Plutus script variant `[languageId + 1, script_bytes]` covering Plutus V1 through V4.
+     *
+     * @constructor Creates a Plutus script wrapper, defensively copying `scriptBytes`.
+     * @property language [PlutusLanguage] version (`PLUTUS_V1` through `PLUTUS_V4`).
+     * @param scriptBytes Raw CBOR-wrapped flat Plutus program bytes (defensively copied).
+     */
     public class Plutus(
         public val language: PlutusLanguage,
         scriptBytes: ByteArray,
     ) : CardanoScript() {
         private val rawScriptBytes = scriptBytes.copyOf()
 
+        /**
+         * Returns a defensive copy of the raw Plutus script bytes.
+         *
+         * @return Fresh copy of the Plutus script bytes.
+         */
         public fun scriptBytes(): ByteArray = rawScriptBytes.copyOf()
 
+        /**
+         * Converts this Plutus script to `[language.languageId + 1, scriptBytes]`.
+         *
+         * @return 2-element CBOR array representing this Plutus script.
+         */
         override fun toDataItem(): CborArray =
             CborArray(
                 mutableListOf(
@@ -953,13 +1631,34 @@ public sealed class CardanoScript {
                 ),
             )
 
+        /**
+         * Compares this Plutus script wrapper to [other] by [language] and [scriptBytes] content.
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is a [Plutus] with equal [language] and identical script bytes, or `false` otherwise.
+         */
         override fun equals(other: Any?): Boolean =
             this === other || (other is Plutus && language == other.language && rawScriptBytes.contentEquals(other.rawScriptBytes))
 
+        /**
+         * Computes a hash code consistent with [equals] from [language] and the raw Plutus script bytes.
+         *
+         * @return Hash code for this [Plutus].
+         */
         override fun hashCode(): Int = 31 * language.hashCode() + rawScriptBytes.contentHashCode()
     }
 
+    /** Factory and decoding helpers for [CardanoScript]. */
     public companion object {
+        /**
+         * Decodes a CBOR Tag 24 (`#6.24(bytes .cbor script)`) reference script item under [era] rules,
+         * retaining the exact embedded script bytes in [KeepRaw].
+         *
+         * @param item Parsed Tag 24 CBOR byte string embedding a `script`.
+         * @param era Target ledger era governing supported script variants (defaults to [CardanoEra.DIJKSTRA]).
+         * @return Decoded [CardanoScript] wrapped in [KeepRaw].
+         * @throws CborException If [item] is not a valid Tag 24 `script_ref` or contains a script unsupported in [era].
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -968,6 +1667,14 @@ public sealed class CardanoScript {
             era: CardanoEra = CardanoEra.DIJKSTRA,
         ): KeepRaw<CardanoScript> = CardanoStreamDecoders.decodeScriptRefTag24SinglePass(item, era)
 
+        /**
+         * Decodes an unwrapped 2-element `script` [CborDataItem] under [era] rules.
+         *
+         * @param item Parsed 2-element CBOR array `[0, native_script]` or `[1..4, plutus_bytes]`.
+         * @param era Target ledger era governing supported script variants (defaults to [CardanoEra.DIJKSTRA]).
+         * @return Decoded [Native] or [Plutus] script.
+         * @throws CborException If [item] has an unknown tag, invalid payload, or a script version disallowed in [era].
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -989,20 +1696,47 @@ public sealed class CardanoScript {
 }
 
 /**
- * Cardano `redeemer_tag` (`0..5` in Conway; `0..6` in Dijkstra adding `6 = guarding`).
+ * Cardano `redeemer_tag` enumerating tags `0` through `5` in Conway and `0` through `6` in Dijkstra
+ * (adding `6 = guarding`).
+ *
+ * @property tagId Wire integer redeemer tag identifier (`0` through `6`).
  */
 public enum class RedeemerTag(
     public val tagId: Int,
 ) {
+    /** Spending a script-locked UTxO input (`redeemer_tag = 0`). */
     SPEND(0),
+
+    /** Minting or burning native tokens under a policy script (`redeemer_tag = 1`). */
     MINT(1),
+
+    /** Authorizing a stake or governance certificate (`redeemer_tag = 2`). */
     CERT(2),
+
+    /** Withdrawing staking rewards from a script-controlled reward account (`redeemer_tag = 3`). */
     REWARD(3),
+
+    /** Casting a Conway or Dijkstra governance vote (`redeemer_tag = 4`, Conway and later). */
     VOTING(4),
+
+    /** Submitting a Conway or Dijkstra governance proposal (`redeemer_tag = 5`, Conway and later). */
     PROPOSING(5),
+
+    /** Executing a Dijkstra guard script (`redeemer_tag = 6`, Dijkstra only). */
     GUARDING(6), ;
 
+    /** Lookup helpers for [RedeemerTag]. */
     public companion object {
+        /**
+         * Resolves a wire `redeemer_tag` integer (`0` through `6`) to its [RedeemerTag], validating that the tag
+         * is permitted in [era].
+         *
+         * @param tagId Wire redeemer tag integer (`0` through `6`).
+         * @param era Target ledger era to validate tag availability against (defaults to [CardanoEra.DIJKSTRA]).
+         * @return Matching [RedeemerTag].
+         * @throws CborException If [tagId] is unknown or disallowed in [era] (for example, [RedeemerTag.VOTING]/[RedeemerTag.PROPOSING]
+         * before Conway or [RedeemerTag.GUARDING] before Dijkstra).
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -1025,7 +1759,12 @@ public enum class RedeemerTag(
 }
 
 /**
- * Plutus execution units `ex_units = [mem : 0 .. max_int64, steps : 0 .. max_int64]`.
+ * Plutus execution units `ex_units` pairing non-negative memory and CPU step budgets (`0` through `Long.MAX_VALUE`).
+ *
+ * @constructor Creates an [ExUnits] budget after validating that both [mem] and [steps] are non-negative.
+ * @property mem Non-negative memory execution unit budget (`0` through `Long.MAX_VALUE`).
+ * @property steps Non-negative CPU step execution unit budget (`0` through `Long.MAX_VALUE`).
+ * @throws IllegalArgumentException If `mem < 0` or `steps < 0`.
  */
 public data class ExUnits(
     val mem: Long,
@@ -1036,9 +1775,22 @@ public data class ExUnits(
         require(steps >= 0L) { "ExUnits.steps must be >= 0, got $steps" }
     }
 
+    /**
+     * Converts this execution budget into its canonical 2-element CBOR array `[mem, steps]`.
+     *
+     * @return CBOR array `[mem, steps]`.
+     */
     public fun toDataItem(): CborArray = CborArray(mutableListOf(CborInteger(mem), CborInteger(steps)))
 
+    /** Factory and decoding helpers for [ExUnits]. */
     public companion object {
+        /**
+         * Decodes a 2-element `[mem, steps]` CBOR array into [ExUnits].
+         *
+         * @param item Parsed 2-element CBOR array containing two non-negative `int64` values.
+         * @return Decoded [ExUnits].
+         * @throws CborException If [item] is not a 2-element array or either budget exceeds `Long.MAX_VALUE` or is negative.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun fromDataItem(item: CborDataItem): ExUnits {
@@ -1052,6 +1804,13 @@ public data class ExUnits(
 
 /**
  * Single Plutus redeemer entry `(tag, index) -> (data, ex_units)`.
+ *
+ * @constructor Creates a [CardanoRedeemer] after verifying that [index] fits in an unsigned 32-bit integer.
+ * @property tag [RedeemerTag] identifying the script purpose.
+ * @property index Unsigned 32-bit pointer index (`0` through `4_294_967_295`) within the tagged collection.
+ * @property data Decoded [PlutusData] argument passed to the script.
+ * @property exUnits Plutus execution unit budget ([ExUnits]) for this redeemer.
+ * @throws IllegalArgumentException If [index] is outside the unsigned 32-bit range `0` through `4_294_967_295`.
  */
 public data class CardanoRedeemer(
     val tag: RedeemerTag,
@@ -1063,13 +1822,22 @@ public data class CardanoRedeemer(
         require(index in 0L..MAX_UINT32) { "CardanoRedeemer.index must fit in uint32, got $index" }
     }
 
+    /** Factory and decoding helpers for [CardanoRedeemer]. */
     public companion object {
         /**
-         * Decodes `redeemers` under [era] rules:
-         * - `DIJKSTRA`: strictly requires non-empty map format `{ + [tag, index] => [data, ex_units] }`
+         * Decodes a `redeemers` [CborDataItem] under [era] wire-format and validation rules.
+         *
+         * Era-specific encoding rules:
+         * - [CardanoEra.DIJKSTRA]: strictly requires non-empty map format `{ + [tag, index] => [data, ex_units] }`
          *   (flat array format was removed in `dijkstra.cddl`, and `tag = 6` guarding is enabled).
-         * - `CONWAY`: accepts non-empty map format or non-empty flat array `[ + [tag, index, data, ex_units] ]`.
-         * - `ALONZO..BABBAGE`: accepts flat array `[ * [tag, index, data, ex_units] ]`.
+         * - [CardanoEra.CONWAY]: accepts non-empty map format or non-empty flat array `[ + [tag, index, data, ex_units] ]`.
+         * - [CardanoEra.ALONZO] through [CardanoEra.BABBAGE]: accepts flat array `[ * [tag, index, data, ex_units] ]`.
+         *
+         * @param item Parsed CBOR map or array representing `redeemers`.
+         * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
+         * @return Decoded list of [CardanoRedeemer] entries in wire order.
+         * @throws CborException If [item] uses a format disallowed in [era], is empty where non-empty is required,
+         * contains duplicate `(tag, index)` keys in map format, or has invalid redeemer entries.
          */
         @JvmStatic
         @JvmOverloads
@@ -1122,10 +1890,26 @@ public data class CardanoRedeemer(
 }
 
 /**
- * Era-aware `transaction_witness_set` decoder supporting Shelley..Dijkstra witness sets
- * (including Conway `nonempty_list` duplicate witnesses on keys `0, 1, 2, 4` regardless of `#6.258`,
- * Dijkstra key `8 : nonempty_set<plutus_v4_script>`, map-only `redeemers` with `guarding`,
- * and `nonempty_set` enforcement in Dijkstra across keys `0, 1, 2, 3, 4, 6, 7, 8`).
+ * Era-aware `transaction_witness_set` model and decoder supporting Shelley through Dijkstra witness sets.
+ *
+ * Handles era-specific collection rules including Conway `nonempty_list` wire duplicates on keys `0, 1, 2, 4`
+ * (regardless of `#6.258`), Dijkstra key `8 : nonempty_set<plutus_v4_script>`, map-only `redeemers` with
+ * `guarding`, and strict `nonempty_set` duplicate rejection in Dijkstra across keys `0, 1, 2, 3, 4, 6, 7, 8`.
+ * In Conway (and earlier eras permitting duplicates), keys `1` ([nativeScripts]) and `4` ([plutusData]) are
+ * deduplicated into [CborSet] preserving first-seen order, whereas keys `0` ([vkeyWitnessCount]) and `2`
+ * ([bootstrapWitnessCount]) preserve the raw wire element counts including duplicates.
+ *
+ * @constructor Creates a decoded transaction witness set for [era].
+ * @property era Cardano ledger era under which this witness set was decoded or constructed.
+ * @property vkeyWitnessCount Count of verification-key witnesses in key `0` (preserves raw wire duplicate counts in pre-Dijkstra eras).
+ * @property nativeScripts Optional set of native scripts in key `1` (deduplicated into [CborSet] in pre-Dijkstra eras), or `null` when key `1` is absent.
+ * @property bootstrapWitnessCount Count of Byron bootstrap witnesses in key `2` (preserves raw wire duplicate counts in pre-Dijkstra eras).
+ * @property plutusV1Scripts Optional set of Plutus V1 script byte strings in key `3`, or `null` when absent.
+ * @property plutusData Optional set of witness [PlutusData] datums in key `4` (deduplicated into [CborSet] in pre-Dijkstra eras), or `null` when absent.
+ * @property redeemers Ordered list of decoded [CardanoRedeemer] entries from key `5` (empty when absent).
+ * @property plutusV2Scripts Optional set of Plutus V2 script byte strings in key `6`, or `null` when absent.
+ * @property plutusV3Scripts Optional set of Plutus V3 script byte strings in key `7` (Conway and later), or `null` when absent.
+ * @property plutusV4Scripts Optional set of Plutus V4 script byte strings in key `8` (Dijkstra only), or `null` when absent.
  */
 public class CardanoWitnessSet
     @JvmOverloads
@@ -1141,6 +1925,12 @@ public class CardanoWitnessSet
         public val plutusV3Scripts: CborSet<PlutusData.Bytes>? = null,
         public val plutusV4Scripts: CborSet<PlutusData.Bytes>? = null,
     ) {
+        /**
+         * Compares this witness set to [other] across [era], witness counts, script sets, datums, and redeemers.
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is a [CardanoWitnessSet] with equal fields, or `false` otherwise.
+         */
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is CardanoWitnessSet) return false
@@ -1156,6 +1946,11 @@ public class CardanoWitnessSet
                 plutusV4Scripts == other.plutusV4Scripts
         }
 
+        /**
+         * Computes a hash code consistent with [equals] over all [CardanoWitnessSet] fields.
+         *
+         * @return Hash code for this [CardanoWitnessSet].
+         */
         override fun hashCode(): Int {
             var result = era.hashCode()
             result = 31 * result + vkeyWitnessCount
@@ -1170,7 +1965,16 @@ public class CardanoWitnessSet
             return result
         }
 
+        /** Factory and decoding helpers for [CardanoWitnessSet]. */
         public companion object {
+            /**
+             * Decodes a complete `transaction_witness_set` map from [bytes] under [era] rules.
+             *
+             * @param bytes Complete CBOR-encoded witness set map bytes.
+             * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
+             * @return Decoded [CardanoWitnessSet].
+             * @throws CborException If [bytes] is malformed, has trailing data, or violates [era] witness set rules.
+             */
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
@@ -1179,6 +1983,17 @@ public class CardanoWitnessSet
                 era: CardanoEra = CardanoEra.DIJKSTRA,
             ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBytes(bytes, era)
 
+            /**
+             * Decodes a complete `transaction_witness_set` map from [bytes] under explicit [config], [era], and [maxMessageBytes].
+             *
+             * @param bytes Complete CBOR-encoded witness set map bytes.
+             * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+             * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
+             * @param maxMessageBytes Maximum permitted message size in bytes.
+             * @return Decoded [CardanoWitnessSet].
+             * @throws CborException If [bytes] exceeds [maxMessageBytes], is malformed, has trailing data,
+             * or violates [era] witness set rules.
+             */
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
@@ -1189,6 +2004,15 @@ public class CardanoWitnessSet
                 maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
             ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBytes(bytes, era, config, maxMessageBytes)
 
+            /**
+             * Decodes a complete `transaction_witness_set` map from [bytes] under [era] semantic rules and custom [config].
+             *
+             * @param bytes Complete CBOR-encoded witness set map bytes.
+             * @param era Target ledger era rules.
+             * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+             * @return Decoded [CardanoWitnessSet].
+             * @throws CborException If [bytes] is malformed, has trailing data, or violates [era] witness set rules.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun decode(
@@ -1197,6 +2021,15 @@ public class CardanoWitnessSet
                 config: CborDecoderConfig,
             ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBytes(bytes, era, config)
 
+            /**
+             * Decodes a complete `transaction_witness_set` map from [buffer] under [era] rules, advancing the
+             * buffer position to its limit.
+             *
+             * @param buffer Readable buffer containing a complete CBOR-encoded witness set map.
+             * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
+             * @return Decoded [CardanoWitnessSet].
+             * @throws CborException If [buffer] is malformed, has trailing data, or violates [era] witness set rules.
+             */
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
@@ -1205,6 +2038,18 @@ public class CardanoWitnessSet
                 era: CardanoEra = CardanoEra.DIJKSTRA,
             ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBuffer(buffer, era)
 
+            /**
+             * Decodes a complete `transaction_witness_set` map from [buffer] under explicit [config], [era], and
+             * [maxMessageBytes], advancing the buffer position to its limit.
+             *
+             * @param buffer Readable buffer containing a complete CBOR-encoded witness set map.
+             * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+             * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
+             * @param maxMessageBytes Maximum permitted message size in bytes.
+             * @return Decoded [CardanoWitnessSet].
+             * @throws CborException If [buffer] exceeds [maxMessageBytes], is malformed, has trailing data,
+             * or violates [era] witness set rules.
+             */
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
@@ -1215,6 +2060,16 @@ public class CardanoWitnessSet
                 maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
             ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBuffer(buffer, era, config, maxMessageBytes)
 
+            /**
+             * Decodes a complete `transaction_witness_set` map from [buffer] under [era] semantic rules and custom [config],
+             * advancing the buffer position to its limit.
+             *
+             * @param buffer Readable buffer containing a complete CBOR-encoded witness set map.
+             * @param era Target ledger era rules.
+             * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+             * @return Decoded [CardanoWitnessSet].
+             * @throws CborException If [buffer] is malformed, has trailing data, or violates [era] witness set rules.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun decode(
@@ -1223,6 +2078,14 @@ public class CardanoWitnessSet
                 config: CborDecoderConfig,
             ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBuffer(buffer, era, config)
 
+            /**
+             * Decodes the first `transaction_witness_set` map from [bytes] under [era] rules, ignoring trailing bytes.
+             *
+             * @param bytes CBOR bytes starting with an encoded witness set map.
+             * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
+             * @return Decoded [CardanoWitnessSet].
+             * @throws CborException If the leading witness set is malformed or violates [era] witness set rules.
+             */
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
@@ -1231,6 +2094,18 @@ public class CardanoWitnessSet
                 era: CardanoEra = CardanoEra.DIJKSTRA,
             ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBytes(bytes, era, requireFullInput = false)
 
+            /**
+             * Decodes the first `transaction_witness_set` map from [bytes] under explicit [config], [era], and
+             * [maxMessageBytes], ignoring trailing bytes.
+             *
+             * @param bytes CBOR bytes starting with an encoded witness set map.
+             * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+             * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
+             * @param maxMessageBytes Maximum permitted message size in bytes.
+             * @return Decoded [CardanoWitnessSet].
+             * @throws CborException If the leading witness set exceeds [maxMessageBytes], is malformed,
+             * or violates [era] witness set rules.
+             */
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
@@ -1242,6 +2117,16 @@ public class CardanoWitnessSet
             ): CardanoWitnessSet =
                 CardanoStreamDecoders.decodeWitnessSetBytes(bytes, era, config, maxMessageBytes, requireFullInput = false)
 
+            /**
+             * Decodes the first `transaction_witness_set` map from [bytes] under [era] semantic rules and custom [config],
+             * ignoring trailing bytes.
+             *
+             * @param bytes CBOR bytes starting with an encoded witness set map.
+             * @param era Target ledger era rules.
+             * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+             * @return Decoded [CardanoWitnessSet].
+             * @throws CborException If the leading witness set is malformed or violates [era] witness set rules.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun decodeFirst(
@@ -1250,6 +2135,15 @@ public class CardanoWitnessSet
                 config: CborDecoderConfig,
             ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBytes(bytes, era, config, requireFullInput = false)
 
+            /**
+             * Decodes the first `transaction_witness_set` map from [buffer] under [era] rules, advancing the buffer
+             * position past the consumed map while leaving trailing bytes unread.
+             *
+             * @param buffer Readable buffer starting with an encoded witness set map.
+             * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
+             * @return Decoded [CardanoWitnessSet].
+             * @throws CborException If the leading witness set is malformed or violates [era] witness set rules.
+             */
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
@@ -1258,6 +2152,18 @@ public class CardanoWitnessSet
                 era: CardanoEra = CardanoEra.DIJKSTRA,
             ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBuffer(buffer, era, requireFullInput = false)
 
+            /**
+             * Decodes the first `transaction_witness_set` map from [buffer] under explicit [config], [era], and
+             * [maxMessageBytes], advancing the buffer position past the consumed map.
+             *
+             * @param buffer Readable buffer starting with an encoded witness set map.
+             * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+             * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
+             * @param maxMessageBytes Maximum permitted message size in bytes.
+             * @return Decoded [CardanoWitnessSet].
+             * @throws CborException If the leading witness set exceeds [maxMessageBytes], is malformed,
+             * or violates [era] witness set rules.
+             */
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
@@ -1269,6 +2175,16 @@ public class CardanoWitnessSet
             ): CardanoWitnessSet =
                 CardanoStreamDecoders.decodeWitnessSetBuffer(buffer, era, config, maxMessageBytes, requireFullInput = false)
 
+            /**
+             * Decodes the first `transaction_witness_set` map from [buffer] under [era] semantic rules and custom [config],
+             * advancing the buffer position past the consumed map.
+             *
+             * @param buffer Readable buffer starting with an encoded witness set map.
+             * @param era Target ledger era rules.
+             * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+             * @return Decoded [CardanoWitnessSet].
+             * @throws CborException If the leading witness set is malformed or violates [era] witness set rules.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun decodeFirst(
@@ -1277,6 +2193,18 @@ public class CardanoWitnessSet
                 config: CborDecoderConfig,
             ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBuffer(buffer, era, config, requireFullInput = false)
 
+            /**
+             * Decodes a parsed `transaction_witness_set` [CborDataItem] under [era] rules.
+             *
+             * Enforces Conway `nonempty_list` handling (deduplicating keys `1` and `4` into [CborSet] while preserving
+             * raw wire duplicate counts on keys `0` and `2`), Dijkstra `nonempty_set` duplicate rejection across all set
+             * keys, and era gates on Plutus V3 (key `7`) and Plutus V4 (key `8`).
+             *
+             * @param item Parsed CBOR map representing `transaction_witness_set`.
+             * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
+             * @return Decoded [CardanoWitnessSet].
+             * @throws CborException If [item] is not a CBOR map or violates [era] witness set constraints.
+             */
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
@@ -1398,7 +2326,15 @@ public class CardanoWitnessSet
 
 /**
  * Cardano `auxiliary_data` supporting Shelley raw `metadata`, Allegra `auxiliary_data_array`,
- * and Alonzo..Dijkstra `#6.259` `auxiliary_data_map` (including key `5 : [* plutus_v4_script]` in Dijkstra).
+ * and Alonzo through Dijkstra `#6.259` `auxiliary_data_map` (including key `5 : [* plutus_v4_script]` in Dijkstra).
+ *
+ * @constructor Creates a decoded [CardanoAuxiliaryData] payload.
+ * @property metadata Optional transaction metadata [CborMap], or `null` when absent.
+ * @property nativeScripts List of auxiliary [CardanoNativeScript] definitions (empty when absent).
+ * @property plutusV1ScriptCount Count of Plutus V1 scripts in `auxiliary_data_map` key `2`.
+ * @property plutusV2ScriptCount Count of Plutus V2 scripts in `auxiliary_data_map` key `3`.
+ * @property plutusV3ScriptCount Count of Plutus V3 scripts in `auxiliary_data_map` key `4` (Conway and later).
+ * @property plutusV4ScriptCount Count of Plutus V4 scripts in `auxiliary_data_map` key `5` (Dijkstra only).
  */
 public class CardanoAuxiliaryData
     @JvmOverloads
@@ -1410,6 +2346,12 @@ public class CardanoAuxiliaryData
         public val plutusV3ScriptCount: Int = 0,
         public val plutusV4ScriptCount: Int = 0,
     ) {
+        /**
+         * Compares this auxiliary data payload to [other] by [metadata], [nativeScripts], and Plutus script counts.
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is a [CardanoAuxiliaryData] with equal fields, or `false` otherwise.
+         */
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is CardanoAuxiliaryData) return false
@@ -1421,6 +2363,11 @@ public class CardanoAuxiliaryData
                 plutusV4ScriptCount == other.plutusV4ScriptCount
         }
 
+        /**
+         * Computes a hash code consistent with [equals] over all [CardanoAuxiliaryData] fields.
+         *
+         * @return Hash code for this [CardanoAuxiliaryData].
+         */
         override fun hashCode(): Int {
             var result = metadata?.hashCode() ?: 0
             result = 31 * result + nativeScripts.hashCode()
@@ -1431,9 +2378,20 @@ public class CardanoAuxiliaryData
             return result
         }
 
+        /** Constants and decoding helpers for [CardanoAuxiliaryData]. */
         public companion object {
+            /** CBOR Tag `259` (`#6.259`) marking an Alonzo through Dijkstra `auxiliary_data_map`. */
             public const val AUXILIARY_DATA_MAP_TAG: Long = CborTag.EXPLICIT_MAP
 
+            /**
+             * Decodes a Shelley `metadata` map, Allegra `auxiliary_data_array`, or Alonzo through Dijkstra
+             * `#6.259` `auxiliary_data_map` [CborDataItem] under [era] rules.
+             *
+             * @param item Parsed CBOR map, 2-element array, or Tag 259 map representing `auxiliary_data`.
+             * @param era Target ledger era governing script version keys (defaults to [CardanoEra.DIJKSTRA]).
+             * @return Decoded [CardanoAuxiliaryData].
+             * @throws CborException If [item] has an unexpected tag, invalid structure, or era-disallowed Plutus script keys.
+             */
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
@@ -1503,9 +2461,23 @@ public class CardanoAuxiliaryData
     }
 
 /**
- * Dijkstra `sub_transaction_body` (`dijkstra.cddl` lines 832–852), enforcing that top-level-only fields
+ * Dijkstra `sub_transaction_body` CDDL map model enforcing that top-level-only fields
  * (`2` fee, `13/16/17` collateral, `23` nested `sub_transactions`, `27` `starting_account_balance_intervals`)
  * are absent while supporting `guards`, `required_top_level_guards`, `direct_deposits`, and `account_balance_intervals`.
+ *
+ * @property inputs Set of transaction inputs spent by this sub-transaction (key `0`; may be empty).
+ * @property outputs Ordered list of outputs produced by this sub-transaction (key `1`).
+ * @property ttl Optional upper validity slot bound (key `3`; use [ttlU64] for unsigned 64-bit access).
+ * @property validityIntervalStart Optional lower validity slot bound (key `8`; use [validityIntervalStartU64] for unsigned 64-bit access).
+ * @property guards Optional set of required guard credentials (key `14`).
+ * @property networkId Optional network identifier (`0` testnet or `1` mainnet, key `15`), or `null` when absent.
+ * @property referenceInputs Optional non-empty set of reference UTxO inputs (key `18`).
+ * @property currentTreasuryValue Optional current treasury value in lovelace (key `21`; see [currentTreasuryValueU64]).
+ * @property treasuryDonation Optional positive treasury donation in lovelace (key `22`; see [treasuryDonationU64]).
+ * @property governanceThreshold Optional governance proposal [UnitInterval] extracted from key `20`, when present.
+ * @property requiredTopLevelGuards Optional map of required top-level guard credentials to optional [PlutusData] (key `24`).
+ * @property directDeposits Optional map of lowercase hex reward accounts to lovelace deposit amounts (key `25`).
+ * @property accountBalanceIntervals Optional map of lowercase hex reward accounts to ending [AccountBalanceInterval] constraints (key `26`).
  */
 public class DijkstraSubTxBody private constructor(
     public val inputs: CborSet<CardanoTxInput>,
@@ -1527,6 +2499,25 @@ public class DijkstraSubTxBody private constructor(
     @Suppress("UNUSED_PARAMETER")
     trustedMarker: Boolean,
 ) {
+    /**
+     * Creates a [DijkstraSubTxBody], defensively copying `scriptDataHash` and wrapping `rawFields` in an unmodifiable map.
+     *
+     * @param inputs Sub-transaction inputs (key `0`).
+     * @param outputs Sub-transaction outputs (key `1`).
+     * @param ttl Optional time-to-live slot (key `3`).
+     * @param validityIntervalStart Optional validity interval start slot (key `8`).
+     * @param scriptDataHash Optional 32-byte script data integrity hash (key `11`, defensively copied).
+     * @param guards Optional guard credential set (key `14`).
+     * @param networkId Optional network ID (`0` or `1`, key `15`).
+     * @param referenceInputs Optional reference input set (key `18`).
+     * @param currentTreasuryValue Optional current treasury value in lovelace (key `21`).
+     * @param treasuryDonation Optional positive treasury donation in lovelace (key `22`).
+     * @param governanceThreshold Optional governance proposal [UnitInterval] threshold.
+     * @param requiredTopLevelGuards Optional required top-level guards map (key `24`).
+     * @param directDeposits Optional direct deposits map (key `25`).
+     * @param accountBalanceIntervals Optional ending account balance intervals map (key `26`).
+     * @param rawFields Integer-keyed raw CBOR entries from the `sub_transaction_body` map (defaults to empty).
+     */
     @JvmOverloads
     public constructor(
         inputs: CborSet<CardanoTxInput>,
@@ -1563,28 +2554,49 @@ public class DijkstraSubTxBody private constructor(
         trustedMarker = true,
     )
 
-    /** Unsigned 64-bit view of [ttl] (`0..2^64-1`). */
+    /** Unsigned 64-bit view of [ttl] spanning `0` through `2^64 - 1`, or `null` when [ttl] is absent. */
     @get:JvmName("getTtlU64")
     public val ttlU64: ULong?
         get() = ttl?.toULong()
 
-    /** Unsigned 64-bit view of [validityIntervalStart] (`0..2^64-1`). */
+    /**
+     * Unsigned 64-bit view of [validityIntervalStart] spanning `0` through `2^64 - 1`, or `null` when absent.
+     */
     @get:JvmName("getValidityIntervalStartU64")
     public val validityIntervalStartU64: ULong?
         get() = validityIntervalStart?.toULong()
 
-    /** Unsigned 64-bit view of [currentTreasuryValue] (`0..2^64-1`). */
+    /**
+     * Unsigned 64-bit view of [currentTreasuryValue] spanning `0` through `2^64 - 1`, or `null` when absent.
+     *
+     * Converts [currentTreasuryValue] via its low 64 bits (`toLong().toULong()`) for CBOR `uint64` coin values.
+     */
     @get:JvmName("getCurrentTreasuryValueU64")
     public val currentTreasuryValueU64: ULong?
         get() = currentTreasuryValue?.toLong()?.toULong()
 
-    /** Unsigned 64-bit view of [treasuryDonation] (`1..2^64-1`). */
+    /**
+     * Unsigned 64-bit view of [treasuryDonation] spanning `1` through `2^64 - 1`, or `null` when absent.
+     *
+     * Converts [treasuryDonation] via its low 64 bits (`toLong().toULong()`) for CBOR `positive_coin` values.
+     */
     @get:JvmName("getTreasuryDonationU64")
     public val treasuryDonationU64: ULong?
         get() = treasuryDonation?.toLong()?.toULong()
 
+    /**
+     * Returns a defensive copy of the 32-byte `script_data_hash` (key `11`), or `null` when absent.
+     *
+     * @return Fresh copy of the script data hash bytes, or `null`.
+     */
     public fun scriptDataHash(): ByteArray? = scriptDataHashBytes?.copyOf()
 
+    /**
+     * Compares this sub-transaction body to [other] across all modeled fields, [scriptDataHash] bytes, and [rawFields].
+     *
+     * @param other Object to compare against.
+     * @return `true` if [other] is a [DijkstraSubTxBody] with equal fields and script data hash bytes, or `false` otherwise.
+     */
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is DijkstraSubTxBody) return false
@@ -1612,6 +2624,11 @@ public class DijkstraSubTxBody private constructor(
             rawFields == other.rawFields
     }
 
+    /**
+     * Computes a hash code consistent with [equals] over all [DijkstraSubTxBody] fields, script data hash bytes, and [rawFields].
+     *
+     * @return Hash code for this [DijkstraSubTxBody].
+     */
     override fun hashCode(): Int {
         var result = inputs.hashCode()
         result = 31 * result + outputs.hashCode()
@@ -1631,6 +2648,7 @@ public class DijkstraSubTxBody private constructor(
         return result
     }
 
+    /** Factory and decoding helpers for [DijkstraSubTxBody]. */
     public companion object {
         private val FORBIDDEN_TOP_LEVEL_KEYS = setOf(2L, 13L, 16L, 17L, 23L, 27L)
 
@@ -1675,6 +2693,16 @@ public class DijkstraSubTxBody private constructor(
                 trustedMarker = true,
             )
 
+        /**
+         * Decodes a Dijkstra `sub_transaction_body` CBOR map into a [DijkstraSubTxBody].
+         *
+         * Rejects top-level-only transaction body keys (`2`, `13`, `16`, `17`, `23`, `27`).
+         *
+         * @param item Parsed CBOR map representing `sub_transaction_body`.
+         * @return Decoded [DijkstraSubTxBody].
+         * @throws CborException If [item] is not a CBOR map, contains forbidden top-level keys,
+         * is missing required keys `0` or `1`, or has invalid field encodings.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun fromDataItem(item: CborDataItem): DijkstraSubTxBody {
@@ -1742,12 +2770,23 @@ public class DijkstraSubTxBody private constructor(
 
 /**
  * Dijkstra `sub_transaction = [sub_transaction_body, transaction_witness_set, auxiliary_data / nil]`.
+ *
+ * @constructor Creates a decoded Dijkstra sub-transaction retaining exact wire slices for [body] and [auxiliaryData].
+ * @property body Decoded [DijkstraSubTxBody] wrapped in [KeepRaw] to preserve its exact wire bytes.
+ * @property witnessSet Decoded Dijkstra [CardanoWitnessSet].
+ * @property auxiliaryData Optional auxiliary data wrapped in [KeepRaw], or `null` when `nil`.
  */
 public class DijkstraSubTransaction(
     public val body: KeepRaw<DijkstraSubTxBody>,
     public val witnessSet: CardanoWitnessSet,
     public val auxiliaryData: KeepRaw<CardanoAuxiliaryData>?,
 ) {
+    /**
+     * Compares this sub-transaction to [other] by [body], [witnessSet], and [auxiliaryData].
+     *
+     * @param other Object to compare against.
+     * @return `true` if [other] is a [DijkstraSubTransaction] with equal fields, or `false` otherwise.
+     */
     override fun equals(other: Any?): Boolean =
         this === other ||
             (
@@ -1757,6 +2796,11 @@ public class DijkstraSubTransaction(
                     auxiliaryData == other.auxiliaryData
             )
 
+    /**
+     * Computes a hash code consistent with [equals] from [body], [witnessSet], and [auxiliaryData].
+     *
+     * @return Hash code for this [DijkstraSubTransaction].
+     */
     override fun hashCode(): Int {
         var result = body.hashCode()
         result = 31 * result + witnessSet.hashCode()
@@ -1764,7 +2808,15 @@ public class DijkstraSubTransaction(
         return result
     }
 
+    /** Factory and decoding helpers for [DijkstraSubTransaction]. */
     public companion object {
+        /**
+         * Decodes a 3-element Dijkstra `sub_transaction` CBOR array.
+         *
+         * @param item Parsed 3-element CBOR array `[sub_transaction_body, transaction_witness_set, auxiliary_data / nil]`.
+         * @return Decoded [DijkstraSubTransaction].
+         * @throws CborException If [item] does not match the 3-element `sub_transaction` layout or fails nested validation.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun fromDataItem(item: CborDataItem): DijkstraSubTransaction {
@@ -1784,7 +2836,12 @@ public class DijkstraSubTransaction(
 }
 
 /**
- * Dijkstra `leios_certificate = [signers : bytes .size (0 .. 8192), signature : bytes .size 48]`.
+ * Dijkstra `leios_certificate` pairing a signers bitfield (`0` through `8192` bytes) with a 48-byte signature.
+ *
+ * @constructor Creates a [LeiosCertificate], defensively copying both byte arrays and validating size bounds.
+ * @param signersBitfield Signers bitfield byte array of length `0` through [MAX_SIGNERS_BYTES] (`8192`, defensively copied).
+ * @param signature Aggregate signature byte array of exact length [SIGNATURE_BYTES] (`48`, defensively copied).
+ * @throws CborException If `signersBitfield.size > MAX_SIGNERS_BYTES` or `signature.size != SIGNATURE_BYTES`.
  */
 public class LeiosCertificate
     @Throws(CborException::class)
@@ -1802,10 +2859,25 @@ public class LeiosCertificate
             checkHashSize(signatureBytes, SIGNATURE_BYTES, "LeiosCertificate.signature")
         }
 
+        /**
+         * Returns a defensive copy of the signers bitfield bytes.
+         *
+         * @return Fresh copy of the signers bitfield bytes.
+         */
         public fun signersBitfield(): ByteArray = signersBytes.copyOf()
 
+        /**
+         * Returns a defensive copy of the 48-byte aggregate signature.
+         *
+         * @return Fresh copy of the 48-byte signature bytes.
+         */
         public fun signature(): ByteArray = signatureBytes.copyOf()
 
+        /**
+         * Converts this certificate into its canonical 2-element CBOR array `[signers, signature]`.
+         *
+         * @return 2-element CBOR array representing `leios_certificate`.
+         */
         public fun toDataItem(): CborArray =
             CborArray(
                 mutableListOf(
@@ -1814,6 +2886,12 @@ public class LeiosCertificate
                 ),
             )
 
+        /**
+         * Compares this Leios certificate to [other] by [signersBitfield] and [signature] byte contents.
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is a [LeiosCertificate] with identical bitfield and signature bytes, or `false` otherwise.
+         */
         override fun equals(other: Any?): Boolean =
             this === other ||
                 (
@@ -1822,12 +2900,28 @@ public class LeiosCertificate
                         signatureBytes.contentEquals(other.signatureBytes)
                 )
 
+        /**
+         * Computes a hash code consistent with [equals] over the signers bitfield and aggregate signature bytes.
+         *
+         * @return Hash code for this [LeiosCertificate].
+         */
         override fun hashCode(): Int = 31 * signersBytes.contentHashCode() + signatureBytes.contentHashCode()
 
+        /** Size constants and decoding helpers for [LeiosCertificate]. */
         public companion object {
+            /** Maximum permitted byte length (`8192`) for the signers bitfield in `leios_certificate`. */
             public const val MAX_SIGNERS_BYTES: Int = 8192
+
+            /** Required byte length (`48`) for the aggregate signature in `leios_certificate`. */
             public const val SIGNATURE_BYTES: Int = 48
 
+            /**
+             * Decodes a 2-element `[signers, signature]` CBOR array into a [LeiosCertificate].
+             *
+             * @param item Parsed 2-element CBOR array representing `leios_certificate`.
+             * @return Decoded [LeiosCertificate].
+             * @throws CborException If [item] is not a 2-element array or either byte string violates length limits.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun fromDataItem(item: CborDataItem): LeiosCertificate {
@@ -1843,12 +2937,20 @@ public class LeiosCertificate
     }
 
 /**
- * Dijkstra top-level transaction supporting both `dijkstra.cddl` wire layouts:
+ * Dijkstra top-level transaction supporting both `block_transaction` and `mempool_transaction` wire layouts.
+ *
+ * Supported `dijkstra.cddl` wire encodings:
  * - `block_transaction = [transaction_body, transaction_witness_set, auxiliary_data / nil, bool]`
  *   (trailing `is_valid` boolean at index 3, set by the block producer; may be `true` or `false`).
- * - `mempool_transaction = [transaction_body, transaction_witness_set, auxiliary_data / nil]
- *   / [transaction_body, transaction_witness_set, true, auxiliary_data / nil]`
- *   (3-element preferred encoding without `is_valid`, or legacy 4-element encoding where `is_valid` MUST be `true`).
+ * - `mempool_transaction`: `[transaction_body, transaction_witness_set, auxiliary_data / nil]` or
+ *   `[transaction_body, transaction_witness_set, true, auxiliary_data / nil]`
+ *   (3-element preferred encoding without `is_valid`, or legacy 4-element encoding where `is_valid` must be `true`).
+ *
+ * @constructor Creates a decoded Dijkstra top-level transaction.
+ * @property body Decoded [CardanoTxBody] wrapped in [KeepRaw] to preserve its exact wire bytes.
+ * @property witnessSet Decoded Dijkstra [CardanoWitnessSet].
+ * @property auxiliaryData Optional auxiliary data wrapped in [KeepRaw], or `null` when `nil`.
+ * @property isValid Phase-2 script validation flag (always `true` for mempool transactions).
  */
 public class DijkstraTransaction(
     public val body: KeepRaw<CardanoTxBody>,
@@ -1856,6 +2958,12 @@ public class DijkstraTransaction(
     public val auxiliaryData: KeepRaw<CardanoAuxiliaryData>?,
     public val isValid: Boolean,
 ) {
+    /**
+     * Converts this Dijkstra transaction into the era-unified [CardanoTransaction] representation with
+     * [CardanoEra.DIJKSTRA].
+     *
+     * @return Equivalent [CardanoTransaction] sharing the same [KeepRaw] wire slices.
+     */
     public fun toCardanoTransaction(): CardanoTransaction =
         CardanoTransaction(
             era = CardanoEra.DIJKSTRA,
@@ -1865,6 +2973,12 @@ public class DijkstraTransaction(
             isValid = isValid,
         )
 
+    /**
+     * Compares this Dijkstra transaction to [other] by [body], [witnessSet], [auxiliaryData], and [isValid].
+     *
+     * @param other Object to compare against.
+     * @return `true` if [other] is a [DijkstraTransaction] with equal fields, or `false` otherwise.
+     */
     override fun equals(other: Any?): Boolean =
         this === other ||
             (
@@ -1875,6 +2989,11 @@ public class DijkstraTransaction(
                     isValid == other.isValid
             )
 
+    /**
+     * Computes a hash code consistent with [equals] from [body], [witnessSet], [auxiliaryData], and [isValid].
+     *
+     * @return Hash code for this [DijkstraTransaction].
+     */
     override fun hashCode(): Int {
         var result = body.hashCode()
         result = 31 * result + witnessSet.hashCode()
@@ -1883,12 +3002,32 @@ public class DijkstraTransaction(
         return result
     }
 
+    /** Factory and decoding helpers for Dijkstra `block_transaction` and `mempool_transaction` payloads. */
     public companion object {
+        /**
+         * Decodes a complete Dijkstra `block_transaction` (`[body, wits, aux / nil, is_valid]`) from [bytes],
+         * retaining the exact wire slice in [KeepRaw].
+         *
+         * @param bytes Complete CBOR-encoded `block_transaction` bytes.
+         * @return Decoded [DijkstraTransaction] wrapped in [KeepRaw].
+         * @throws CborException If [bytes] is malformed, has trailing data, or violates Dijkstra `block_transaction` rules.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun decodeBlockTransaction(bytes: ByteArray): KeepRaw<DijkstraTransaction> =
             CardanoStreamDecoders.decodeDijkstraBlockTransactionKeepRaw(bytes)
 
+        /**
+         * Decodes a complete Dijkstra `block_transaction` from [bytes] under explicit [config] and [maxMessageBytes],
+         * retaining the exact wire slice in [KeepRaw].
+         *
+         * @param bytes Complete CBOR-encoded `block_transaction` bytes.
+         * @param config Custom [CborDecoderConfig] overriding Dijkstra default decoder settings.
+         * @param maxMessageBytes Maximum permitted message size in bytes.
+         * @return Decoded [DijkstraTransaction] wrapped in [KeepRaw].
+         * @throws CborException If [bytes] exceeds [maxMessageBytes], is malformed, has trailing data,
+         * or violates Dijkstra `block_transaction` rules.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -1899,11 +3038,30 @@ public class DijkstraTransaction(
         ): KeepRaw<DijkstraTransaction> =
             CardanoStreamDecoders.decodeDijkstraBlockTransactionKeepRaw(bytes, config, maxMessageBytes)
 
+        /**
+         * Decodes a complete Dijkstra `block_transaction` from [buffer], advancing the buffer position to its limit
+         * and retaining the exact wire slice in [KeepRaw].
+         *
+         * @param buffer Readable buffer containing a complete CBOR-encoded `block_transaction`.
+         * @return Decoded [DijkstraTransaction] wrapped in [KeepRaw].
+         * @throws CborException If [buffer] is malformed, has trailing data, or violates Dijkstra `block_transaction` rules.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun decodeBlockTransaction(buffer: LongByteBuffer): KeepRaw<DijkstraTransaction> =
             CardanoStreamDecoders.decodeDijkstraBlockTransactionKeepRaw(buffer)
 
+        /**
+         * Decodes a complete Dijkstra `block_transaction` from [buffer] under explicit [config] and [maxMessageBytes],
+         * advancing the buffer position to its limit and retaining the exact wire slice in [KeepRaw].
+         *
+         * @param buffer Readable buffer containing a complete CBOR-encoded `block_transaction`.
+         * @param config Custom [CborDecoderConfig] overriding Dijkstra default decoder settings.
+         * @param maxMessageBytes Maximum permitted message size in bytes.
+         * @return Decoded [DijkstraTransaction] wrapped in [KeepRaw].
+         * @throws CborException If [buffer] exceeds [maxMessageBytes], is malformed, has trailing data,
+         * or violates Dijkstra `block_transaction` rules.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -1914,11 +3072,30 @@ public class DijkstraTransaction(
         ): KeepRaw<DijkstraTransaction> =
             CardanoStreamDecoders.decodeDijkstraBlockTransactionKeepRaw(buffer, config, maxMessageBytes)
 
+        /**
+         * Decodes the first Dijkstra `block_transaction` from [bytes], ignoring any trailing bytes and retaining
+         * the exact consumed wire slice in [KeepRaw].
+         *
+         * @param bytes CBOR bytes starting with an encoded `block_transaction`.
+         * @return Decoded [DijkstraTransaction] wrapped in [KeepRaw].
+         * @throws CborException If the leading transaction is malformed or violates Dijkstra `block_transaction` rules.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun decodeFirstBlockTransaction(bytes: ByteArray): KeepRaw<DijkstraTransaction> =
             CardanoStreamDecoders.decodeDijkstraBlockTransactionKeepRaw(bytes, requireFullInput = false)
 
+        /**
+         * Decodes the first Dijkstra `block_transaction` from [bytes] under explicit [config] and [maxMessageBytes],
+         * ignoring any trailing bytes and retaining the exact consumed wire slice in [KeepRaw].
+         *
+         * @param bytes CBOR bytes starting with an encoded `block_transaction`.
+         * @param config Custom [CborDecoderConfig] overriding Dijkstra default decoder settings.
+         * @param maxMessageBytes Maximum permitted message size in bytes.
+         * @return Decoded [DijkstraTransaction] wrapped in [KeepRaw].
+         * @throws CborException If the leading transaction exceeds [maxMessageBytes], is malformed,
+         * or violates Dijkstra `block_transaction` rules.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -1934,11 +3111,30 @@ public class DijkstraTransaction(
                 requireFullInput = false,
             )
 
+        /**
+         * Decodes the first Dijkstra `block_transaction` from [buffer], advancing the buffer position past the
+         * consumed transaction while leaving trailing bytes unread.
+         *
+         * @param buffer Readable buffer starting with an encoded `block_transaction`.
+         * @return Decoded [DijkstraTransaction] wrapped in [KeepRaw].
+         * @throws CborException If the leading transaction is malformed or violates Dijkstra `block_transaction` rules.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun decodeFirstBlockTransaction(buffer: LongByteBuffer): KeepRaw<DijkstraTransaction> =
             CardanoStreamDecoders.decodeDijkstraBlockTransactionKeepRaw(buffer, requireFullInput = false)
 
+        /**
+         * Decodes the first Dijkstra `block_transaction` from [buffer] under explicit [config] and [maxMessageBytes],
+         * advancing the buffer position past the consumed transaction while leaving trailing bytes unread.
+         *
+         * @param buffer Readable buffer starting with an encoded `block_transaction`.
+         * @param config Custom [CborDecoderConfig] overriding Dijkstra default decoder settings.
+         * @param maxMessageBytes Maximum permitted message size in bytes.
+         * @return Decoded [DijkstraTransaction] wrapped in [KeepRaw].
+         * @throws CborException If the leading transaction exceeds [maxMessageBytes], is malformed,
+         * or violates Dijkstra `block_transaction` rules.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -1954,6 +3150,13 @@ public class DijkstraTransaction(
                 requireFullInput = false,
             )
 
+        /**
+         * Decodes a parsed 4-element Dijkstra `block_transaction` [CborDataItem] (`[body, wits, aux / nil, is_valid]`).
+         *
+         * @param item Parsed 4-element CBOR array representing `block_transaction`.
+         * @return Decoded [DijkstraTransaction].
+         * @throws CborException If [item] does not have 4 elements, lacks a trailing boolean, or fails nested validation.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun fromBlockDataItem(item: CborDataItem): DijkstraTransaction {
@@ -1971,11 +3174,31 @@ public class DijkstraTransaction(
             return DijkstraTransaction(body, wits, aux, isValid)
         }
 
+        /**
+         * Decodes a complete Dijkstra `mempool_transaction` (`[body, wits, aux / nil]` or `[body, wits, true, aux / nil]`)
+         * from [bytes], retaining the exact wire slice in [KeepRaw].
+         *
+         * @param bytes Complete CBOR-encoded `mempool_transaction` bytes.
+         * @return Decoded [DijkstraTransaction] wrapped in [KeepRaw] with [DijkstraTransaction.isValid] equal to `true`.
+         * @throws CborException If [bytes] is malformed, has trailing data, sets `is_valid` to `false`,
+         * or violates Dijkstra `mempool_transaction` rules.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun decodeMempoolTransaction(bytes: ByteArray): KeepRaw<DijkstraTransaction> =
             CardanoStreamDecoders.decodeDijkstraMempoolTransactionKeepRaw(bytes)
 
+        /**
+         * Decodes a complete Dijkstra `mempool_transaction` from [bytes] under explicit [config] and [maxMessageBytes],
+         * retaining the exact wire slice in [KeepRaw].
+         *
+         * @param bytes Complete CBOR-encoded `mempool_transaction` bytes.
+         * @param config Custom [CborDecoderConfig] overriding Dijkstra default decoder settings.
+         * @param maxMessageBytes Maximum permitted message size in bytes.
+         * @return Decoded [DijkstraTransaction] wrapped in [KeepRaw] with [DijkstraTransaction.isValid] equal to `true`.
+         * @throws CborException If [bytes] exceeds [maxMessageBytes], is malformed, has trailing data,
+         * sets `is_valid` to `false`, or violates Dijkstra `mempool_transaction` rules.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -1986,11 +3209,31 @@ public class DijkstraTransaction(
         ): KeepRaw<DijkstraTransaction> =
             CardanoStreamDecoders.decodeDijkstraMempoolTransactionKeepRaw(bytes, config, maxMessageBytes)
 
+        /**
+         * Decodes a complete Dijkstra `mempool_transaction` from [buffer], advancing the buffer position to its limit
+         * and retaining the exact wire slice in [KeepRaw].
+         *
+         * @param buffer Readable buffer containing a complete CBOR-encoded `mempool_transaction`.
+         * @return Decoded [DijkstraTransaction] wrapped in [KeepRaw] with [DijkstraTransaction.isValid] equal to `true`.
+         * @throws CborException If [buffer] is malformed, has trailing data, sets `is_valid` to `false`,
+         * or violates Dijkstra `mempool_transaction` rules.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun decodeMempoolTransaction(buffer: LongByteBuffer): KeepRaw<DijkstraTransaction> =
             CardanoStreamDecoders.decodeDijkstraMempoolTransactionKeepRaw(buffer)
 
+        /**
+         * Decodes a complete Dijkstra `mempool_transaction` from [buffer] under explicit [config] and [maxMessageBytes],
+         * advancing the buffer position to its limit and retaining the exact wire slice in [KeepRaw].
+         *
+         * @param buffer Readable buffer containing a complete CBOR-encoded `mempool_transaction`.
+         * @param config Custom [CborDecoderConfig] overriding Dijkstra default decoder settings.
+         * @param maxMessageBytes Maximum permitted message size in bytes.
+         * @return Decoded [DijkstraTransaction] wrapped in [KeepRaw] with [DijkstraTransaction.isValid] equal to `true`.
+         * @throws CborException If [buffer] exceeds [maxMessageBytes], is malformed, has trailing data,
+         * sets `is_valid` to `false`, or violates Dijkstra `mempool_transaction` rules.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -2001,11 +3244,31 @@ public class DijkstraTransaction(
         ): KeepRaw<DijkstraTransaction> =
             CardanoStreamDecoders.decodeDijkstraMempoolTransactionKeepRaw(buffer, config, maxMessageBytes)
 
+        /**
+         * Decodes the first Dijkstra `mempool_transaction` from [bytes], ignoring any trailing bytes and retaining
+         * the exact consumed wire slice in [KeepRaw].
+         *
+         * @param bytes CBOR bytes starting with an encoded `mempool_transaction`.
+         * @return Decoded [DijkstraTransaction] wrapped in [KeepRaw] with [DijkstraTransaction.isValid] equal to `true`.
+         * @throws CborException If the leading transaction is malformed, sets `is_valid` to `false`,
+         * or violates Dijkstra `mempool_transaction` rules.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun decodeFirstMempoolTransaction(bytes: ByteArray): KeepRaw<DijkstraTransaction> =
             CardanoStreamDecoders.decodeDijkstraMempoolTransactionKeepRaw(bytes, requireFullInput = false)
 
+        /**
+         * Decodes the first Dijkstra `mempool_transaction` from [bytes] under explicit [config] and [maxMessageBytes],
+         * ignoring any trailing bytes and retaining the exact consumed wire slice in [KeepRaw].
+         *
+         * @param bytes CBOR bytes starting with an encoded `mempool_transaction`.
+         * @param config Custom [CborDecoderConfig] overriding Dijkstra default decoder settings.
+         * @param maxMessageBytes Maximum permitted message size in bytes.
+         * @return Decoded [DijkstraTransaction] wrapped in [KeepRaw] with [DijkstraTransaction.isValid] equal to `true`.
+         * @throws CborException If the leading transaction exceeds [maxMessageBytes], is malformed,
+         * sets `is_valid` to `false`, or violates Dijkstra `mempool_transaction` rules.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -2021,11 +3284,31 @@ public class DijkstraTransaction(
                 requireFullInput = false,
             )
 
+        /**
+         * Decodes the first Dijkstra `mempool_transaction` from [buffer], advancing the buffer position past the
+         * consumed transaction while leaving trailing bytes unread.
+         *
+         * @param buffer Readable buffer starting with an encoded `mempool_transaction`.
+         * @return Decoded [DijkstraTransaction] wrapped in [KeepRaw] with [DijkstraTransaction.isValid] equal to `true`.
+         * @throws CborException If the leading transaction is malformed, sets `is_valid` to `false`,
+         * or violates Dijkstra `mempool_transaction` rules.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun decodeFirstMempoolTransaction(buffer: LongByteBuffer): KeepRaw<DijkstraTransaction> =
             CardanoStreamDecoders.decodeDijkstraMempoolTransactionKeepRaw(buffer, requireFullInput = false)
 
+        /**
+         * Decodes the first Dijkstra `mempool_transaction` from [buffer] under explicit [config] and [maxMessageBytes],
+         * advancing the buffer position past the consumed transaction while leaving trailing bytes unread.
+         *
+         * @param buffer Readable buffer starting with an encoded `mempool_transaction`.
+         * @param config Custom [CborDecoderConfig] overriding Dijkstra default decoder settings.
+         * @param maxMessageBytes Maximum permitted message size in bytes.
+         * @return Decoded [DijkstraTransaction] wrapped in [KeepRaw] with [DijkstraTransaction.isValid] equal to `true`.
+         * @throws CborException If the leading transaction exceeds [maxMessageBytes], is malformed,
+         * sets `is_valid` to `false`, or violates Dijkstra `mempool_transaction` rules.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -2041,6 +3324,14 @@ public class DijkstraTransaction(
                 requireFullInput = false,
             )
 
+        /**
+         * Decodes a parsed 3- or 4-element Dijkstra `mempool_transaction` [CborDataItem], rejecting `is_valid = false`.
+         *
+         * @param item Parsed 3-element `[body, wits, aux / nil]` or 4-element `[body, wits, true, aux / nil]` CBOR array.
+         * @return Decoded [DijkstraTransaction] with [DijkstraTransaction.isValid] equal to `true`.
+         * @throws CborException If [item] has an invalid arity, contains `is_valid = false`, places a non-null simple
+         * value at index 2 of a 3-element tuple, or fails nested validation.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun fromMempoolDataItem(item: CborDataItem): DijkstraTransaction {
@@ -2075,6 +3366,11 @@ public class DijkstraTransaction(
 
 /**
  * Dijkstra `block_body = [transactions : [* block_transaction], leios_certificate / nil, peras_certificate / nil]`.
+ *
+ * @constructor Creates a decoded Dijkstra block body, defensively copying `perasCertificate`.
+ * @property transactions Ordered list of wire-preserving [DijkstraTransaction] entries in the block.
+ * @property leiosCertificate Optional [LeiosCertificate], or `null` when absent.
+ * @param perasCertificate Optional raw Peras certificate bytes, or `null` when absent (defensively copied).
  */
 public class DijkstraBlockBody(
     public val transactions: List<KeepRaw<DijkstraTransaction>>,
@@ -2083,8 +3379,19 @@ public class DijkstraBlockBody(
 ) {
     private val perasCertBytes = perasCertificate?.copyOf()
 
+    /**
+     * Returns a defensive copy of the raw Peras certificate bytes, or `null` when absent.
+     *
+     * @return Fresh copy of the Peras certificate bytes, or `null`.
+     */
     public fun perasCertificate(): ByteArray? = perasCertBytes?.copyOf()
 
+    /**
+     * Compares this block body to [other] by [transactions], [leiosCertificate], and [perasCertificate] bytes.
+     *
+     * @param other Object to compare against.
+     * @return `true` if [other] is a [DijkstraBlockBody] with equal fields and Peras certificate bytes, or `false` otherwise.
+     */
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is DijkstraBlockBody) return false
@@ -2099,6 +3406,11 @@ public class DijkstraBlockBody(
             perasMatches
     }
 
+    /**
+     * Computes a hash code consistent with [equals] from [transactions], [leiosCertificate], and Peras certificate bytes.
+     *
+     * @return Hash code for this [DijkstraBlockBody].
+     */
     override fun hashCode(): Int {
         var result = transactions.hashCode()
         result = 31 * result + (leiosCertificate?.hashCode() ?: 0)
@@ -2106,7 +3418,15 @@ public class DijkstraBlockBody(
         return result
     }
 
+    /** Factory and decoding helpers for [DijkstraBlockBody]. */
     public companion object {
+        /**
+         * Decodes a 3-element Dijkstra `block_body` CBOR array.
+         *
+         * @param item Parsed 3-element CBOR array `[transactions, leios_certificate / nil, peras_certificate / nil]`.
+         * @return Decoded [DijkstraBlockBody].
+         * @throws CborException If [item] does not have 3 elements or fails transaction or certificate validation.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun fromDataItem(item: CborDataItem): DijkstraBlockBody {
@@ -2127,24 +3447,61 @@ public class DijkstraBlockBody(
 /**
  * Dijkstra `block = [header, block_body]`, supporting both raw `[header, block_body]` wire payloads
  * and HardForkCombinator `[8, block]` block envelopes.
+ *
+ * @constructor Creates a decoded Dijkstra block retaining the exact wire slice of [header].
+ * @property header Decoded [ShelleyFamilyBlockHeader] wrapped in [KeepRaw] to preserve its exact wire bytes.
+ * @property blockBody Decoded [DijkstraBlockBody] containing block transactions and optional Leios/Peras certificates.
  */
 public class DijkstraBlock(
     public val header: KeepRaw<ShelleyFamilyBlockHeader>,
     public val blockBody: DijkstraBlockBody,
 ) {
+    /**
+     * Compares this Dijkstra block to [other] by [header] and [blockBody].
+     *
+     * @param other Object to compare against.
+     * @return `true` if [other] is a [DijkstraBlock] with equal [header] and [blockBody], or `false` otherwise.
+     */
     override fun equals(other: Any?): Boolean =
         this === other || (other is DijkstraBlock && header == other.header && blockBody == other.blockBody)
 
+    /**
+     * Computes a hash code consistent with [equals] from [header] and [blockBody].
+     *
+     * @return Hash code for this [DijkstraBlock].
+     */
     override fun hashCode(): Int = 31 * header.hashCode() + blockBody.hashCode()
 
+    /** Constants and decoding helpers for [DijkstraBlock]. */
     public companion object {
+        /** HardForkCombinator block wrapper tag (`8`) identifying a Dijkstra block envelope `[8, block]`. */
         public const val HFC_BLOCK_TAG: Int = 8
 
+        /**
+         * Decodes a complete Dijkstra block (or `[8, block]` HFC envelope) from [bytes], retaining the exact
+         * wire slice in [KeepRaw].
+         *
+         * @param bytes Complete CBOR-encoded Dijkstra block or HFC envelope bytes.
+         * @return Decoded [DijkstraBlock] wrapped in [KeepRaw].
+         * @throws CborException If [bytes] is malformed, has trailing data, uses a non-Dijkstra HFC tag,
+         * or fails block validation.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun decode(bytes: ByteArray): KeepRaw<DijkstraBlock> =
             decode(bytes, CardanoEra.DIJKSTRA.readerDecoderConfig)
 
+        /**
+         * Decodes a complete Dijkstra block (or `[8, block]` HFC envelope) from [bytes] under explicit [config]
+         * and [maxMessageBytes], retaining the exact wire slice in [KeepRaw].
+         *
+         * @param bytes Complete CBOR-encoded Dijkstra block or HFC envelope bytes.
+         * @param config Custom [CborDecoderConfig] overriding Dijkstra default decoder settings.
+         * @param maxMessageBytes Maximum permitted message size in bytes.
+         * @return Decoded [DijkstraBlock] wrapped in [KeepRaw].
+         * @throws CborException If [bytes] exceeds [maxMessageBytes], is malformed, has trailing data,
+         * or fails block validation.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -2154,11 +3511,31 @@ public class DijkstraBlock(
             maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
         ): KeepRaw<DijkstraBlock> = CardanoStreamDecoders.decodeDijkstraBlockKeepRaw(bytes, config, maxMessageBytes)
 
+        /**
+         * Decodes a complete Dijkstra block (or `[8, block]` HFC envelope) from [buffer], advancing the buffer
+         * position to its limit and retaining the exact wire slice in [KeepRaw].
+         *
+         * @param buffer Readable buffer containing a complete CBOR-encoded Dijkstra block or HFC envelope.
+         * @return Decoded [DijkstraBlock] wrapped in [KeepRaw].
+         * @throws CborException If [buffer] is malformed, has trailing data, uses a non-Dijkstra HFC tag,
+         * or fails block validation.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun decode(buffer: LongByteBuffer): KeepRaw<DijkstraBlock> =
             decode(buffer, CardanoEra.DIJKSTRA.readerDecoderConfig)
 
+        /**
+         * Decodes a complete Dijkstra block (or `[8, block]` HFC envelope) from [buffer] under explicit [config]
+         * and [maxMessageBytes], advancing the buffer position to its limit and retaining the exact wire slice in [KeepRaw].
+         *
+         * @param buffer Readable buffer containing a complete CBOR-encoded Dijkstra block or HFC envelope.
+         * @param config Custom [CborDecoderConfig] overriding Dijkstra default decoder settings.
+         * @param maxMessageBytes Maximum permitted message size in bytes.
+         * @return Decoded [DijkstraBlock] wrapped in [KeepRaw].
+         * @throws CborException If [buffer] exceeds [maxMessageBytes], is malformed, has trailing data,
+         * or fails block validation.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -2168,11 +3545,29 @@ public class DijkstraBlock(
             maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
         ): KeepRaw<DijkstraBlock> = CardanoStreamDecoders.decodeDijkstraBlockKeepRaw(buffer, config, maxMessageBytes)
 
+        /**
+         * Decodes the first Dijkstra block (or `[8, block]` HFC envelope) from [bytes], ignoring any trailing bytes
+         * and retaining the exact consumed wire slice in [KeepRaw].
+         *
+         * @param bytes CBOR bytes starting with an encoded Dijkstra block or HFC envelope.
+         * @return Decoded [DijkstraBlock] wrapped in [KeepRaw].
+         * @throws CborException If the leading block is malformed, uses a non-Dijkstra HFC tag, or fails block validation.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun decodeFirst(bytes: ByteArray): KeepRaw<DijkstraBlock> =
             decodeFirst(bytes, CardanoEra.DIJKSTRA.readerDecoderConfig)
 
+        /**
+         * Decodes the first Dijkstra block (or `[8, block]` HFC envelope) from [bytes] under explicit [config]
+         * and [maxMessageBytes], ignoring any trailing bytes and retaining the exact consumed wire slice in [KeepRaw].
+         *
+         * @param bytes CBOR bytes starting with an encoded Dijkstra block or HFC envelope.
+         * @param config Custom [CborDecoderConfig] overriding Dijkstra default decoder settings.
+         * @param maxMessageBytes Maximum permitted message size in bytes.
+         * @return Decoded [DijkstraBlock] wrapped in [KeepRaw].
+         * @throws CborException If the leading block exceeds [maxMessageBytes], is malformed, or fails block validation.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -2183,11 +3578,29 @@ public class DijkstraBlock(
         ): KeepRaw<DijkstraBlock> =
             CardanoStreamDecoders.decodeDijkstraBlockKeepRaw(bytes, config, maxMessageBytes, requireFullInput = false)
 
+        /**
+         * Decodes the first Dijkstra block (or `[8, block]` HFC envelope) from [buffer], advancing the buffer
+         * position past the consumed block while leaving trailing bytes unread.
+         *
+         * @param buffer Readable buffer starting with an encoded Dijkstra block or HFC envelope.
+         * @return Decoded [DijkstraBlock] wrapped in [KeepRaw].
+         * @throws CborException If the leading block is malformed, uses a non-Dijkstra HFC tag, or fails block validation.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun decodeFirst(buffer: LongByteBuffer): KeepRaw<DijkstraBlock> =
             decodeFirst(buffer, CardanoEra.DIJKSTRA.readerDecoderConfig)
 
+        /**
+         * Decodes the first Dijkstra block (or `[8, block]` HFC envelope) from [buffer] under explicit [config]
+         * and [maxMessageBytes], advancing the buffer position past the consumed block.
+         *
+         * @param buffer Readable buffer starting with an encoded Dijkstra block or HFC envelope.
+         * @param config Custom [CborDecoderConfig] overriding Dijkstra default decoder settings.
+         * @param maxMessageBytes Maximum permitted message size in bytes.
+         * @return Decoded [DijkstraBlock] wrapped in [KeepRaw].
+         * @throws CborException If the leading block exceeds [maxMessageBytes], is malformed, or fails block validation.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -2198,6 +3611,14 @@ public class DijkstraBlock(
         ): KeepRaw<DijkstraBlock> =
             CardanoStreamDecoders.decodeDijkstraBlockKeepRaw(buffer, config, maxMessageBytes, requireFullInput = false)
 
+        /**
+         * Decodes a parsed Dijkstra `[header, block_body]` or HFC `[8, block]` (optionally `#6.24`-wrapped) [CborDataItem].
+         *
+         * @param item Parsed 2-element CBOR array representing a Dijkstra block or `[8, block]` HFC envelope.
+         * @return Decoded [DijkstraBlock].
+         * @throws CborException If [item] has an invalid arity, uses an HFC tag other than [HFC_BLOCK_TAG],
+         * or fails header or block-body validation.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun fromDataItem(item: CborDataItem): DijkstraBlock {

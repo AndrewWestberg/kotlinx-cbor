@@ -26,9 +26,17 @@ private class MapAux(
 ) : ContainerAux(cachedParents = cachedParents)
 
 /**
- * Mutable CBOR map with order-independent semantic equality. Parsed wire slices are retained
- * on untouched maps and subtrees, and invalidated across the mutated map and its enclosing
- * ancestors whenever entries are modified.
+ * CBOR map (major type 5) with order-independent semantic equality.
+ *
+ * Instances constructed directly or parsed normally are mutable; maps detached as unmodifiable
+ * via [technology.westberg.kotlinx.cbor.Cbor.detachRawSliceUnmodifiable] or unmodifiable parser
+ * helpers reject all mutating operations with [UnsupportedOperationException].
+ *
+ * Parsed wire slices are retained on untouched maps and subtrees and invalidated across the
+ * mutated map and its enclosing ancestors whenever entries are modified. When duplicate keys are
+ * retained (via [technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy.KEEP_ALL] or
+ * [fromEntries]), [Map] lookups follow last-write-wins semantics while [entryPairs] preserves
+ * every entry in order and `equals`/`hashCode` compare entries as a multiset.
  */
 public class CborMap
     private constructor(
@@ -130,9 +138,13 @@ public class CborMap
             startPos: Long,
         ): Long = writeCompactWireToSegment(rawWire, wireOffset, wireLength, dst, startPos)
 
+        /** Whether this map uses indefinite-length (chunked) CBOR framing instead of a definite entry-count header. */
         public val chunked: Boolean
             get() = (flags and FLAG_CHUNKED) != 0
 
+        /**
+         * Whether deterministic encoders should preserve this map's existing entry order instead of re-sorting keys.
+         */
         public val preserveEntryOrder: Boolean
             get() = (flags and FLAG_SUBCLASS_EXTRA) != 0
 
@@ -183,6 +195,15 @@ public class CborMap
                 flags = if (value) flags or FLAG_FLOW_COLLECTED else flags and FLAG_FLOW_COLLECTED.inv()
             }
 
+        /**
+         * Creates a mutable [CborMap] backed by `items` with optional CBOR framing and streaming metadata.
+         *
+         * @param items Backing map of CBOR key-value entries; defaults to a new empty map.
+         * @param tag Optional enclosing [CborTag] chain applied to this map.
+         * @param chunked Whether to encode this map using indefinite-length CBOR framing.
+         * @param chunkWriterFlow Optional streaming [Flow] of key-value pairs used when `chunked` is `true` and `items` is empty.
+         * @param preserveEntryOrder Whether deterministic encoders should preserve entry order instead of re-sorting keys.
+         */
         @JvmOverloads
         public constructor(
             items: MutableMap<CborDataItem, CborDataItem> = DEFAULT_ITEMS_SENTINEL,
@@ -204,6 +225,14 @@ public class CborMap
             exclusiveRawItems = items === DEFAULT_ITEMS_SENTINEL,
         )
 
+        /**
+         * Creates a mutable [CborMap] backed by `items` without a streaming [Flow] source.
+         *
+         * @param items Backing map of CBOR key-value entries.
+         * @param tag Optional enclosing [CborTag] chain applied to this map.
+         * @param chunked Whether to encode this map using indefinite-length CBOR framing.
+         * @param preserveEntryOrder Whether deterministic encoders should preserve entry order instead of re-sorting keys.
+         */
         public constructor(
             items: MutableMap<CborDataItem, CborDataItem>,
             tag: CborTag?,
@@ -559,11 +588,25 @@ public class CborMap
 
         // --- Direct MutableMap<CborDataItem, CborDataItem> implementation ---
 
+        /** Returns the number of distinct keys in this map. */
         override val size: Int
             get() = rawSize()
 
+        /**
+         * Returns `true` if this map contains no entries.
+         *
+         * @return `true` when this map has no entries.
+         */
         override fun isEmpty(): Boolean = rawSize() == 0
 
+        /**
+         * Returns the value associated with [key], or `null` if [key] is absent.
+         *
+         * When duplicate keys were preserved, returns the last value associated with [key].
+         *
+         * @param key CBOR key to look up.
+         * @return The mapped value, or `null` if [key] is absent.
+         */
         override fun get(key: CborDataItem): CborDataItem? {
             val kvs = flatKvsOrNull()
             if (kvs != null) {
@@ -577,6 +620,12 @@ public class CborMap
             return mapStorageOrNull()!![key]
         }
 
+        /**
+         * Returns `true` if this map contains an entry for [key].
+         *
+         * @param key CBOR key to test.
+         * @return `true` if [key] is present in this map.
+         */
         override fun containsKey(key: CborDataItem): Boolean {
             val kvs = flatKvsOrNull()
             if (kvs != null) {
@@ -590,6 +639,12 @@ public class CborMap
             return mapStorageOrNull()!!.containsKey(key)
         }
 
+        /**
+         * Returns `true` if one or more entries in this map are mapped to [value].
+         *
+         * @param value CBOR value to test.
+         * @return `true` if [value] is present in this map.
+         */
         override fun containsValue(value: CborDataItem): Boolean {
             val kvs = flatKvsOrNull()
             if (kvs != null) {
@@ -603,6 +658,15 @@ public class CborMap
             return mapStorageOrNull()!!.containsValue(value)
         }
 
+        /**
+         * Associates [value] with [key] in this map, invalidating cached wire slices and collapsing any prior duplicate entries for [key].
+         *
+         * @param key CBOR key to insert or update.
+         * @param value CBOR value to associate with [key].
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and [key] or [value] cannot be canonicalized.
+         */
         override fun put(
             key: CborDataItem,
             value: CborDataItem,
@@ -645,6 +709,13 @@ public class CborMap
             }
         }
 
+        /**
+         * Removes [key] and any preserved duplicate entries for [key] from this map, invalidating cached wire slices if modified.
+         *
+         * @param key CBOR key to remove.
+         * @return The previous value associated with [key], or `null` if [key] was absent.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         override fun remove(key: CborDataItem): CborDataItem? {
             if (isUnmodifiable) throw UnsupportedOperationException("CborMap is unmodifiable")
             updatingRawPairs = true
@@ -699,6 +770,13 @@ public class CborMap
             }
         }
 
+        /**
+         * Copies all entries from [from] into this map, invalidating cached wire slices on mutation.
+         *
+         * @param from Source map of CBOR entries to insert or update.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and any entry cannot be canonicalized.
+         */
         override fun putAll(from: Map<out CborDataItem, CborDataItem>) {
             if (isUnmodifiable) throw UnsupportedOperationException("CborMap is unmodifiable")
             for ((k, v) in from) {
@@ -706,6 +784,11 @@ public class CborMap
             }
         }
 
+        /**
+         * Removes all entries and any preserved duplicate pairs from this map, invalidating cached wire slices.
+         *
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         override fun clear() {
             if (isUnmodifiable) throw UnsupportedOperationException("CborMap is unmodifiable")
             updatingRawPairs = true
@@ -722,6 +805,9 @@ public class CborMap
             }
         }
 
+        /**
+         * Returns a live [MutableSet] view of the keys in this map; mutating operations throw [UnsupportedOperationException] on unmodifiable maps.
+         */
         override val keys: MutableSet<CborDataItem>
             get() {
                 if (rawStorage is Array<*>) {
@@ -735,6 +821,9 @@ public class CborMap
                 return InvalidatingMutableSet(map.keys, ::onMapMutate)
             }
 
+        /**
+         * Returns a live [MutableCollection] view of the values in this map; mutating operations throw [UnsupportedOperationException] on unmodifiable maps.
+         */
         override val values: MutableCollection<CborDataItem>
             get() {
                 if (rawStorage is Array<*>) {
@@ -748,6 +837,9 @@ public class CborMap
                 return InvalidatingMutableCollection(map.values, ::onMapMutate)
             }
 
+        /**
+         * Returns a live [MutableSet] view of the entries in this map; mutating operations throw [UnsupportedOperationException] on unmodifiable maps.
+         */
         override val entries: MutableSet<MutableMap.MutableEntry<CborDataItem, CborDataItem>>
             get() {
                 if (rawStorage is Array<*>) {
@@ -805,120 +897,317 @@ public class CborMap
 
         // --- String, Int, Long, UInt, ULong, Number, and unsigned Long key lookup, membership, removal, and mutation overloads ---
 
+        /**
+         * Returns the value associated with the text string key [key] (as [CborTextString]), or `null` if absent.
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The mapped [CborDataItem], or `null` if [key] is absent.
+         */
         public operator fun get(key: String): CborDataItem? = getMaterialized(CborTextString(key))
 
+        /**
+         * Returns the value associated with the signed integer key [key] (as [CborInteger]), or `null` if absent.
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The mapped [CborDataItem], or `null` if [key] is absent.
+         */
         public operator fun get(key: Int): CborDataItem? = getMaterialized(CborInteger(key))
 
+        /**
+         * Returns the value associated with the signed integer key [key] (as [CborInteger]), or `null` if absent.
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The mapped [CborDataItem], or `null` if [key] is absent.
+         */
         public operator fun get(key: Long): CborDataItem? = getMaterialized(CborInteger(key))
 
+        /**
+         * Returns the value associated with the unsigned integer key [key] (as [CborInteger]), or `null` if absent.
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The mapped [CborDataItem], or `null` if [key] is absent.
+         */
         @JvmSynthetic
         public operator fun get(key: UInt): CborDataItem? = getMaterialized(CborInteger(key))
 
+        /**
+         * Returns the value associated with the unsigned integer key [key] (as [CborInteger]), or `null` if absent.
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The mapped [CborDataItem], or `null` if [key] is absent.
+         */
         @JvmSynthetic
         public operator fun get(key: ULong): CborDataItem? = getMaterialized(CborInteger(key))
 
+        /**
+         * Returns the value associated with the numeric key [key], or `null` if the key type is unsupported or absent.
+         *
+         * @param key The numeric key ([Byte], [Short], [Int], [Long], [BigInteger], [Float], [Double], [AtomicInteger], or [AtomicLong]) to look up.
+         * @return The mapped [CborDataItem], or `null` if [key] is absent or has an unsupported [Number] subtype.
+         */
         public operator fun get(key: Number): CborDataItem? = numberToKeyOrNull(key)?.let(::getMaterialized)
 
+        /**
+         * Returns the value associated with [key] interpreted as an unsigned 64-bit CBOR integer via [CborInteger.ofUnsigned], or `null` if absent.
+         *
+         * @param key Signed [Long] whose two's-complement bits represent the unsigned 64-bit integer key.
+         * @return The mapped [CborDataItem], or `null` if absent.
+         */
         public fun getByUnsignedKey(key: Long): CborDataItem? = getMaterialized(CborInteger.ofUnsigned(key))
 
+        /**
+         * Returns `true` if this map contains an entry for the text string key [key] (as [CborTextString]).
+         *
+         * @param key The UTF-8 text string key to test.
+         * @return `true` if [key] is present in this map.
+         */
         public fun containsKey(key: String): Boolean {
             ensureFlowMaterialized()
             return containsKey(CborTextString(key))
         }
 
+        /**
+         * Returns `true` if this map contains an entry for the signed integer key [key] (as [CborInteger]).
+         *
+         * @param key The signed 32-bit integer key to test.
+         * @return `true` if [key] is present in this map.
+         */
         public fun containsKey(key: Int): Boolean {
             ensureFlowMaterialized()
             return containsKey(CborInteger(key))
         }
 
+        /**
+         * Returns `true` if this map contains an entry for the signed integer key [key] (as [CborInteger]).
+         *
+         * @param key The signed 64-bit integer key to test.
+         * @return `true` if [key] is present in this map.
+         */
         public fun containsKey(key: Long): Boolean {
             ensureFlowMaterialized()
             return containsKey(CborInteger(key))
         }
 
+        /**
+         * Returns `true` if this map contains an entry for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * @param key The unsigned 32-bit integer key to test.
+         * @return `true` if [key] is present in this map.
+         */
         @JvmSynthetic
         public fun containsKey(key: UInt): Boolean {
             ensureFlowMaterialized()
             return containsKey(CborInteger(key))
         }
 
+        /**
+         * Returns `true` if this map contains an entry for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * @param key The unsigned 64-bit integer key to test.
+         * @return `true` if [key] is present in this map.
+         */
         @JvmSynthetic
         public fun containsKey(key: ULong): Boolean {
             ensureFlowMaterialized()
             return containsKey(CborInteger(key))
         }
 
+        /**
+         * Returns `true` if this map contains an entry for the numeric key [key].
+         *
+         * @param key The numeric key ([Byte], [Short], [Int], [Long], [BigInteger], [Float], [Double], [AtomicInteger], or [AtomicLong]) to test.
+         * @return `true` if [key] is supported and present in this map, or `false` otherwise.
+         */
         public fun containsKey(key: Number): Boolean {
             val resolved = numberToKeyOrNull(key) ?: return false
             ensureFlowMaterialized()
             return containsKey(resolved)
         }
 
+        /**
+         * Returns `true` if this map contains an entry for [key] interpreted as an unsigned 64-bit CBOR integer via [CborInteger.ofUnsigned].
+         *
+         * @param key Signed [Long] whose two's-complement bits represent the unsigned 64-bit integer key.
+         * @return `true` if the unsigned key is present in this map.
+         */
         public fun containsUnsignedKey(key: Long): Boolean {
             ensureFlowMaterialized()
             return containsKey(CborInteger.ofUnsigned(key))
         }
 
+        /**
+         * Removes the text string key [key] (as [CborTextString]) from this map, invalidating cached wire slices if modified.
+         *
+         * @param key The UTF-8 text string key to remove.
+         * @return The previous value associated with [key], or `null` if absent.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun remove(key: String): CborDataItem? = remove(CborTextString(key))
 
+        /**
+         * Removes the signed integer key [key] (as [CborInteger]) from this map, invalidating cached wire slices if modified.
+         *
+         * @param key The signed 32-bit integer key to remove.
+         * @return The previous value associated with [key], or `null` if absent.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun remove(key: Int): CborDataItem? = remove(CborInteger(key))
 
+        /**
+         * Removes the signed integer key [key] (as [CborInteger]) from this map, invalidating cached wire slices if modified.
+         *
+         * @param key The signed 64-bit integer key to remove.
+         * @return The previous value associated with [key], or `null` if absent.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun remove(key: Long): CborDataItem? = remove(CborInteger(key))
 
+        /**
+         * Removes the unsigned integer key [key] (as [CborInteger]) from this map, invalidating cached wire slices if modified.
+         *
+         * @param key The unsigned 32-bit integer key to remove.
+         * @return The previous value associated with [key], or `null` if absent.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun remove(key: UInt): CborDataItem? = remove(CborInteger(key))
 
+        /**
+         * Removes the unsigned integer key [key] (as [CborInteger]) from this map, invalidating cached wire slices if modified.
+         *
+         * @param key The unsigned 64-bit integer key to remove.
+         * @return The previous value associated with [key], or `null` if absent.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun remove(key: ULong): CborDataItem? = remove(CborInteger(key))
 
+        /**
+         * Removes the numeric key [key] from this map if supported and present, invalidating cached wire slices on mutation.
+         *
+         * @param key The numeric key ([Byte], [Short], [Int], [Long], [BigInteger], [Float], [Double], [AtomicInteger], or [AtomicLong]) to remove.
+         * @return The previous value associated with [key], or `null` if absent or unsupported.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun remove(key: Number): CborDataItem? {
             if (isUnmodifiable) throw UnsupportedOperationException("CborMap is unmodifiable")
             val resolved = numberToKeyOrNull(key) ?: return null
             return remove(resolved)
         }
 
+        /**
+         * Removes [key] interpreted as an unsigned 64-bit CBOR integer via [CborInteger.ofUnsigned] from this map, invalidating cached wire slices if modified.
+         *
+         * @param key Signed [Long] whose two's-complement bits represent the unsigned 64-bit integer key.
+         * @return The previous value associated with the unsigned key, or `null` if absent.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun removeUnsignedKey(key: Long): CborDataItem? = remove(CborInteger.ofUnsigned(key))
 
         /**
          * Returns an unmodifiable live [Map] view over this [CborMap] that resolves [CborDataItem],
-         * [String], [Number] (`Byte`, `Short`, `Int`, `Long`, `BigInteger`, `Float`, `Double`),
-         * Kotlin unsigned integer (`UByte`, `UShort`, `UInt`, `ULong`), [Boolean], and [ByteArray]
-         * keys to their corresponding CBOR data items.
+         * [String], [Number] ([Byte], [Short], [Int], [Long], [BigInteger], [Float], [Double],
+         * [AtomicInteger], [AtomicLong]), Kotlin unsigned integer ([UByte], [UShort], [UInt], [ULong]),
+         * [Boolean], and [ByteArray] keys to their corresponding CBOR data items.
+         *
+         * @return A read-only [Map] view accepting loose Kotlin and JVM key types.
          */
         public fun asLooseKeyMap(): Map<Any, CborDataItem> = LooseKeyMapView(this)
 
+        /**
+         * Associates the CBOR item [value] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The [CborDataItem] value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun put(
             key: String,
             value: CborDataItem,
         ): CborDataItem? = put(CborTextString(key), value)
 
+        /**
+         * Associates the CBOR item [value] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The [CborDataItem] value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun put(
             key: Int,
             value: CborDataItem,
         ): CborDataItem? = put(CborInteger(key), value)
 
+        /**
+         * Associates the CBOR item [value] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The [CborDataItem] value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun put(
             key: Long,
             value: CborDataItem,
         ): CborDataItem? = put(CborInteger(key), value)
 
+        /**
+         * Associates the CBOR item [value] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The [CborDataItem] value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         @JvmSynthetic
         public fun put(
             key: UInt,
             value: CborDataItem,
         ): CborDataItem? = put(CborInteger(key), value)
 
+        /**
+         * Associates the CBOR item [value] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The [CborDataItem] value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         @JvmSynthetic
         public fun put(
             key: ULong,
             value: CborDataItem,
         ): CborDataItem? = put(CborInteger(key), value)
 
+        /**
+         * Associates the CBOR item [value] with the unsigned 64-bit integer key [key] (via [CborInteger.ofUnsigned]) in this map.
+         *
+         * @param key The signed [Long] whose two's-complement bits represent the unsigned 64-bit integer key.
+         * @param value The [CborDataItem] value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun putUnsignedKey(
             key: Long,
             value: CborDataItem,
         ): CborDataItem? = put(CborInteger.ofUnsigned(key), value)
 
+        /**
+         * Associates the CBOR item [value] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The [CborDataItem] value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public operator fun set(
             key: String,
             value: CborDataItem,
@@ -926,6 +1215,14 @@ public class CborMap
             put(key, value)
         }
 
+        /**
+         * Associates the CBOR item [value] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The [CborDataItem] value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public operator fun set(
             key: Int,
             value: CborDataItem,
@@ -933,6 +1230,14 @@ public class CborMap
             put(key, value)
         }
 
+        /**
+         * Associates the CBOR item [value] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The [CborDataItem] value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public operator fun set(
             key: Long,
             value: CborDataItem,
@@ -940,6 +1245,14 @@ public class CborMap
             put(key, value)
         }
 
+        /**
+         * Associates the CBOR item [value] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The [CborDataItem] value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         @JvmSynthetic
         public operator fun set(
             key: UInt,
@@ -948,6 +1261,14 @@ public class CborMap
             put(key, value)
         }
 
+        /**
+         * Associates the CBOR item [value] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The [CborDataItem] value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         @JvmSynthetic
         public operator fun set(
             key: ULong,
@@ -958,625 +1279,2030 @@ public class CborMap
 
         // Primitive, String, and ByteArray put / set overloads for CborDataItem, String, and Long keys
 
+        /**
+         * Associates [value] wrapped as a [CborSimpleValue] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The boolean value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun put(key: CborDataItem, value: Boolean): CborDataItem? = put(key, CborSimpleValue(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The signed 8-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun put(key: CborDataItem, value: Byte): CborDataItem? = put(key, CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The signed 16-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun put(key: CborDataItem, value: Short): CborDataItem? = put(key, CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The signed 32-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun put(key: CborDataItem, value: Int): CborDataItem? = put(key, CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The signed 64-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun put(key: CborDataItem, value: Long): CborDataItem? = put(key, CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The unsigned 8-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         @JvmSynthetic
         public fun put(key: CborDataItem, value: UByte): CborDataItem? = put(key, CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The unsigned 16-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         @JvmSynthetic
         public fun put(key: CborDataItem, value: UShort): CborDataItem? = put(key, CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The unsigned 32-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         @JvmSynthetic
         public fun put(key: CborDataItem, value: UInt): CborDataItem? = put(key, CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The unsigned 64-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         @JvmSynthetic
         public fun put(key: CborDataItem, value: ULong): CborDataItem? = put(key, CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborFloat] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The 32-bit floating-point value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun put(key: CborDataItem, value: Float): CborDataItem? = put(key, CborFloat(value))
 
+        /**
+         * Associates [value] wrapped as a [CborFloat] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The 64-bit floating-point value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun put(key: CborDataItem, value: Double): CborDataItem? = put(key, CborFloat(value))
 
+        /**
+         * Associates [value] encoded via [CborInteger.fromBigInteger] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The arbitrary-precision integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun put(key: CborDataItem, value: BigInteger): CborDataItem? = put(key, CborInteger.fromBigInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborTextString] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The UTF-8 text string value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun put(key: CborDataItem, value: String): CborDataItem? = put(key, CborTextString(value))
 
+        /**
+         * Associates [value] wrapped as a [CborByteString] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The byte array value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun put(key: CborDataItem, value: ByteArray): CborDataItem? = put(key, CborByteString(value))
 
+        /**
+         * Associates [value] wrapped as a [CborSimpleValue] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The boolean value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public operator fun set(key: CborDataItem, value: Boolean) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The signed 8-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public operator fun set(key: CborDataItem, value: Byte) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The signed 16-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public operator fun set(key: CborDataItem, value: Short) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The signed 32-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public operator fun set(key: CborDataItem, value: Int) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The signed 64-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public operator fun set(key: CborDataItem, value: Long) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The unsigned 8-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         @JvmSynthetic
         public operator fun set(key: CborDataItem, value: UByte) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The unsigned 16-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         @JvmSynthetic
         public operator fun set(key: CborDataItem, value: UShort) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The unsigned 32-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         @JvmSynthetic
         public operator fun set(key: CborDataItem, value: UInt) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The unsigned 64-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         @JvmSynthetic
         public operator fun set(key: CborDataItem, value: ULong) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborFloat] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The 32-bit floating-point value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public operator fun set(key: CborDataItem, value: Float) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborFloat] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The 64-bit floating-point value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public operator fun set(key: CborDataItem, value: Double) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] encoded via [CborInteger.fromBigInteger] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The arbitrary-precision integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public operator fun set(key: CborDataItem, value: BigInteger) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborTextString] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The UTF-8 text string value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public operator fun set(key: CborDataItem, value: String) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborByteString] with the CBOR key [key] in this map.
+         *
+         * @param key The CBOR key.
+         * @param value The byte array value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public operator fun set(key: CborDataItem, value: ByteArray) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborSimpleValue] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The boolean value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun put(key: String, value: Boolean): CborDataItem? = put(CborTextString(key), CborSimpleValue(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The signed 8-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun put(key: String, value: Byte): CborDataItem? = put(CborTextString(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The signed 16-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun put(key: String, value: Short): CborDataItem? = put(CborTextString(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The signed 32-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun put(key: String, value: Int): CborDataItem? = put(CborTextString(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The signed 64-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun put(key: String, value: Long): CborDataItem? = put(CborTextString(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The unsigned 8-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         @JvmSynthetic
         public fun put(key: String, value: UByte): CborDataItem? = put(CborTextString(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The unsigned 16-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         @JvmSynthetic
         public fun put(key: String, value: UShort): CborDataItem? = put(CborTextString(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The unsigned 32-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         @JvmSynthetic
         public fun put(key: String, value: UInt): CborDataItem? = put(CborTextString(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The unsigned 64-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         @JvmSynthetic
         public fun put(key: String, value: ULong): CborDataItem? = put(CborTextString(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborFloat] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The 32-bit floating-point value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun put(key: String, value: Float): CborDataItem? = put(CborTextString(key), CborFloat(value))
 
+        /**
+         * Associates [value] wrapped as a [CborFloat] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The 64-bit floating-point value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun put(key: String, value: Double): CborDataItem? = put(CborTextString(key), CborFloat(value))
 
+        /**
+         * Associates [value] encoded via [CborInteger.fromBigInteger] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The arbitrary-precision integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun put(key: String, value: BigInteger): CborDataItem? = put(CborTextString(key), CborInteger.fromBigInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborTextString] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The UTF-8 text string value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun put(key: String, value: String): CborDataItem? = put(CborTextString(key), CborTextString(value))
 
+        /**
+         * Associates [value] wrapped as a [CborByteString] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The byte array value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun put(key: String, value: ByteArray): CborDataItem? = put(CborTextString(key), CborByteString(value))
 
+        /**
+         * Associates [value] wrapped as a [CborSimpleValue] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The boolean value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public operator fun set(key: String, value: Boolean) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The signed 8-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public operator fun set(key: String, value: Byte) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The signed 16-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public operator fun set(key: String, value: Short) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The signed 32-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public operator fun set(key: String, value: Int) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The signed 64-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public operator fun set(key: String, value: Long) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The unsigned 8-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         @JvmSynthetic
         public operator fun set(key: String, value: UByte) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The unsigned 16-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         @JvmSynthetic
         public operator fun set(key: String, value: UShort) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The unsigned 32-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         @JvmSynthetic
         public operator fun set(key: String, value: UInt) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The unsigned 64-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         @JvmSynthetic
         public operator fun set(key: String, value: ULong) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborFloat] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The 32-bit floating-point value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public operator fun set(key: String, value: Float) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborFloat] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The 64-bit floating-point value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public operator fun set(key: String, value: Double) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] encoded via [CborInteger.fromBigInteger] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The arbitrary-precision integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public operator fun set(key: String, value: BigInteger) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborTextString] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The UTF-8 text string value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public operator fun set(key: String, value: String) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborByteString] with the text string key [key] (as [CborTextString]) in this map.
+         *
+         * @param key The UTF-8 text string key.
+         * @param value The byte array value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public operator fun set(key: String, value: ByteArray) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborSimpleValue] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The boolean value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun put(key: Long, value: Boolean): CborDataItem? = put(CborInteger(key), CborSimpleValue(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The signed 8-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun put(key: Long, value: Byte): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The signed 16-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun put(key: Long, value: Short): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The signed 32-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun put(key: Long, value: Int): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The signed 64-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun put(key: Long, value: Long): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The unsigned 8-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: Long, value: UByte): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The unsigned 16-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: Long, value: UShort): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The unsigned 32-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: Long, value: UInt): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The unsigned 64-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: Long, value: ULong): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborFloat] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The 32-bit floating-point value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun put(key: Long, value: Float): CborDataItem? = put(CborInteger(key), CborFloat(value))
 
+        /**
+         * Associates [value] wrapped as a [CborFloat] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The 64-bit floating-point value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun put(key: Long, value: Double): CborDataItem? = put(CborInteger(key), CborFloat(value))
 
+        /**
+         * Associates [value] encoded via [CborInteger.fromBigInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The arbitrary-precision integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun put(key: Long, value: BigInteger): CborDataItem? = put(CborInteger(key), CborInteger.fromBigInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborTextString] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The UTF-8 text string value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun put(key: Long, value: String): CborDataItem? = put(CborInteger(key), CborTextString(value))
 
+        /**
+         * Associates [value] wrapped as a [CborByteString] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The byte array value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun put(key: Long, value: ByteArray): CborDataItem? = put(CborInteger(key), CborByteString(value))
 
+        /**
+         * Associates [value] wrapped as a [CborSimpleValue] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The boolean value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public operator fun set(key: Long, value: Boolean) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The signed 8-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public operator fun set(key: Long, value: Byte) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The signed 16-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public operator fun set(key: Long, value: Short) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The signed 32-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public operator fun set(key: Long, value: Int) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The signed 64-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public operator fun set(key: Long, value: Long) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The unsigned 8-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: Long, value: UByte) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The unsigned 16-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: Long, value: UShort) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The unsigned 32-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: Long, value: UInt) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The unsigned 64-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: Long, value: ULong) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborFloat] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The 32-bit floating-point value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public operator fun set(key: Long, value: Float) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborFloat] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The 64-bit floating-point value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public operator fun set(key: Long, value: Double) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] encoded via [CborInteger.fromBigInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The arbitrary-precision integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public operator fun set(key: Long, value: BigInteger) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborTextString] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The UTF-8 text string value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public operator fun set(key: Long, value: String) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborByteString] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 64-bit integer key.
+         * @param value The byte array value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public operator fun set(key: Long, value: ByteArray) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborSimpleValue] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The boolean value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun put(key: Int, value: Boolean): CborDataItem? = put(CborInteger(key), CborSimpleValue(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The signed 8-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun put(key: Int, value: Byte): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The signed 16-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun put(key: Int, value: Short): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The signed 32-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun put(key: Int, value: Int): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The signed 64-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun put(key: Int, value: Long): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The unsigned 8-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: Int, value: UByte): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The unsigned 16-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: Int, value: UShort): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The unsigned 32-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: Int, value: UInt): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The unsigned 64-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: Int, value: ULong): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborFloat] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The 32-bit floating-point value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun put(key: Int, value: Float): CborDataItem? = put(CborInteger(key), CborFloat(value))
 
+        /**
+         * Associates [value] wrapped as a [CborFloat] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The 64-bit floating-point value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun put(key: Int, value: Double): CborDataItem? = put(CborInteger(key), CborFloat(value))
 
+        /**
+         * Associates [value] encoded via [CborInteger.fromBigInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The arbitrary-precision integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun put(key: Int, value: BigInteger): CborDataItem? = put(CborInteger(key), CborInteger.fromBigInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborTextString] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The UTF-8 text string value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun put(key: Int, value: String): CborDataItem? = put(CborInteger(key), CborTextString(value))
 
+        /**
+         * Associates [value] wrapped as a [CborByteString] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The byte array value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun put(key: Int, value: ByteArray): CborDataItem? = put(CborInteger(key), CborByteString(value))
 
+        /**
+         * Associates [value] wrapped as a [CborSimpleValue] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The boolean value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public operator fun set(key: Int, value: Boolean) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The signed 8-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public operator fun set(key: Int, value: Byte) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The signed 16-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public operator fun set(key: Int, value: Short) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The signed 32-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public operator fun set(key: Int, value: Int) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The signed 64-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public operator fun set(key: Int, value: Long) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The unsigned 8-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: Int, value: UByte) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The unsigned 16-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: Int, value: UShort) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The unsigned 32-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: Int, value: UInt) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The unsigned 64-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: Int, value: ULong) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborFloat] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The 32-bit floating-point value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public operator fun set(key: Int, value: Float) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborFloat] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The 64-bit floating-point value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public operator fun set(key: Int, value: Double) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] encoded via [CborInteger.fromBigInteger] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The arbitrary-precision integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public operator fun set(key: Int, value: BigInteger) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborTextString] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The UTF-8 text string value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public operator fun set(key: Int, value: String) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborByteString] with the signed integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The signed 32-bit integer key.
+         * @param value The byte array value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public operator fun set(key: Int, value: ByteArray) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborSimpleValue] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The boolean value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: UInt, value: Boolean): CborDataItem? = put(CborInteger(key), CborSimpleValue(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The signed 8-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: UInt, value: Byte): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The signed 16-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: UInt, value: Short): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The signed 32-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: UInt, value: Int): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The signed 64-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: UInt, value: Long): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The unsigned 8-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: UInt, value: UByte): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The unsigned 16-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: UInt, value: UShort): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The unsigned 32-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: UInt, value: UInt): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The unsigned 64-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: UInt, value: ULong): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborFloat] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The 32-bit floating-point value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: UInt, value: Float): CborDataItem? = put(CborInteger(key), CborFloat(value))
 
+        /**
+         * Associates [value] wrapped as a [CborFloat] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The 64-bit floating-point value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: UInt, value: Double): CborDataItem? = put(CborInteger(key), CborFloat(value))
 
+        /**
+         * Associates [value] encoded via [CborInteger.fromBigInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The arbitrary-precision integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: UInt, value: BigInteger): CborDataItem? = put(CborInteger(key), CborInteger.fromBigInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborTextString] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The UTF-8 text string value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         @JvmSynthetic
         public fun put(key: UInt, value: String): CborDataItem? = put(CborInteger(key), CborTextString(value))
 
+        /**
+         * Associates [value] wrapped as a [CborByteString] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The byte array value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: UInt, value: ByteArray): CborDataItem? = put(CborInteger(key), CborByteString(value))
 
+        /**
+         * Associates [value] wrapped as a [CborSimpleValue] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The boolean value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: UInt, value: Boolean) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The signed 8-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: UInt, value: Byte) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The signed 16-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: UInt, value: Short) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The signed 32-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: UInt, value: Int) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The signed 64-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: UInt, value: Long) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The unsigned 8-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: UInt, value: UByte) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The unsigned 16-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: UInt, value: UShort) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The unsigned 32-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: UInt, value: UInt) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The unsigned 64-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: UInt, value: ULong) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborFloat] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The 32-bit floating-point value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: UInt, value: Float) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborFloat] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The 64-bit floating-point value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: UInt, value: Double) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] encoded via [CborInteger.fromBigInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The arbitrary-precision integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: UInt, value: BigInteger) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborTextString] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The UTF-8 text string value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         @JvmSynthetic
         public operator fun set(key: UInt, value: String) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborByteString] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 32-bit integer key.
+         * @param value The byte array value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: UInt, value: ByteArray) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborSimpleValue] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The boolean value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: ULong, value: Boolean): CborDataItem? = put(CborInteger(key), CborSimpleValue(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The signed 8-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: ULong, value: Byte): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The signed 16-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: ULong, value: Short): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The signed 32-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: ULong, value: Int): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The signed 64-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: ULong, value: Long): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The unsigned 8-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: ULong, value: UByte): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The unsigned 16-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: ULong, value: UShort): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The unsigned 32-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: ULong, value: UInt): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The unsigned 64-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: ULong, value: ULong): CborDataItem? = put(CborInteger(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborFloat] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The 32-bit floating-point value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: ULong, value: Float): CborDataItem? = put(CborInteger(key), CborFloat(value))
 
+        /**
+         * Associates [value] wrapped as a [CborFloat] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The 64-bit floating-point value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: ULong, value: Double): CborDataItem? = put(CborInteger(key), CborFloat(value))
 
+        /**
+         * Associates [value] encoded via [CborInteger.fromBigInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The arbitrary-precision integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: ULong, value: BigInteger): CborDataItem? = put(CborInteger(key), CborInteger.fromBigInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborTextString] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The UTF-8 text string value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         @JvmSynthetic
         public fun put(key: ULong, value: String): CborDataItem? = put(CborInteger(key), CborTextString(value))
 
+        /**
+         * Associates [value] wrapped as a [CborByteString] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The byte array value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public fun put(key: ULong, value: ByteArray): CborDataItem? = put(CborInteger(key), CborByteString(value))
 
+        /**
+         * Associates [value] wrapped as a [CborSimpleValue] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The boolean value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: ULong, value: Boolean) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The signed 8-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: ULong, value: Byte) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The signed 16-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: ULong, value: Short) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The signed 32-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: ULong, value: Int) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The signed 64-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: ULong, value: Long) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The unsigned 8-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: ULong, value: UByte) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The unsigned 16-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: ULong, value: UShort) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The unsigned 32-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: ULong, value: UInt) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as an unsigned [CborInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The unsigned 64-bit integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: ULong, value: ULong) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborFloat] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The 32-bit floating-point value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: ULong, value: Float) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborFloat] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The 64-bit floating-point value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: ULong, value: Double) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] encoded via [CborInteger.fromBigInteger] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The arbitrary-precision integer value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: ULong, value: BigInteger) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborTextString] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The UTF-8 text string value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         @JvmSynthetic
         public operator fun set(key: ULong, value: String) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborByteString] with the unsigned integer key [key] (as [CborInteger]) in this map.
+         *
+         * @param key The unsigned 64-bit integer key.
+         * @param value The byte array value to store.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         @JvmSynthetic
         public operator fun set(key: ULong, value: ByteArray) {
             put(key, value)
         }
 
+        /**
+         * Associates [value] wrapped as a [CborSimpleValue] with the unsigned 64-bit integer key [key] (via [CborInteger.ofUnsigned]) in this map.
+         *
+         * @param key The signed [Long] whose two's-complement bits represent the unsigned 64-bit integer key.
+         * @param value The boolean value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun putUnsignedKey(key: Long, value: Boolean): CborDataItem? =
             put(CborInteger.ofUnsigned(key), CborSimpleValue(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the unsigned 64-bit integer key [key] (via [CborInteger.ofUnsigned]) in this map.
+         *
+         * @param key The signed [Long] whose two's-complement bits represent the unsigned 64-bit integer key.
+         * @param value The signed 8-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun putUnsignedKey(key: Long, value: Byte): CborDataItem? =
             put(CborInteger.ofUnsigned(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the unsigned 64-bit integer key [key] (via [CborInteger.ofUnsigned]) in this map.
+         *
+         * @param key The signed [Long] whose two's-complement bits represent the unsigned 64-bit integer key.
+         * @param value The signed 16-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun putUnsignedKey(key: Long, value: Short): CborDataItem? =
             put(CborInteger.ofUnsigned(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the unsigned 64-bit integer key [key] (via [CborInteger.ofUnsigned]) in this map.
+         *
+         * @param key The signed [Long] whose two's-complement bits represent the unsigned 64-bit integer key.
+         * @param value The signed 32-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun putUnsignedKey(key: Long, value: Int): CborDataItem? =
             put(CborInteger.ofUnsigned(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborInteger] with the unsigned 64-bit integer key [key] (via [CborInteger.ofUnsigned]) in this map.
+         *
+         * @param key The signed [Long] whose two's-complement bits represent the unsigned 64-bit integer key.
+         * @param value The signed 64-bit integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun putUnsignedKey(key: Long, value: Long): CborDataItem? =
             put(CborInteger.ofUnsigned(key), CborInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborFloat] with the unsigned 64-bit integer key [key] (via [CborInteger.ofUnsigned]) in this map.
+         *
+         * @param key The signed [Long] whose two's-complement bits represent the unsigned 64-bit integer key.
+         * @param value The 32-bit floating-point value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun putUnsignedKey(key: Long, value: Float): CborDataItem? =
             put(CborInteger.ofUnsigned(key), CborFloat(value))
 
+        /**
+         * Associates [value] wrapped as a [CborFloat] with the unsigned 64-bit integer key [key] (via [CborInteger.ofUnsigned]) in this map.
+         *
+         * @param key The signed [Long] whose two's-complement bits represent the unsigned 64-bit integer key.
+         * @param value The 64-bit floating-point value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun putUnsignedKey(key: Long, value: Double): CborDataItem? =
             put(CborInteger.ofUnsigned(key), CborFloat(value))
 
+        /**
+         * Associates [value] encoded via [CborInteger.fromBigInteger] with the unsigned 64-bit integer key [key] (via [CborInteger.ofUnsigned]) in this map.
+         *
+         * @param key The signed [Long] whose two's-complement bits represent the unsigned 64-bit integer key.
+         * @param value The arbitrary-precision integer value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun putUnsignedKey(key: Long, value: BigInteger): CborDataItem? =
             put(CborInteger.ofUnsigned(key), CborInteger.fromBigInteger(value))
 
+        /**
+         * Associates [value] wrapped as a [CborTextString] with the unsigned 64-bit integer key [key] (via [CborInteger.ofUnsigned]) in this map.
+         *
+         * @param key The signed [Long] whose two's-complement bits represent the unsigned 64-bit integer key.
+         * @param value The UTF-8 text string value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         * @throws CborException If this map is backed by a [CanonicalMap] and the entry cannot be canonicalized.
+         */
         public fun putUnsignedKey(key: Long, value: String): CborDataItem? =
             put(CborInteger.ofUnsigned(key), CborTextString(value))
 
+        /**
+         * Associates [value] wrapped as a [CborByteString] with the unsigned 64-bit integer key [key] (via [CborInteger.ofUnsigned]) in this map.
+         *
+         * @param key The signed [Long] whose two's-complement bits represent the unsigned 64-bit integer key.
+         * @param value The byte array value to store.
+         * @return The previous value associated with [key], or `null` if none existed.
+         * @throws UnsupportedOperationException If this map is unmodifiable.
+         */
         public fun putUnsignedKey(key: Long, value: ByteArray): CborDataItem? =
             put(CborInteger.ofUnsigned(key), CborByteString(value))
 
@@ -1590,703 +3316,2456 @@ public class CborMap
             return if (isUntaggedNullOrUndefined(item)) null else item
         }
 
+        /**
+         * Returns the required boolean value for the CBOR key [key].
+         *
+         * Expects a [CborSimpleValue] boolean (`true` or `false`).
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded boolean value.
+         * @throws CborException If [key] is missing or its value is not a CBOR boolean.
+         */
         @Throws(CborException::class)
         public fun getBoolean(key: CborDataItem): Boolean = extractStrictBoolean(requireEntry(key), "key $key")
 
+        /**
+         * Returns the required boolean value for the text string key [key] (as [CborTextString]).
+         *
+         * Expects a [CborSimpleValue] boolean (`true` or `false`).
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded boolean value.
+         * @throws CborException If [key] is missing or its value is not a CBOR boolean.
+         */
         @Throws(CborException::class)
         public fun getBoolean(key: String): Boolean = getBoolean(CborTextString(key))
 
+        /**
+         * Returns the required boolean value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborSimpleValue] boolean (`true` or `false`).
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded boolean value.
+         * @throws CborException If [key] is missing or its value is not a CBOR boolean.
+         */
         @Throws(CborException::class)
         public fun getBoolean(key: Int): Boolean = getBoolean(CborInteger(key))
 
+        /**
+         * Returns the required boolean value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborSimpleValue] boolean (`true` or `false`).
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded boolean value.
+         * @throws CborException If [key] is missing or its value is not a CBOR boolean.
+         */
         @Throws(CborException::class)
         public fun getBoolean(key: Long): Boolean = getBoolean(CborInteger(key))
 
+        /**
+         * Returns the required boolean value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborSimpleValue] boolean (`true` or `false`).
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded boolean value.
+         * @throws CborException If [key] is missing or its value is not a CBOR boolean.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getBoolean(key: UInt): Boolean = getBoolean(CborInteger(key))
 
+        /**
+         * Returns the required boolean value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborSimpleValue] boolean (`true` or `false`).
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded boolean value.
+         * @throws CborException If [key] is missing or its value is not a CBOR boolean.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getBoolean(key: ULong): Boolean = getBoolean(CborInteger(key))
 
+        /**
+         * Returns the boolean value for the CBOR key [key], or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborSimpleValue] boolean (`true` or `false`).
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded boolean value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a CBOR boolean.
+         */
         @Throws(CborException::class)
         public fun getBooleanOrNull(key: CborDataItem): Boolean? =
             optionalEntry(key)?.let { extractStrictBoolean(it, "key $key") }
 
+        /**
+         * Returns the boolean value for the text string key [key] (as [CborTextString]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborSimpleValue] boolean (`true` or `false`).
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded boolean value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a CBOR boolean.
+         */
         @Throws(CborException::class)
         public fun getBooleanOrNull(key: String): Boolean? = getBooleanOrNull(CborTextString(key))
 
+        /**
+         * Returns the boolean value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborSimpleValue] boolean (`true` or `false`).
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded boolean value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a CBOR boolean.
+         */
         @Throws(CborException::class)
         public fun getBooleanOrNull(key: Int): Boolean? = getBooleanOrNull(CborInteger(key))
 
+        /**
+         * Returns the boolean value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborSimpleValue] boolean (`true` or `false`).
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded boolean value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a CBOR boolean.
+         */
         @Throws(CborException::class)
         public fun getBooleanOrNull(key: Long): Boolean? = getBooleanOrNull(CborInteger(key))
 
+        /**
+         * Returns the boolean value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborSimpleValue] boolean (`true` or `false`).
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded boolean value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a CBOR boolean.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getBooleanOrNull(key: UInt): Boolean? = getBooleanOrNull(CborInteger(key))
 
+        /**
+         * Returns the boolean value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborSimpleValue] boolean (`true` or `false`).
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded boolean value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a CBOR boolean.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getBooleanOrNull(key: ULong): Boolean? = getBooleanOrNull(CborInteger(key))
 
+        /**
+         * Returns the required signed [Byte] value for the CBOR key [key].
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Byte] range.
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [Byte] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [Byte] range.
+         */
         @Throws(CborException::class)
         public fun getByte(key: CborDataItem): Byte = extractStrictByte(requireEntry(key), "key $key")
 
+        /**
+         * Returns the required signed [Byte] value for the text string key [key] (as [CborTextString]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Byte] range.
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [Byte] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [Byte] range.
+         */
         @Throws(CborException::class)
         public fun getByte(key: String): Byte = getByte(CborTextString(key))
 
+        /**
+         * Returns the required signed [Byte] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Byte] range.
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [Byte] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [Byte] range.
+         */
         @Throws(CborException::class)
         public fun getByte(key: Int): Byte = getByte(CborInteger(key))
 
+        /**
+         * Returns the required signed [Byte] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Byte] range.
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [Byte] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [Byte] range.
+         */
         @Throws(CborException::class)
         public fun getByte(key: Long): Byte = getByte(CborInteger(key))
 
+        /**
+         * Returns the required signed [Byte] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Byte] range.
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [Byte] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [Byte] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getByte(key: UInt): Byte = getByte(CborInteger(key))
 
+        /**
+         * Returns the required signed [Byte] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Byte] range.
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [Byte] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [Byte] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getByte(key: ULong): Byte = getByte(CborInteger(key))
 
+        /**
+         * Returns the signed [Byte] value for the CBOR key [key], or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Byte] range.
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [Byte] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [Byte] range.
+         */
         @Throws(CborException::class)
         public fun getByteOrNull(key: CborDataItem): Byte? =
             optionalEntry(key)?.let { extractStrictByte(it, "key $key") }
 
+        /**
+         * Returns the signed [Byte] value for the text string key [key] (as [CborTextString]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Byte] range.
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [Byte] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [Byte] range.
+         */
         @Throws(CborException::class)
         public fun getByteOrNull(key: String): Byte? = getByteOrNull(CborTextString(key))
 
+        /**
+         * Returns the signed [Byte] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Byte] range.
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [Byte] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [Byte] range.
+         */
         @Throws(CborException::class)
         public fun getByteOrNull(key: Int): Byte? = getByteOrNull(CborInteger(key))
 
+        /**
+         * Returns the signed [Byte] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Byte] range.
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [Byte] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [Byte] range.
+         */
         @Throws(CborException::class)
         public fun getByteOrNull(key: Long): Byte? = getByteOrNull(CborInteger(key))
 
+        /**
+         * Returns the signed [Byte] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Byte] range.
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [Byte] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [Byte] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getByteOrNull(key: UInt): Byte? = getByteOrNull(CborInteger(key))
 
+        /**
+         * Returns the signed [Byte] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Byte] range.
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [Byte] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [Byte] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getByteOrNull(key: ULong): Byte? = getByteOrNull(CborInteger(key))
 
+        /**
+         * Returns the required signed [Short] value for the CBOR key [key].
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Short] range.
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [Short] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [Short] range.
+         */
         @Throws(CborException::class)
         public fun getShort(key: CborDataItem): Short = extractStrictShort(requireEntry(key), "key $key")
 
+        /**
+         * Returns the required signed [Short] value for the text string key [key] (as [CborTextString]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Short] range.
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [Short] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [Short] range.
+         */
         @Throws(CborException::class)
         public fun getShort(key: String): Short = getShort(CborTextString(key))
 
+        /**
+         * Returns the required signed [Short] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Short] range.
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [Short] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [Short] range.
+         */
         @Throws(CborException::class)
         public fun getShort(key: Int): Short = getShort(CborInteger(key))
 
+        /**
+         * Returns the required signed [Short] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Short] range.
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [Short] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [Short] range.
+         */
         @Throws(CborException::class)
         public fun getShort(key: Long): Short = getShort(CborInteger(key))
 
+        /**
+         * Returns the required signed [Short] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Short] range.
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [Short] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [Short] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getShort(key: UInt): Short = getShort(CborInteger(key))
 
+        /**
+         * Returns the required signed [Short] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Short] range.
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [Short] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [Short] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getShort(key: ULong): Short = getShort(CborInteger(key))
 
+        /**
+         * Returns the signed [Short] value for the CBOR key [key], or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Short] range.
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [Short] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [Short] range.
+         */
         @Throws(CborException::class)
         public fun getShortOrNull(key: CborDataItem): Short? =
             optionalEntry(key)?.let { extractStrictShort(it, "key $key") }
 
+        /**
+         * Returns the signed [Short] value for the text string key [key] (as [CborTextString]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Short] range.
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [Short] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [Short] range.
+         */
         @Throws(CborException::class)
         public fun getShortOrNull(key: String): Short? = getShortOrNull(CborTextString(key))
 
+        /**
+         * Returns the signed [Short] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Short] range.
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [Short] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [Short] range.
+         */
         @Throws(CborException::class)
         public fun getShortOrNull(key: Int): Short? = getShortOrNull(CborInteger(key))
 
+        /**
+         * Returns the signed [Short] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Short] range.
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [Short] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [Short] range.
+         */
         @Throws(CborException::class)
         public fun getShortOrNull(key: Long): Short? = getShortOrNull(CborInteger(key))
 
+        /**
+         * Returns the signed [Short] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Short] range.
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [Short] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [Short] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getShortOrNull(key: UInt): Short? = getShortOrNull(CborInteger(key))
 
+        /**
+         * Returns the signed [Short] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Short] range.
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [Short] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [Short] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getShortOrNull(key: ULong): Short? = getShortOrNull(CborInteger(key))
 
+        /**
+         * Returns the required signed [Int] value for the CBOR key [key].
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Int] range.
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [Int] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [Int] range.
+         */
         @Throws(CborException::class)
         public fun getInt(key: CborDataItem): Int = extractStrictInt(requireEntry(key), "key $key")
 
+        /**
+         * Returns the required signed [Int] value for the text string key [key] (as [CborTextString]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Int] range.
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [Int] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [Int] range.
+         */
         @Throws(CborException::class)
         public fun getInt(key: String): Int = getInt(CborTextString(key))
 
+        /**
+         * Returns the required signed [Int] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Int] range.
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [Int] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [Int] range.
+         */
         @Throws(CborException::class)
         public fun getInt(key: Int): Int = getInt(CborInteger(key))
 
+        /**
+         * Returns the required signed [Int] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Int] range.
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [Int] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [Int] range.
+         */
         @Throws(CborException::class)
         public fun getInt(key: Long): Int = getInt(CborInteger(key))
 
+        /**
+         * Returns the required signed [Int] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Int] range.
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [Int] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [Int] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getInt(key: UInt): Int = getInt(CborInteger(key))
 
+        /**
+         * Returns the required signed [Int] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Int] range.
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [Int] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [Int] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getInt(key: ULong): Int = getInt(CborInteger(key))
 
+        /**
+         * Returns the signed [Int] value for the CBOR key [key], or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Int] range.
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [Int] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [Int] range.
+         */
         @Throws(CborException::class)
         public fun getIntOrNull(key: CborDataItem): Int? =
             optionalEntry(key)?.let { extractStrictInt(it, "key $key") }
 
+        /**
+         * Returns the signed [Int] value for the text string key [key] (as [CborTextString]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Int] range.
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [Int] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [Int] range.
+         */
         @Throws(CborException::class)
         public fun getIntOrNull(key: String): Int? = getIntOrNull(CborTextString(key))
 
+        /**
+         * Returns the signed [Int] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Int] range.
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [Int] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [Int] range.
+         */
         @Throws(CborException::class)
         public fun getIntOrNull(key: Int): Int? = getIntOrNull(CborInteger(key))
 
+        /**
+         * Returns the signed [Int] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Int] range.
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [Int] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [Int] range.
+         */
         @Throws(CborException::class)
         public fun getIntOrNull(key: Long): Int? = getIntOrNull(CborInteger(key))
 
+        /**
+         * Returns the signed [Int] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Int] range.
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [Int] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [Int] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getIntOrNull(key: UInt): Int? = getIntOrNull(CborInteger(key))
 
+        /**
+         * Returns the signed [Int] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Int] range.
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [Int] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [Int] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getIntOrNull(key: ULong): Int? = getIntOrNull(CborInteger(key))
 
+        /**
+         * Returns the required signed [Long] value for the CBOR key [key].
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Long] range.
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [Long] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [Long] range.
+         */
         @Throws(CborException::class)
         public fun getLong(key: CborDataItem): Long = extractStrictLong(requireEntry(key), "key $key")
 
+        /**
+         * Returns the required signed [Long] value for the text string key [key] (as [CborTextString]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Long] range.
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [Long] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [Long] range.
+         */
         @Throws(CborException::class)
         public fun getLong(key: String): Long = getLong(CborTextString(key))
 
+        /**
+         * Returns the required signed [Long] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Long] range.
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [Long] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [Long] range.
+         */
         @Throws(CborException::class)
         public fun getLong(key: Int): Long = getLong(CborInteger(key))
 
+        /**
+         * Returns the required signed [Long] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Long] range.
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [Long] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [Long] range.
+         */
         @Throws(CborException::class)
         public fun getLong(key: Long): Long = getLong(CborInteger(key))
 
+        /**
+         * Returns the required signed [Long] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Long] range.
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [Long] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [Long] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getLong(key: UInt): Long = getLong(CborInteger(key))
 
+        /**
+         * Returns the required signed [Long] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Long] range.
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [Long] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [Long] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getLong(key: ULong): Long = getLong(CborInteger(key))
 
+        /**
+         * Returns the signed [Long] value for the CBOR key [key], or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Long] range.
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [Long] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [Long] range.
+         */
         @Throws(CborException::class)
         public fun getLongOrNull(key: CborDataItem): Long? =
             optionalEntry(key)?.let { extractStrictLong(it, "key $key") }
 
+        /**
+         * Returns the signed [Long] value for the text string key [key] (as [CborTextString]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Long] range.
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [Long] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [Long] range.
+         */
         @Throws(CborException::class)
         public fun getLongOrNull(key: String): Long? = getLongOrNull(CborTextString(key))
 
+        /**
+         * Returns the signed [Long] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Long] range.
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [Long] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [Long] range.
+         */
         @Throws(CborException::class)
         public fun getLongOrNull(key: Int): Long? = getLongOrNull(CborInteger(key))
 
+        /**
+         * Returns the signed [Long] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Long] range.
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [Long] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [Long] range.
+         */
         @Throws(CborException::class)
         public fun getLongOrNull(key: Long): Long? = getLongOrNull(CborInteger(key))
 
+        /**
+         * Returns the signed [Long] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Long] range.
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [Long] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [Long] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getLongOrNull(key: UInt): Long? = getLongOrNull(CborInteger(key))
 
+        /**
+         * Returns the signed [Long] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [Long] range.
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [Long] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [Long] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getLongOrNull(key: ULong): Long? = getLongOrNull(CborInteger(key))
 
+        /**
+         * Returns the required unsigned [UByte] value for the CBOR key [key].
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UByte] range. When called from Java, returns the unsigned 8-bit value as a signed `byte` bit pattern.
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [UByte] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [UByte] range.
+         */
         @JvmName("getUByte")
         @Throws(CborException::class)
         public fun getUByte(key: CborDataItem): UByte = extractStrictUByte(requireEntry(key), "key $key")
 
+        /**
+         * Returns the required unsigned [UByte] value for the text string key [key] (as [CborTextString]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UByte] range. When called from Java, returns the unsigned 8-bit value as a signed `byte` bit pattern.
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [UByte] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [UByte] range.
+         */
         @JvmName("getUByte")
         @Throws(CborException::class)
         public fun getUByte(key: String): UByte = getUByte(CborTextString(key))
 
+        /**
+         * Returns the required unsigned [UByte] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UByte] range. When called from Java, returns the unsigned 8-bit value as a signed `byte` bit pattern.
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [UByte] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [UByte] range.
+         */
         @JvmName("getUByte")
         @Throws(CborException::class)
         public fun getUByte(key: Int): UByte = getUByte(CborInteger(key))
 
+        /**
+         * Returns the required unsigned [UByte] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UByte] range. When called from Java, returns the unsigned 8-bit value as a signed `byte` bit pattern.
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [UByte] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [UByte] range.
+         */
         @JvmName("getUByte")
         @Throws(CborException::class)
         public fun getUByte(key: Long): UByte = getUByte(CborInteger(key))
 
+        /**
+         * Returns the required unsigned [UByte] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UByte] range.
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [UByte] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [UByte] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getUByte(key: UInt): UByte = getUByte(CborInteger(key))
 
+        /**
+         * Returns the required unsigned [UByte] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UByte] range.
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [UByte] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [UByte] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getUByte(key: ULong): UByte = getUByte(CborInteger(key))
 
+        /**
+         * Returns the unsigned [UByte] value for the CBOR key [key], or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UByte] range.
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [UByte] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [UByte] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getUByteOrNull(key: CborDataItem): UByte? =
             optionalEntry(key)?.let { extractStrictUByte(it, "key $key") }
 
+        /**
+         * Returns the unsigned [UByte] value for the text string key [key] (as [CborTextString]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UByte] range.
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [UByte] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [UByte] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getUByteOrNull(key: String): UByte? = getUByteOrNull(CborTextString(key))
 
+        /**
+         * Returns the unsigned [UByte] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UByte] range.
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [UByte] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [UByte] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getUByteOrNull(key: Int): UByte? = getUByteOrNull(CborInteger(key))
 
+        /**
+         * Returns the unsigned [UByte] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UByte] range.
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [UByte] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [UByte] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getUByteOrNull(key: Long): UByte? = getUByteOrNull(CborInteger(key))
 
+        /**
+         * Returns the unsigned [UByte] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UByte] range.
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [UByte] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [UByte] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getUByteOrNull(key: UInt): UByte? = getUByteOrNull(CborInteger(key))
 
+        /**
+         * Returns the unsigned [UByte] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UByte] range.
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [UByte] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [UByte] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getUByteOrNull(key: ULong): UByte? = getUByteOrNull(CborInteger(key))
 
+        /**
+         * Returns the required unsigned [UShort] value for the CBOR key [key].
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UShort] range. When called from Java, returns the unsigned 16-bit value as a signed `short` bit pattern.
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [UShort] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [UShort] range.
+         */
         @JvmName("getUShort")
         @Throws(CborException::class)
         public fun getUShort(key: CborDataItem): UShort = extractStrictUShort(requireEntry(key), "key $key")
 
+        /**
+         * Returns the required unsigned [UShort] value for the text string key [key] (as [CborTextString]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UShort] range. When called from Java, returns the unsigned 16-bit value as a signed `short` bit pattern.
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [UShort] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [UShort] range.
+         */
         @JvmName("getUShort")
         @Throws(CborException::class)
         public fun getUShort(key: String): UShort = getUShort(CborTextString(key))
 
+        /**
+         * Returns the required unsigned [UShort] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UShort] range. When called from Java, returns the unsigned 16-bit value as a signed `short` bit pattern.
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [UShort] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [UShort] range.
+         */
         @JvmName("getUShort")
         @Throws(CborException::class)
         public fun getUShort(key: Int): UShort = getUShort(CborInteger(key))
 
+        /**
+         * Returns the required unsigned [UShort] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UShort] range. When called from Java, returns the unsigned 16-bit value as a signed `short` bit pattern.
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [UShort] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [UShort] range.
+         */
         @JvmName("getUShort")
         @Throws(CborException::class)
         public fun getUShort(key: Long): UShort = getUShort(CborInteger(key))
 
+        /**
+         * Returns the required unsigned [UShort] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UShort] range.
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [UShort] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [UShort] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getUShort(key: UInt): UShort = getUShort(CborInteger(key))
 
+        /**
+         * Returns the required unsigned [UShort] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UShort] range.
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [UShort] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [UShort] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getUShort(key: ULong): UShort = getUShort(CborInteger(key))
 
+        /**
+         * Returns the unsigned [UShort] value for the CBOR key [key], or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UShort] range.
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [UShort] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [UShort] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getUShortOrNull(key: CborDataItem): UShort? =
             optionalEntry(key)?.let { extractStrictUShort(it, "key $key") }
 
+        /**
+         * Returns the unsigned [UShort] value for the text string key [key] (as [CborTextString]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UShort] range.
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [UShort] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [UShort] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getUShortOrNull(key: String): UShort? = getUShortOrNull(CborTextString(key))
 
+        /**
+         * Returns the unsigned [UShort] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UShort] range.
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [UShort] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [UShort] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getUShortOrNull(key: Int): UShort? = getUShortOrNull(CborInteger(key))
 
+        /**
+         * Returns the unsigned [UShort] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UShort] range.
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [UShort] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [UShort] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getUShortOrNull(key: Long): UShort? = getUShortOrNull(CborInteger(key))
 
+        /**
+         * Returns the unsigned [UShort] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UShort] range.
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [UShort] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [UShort] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getUShortOrNull(key: UInt): UShort? = getUShortOrNull(CborInteger(key))
 
+        /**
+         * Returns the unsigned [UShort] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UShort] range.
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [UShort] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [UShort] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getUShortOrNull(key: ULong): UShort? = getUShortOrNull(CborInteger(key))
 
+        /**
+         * Returns the required unsigned [UInt] value for the CBOR key [key].
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UInt] range. When called from Java, returns the unsigned 32-bit value as a signed `int` bit pattern.
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [UInt] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [UInt] range.
+         */
         @JvmName("getUInt")
         @Throws(CborException::class)
         public fun getUInt(key: CborDataItem): UInt = extractStrictUInt(requireEntry(key), "key $key")
 
+        /**
+         * Returns the required unsigned [UInt] value for the text string key [key] (as [CborTextString]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UInt] range. When called from Java, returns the unsigned 32-bit value as a signed `int` bit pattern.
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [UInt] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [UInt] range.
+         */
         @JvmName("getUInt")
         @Throws(CborException::class)
         public fun getUInt(key: String): UInt = getUInt(CborTextString(key))
 
+        /**
+         * Returns the required unsigned [UInt] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UInt] range. When called from Java, returns the unsigned 32-bit value as a signed `int` bit pattern.
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [UInt] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [UInt] range.
+         */
         @JvmName("getUInt")
         @Throws(CborException::class)
         public fun getUInt(key: Int): UInt = getUInt(CborInteger(key))
 
+        /**
+         * Returns the required unsigned [UInt] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UInt] range. When called from Java, returns the unsigned 32-bit value as a signed `int` bit pattern.
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [UInt] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [UInt] range.
+         */
         @JvmName("getUInt")
         @Throws(CborException::class)
         public fun getUInt(key: Long): UInt = getUInt(CborInteger(key))
 
+        /**
+         * Returns the required unsigned [UInt] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UInt] range.
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [UInt] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [UInt] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getUInt(key: UInt): UInt = getUInt(CborInteger(key))
 
+        /**
+         * Returns the required unsigned [UInt] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UInt] range.
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [UInt] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [UInt] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getUInt(key: ULong): UInt = getUInt(CborInteger(key))
 
+        /**
+         * Returns the unsigned [UInt] value for the CBOR key [key], or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UInt] range.
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [UInt] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [UInt] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getUIntOrNull(key: CborDataItem): UInt? =
             optionalEntry(key)?.let { extractStrictUInt(it, "key $key") }
 
+        /**
+         * Returns the unsigned [UInt] value for the text string key [key] (as [CborTextString]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UInt] range.
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [UInt] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [UInt] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getUIntOrNull(key: String): UInt? = getUIntOrNull(CborTextString(key))
 
+        /**
+         * Returns the unsigned [UInt] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UInt] range.
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [UInt] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [UInt] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getUIntOrNull(key: Int): UInt? = getUIntOrNull(CborInteger(key))
 
+        /**
+         * Returns the unsigned [UInt] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UInt] range.
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [UInt] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [UInt] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getUIntOrNull(key: Long): UInt? = getUIntOrNull(CborInteger(key))
 
+        /**
+         * Returns the unsigned [UInt] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UInt] range.
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [UInt] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [UInt] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getUIntOrNull(key: UInt): UInt? = getUIntOrNull(CborInteger(key))
 
+        /**
+         * Returns the unsigned [UInt] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [UInt] range.
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [UInt] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [UInt] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getUIntOrNull(key: ULong): UInt? = getUIntOrNull(CborInteger(key))
 
+        /**
+         * Returns the required unsigned [ULong] value for the CBOR key [key].
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [ULong] range. When called from Java, returns the unsigned 64-bit value as a signed `long` bit pattern.
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [ULong] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [ULong] range.
+         */
         @JvmName("getULong")
         @Throws(CborException::class)
         public fun getULong(key: CborDataItem): ULong = extractStrictULong(requireEntry(key), "key $key")
 
+        /**
+         * Returns the required unsigned [ULong] value for the text string key [key] (as [CborTextString]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [ULong] range. When called from Java, returns the unsigned 64-bit value as a signed `long` bit pattern.
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [ULong] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [ULong] range.
+         */
         @JvmName("getULong")
         @Throws(CborException::class)
         public fun getULong(key: String): ULong = getULong(CborTextString(key))
 
+        /**
+         * Returns the required unsigned [ULong] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [ULong] range. When called from Java, returns the unsigned 64-bit value as a signed `long` bit pattern.
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [ULong] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [ULong] range.
+         */
         @JvmName("getULong")
         @Throws(CborException::class)
         public fun getULong(key: Int): ULong = getULong(CborInteger(key))
 
+        /**
+         * Returns the required unsigned [ULong] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [ULong] range. When called from Java, returns the unsigned 64-bit value as a signed `long` bit pattern.
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [ULong] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [ULong] range.
+         */
         @JvmName("getULong")
         @Throws(CborException::class)
         public fun getULong(key: Long): ULong = getULong(CborInteger(key))
 
+        /**
+         * Returns the required unsigned [ULong] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [ULong] range.
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [ULong] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [ULong] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getULong(key: UInt): ULong = getULong(CborInteger(key))
 
+        /**
+         * Returns the required unsigned [ULong] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [ULong] range.
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [ULong] value.
+         * @throws CborException If [key] is missing or its value is not an integer within [ULong] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getULong(key: ULong): ULong = getULong(CborInteger(key))
 
+        /**
+         * Returns the unsigned [ULong] value for the CBOR key [key], or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [ULong] range.
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [ULong] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [ULong] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getULongOrNull(key: CborDataItem): ULong? =
             optionalEntry(key)?.let { extractStrictULong(it, "key $key") }
 
+        /**
+         * Returns the unsigned [ULong] value for the text string key [key] (as [CborTextString]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [ULong] range.
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [ULong] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [ULong] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getULongOrNull(key: String): ULong? = getULongOrNull(CborTextString(key))
 
+        /**
+         * Returns the unsigned [ULong] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [ULong] range.
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [ULong] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [ULong] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getULongOrNull(key: Int): ULong? = getULongOrNull(CborInteger(key))
 
+        /**
+         * Returns the unsigned [ULong] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [ULong] range.
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [ULong] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [ULong] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getULongOrNull(key: Long): ULong? = getULongOrNull(CborInteger(key))
 
+        /**
+         * Returns the unsigned [ULong] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [ULong] range.
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [ULong] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [ULong] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getULongOrNull(key: UInt): ULong? = getULongOrNull(CborInteger(key))
 
+        /**
+         * Returns the unsigned [ULong] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum] within [ULong] range.
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [ULong] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not an integer within [ULong] range.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getULongOrNull(key: ULong): ULong? = getULongOrNull(CborInteger(key))
 
+        /**
+         * Returns the required [BigInteger] value for the CBOR key [key].
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum].
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [BigInteger] value.
+         * @throws CborException If [key] is missing or its value is not a CBOR integer or `Tag 2`/`Tag 3` bignum.
+         */
         @Throws(CborException::class)
         public fun getBigInteger(key: CborDataItem): BigInteger = extractStrictBigInteger(requireEntry(key), "key $key")
 
+        /**
+         * Returns the required [BigInteger] value for the text string key [key] (as [CborTextString]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum].
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [BigInteger] value.
+         * @throws CborException If [key] is missing or its value is not a CBOR integer or `Tag 2`/`Tag 3` bignum.
+         */
         @Throws(CborException::class)
         public fun getBigInteger(key: String): BigInteger = getBigInteger(CborTextString(key))
 
+        /**
+         * Returns the required [BigInteger] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum].
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [BigInteger] value.
+         * @throws CborException If [key] is missing or its value is not a CBOR integer or `Tag 2`/`Tag 3` bignum.
+         */
         @Throws(CborException::class)
         public fun getBigInteger(key: Int): BigInteger = getBigInteger(CborInteger(key))
 
+        /**
+         * Returns the required [BigInteger] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum].
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [BigInteger] value.
+         * @throws CborException If [key] is missing or its value is not a CBOR integer or `Tag 2`/`Tag 3` bignum.
+         */
         @Throws(CborException::class)
         public fun getBigInteger(key: Long): BigInteger = getBigInteger(CborInteger(key))
 
+        /**
+         * Returns the required [BigInteger] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum].
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [BigInteger] value.
+         * @throws CborException If [key] is missing or its value is not a CBOR integer or `Tag 2`/`Tag 3` bignum.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getBigInteger(key: UInt): BigInteger = getBigInteger(CborInteger(key))
 
+        /**
+         * Returns the required [BigInteger] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum].
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [BigInteger] value.
+         * @throws CborException If [key] is missing or its value is not a CBOR integer or `Tag 2`/`Tag 3` bignum.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getBigInteger(key: ULong): BigInteger = getBigInteger(CborInteger(key))
 
+        /**
+         * Returns the [BigInteger] value for the CBOR key [key], or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum].
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [BigInteger] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a CBOR integer or `Tag 2`/`Tag 3` bignum.
+         */
         @Throws(CborException::class)
         public fun getBigIntegerOrNull(key: CborDataItem): BigInteger? =
             optionalEntry(key)?.let { extractStrictBigInteger(it, "key $key") }
 
+        /**
+         * Returns the [BigInteger] value for the text string key [key] (as [CborTextString]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum].
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [BigInteger] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a CBOR integer or `Tag 2`/`Tag 3` bignum.
+         */
         @Throws(CborException::class)
         public fun getBigIntegerOrNull(key: String): BigInteger? = getBigIntegerOrNull(CborTextString(key))
 
+        /**
+         * Returns the [BigInteger] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum].
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [BigInteger] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a CBOR integer or `Tag 2`/`Tag 3` bignum.
+         */
         @Throws(CborException::class)
         public fun getBigIntegerOrNull(key: Int): BigInteger? = getBigIntegerOrNull(CborInteger(key))
 
+        /**
+         * Returns the [BigInteger] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum].
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [BigInteger] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a CBOR integer or `Tag 2`/`Tag 3` bignum.
+         */
         @Throws(CborException::class)
         public fun getBigIntegerOrNull(key: Long): BigInteger? = getBigIntegerOrNull(CborInteger(key))
 
+        /**
+         * Returns the [BigInteger] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum].
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [BigInteger] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a CBOR integer or `Tag 2`/`Tag 3` bignum.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getBigIntegerOrNull(key: UInt): BigInteger? = getBigIntegerOrNull(CborInteger(key))
 
+        /**
+         * Returns the [BigInteger] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Accepts a [CborInteger] or `Tag 2`/`Tag 3` [CborBignum].
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [BigInteger] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a CBOR integer or `Tag 2`/`Tag 3` bignum.
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getBigIntegerOrNull(key: ULong): BigInteger? = getBigIntegerOrNull(CborInteger(key))
 
+        /**
+         * Returns the required [Float] value for the CBOR key [key].
+         *
+         * Expects a [CborFloat] and returns its [CborFloat.floatValue].
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [Float] value.
+         * @throws CborException If [key] is missing or its value is not a [CborFloat].
+         */
         @Throws(CborException::class)
         public fun getFloat(key: CborDataItem): Float = extractStrictFloat(requireEntry(key), "key $key").floatValue
 
+        /**
+         * Returns the required [Float] value for the text string key [key] (as [CborTextString]).
+         *
+         * Expects a [CborFloat] and returns its [CborFloat.floatValue].
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [Float] value.
+         * @throws CborException If [key] is missing or its value is not a [CborFloat].
+         */
         @Throws(CborException::class)
         public fun getFloat(key: String): Float = getFloat(CborTextString(key))
 
+        /**
+         * Returns the required [Float] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborFloat] and returns its [CborFloat.floatValue].
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [Float] value.
+         * @throws CborException If [key] is missing or its value is not a [CborFloat].
+         */
         @Throws(CborException::class)
         public fun getFloat(key: Int): Float = getFloat(CborInteger(key))
 
+        /**
+         * Returns the required [Float] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborFloat] and returns its [CborFloat.floatValue].
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [Float] value.
+         * @throws CborException If [key] is missing or its value is not a [CborFloat].
+         */
         @Throws(CborException::class)
         public fun getFloat(key: Long): Float = getFloat(CborInteger(key))
 
+        /**
+         * Returns the required [Float] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborFloat] and returns its [CborFloat.floatValue].
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [Float] value.
+         * @throws CborException If [key] is missing or its value is not a [CborFloat].
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getFloat(key: UInt): Float = getFloat(CborInteger(key))
 
+        /**
+         * Returns the required [Float] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborFloat] and returns its [CborFloat.floatValue].
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [Float] value.
+         * @throws CborException If [key] is missing or its value is not a [CborFloat].
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getFloat(key: ULong): Float = getFloat(CborInteger(key))
 
+        /**
+         * Returns the [Float] value for the CBOR key [key], or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborFloat] and returns its [CborFloat.floatValue].
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [Float] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborFloat].
+         */
         @Throws(CborException::class)
         public fun getFloatOrNull(key: CborDataItem): Float? =
             optionalEntry(key)?.let { extractStrictFloat(it, "key $key").floatValue }
 
+        /**
+         * Returns the [Float] value for the text string key [key] (as [CborTextString]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborFloat] and returns its [CborFloat.floatValue].
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [Float] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborFloat].
+         */
         @Throws(CborException::class)
         public fun getFloatOrNull(key: String): Float? = getFloatOrNull(CborTextString(key))
 
+        /**
+         * Returns the [Float] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborFloat] and returns its [CborFloat.floatValue].
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [Float] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborFloat].
+         */
         @Throws(CborException::class)
         public fun getFloatOrNull(key: Int): Float? = getFloatOrNull(CborInteger(key))
 
+        /**
+         * Returns the [Float] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborFloat] and returns its [CborFloat.floatValue].
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [Float] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborFloat].
+         */
         @Throws(CborException::class)
         public fun getFloatOrNull(key: Long): Float? = getFloatOrNull(CborInteger(key))
 
+        /**
+         * Returns the [Float] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborFloat] and returns its [CborFloat.floatValue].
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [Float] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborFloat].
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getFloatOrNull(key: UInt): Float? = getFloatOrNull(CborInteger(key))
 
+        /**
+         * Returns the [Float] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborFloat] and returns its [CborFloat.floatValue].
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [Float] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborFloat].
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getFloatOrNull(key: ULong): Float? = getFloatOrNull(CborInteger(key))
 
+        /**
+         * Returns the required [Double] value for the CBOR key [key].
+         *
+         * Expects a [CborFloat] and returns its [CborFloat.doubleValue].
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [Double] value.
+         * @throws CborException If [key] is missing or its value is not a [CborFloat].
+         */
         @Throws(CborException::class)
         public fun getDouble(key: CborDataItem): Double = extractStrictFloat(requireEntry(key), "key $key").doubleValue
 
+        /**
+         * Returns the required [Double] value for the text string key [key] (as [CborTextString]).
+         *
+         * Expects a [CborFloat] and returns its [CborFloat.doubleValue].
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [Double] value.
+         * @throws CborException If [key] is missing or its value is not a [CborFloat].
+         */
         @Throws(CborException::class)
         public fun getDouble(key: String): Double = getDouble(CborTextString(key))
 
+        /**
+         * Returns the required [Double] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborFloat] and returns its [CborFloat.doubleValue].
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [Double] value.
+         * @throws CborException If [key] is missing or its value is not a [CborFloat].
+         */
         @Throws(CborException::class)
         public fun getDouble(key: Int): Double = getDouble(CborInteger(key))
 
+        /**
+         * Returns the required [Double] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborFloat] and returns its [CborFloat.doubleValue].
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [Double] value.
+         * @throws CborException If [key] is missing or its value is not a [CborFloat].
+         */
         @Throws(CborException::class)
         public fun getDouble(key: Long): Double = getDouble(CborInteger(key))
 
+        /**
+         * Returns the required [Double] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborFloat] and returns its [CborFloat.doubleValue].
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [Double] value.
+         * @throws CborException If [key] is missing or its value is not a [CborFloat].
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getDouble(key: UInt): Double = getDouble(CborInteger(key))
 
+        /**
+         * Returns the required [Double] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborFloat] and returns its [CborFloat.doubleValue].
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [Double] value.
+         * @throws CborException If [key] is missing or its value is not a [CborFloat].
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getDouble(key: ULong): Double = getDouble(CborInteger(key))
 
+        /**
+         * Returns the [Double] value for the CBOR key [key], or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborFloat] and returns its [CborFloat.doubleValue].
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [Double] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborFloat].
+         */
         @Throws(CborException::class)
         public fun getDoubleOrNull(key: CborDataItem): Double? =
             optionalEntry(key)?.let { extractStrictFloat(it, "key $key").doubleValue }
 
+        /**
+         * Returns the [Double] value for the text string key [key] (as [CborTextString]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborFloat] and returns its [CborFloat.doubleValue].
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [Double] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborFloat].
+         */
         @Throws(CborException::class)
         public fun getDoubleOrNull(key: String): Double? = getDoubleOrNull(CborTextString(key))
 
+        /**
+         * Returns the [Double] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborFloat] and returns its [CborFloat.doubleValue].
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [Double] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborFloat].
+         */
         @Throws(CborException::class)
         public fun getDoubleOrNull(key: Int): Double? = getDoubleOrNull(CborInteger(key))
 
+        /**
+         * Returns the [Double] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborFloat] and returns its [CborFloat.doubleValue].
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [Double] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborFloat].
+         */
         @Throws(CborException::class)
         public fun getDoubleOrNull(key: Long): Double? = getDoubleOrNull(CborInteger(key))
 
+        /**
+         * Returns the [Double] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborFloat] and returns its [CborFloat.doubleValue].
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [Double] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborFloat].
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getDoubleOrNull(key: UInt): Double? = getDoubleOrNull(CborInteger(key))
 
+        /**
+         * Returns the [Double] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborFloat] and returns its [CborFloat.doubleValue].
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [Double] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborFloat].
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getDoubleOrNull(key: ULong): Double? = getDoubleOrNull(CborInteger(key))
 
+        /**
+         * Returns the required UTF-8 [String] value for the CBOR key [key].
+         *
+         * Expects a [CborTextString].
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [String] value.
+         * @throws CborException If [key] is missing or its value is not a [CborTextString].
+         */
         @Throws(CborException::class)
         public fun getString(key: CborDataItem): String = extractStrictString(requireEntry(key), "key $key")
 
+        /**
+         * Returns the required UTF-8 [String] value for the text string key [key] (as [CborTextString]).
+         *
+         * Expects a [CborTextString].
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [String] value.
+         * @throws CborException If [key] is missing or its value is not a [CborTextString].
+         */
         @Throws(CborException::class)
         public fun getString(key: String): String = getString(CborTextString(key))
 
+        /**
+         * Returns the required UTF-8 [String] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborTextString].
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [String] value.
+         * @throws CborException If [key] is missing or its value is not a [CborTextString].
+         */
         @Throws(CborException::class)
         public fun getString(key: Int): String = getString(CborInteger(key))
 
+        /**
+         * Returns the required UTF-8 [String] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborTextString].
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [String] value.
+         * @throws CborException If [key] is missing or its value is not a [CborTextString].
+         */
         @Throws(CborException::class)
         public fun getString(key: Long): String = getString(CborInteger(key))
 
+        /**
+         * Returns the required UTF-8 [String] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborTextString].
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [String] value.
+         * @throws CborException If [key] is missing or its value is not a [CborTextString].
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getString(key: UInt): String = getString(CborInteger(key))
 
+        /**
+         * Returns the required UTF-8 [String] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborTextString].
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [String] value.
+         * @throws CborException If [key] is missing or its value is not a [CborTextString].
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getString(key: ULong): String = getString(CborInteger(key))
 
+        /**
+         * Returns the UTF-8 [String] value for the CBOR key [key], or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborTextString].
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [String] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborTextString].
+         */
         @Throws(CborException::class)
         public fun getStringOrNull(key: CborDataItem): String? =
             optionalEntry(key)?.let { extractStrictString(it, "key $key") }
 
+        /**
+         * Returns the UTF-8 [String] value for the text string key [key] (as [CborTextString]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborTextString].
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [String] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborTextString].
+         */
         @Throws(CborException::class)
         public fun getStringOrNull(key: String): String? = getStringOrNull(CborTextString(key))
 
+        /**
+         * Returns the UTF-8 [String] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborTextString].
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [String] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborTextString].
+         */
         @Throws(CborException::class)
         public fun getStringOrNull(key: Int): String? = getStringOrNull(CborInteger(key))
 
+        /**
+         * Returns the UTF-8 [String] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborTextString].
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [String] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborTextString].
+         */
         @Throws(CborException::class)
         public fun getStringOrNull(key: Long): String? = getStringOrNull(CborInteger(key))
 
+        /**
+         * Returns the UTF-8 [String] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborTextString].
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [String] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborTextString].
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getStringOrNull(key: UInt): String? = getStringOrNull(CborInteger(key))
 
+        /**
+         * Returns the UTF-8 [String] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborTextString].
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [String] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborTextString].
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getStringOrNull(key: ULong): String? = getStringOrNull(CborInteger(key))
 
+        /**
+         * Returns the required [ByteArray] value for the CBOR key [key].
+         *
+         * Expects a [CborByteString] and rejects `Tag 2`/`Tag 3` bignum-tagged byte strings.
+         *
+         * @param key The CBOR key to look up.
+         * @return A copy of the byte string contents.
+         * @throws CborException If [key] is missing or its value is not a non-bignum [CborByteString].
+         */
         @Throws(CborException::class)
         public fun getBytes(key: CborDataItem): ByteArray = extractStrictBytes(requireEntry(key), "key $key")
 
+        /**
+         * Returns the required [ByteArray] value for the text string key [key] (as [CborTextString]).
+         *
+         * Expects a [CborByteString] and rejects `Tag 2`/`Tag 3` bignum-tagged byte strings.
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return A copy of the byte string contents.
+         * @throws CborException If [key] is missing or its value is not a non-bignum [CborByteString].
+         */
         @Throws(CborException::class)
         public fun getBytes(key: String): ByteArray = getBytes(CborTextString(key))
 
+        /**
+         * Returns the required [ByteArray] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborByteString] and rejects `Tag 2`/`Tag 3` bignum-tagged byte strings.
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return A copy of the byte string contents.
+         * @throws CborException If [key] is missing or its value is not a non-bignum [CborByteString].
+         */
         @Throws(CborException::class)
         public fun getBytes(key: Int): ByteArray = getBytes(CborInteger(key))
 
+        /**
+         * Returns the required [ByteArray] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborByteString] and rejects `Tag 2`/`Tag 3` bignum-tagged byte strings.
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return A copy of the byte string contents.
+         * @throws CborException If [key] is missing or its value is not a non-bignum [CborByteString].
+         */
         @Throws(CborException::class)
         public fun getBytes(key: Long): ByteArray = getBytes(CborInteger(key))
 
+        /**
+         * Returns the required [ByteArray] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborByteString] and rejects `Tag 2`/`Tag 3` bignum-tagged byte strings.
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return A copy of the byte string contents.
+         * @throws CborException If [key] is missing or its value is not a non-bignum [CborByteString].
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getBytes(key: UInt): ByteArray = getBytes(CborInteger(key))
 
+        /**
+         * Returns the required [ByteArray] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborByteString] and rejects `Tag 2`/`Tag 3` bignum-tagged byte strings.
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return A copy of the byte string contents.
+         * @throws CborException If [key] is missing or its value is not a non-bignum [CborByteString].
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getBytes(key: ULong): ByteArray = getBytes(CborInteger(key))
 
+        /**
+         * Returns the [ByteArray] value for the CBOR key [key], or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborByteString] and rejects `Tag 2`/`Tag 3` bignum-tagged byte strings.
+         *
+         * @param key The CBOR key to look up.
+         * @return A copy of the byte string contents, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a non-bignum [CborByteString].
+         */
         @Throws(CborException::class)
         public fun getBytesOrNull(key: CborDataItem): ByteArray? =
             optionalEntry(key)?.let { extractStrictBytes(it, "key $key") }
 
+        /**
+         * Returns the [ByteArray] value for the text string key [key] (as [CborTextString]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborByteString] and rejects `Tag 2`/`Tag 3` bignum-tagged byte strings.
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return A copy of the byte string contents, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a non-bignum [CborByteString].
+         */
         @Throws(CborException::class)
         public fun getBytesOrNull(key: String): ByteArray? = getBytesOrNull(CborTextString(key))
 
+        /**
+         * Returns the [ByteArray] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborByteString] and rejects `Tag 2`/`Tag 3` bignum-tagged byte strings.
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return A copy of the byte string contents, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a non-bignum [CborByteString].
+         */
         @Throws(CborException::class)
         public fun getBytesOrNull(key: Int): ByteArray? = getBytesOrNull(CborInteger(key))
 
+        /**
+         * Returns the [ByteArray] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborByteString] and rejects `Tag 2`/`Tag 3` bignum-tagged byte strings.
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return A copy of the byte string contents, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a non-bignum [CborByteString].
+         */
         @Throws(CborException::class)
         public fun getBytesOrNull(key: Long): ByteArray? = getBytesOrNull(CborInteger(key))
 
+        /**
+         * Returns the [ByteArray] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborByteString] and rejects `Tag 2`/`Tag 3` bignum-tagged byte strings.
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return A copy of the byte string contents, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a non-bignum [CborByteString].
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getBytesOrNull(key: UInt): ByteArray? = getBytesOrNull(CborInteger(key))
 
+        /**
+         * Returns the [ByteArray] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborByteString] and rejects `Tag 2`/`Tag 3` bignum-tagged byte strings.
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return A copy of the byte string contents, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a non-bignum [CborByteString].
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getBytesOrNull(key: ULong): ByteArray? = getBytesOrNull(CborInteger(key))
 
+        /**
+         * Returns the required [CborArray] value for the CBOR key [key].
+         *
+         * Expects a [CborArray].
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [CborArray] value.
+         * @throws CborException If [key] is missing or its value is not a [CborArray].
+         */
         @Throws(CborException::class)
         public fun getArray(key: CborDataItem): CborArray = extractStrictArray(requireEntry(key), "key $key")
 
+        /**
+         * Returns the required [CborArray] value for the text string key [key] (as [CborTextString]).
+         *
+         * Expects a [CborArray].
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [CborArray] value.
+         * @throws CborException If [key] is missing or its value is not a [CborArray].
+         */
         @Throws(CborException::class)
         public fun getArray(key: String): CborArray = getArray(CborTextString(key))
 
+        /**
+         * Returns the required [CborArray] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborArray].
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [CborArray] value.
+         * @throws CborException If [key] is missing or its value is not a [CborArray].
+         */
         @Throws(CborException::class)
         public fun getArray(key: Int): CborArray = getArray(CborInteger(key))
 
+        /**
+         * Returns the required [CborArray] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborArray].
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [CborArray] value.
+         * @throws CborException If [key] is missing or its value is not a [CborArray].
+         */
         @Throws(CborException::class)
         public fun getArray(key: Long): CborArray = getArray(CborInteger(key))
 
+        /**
+         * Returns the required [CborArray] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborArray].
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [CborArray] value.
+         * @throws CborException If [key] is missing or its value is not a [CborArray].
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getArray(key: UInt): CborArray = getArray(CborInteger(key))
 
+        /**
+         * Returns the required [CborArray] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborArray].
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [CborArray] value.
+         * @throws CborException If [key] is missing or its value is not a [CborArray].
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getArray(key: ULong): CborArray = getArray(CborInteger(key))
 
+        /**
+         * Returns the [CborArray] value for the CBOR key [key], or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborArray].
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [CborArray] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborArray].
+         */
         @Throws(CborException::class)
         public fun getArrayOrNull(key: CborDataItem): CborArray? =
             optionalEntry(key)?.let { extractStrictArray(it, "key $key") }
 
+        /**
+         * Returns the [CborArray] value for the text string key [key] (as [CborTextString]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborArray].
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [CborArray] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborArray].
+         */
         @Throws(CborException::class)
         public fun getArrayOrNull(key: String): CborArray? = getArrayOrNull(CborTextString(key))
 
+        /**
+         * Returns the [CborArray] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborArray].
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [CborArray] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborArray].
+         */
         @Throws(CborException::class)
         public fun getArrayOrNull(key: Int): CborArray? = getArrayOrNull(CborInteger(key))
 
+        /**
+         * Returns the [CborArray] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborArray].
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [CborArray] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborArray].
+         */
         @Throws(CborException::class)
         public fun getArrayOrNull(key: Long): CborArray? = getArrayOrNull(CborInteger(key))
 
+        /**
+         * Returns the [CborArray] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborArray].
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [CborArray] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborArray].
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getArrayOrNull(key: UInt): CborArray? = getArrayOrNull(CborInteger(key))
 
+        /**
+         * Returns the [CborArray] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborArray].
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [CborArray] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborArray].
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getArrayOrNull(key: ULong): CborArray? = getArrayOrNull(CborInteger(key))
 
+        /**
+         * Returns the required [CborMap] value for the CBOR key [key].
+         *
+         * Expects a [CborMap].
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [CborMap] value.
+         * @throws CborException If [key] is missing or its value is not a [CborMap].
+         */
         @Throws(CborException::class)
         public fun getMap(key: CborDataItem): CborMap = extractStrictMap(requireEntry(key), "key $key")
 
+        /**
+         * Returns the required [CborMap] value for the text string key [key] (as [CborTextString]).
+         *
+         * Expects a [CborMap].
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [CborMap] value.
+         * @throws CborException If [key] is missing or its value is not a [CborMap].
+         */
         @Throws(CborException::class)
         public fun getMap(key: String): CborMap = getMap(CborTextString(key))
 
+        /**
+         * Returns the required [CborMap] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborMap].
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [CborMap] value.
+         * @throws CborException If [key] is missing or its value is not a [CborMap].
+         */
         @Throws(CborException::class)
         public fun getMap(key: Int): CborMap = getMap(CborInteger(key))
 
+        /**
+         * Returns the required [CborMap] value for the signed integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborMap].
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [CborMap] value.
+         * @throws CborException If [key] is missing or its value is not a [CborMap].
+         */
         @Throws(CborException::class)
         public fun getMap(key: Long): CborMap = getMap(CborInteger(key))
 
+        /**
+         * Returns the required [CborMap] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborMap].
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [CborMap] value.
+         * @throws CborException If [key] is missing or its value is not a [CborMap].
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getMap(key: UInt): CborMap = getMap(CborInteger(key))
 
+        /**
+         * Returns the required [CborMap] value for the unsigned integer key [key] (as [CborInteger]).
+         *
+         * Expects a [CborMap].
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [CborMap] value.
+         * @throws CborException If [key] is missing or its value is not a [CborMap].
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getMap(key: ULong): CborMap = getMap(CborInteger(key))
 
+        /**
+         * Returns the [CborMap] value for the CBOR key [key], or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborMap].
+         *
+         * @param key The CBOR key to look up.
+         * @return The decoded [CborMap] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborMap].
+         */
         @Throws(CborException::class)
         public fun getMapOrNull(key: CborDataItem): CborMap? =
             optionalEntry(key)?.let { extractStrictMap(it, "key $key") }
 
+        /**
+         * Returns the [CborMap] value for the text string key [key] (as [CborTextString]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborMap].
+         *
+         * @param key The UTF-8 text string key to look up.
+         * @return The decoded [CborMap] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborMap].
+         */
         @Throws(CborException::class)
         public fun getMapOrNull(key: String): CborMap? = getMapOrNull(CborTextString(key))
 
+        /**
+         * Returns the [CborMap] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborMap].
+         *
+         * @param key The signed 32-bit integer key to look up.
+         * @return The decoded [CborMap] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborMap].
+         */
         @Throws(CborException::class)
         public fun getMapOrNull(key: Int): CborMap? = getMapOrNull(CborInteger(key))
 
+        /**
+         * Returns the [CborMap] value for the signed integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborMap].
+         *
+         * @param key The signed 64-bit integer key to look up.
+         * @return The decoded [CborMap] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborMap].
+         */
         @Throws(CborException::class)
         public fun getMapOrNull(key: Long): CborMap? = getMapOrNull(CborInteger(key))
 
+        /**
+         * Returns the [CborMap] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborMap].
+         *
+         * @param key The unsigned 32-bit integer key to look up.
+         * @return The decoded [CborMap] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborMap].
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getMapOrNull(key: UInt): CborMap? = getMapOrNull(CborInteger(key))
 
+        /**
+         * Returns the [CborMap] value for the unsigned integer key [key] (as [CborInteger]), or `null` if absent or mapped to untagged CBOR `null` or `undefined`.
+         *
+         * Expects a [CborMap].
+         *
+         * @param key The unsigned 64-bit integer key to look up.
+         * @return The decoded [CborMap] value, or `null` if [key] is absent or mapped to untagged CBOR `null` or `undefined`.
+         * @throws CborException If a non-null entry is present for [key] and is not a [CborMap].
+         */
         @JvmSynthetic
         @Throws(CborException::class)
         public fun getMapOrNull(key: ULong): CborMap? = getMapOrNull(CborInteger(key))
 
+        /**
+         * Compares this map with [other] by [tag] chain and entries using order-independent, cycle-safe semantic equality.
+         *
+         * Preserved duplicate entries on [entryPairs] are compared as a multiset, and framing differences
+         * between definite-length and indefinite-length encodings are ignored.
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is a [CborMap] with an equal [tag] chain and semantically equal entries.
+         */
         override fun equals(other: Any?): Boolean =
             this === other ||
                 (other is CborMap && containerEquals(this, other))
 
+        /**
+         * Computes an order-independent, cycle-safe semantic hash code from this map's [tag] chain and entries.
+         *
+         * @return Hash code consistent with [equals].
+         */
         override fun hashCode(): Int = containerHashCode(this)
 
+        /** Factory methods for constructing [CborMap] instances. */
         public companion object {
             /**
              * Creates a [CborMap] from ordered [entries], retaining duplicate keys and wire order on [entryPairs].
+             *
+             * Standard [Map] lookups (`get`, `containsKey`, `size`) use last-write-wins semantics over the
+             * deduplicated key set. Subsequent calls to [put] or [remove] for a duplicated key remove all
+             * prior duplicate entries for that key, and [put] appends a single replacement entry.
+             *
+             * @param entries Ordered list of CBOR key-value pairs to populate the map with.
+             * @param tag Optional enclosing [CborTag] chain applied to the map.
+             * @param chunked Whether to encode the map using indefinite-length CBOR framing.
+             * @param preserveEntryOrder Whether deterministic encoders should preserve entry order instead of re-sorting keys.
+             * @return A new [CborMap] containing [entries].
              */
             @JvmStatic
             @JvmOverloads

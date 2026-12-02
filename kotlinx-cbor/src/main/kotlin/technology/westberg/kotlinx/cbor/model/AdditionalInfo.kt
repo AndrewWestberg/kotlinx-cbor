@@ -2,26 +2,32 @@ package technology.westberg.kotlinx.cbor.model
 
 import technology.westberg.kotlinx.cbor.CborException
 
+/**
+ * Represents the low-order 5-bit additional information field of a CBOR initial byte (RFC 8949 Section 3).
+ *
+ * @property value Representative 5-bit additional information code (`0` for [DIRECT], `24` through `27` for
+ * fixed-width arguments, `28` for [RESERVED], or `31` for [INDEFINITE]).
+ */
 public enum class AdditionalInfo(public val value: Int) {
-    // 0-23
+    /** Inline argument values `0` through `23` encoded directly in the initial byte. */
     DIRECT(0),
 
-    // 24
+    /** Additional information `24`, indicating a 1-byte unsigned argument follows the initial byte. */
     ONE_BYTE(24),
 
-    // 25
+    /** Additional information `25`, indicating a 2-byte unsigned argument or IEEE 754 half-precision float follows. */
     TWO_BYTES(25),
 
-    // 26
+    /** Additional information `26`, indicating a 4-byte unsigned argument or IEEE 754 single-precision float follows. */
     FOUR_BYTES(26),
 
-    // 27
+    /** Additional information `27`, indicating an 8-byte unsigned argument or IEEE 754 double-precision float follows. */
     EIGHT_BYTES(27),
 
-    // 28, 29, 30
+    /** Reserved additional information values `28`, `29`, and `30`, which are not well-formed in CBOR. */
     RESERVED(28),
 
-    // 31
+    /** Additional information `31`, denoting an indefinite-length item or the major-type-7 break stop code. */
     INDEFINITE(31), ;
 
     @JvmSynthetic
@@ -61,7 +67,15 @@ public enum class AdditionalInfo(public val value: Int) {
             INDEFINITE, RESERVED -> throw CborException(invalidMessage)
         }
 
+    /** Factory methods for decoding [AdditionalInfo] from a CBOR initial byte. */
     public companion object {
+        /**
+         * Decodes the [AdditionalInfo] category from the low-order 5 bits of a CBOR initial [value].
+         *
+         * @param value Initial byte of a CBOR data item.
+         * @return The corresponding [AdditionalInfo] category.
+         */
+        @JvmStatic
         public fun ofByte(value: Byte): AdditionalInfo {
             val additionalInfo = (value.toInt() and 0x1f)
             return when (additionalInfo) {

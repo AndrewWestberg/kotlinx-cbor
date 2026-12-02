@@ -55,11 +55,16 @@ internal class SubtreeFlagBox {
  * Defaults to [CoreDeterministicComparator] (RFC 8949 section 4.2.1 bytewise lexicographic order)
  * and also supports [CanonicalComparator] (RFC 7049 / RFC 8949 section 4.2.3 length-first canonical order).
  *
- * Keys and values inserted into a [CanonicalMap] are normalized iteratively without recursion:
- * non-preferred wire slices are stripped, indefinite containers and strings are flattened to definite length,
- * nested maps are converted into canonically sorted maps, floating-point values are narrowed to their
- * shortest lossless IEEE 754 width, 64-bit `Tag 2` / `Tag 3` bignums are demoted to basic [CborInteger]s
- * (with leading zeros stripped on larger bignums), and `-0.0` inside map keys is canonicalized to `+0.0`.
+ * Keys and values inserted into a [CanonicalMap] are normalized using a bounded fast-path recursion with an
+ * iterative fallback for deep trees: unlocked non-preferred wire slices are stripped (while raw slices locked via
+ * [technology.westberg.kotlinx.cbor.Cbor.lockRawSlice] are preserved verbatim), indefinite containers and strings are
+ * flattened to definite length, nested maps are converted into canonically sorted maps, floating-point values are
+ * narrowed to their shortest lossless IEEE 754 width, non-canonical IEEE 754 NaN payloads are rejected with
+ * [CborException], 64-bit `Tag 2` / `Tag 3` bignums are demoted to basic [CborInteger]s (with leading zeros stripped
+ * on larger bignums), and `-0.0` inside map keys is canonicalized to `+0.0`.
+ *
+ * Batch insertions ([putAll], the [Map] and [SortedMap] constructors, [canonicalMapOf], [lengthFirstMapOf], and
+ * [coreDeterministicMapOf]) reject duplicate normalized keys with [CborException].
  */
 public class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
     @get:JvmSynthetic
@@ -87,8 +92,19 @@ public class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
     @Transient
     private var flagBox: SubtreeFlagBox? = null
 
+    /**
+     * Creates an empty [CanonicalMap] ordered by [CanonicalSortOrder.CORE_DETERMINISTIC].
+     */
     public constructor() : this(CanonicalSortOrder.CORE_DETERMINISTIC)
 
+    /**
+     * Creates an empty [CanonicalMap] using the supplied `comparator`.
+     *
+     * Selects [CanonicalSortOrder.LENGTH_FIRST] normalization when `comparator` is [CanonicalComparator],
+     * and [CanonicalSortOrder.CORE_DETERMINISTIC] otherwise.
+     *
+     * @param comparator Comparator used to order normalized keys in this map.
+     */
     public constructor(comparator: Comparator<in CborDataItem>) : super(comparator) {
         this.sortOrder =
             if (comparator === CanonicalComparator) {
@@ -98,6 +114,11 @@ public class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
             }
     }
 
+    /**
+     * Creates an empty [CanonicalMap] ordered according to `order`.
+     *
+     * @param order Canonical key ordering rule ([CanonicalSortOrder.CORE_DETERMINISTIC] or [CanonicalSortOrder.LENGTH_FIRST]).
+     */
     public constructor(order: CanonicalSortOrder) : super(
         when (order) {
             CanonicalSortOrder.CORE_DETERMINISTIC -> CoreDeterministicComparator
@@ -107,9 +128,26 @@ public class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
         this.sortOrder = order
     }
 
+    /**
+     * Creates a [CanonicalMap] ordered by [CanonicalSortOrder.CORE_DETERMINISTIC] populated from `m`.
+     *
+     * Normalizes all keys and values and rejects duplicate normalized keys with [CborException].
+     *
+     * @param m Source map whose entries are normalized and inserted.
+     * @throws CborException If any entry fails canonical normalization (such as non-canonical NaN) or two keys collide after normalization.
+     */
     @Throws(CborException::class)
     public constructor(m: Map<out CborDataItem, CborDataItem>) : this(m, CanonicalSortOrder.CORE_DETERMINISTIC)
 
+    /**
+     * Creates a [CanonicalMap] ordered according to `order` and populated from `m`.
+     *
+     * Normalizes all keys and values and rejects duplicate normalized keys with [CborException].
+     *
+     * @param m Source map whose entries are normalized and inserted.
+     * @param order Canonical key ordering rule to enforce.
+     * @throws CborException If any entry fails canonical normalization (such as non-canonical NaN) or two keys collide after normalization.
+     */
     @Throws(CborException::class)
     public constructor(
         m: Map<out CborDataItem, CborDataItem>,
@@ -118,6 +156,14 @@ public class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
         putAll(m)
     }
 
+    /**
+     * Creates a [CanonicalMap] populated from `m`, inheriting length-first ordering if `m` uses [CanonicalComparator] or length-first [CanonicalMap] ordering.
+     *
+     * Otherwise uses [CanonicalSortOrder.CORE_DETERMINISTIC]. Normalizes entries and rejects duplicate normalized keys with [CborException].
+     *
+     * @param m Source sorted map whose entries are normalized and inserted.
+     * @throws CborException If any entry fails canonical normalization (such as non-canonical NaN) or two keys collide after normalization.
+     */
     @Throws(CborException::class)
     public constructor(m: SortedMap<CborDataItem, out CborDataItem>) : this(
         if (m.comparator() === CanonicalComparator || (m as? CanonicalMap)?.sortOrder == CanonicalSortOrder.LENGTH_FIRST) {
@@ -488,6 +534,16 @@ public class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
         loadPreSortedNormalized(keys, values, count, batchMapFlags = batchFlags, retainArraysAsSnapshot = true)
     }
 
+    /**
+     * Associates the canonically normalized [value] with the canonically normalized [key] in this map.
+     *
+     * Replaces any existing mapping for the normalized key and invalidates enclosing [CborMap] wire slices.
+     *
+     * @param key Map key to normalize and insert.
+     * @param value Map value to normalize and associate with [key].
+     * @return The previous value associated with the normalized key, or `null` if none existed.
+     * @throws CborException If [key] or [value] fails canonical normalization (such as non-canonical NaN or malformed bignum tags).
+     */
     override fun put(
         key: CborDataItem,
         value: CborDataItem,
@@ -498,6 +554,14 @@ public class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
         return prev
     }
 
+    /**
+     * Normalizes and inserts all entries from [from], rejecting duplicate normalized keys within the batch.
+     *
+     * Invalidates enclosing [CborMap] wire slices when entries are added or updated.
+     *
+     * @param from Source map whose entries are normalized and inserted.
+     * @throws CborException If any entry fails canonical normalization or two entries in [from] collide after key normalization.
+     */
     override fun putAll(from: Map<out CborDataItem, CborDataItem>) {
         if (from === this) return
         if (from is CborMap) {
@@ -632,6 +696,14 @@ public class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
         loadPreSortedNormalized(keys, values, count, batchMapFlags = batchFlags, retainArraysAsSnapshot = true)
     }
 
+    /**
+     * Inserts the canonically normalized [value] for the normalized [key] if no mapping already exists.
+     *
+     * @param key Map key to normalize and check.
+     * @param value Map value to normalize and insert if absent.
+     * @return The existing value associated with the normalized key, or `null` if the new mapping was inserted.
+     * @throws CborException If [key] or [value] fails canonical normalization.
+     */
     override fun putIfAbsent(
         key: CborDataItem,
         value: CborDataItem,
@@ -642,6 +714,12 @@ public class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
         return prev
     }
 
+    /**
+     * Removes the mapping for [key] if present and invalidates cached snapshots and enclosing [CborMap] wire slices.
+     *
+     * @param key Key whose mapping should be removed.
+     * @return The previous value associated with [key], or `null` if absent.
+     */
     override fun remove(key: CborDataItem): CborDataItem? {
         val sizeBefore = super.size
         val prev = super.remove(key)
@@ -649,11 +727,26 @@ public class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
         return prev
     }
 
+    /**
+     * Removes the entry for [key] only if currently mapped to [value], invalidating enclosing wire slices on removal.
+     *
+     * @param key Key whose mapping should be removed.
+     * @param value Expected value currently associated with [key].
+     * @return `true` if the entry was removed.
+     */
     override fun remove(
         key: CborDataItem,
         value: CborDataItem,
     ): Boolean = super.remove(key, value).also { if (it) onSelfMutated() }
 
+    /**
+     * Replaces the entry for the normalized [key] with the normalized [value] only if currently mapped.
+     *
+     * @param key Map key to normalize and look up.
+     * @param value Replacement value to normalize.
+     * @return The previous value associated with the normalized key, or `null` if absent.
+     * @throws CborException If [key] or [value] fails canonical normalization.
+     */
     override fun replace(
         key: CborDataItem,
         value: CborDataItem,
@@ -662,6 +755,15 @@ public class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
         return super.replace(normalizeKey(key), normalizeValue(value)).also { if (it != null) onSelfMutated() }
     }
 
+    /**
+     * Replaces the entry for the normalized [key] only if currently mapped to the normalized [oldValue].
+     *
+     * @param key Map key to normalize and look up.
+     * @param oldValue Expected value to normalize and match.
+     * @param newValue Replacement value to normalize and store.
+     * @return `true` if the value was replaced.
+     * @throws CborException If [key], [oldValue], or [newValue] fails canonical normalization.
+     */
     override fun replace(
         key: CborDataItem,
         oldValue: CborDataItem,
@@ -673,6 +775,12 @@ public class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
         }
     }
 
+    /**
+     * Replaces every entry's value with the canonically normalized result of [function].
+     *
+     * @param function Remapping function computing the new value for each key-value pair.
+     * @throws CborException If any computed replacement value fails canonical normalization.
+     */
     override fun replaceAll(function: BiFunction<in CborDataItem, in CborDataItem, out CborDataItem>) {
         syncIfExternallyShrunk()
         if (super.isEmpty()) return
@@ -682,6 +790,14 @@ public class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
         onSelfMutated()
     }
 
+    /**
+     * Computes, normalizes, and inserts a value for the normalized [key] if it is not already mapped.
+     *
+     * @param key Map key to normalize and look up.
+     * @param mappingFunction Function invoked to compute a value when [key] is absent.
+     * @return The existing or newly computed and normalized value.
+     * @throws CborException If [key] or the computed value fails canonical normalization.
+     */
     override fun computeIfAbsent(
         key: CborDataItem,
         mappingFunction: Function<in CborDataItem, out CborDataItem>,
@@ -703,6 +819,14 @@ public class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
         return res
     }
 
+    /**
+     * Recomputes and normalizes the value for the normalized [key] if currently mapped, removing it if [remappingFunction] returns `null`.
+     *
+     * @param key Map key to normalize and look up.
+     * @param remappingFunction Function computing the replacement value or `null` to remove the entry.
+     * @return The new normalized value, or `null` if absent or removed.
+     * @throws CborException If [key] or the non-null replacement value fails canonical normalization.
+     */
     override fun computeIfPresent(
         key: CborDataItem,
         remappingFunction: BiFunction<in CborDataItem, in CborDataItem, out CborDataItem?>,
@@ -718,6 +842,14 @@ public class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
         return res
     }
 
+    /**
+     * Computes and normalizes a new mapping for the normalized [key], removing the entry if [remappingFunction] returns `null`.
+     *
+     * @param key Map key to normalize and look up.
+     * @param remappingFunction Function computing the new value from the normalized key and current value (or `null`), or returning `null` to remove.
+     * @return The new normalized value, or `null` if removed or absent.
+     * @throws CborException If [key] or the non-null computed value fails canonical normalization.
+     */
     override fun compute(
         key: CborDataItem,
         remappingFunction: BiFunction<in CborDataItem, in CborDataItem?, out CborDataItem?>,
@@ -736,6 +868,17 @@ public class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
         return res
     }
 
+    /**
+     * Associates the normalized [value] with the normalized [key], or merges it with the existing value via [remappingFunction].
+     *
+     * Removes the mapping if [remappingFunction] returns `null`.
+     *
+     * @param key Map key to normalize and update.
+     * @param value Incoming value to normalize and associate or merge.
+     * @param remappingFunction Function combining the existing and normalized incoming values, or returning `null` to remove.
+     * @return The resulting normalized value, or `null` if removed.
+     * @throws CborException If [key], [value], or the merged result fails canonical normalization.
+     */
     override fun merge(
         key: CborDataItem,
         value: CborDataItem,
@@ -752,12 +895,27 @@ public class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
         return res
     }
 
+    /**
+     * Mutable set view of the normalized keys in canonical order.
+     *
+     * Removals through this view invalidate cached snapshots and enclosing [CborMap] wire slices.
+     */
     override val keys: MutableSet<CborDataItem>
         get() = InvalidatingMutableSet(super.keys, ::onSelfMutated)
 
+    /**
+     * Mutable collection view of the normalized values in canonical key order.
+     *
+     * Removals through this view invalidate cached snapshots and enclosing [CborMap] wire slices.
+     */
     override val values: MutableCollection<CborDataItem>
         get() = InvalidatingMutableCollection(super.values, ::onSelfMutated)
 
+    /**
+     * Mutable set view of the map entries in canonical key order.
+     *
+     * Calling `setValue` on an entry normalizes the replacement value and invalidates enclosing [CborMap] wire slices.
+     */
     override val entries: MutableSet<MutableMap.MutableEntry<CborDataItem, CborDataItem>>
         get() {
             val backing = super.entries
@@ -812,6 +970,13 @@ public class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
             }
         }
 
+    /**
+     * Returns a shallow copy of this [CanonicalMap] preserving its comparator, normalized entries, and metadata flags.
+     *
+     * The returned clone has independent wrapper tracking and snapshot state.
+     *
+     * @return A cloned [CanonicalMap] instance.
+     */
     override fun clone(): Any {
         syncIfExternallyShrunk()
         val copy = CanonicalMap(activeComparator())
@@ -1310,8 +1475,13 @@ internal class CanonicalMapStager(
 }
 
 /**
- * Creates a length-first canonical [MutableMap] (RFC 7049 section 3.9 / RFC 8949 section 4.2.3),
- * normalizing entries and rejecting colliding normalized keys.
+ * Creates a length-first canonical [MutableMap] (RFC 7049 section 3.9 / RFC 8949 section 4.2.3).
+ *
+ * Normalizes all entries and rejects colliding normalized keys with [CborException].
+ *
+ * @param pairs Key-value pairs to normalize and insert.
+ * @return A new [CanonicalMap] using [CanonicalSortOrder.LENGTH_FIRST].
+ * @throws CborException If any entry fails canonical normalization or two keys collide after normalization.
  */
 @Throws(CborException::class)
 public fun canonicalMapOf(vararg pairs: Pair<CborDataItem, CborDataItem>): MutableMap<CborDataItem, CborDataItem> =
@@ -1319,14 +1489,25 @@ public fun canonicalMapOf(vararg pairs: Pair<CborDataItem, CborDataItem>): Mutab
 
 /**
  * Explicit alias for [canonicalMapOf] creating a length-first canonical [MutableMap] (RFC 8949 section 4.2.3).
+ *
+ * Normalizes all entries and rejects colliding normalized keys with [CborException].
+ *
+ * @param pairs Key-value pairs to normalize and insert.
+ * @return A new [CanonicalMap] using [CanonicalSortOrder.LENGTH_FIRST].
+ * @throws CborException If any entry fails canonical normalization or two keys collide after normalization.
  */
 @Throws(CborException::class)
 public fun lengthFirstMapOf(vararg pairs: Pair<CborDataItem, CborDataItem>): MutableMap<CborDataItem, CborDataItem> =
     CanonicalMap(CanonicalSortOrder.LENGTH_FIRST).apply { putNormalizedBatch(pairs.asIterable()) }
 
 /**
- * Creates a Core Deterministic [MutableMap] (RFC 8949 section 4.2.1 bytewise lexicographic order),
- * normalizing entries and rejecting colliding normalized keys.
+ * Creates a Core Deterministic [MutableMap] (RFC 8949 section 4.2.1 bytewise lexicographic order).
+ *
+ * Normalizes all entries and rejects colliding normalized keys with [CborException].
+ *
+ * @param pairs Key-value pairs to normalize and insert.
+ * @return A new [CanonicalMap] using [CanonicalSortOrder.CORE_DETERMINISTIC].
+ * @throws CborException If any entry fails canonical normalization or two keys collide after normalization.
  */
 @Throws(CborException::class)
 public fun coreDeterministicMapOf(vararg pairs: Pair<CborDataItem, CborDataItem>): MutableMap<CborDataItem, CborDataItem> =
@@ -1336,6 +1517,16 @@ public fun coreDeterministicMapOf(vararg pairs: Pair<CborDataItem, CborDataItem>
  * Thread-safe RFC 7049 section 3.9 / RFC 8949 section 4.2.3 length-first canonical comparator.
  */
 public object CanonicalComparator : Comparator<CborDataItem> {
+    /**
+     * Compares [o1] and [o2] by their length-first canonical CBOR encodings.
+     *
+     * Shorter deterministically encoded representations sort first, breaking ties by unsigned bytewise lexicographic order.
+     *
+     * @param o1 First CBOR data item to compare.
+     * @param o2 Second CBOR data item to compare.
+     * @return Negative if [o1] precedes [o2], zero if their canonical encodings are identical, or positive otherwise.
+     * @throws CborException If either item cannot be deterministically encoded (such as non-canonical NaN).
+     */
     override fun compare(
         o1: CborDataItem,
         o2: CborDataItem,
@@ -1346,6 +1537,14 @@ public object CanonicalComparator : Comparator<CborDataItem> {
  * Thread-safe RFC 8949 section 4.2.1 Core Deterministic bytewise lexicographic comparator.
  */
 public object CoreDeterministicComparator : Comparator<CborDataItem> {
+    /**
+     * Compares [o1] and [o2] by unsigned bytewise lexicographic order of their Core Deterministic CBOR encodings.
+     *
+     * @param o1 First CBOR data item to compare.
+     * @param o2 Second CBOR data item to compare.
+     * @return Negative if [o1] precedes [o2], zero if their Core Deterministic encodings are identical, or positive otherwise.
+     * @throws CborException If either item cannot be deterministically encoded (such as non-canonical NaN).
+     */
     override fun compare(
         o1: CborDataItem,
         o2: CborDataItem,

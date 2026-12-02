@@ -30,6 +30,14 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val dokkaHtmlDir: DirectoryProperty
 
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val coreAbiFile: RegularFileProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val cardanoAbiFile: RegularFileProperty
+
     @get:Input
     abstract val groupId: Property<String>
 
@@ -61,6 +69,7 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
         val requiredClassEntries: Set<String>,
         val requiredSourceEntries: Set<String>,
         val requiredJavadocEntries: Set<String>,
+        val requiredJavadocSubstrings: Map<String, Set<String>> = emptyMap(),
         val forbiddenPathSubstrings: Set<String>,
         val allowedPackageDirs: Set<String>? = null,
     )
@@ -72,6 +81,12 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
 
         val stagingDirs = stagingRepoDirs.files
         val htmlRoot = dokkaHtmlDir.get().asFile
+        val coreAbi = coreAbiFile.get().asFile
+        val cardanoAbi = cardanoAbiFile.get().asFile
+        requireFile(coreAbi, "Core ABI baseline")
+        requireFile(cardanoAbi, "Cardano ABI baseline")
+        val coreAbiJavadocEntries = extractRequiredJavadocEntriesFromAbi(coreAbi.readText())
+        val cardanoAbiJavadocEntries = extractRequiredJavadocEntriesFromAbi(cardanoAbi.readText())
         val expectedGroup = groupId.get()
         val expectedVersion = projectVersion.get()
         val expectedCoroutinesVersion = coroutinesVersion.get()
@@ -116,12 +131,21 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
                             "technology/westberg/kotlinx/cbor/model/CborDataItem.kt",
                         ),
                     requiredJavadocEntries =
-                        setOf(
-                            "index.html",
-                            "technology/westberg/kotlinx/cbor/Cbor.html",
-                            "technology/westberg/kotlinx/cbor/CborChannel.html",
-                            "technology/westberg/kotlinx/cbor/CborDecoderConfig.html",
-                            "technology/westberg/kotlinx/cbor/CborEncoderConfig.html",
+                        coreAbiJavadocEntries +
+                            setOf(
+                                "index.html",
+                                "allclasses.html",
+                                "package-list",
+                                "element-list",
+                                "technology/westberg/kotlinx/cbor/Cbor.html",
+                                "technology/westberg/kotlinx/cbor/CborChannel.html",
+                                "technology/westberg/kotlinx/cbor/CborDecoderConfig.html",
+                                "technology/westberg/kotlinx/cbor/CborEncoderConfig.html",
+                            ),
+                    requiredJavadocSubstrings =
+                        mapOf(
+                            "technology/westberg/kotlinx/cbor/CborChannel.html" to
+                                setOf("https://kotlinlang.org/api/kotlinx.coroutines/"),
                         ),
                     forbiddenPathSubstrings = setOf("cardano", "TrustedSlice"),
                     allowedPackageDirs =
@@ -174,17 +198,26 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
                             "technology/westberg/kotlinx/cbor/cardano/ledger/CardanoDijkstraModels.kt",
                         ),
                     requiredJavadocEntries =
-                        setOf(
-                            "index.html",
-                            "technology/westberg/kotlinx/cbor/cardano/KeepRaw.html",
-                            "technology/westberg/kotlinx/cbor/cardano/PlutusData.html",
-                            "technology/westberg/kotlinx/cbor/cardano/ledger/CardanoTransactionReader.html",
-                        ),
+                        cardanoAbiJavadocEntries +
+                            setOf(
+                                "index.html",
+                                "allclasses.html",
+                                "package-list",
+                                "element-list",
+                                "technology/westberg/kotlinx/cbor/cardano/KeepRaw.html",
+                                "technology/westberg/kotlinx/cbor/cardano/PlutusData.html",
+                                "technology/westberg/kotlinx/cbor/cardano/ledger/CardanoTransactionReader.html",
+                            ),
                     forbiddenPathSubstrings =
                         setOf(
                             "technology/westberg/kotlinx/cbor/cardano/ouroboros/",
                             "kotlinx/cbor/cardano/ouroboros/",
                             "TrustedSlice",
+                        ),
+                    allowedPackageDirs =
+                        setOf(
+                            "technology/westberg/kotlinx/cbor/cardano",
+                            "technology/westberg/kotlinx/cbor/cardano/ledger",
                         ),
                 ),
             )
@@ -369,6 +402,11 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
                 allowedPackageDirs = spec.allowedPackageDirs,
                 requireHtmlEntries = true,
             )
+        verifyJavadocJarContents(
+            jarFile = javadocJarFile,
+            label = "${spec.artifactId} javadoc JAR",
+            requiredSubstrings = spec.requiredJavadocSubstrings,
+        )
 
         return "Verified ${spec.artifactId}:$expectedVersion (javadocHtmlEntries=$htmlCount, javadocBytes=${javadocJarFile.length()})"
     }
@@ -900,10 +938,117 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
         }
     }
 
+    private fun verifyJavadocJarContents(
+        jarFile: File,
+        label: String,
+        requiredSubstrings: Map<String, Set<String>>,
+    ) {
+        JarFile(jarFile).use { jar ->
+            val indexHtml = readJarEntryText(jar, "index.html", label)
+            verifyNonEmptyJavadocBlock(indexHtml, "index.html", label)
+
+            val packageSummaryEntries =
+                jar
+                    .entries()
+                    .asSequence()
+                    .filter { !it.isDirectory && it.name.endsWith("/package-summary.html") }
+                    .map { it.name }
+                    .sorted()
+                    .toList()
+            if (packageSummaryEntries.isEmpty()) {
+                throw GradleException("Expected at least one package-summary.html in $label (${jarFile.name})")
+            }
+            for (summaryEntry in packageSummaryEntries) {
+                val summaryHtml = readJarEntryText(jar, summaryEntry, label)
+                verifyNonEmptyJavadocBlock(summaryHtml, summaryEntry, label)
+            }
+
+            for ((entryName, expectedSnippets) in requiredSubstrings) {
+                val content = readJarEntryText(jar, entryName, label)
+                for (snippet in expectedSnippets) {
+                    if (!content.contains(snippet)) {
+                        throw GradleException("Missing expected content '$snippet' in $entryName of $label (${jarFile.name})")
+                    }
+                }
+            }
+        }
+
+        val brokenLinks = findBrokenRelativeLinksInJar(jarFile, IGNORED_JAVADOC_TEMPLATE_LINKS)
+        if (brokenLinks.isNotEmpty()) {
+            val sample = brokenLinks.take(20).joinToString(separator = "\n  - ")
+            throw GradleException(
+                "Found ${brokenLinks.size} broken relative link(s) in $label (${jarFile.name}):\n  - $sample",
+            )
+        }
+    }
+
+    private fun readJarEntryText(
+        jar: JarFile,
+        entryName: String,
+        label: String,
+    ): String {
+        val entry =
+            jar.getJarEntry(entryName)
+                ?: throw GradleException("Missing required entry '$entryName' in $label (${jar.name})")
+        return jar.getInputStream(entry).use { it.readBytes().toString(Charsets.UTF_8) }
+    }
+
     private fun verifyAggregatedDokkaHtml(htmlRoot: File): String {
-        requireFile(htmlRoot.resolve("index.html"), "Root Dokka index.html")
-        requireFile(htmlRoot.resolve("kotlinx-cbor/index.html"), "Core module Dokka index.html")
-        requireFile(htmlRoot.resolve("kotlinx-cbor-cardano/index.html"), "Cardano module Dokka index.html")
+        val rootIndex = htmlRoot.resolve("index.html")
+        val coreIndex = htmlRoot.resolve("kotlinx-cbor/index.html")
+        val cardanoIndex = htmlRoot.resolve("kotlinx-cbor-cardano/index.html")
+        requireFile(rootIndex, "Root Dokka index.html")
+        requireFile(coreIndex, "Core module Dokka index.html")
+        requireFile(cardanoIndex, "Cardano module Dokka index.html")
+
+        val rootIndexHtml = rootIndex.readText()
+        if (rootIndexHtml.contains("kotlinx-cbor-root")) {
+            throw GradleException(
+                "Root Dokka index.html leaked 'kotlinx-cbor-root' instead of clean module name 'kotlinx-cbor'",
+            )
+        }
+        if (!rootIndexHtml.contains("RFC 8949")) {
+            throw GradleException(
+                "Root Dokka index.html is missing rendered root overview documentation from docs/dokka-root.md",
+            )
+        }
+        if (!coreIndex.readText().contains("RFC 8949")) {
+            throw GradleException(
+                "Core module Dokka index.html is missing rendered module overview documentation from kotlinx-cbor/Module.md",
+            )
+        }
+        if (!cardanoIndex.readText().contains("Cardano")) {
+            throw GradleException(
+                "Cardano module Dokka index.html is missing rendered module overview documentation from kotlinx-cbor-cardano/Module.md",
+            )
+        }
+
+        val coreCborPage =
+            htmlRoot.resolve(
+                "kotlinx-cbor/technology.westberg.kotlinx.cbor/-cbor/index.html",
+            )
+        requireFile(coreCborPage, "Cbor Dokka HTML page")
+        if (!coreCborPage.readText().contains("https://github.com/AndrewWestberg/kotlinx-cbor/tree/master/kotlinx-cbor/src/main/kotlin/")) {
+            throw GradleException("Missing GitHub sourceLink on ${coreCborPage.absolutePath}")
+        }
+
+        val coreChannelPage =
+            htmlRoot.resolve(
+                "kotlinx-cbor/technology.westberg.kotlinx.cbor/-cbor-channel/index.html",
+            )
+        requireFile(coreChannelPage, "CborChannel Dokka HTML page")
+        if (!coreChannelPage.readText().contains("https://kotlinlang.org/api/kotlinx.coroutines/")) {
+            throw GradleException("Missing kotlinx.coroutines externalDocumentationLink on ${coreChannelPage.absolutePath}")
+        }
+
+        val keepRawPage =
+            htmlRoot.resolve(
+                "kotlinx-cbor-cardano/technology.westberg.kotlinx.cbor.cardano/-keep-raw/index.html",
+            )
+        requireFile(keepRawPage, "KeepRaw Dokka HTML page")
+        if (!keepRawPage.readText().contains("https://github.com/AndrewWestberg/kotlinx-cbor/tree/master/kotlinx-cbor-cardano/src/main/kotlin/")) {
+            throw GradleException("Missing GitHub sourceLink on ${keepRawPage.absolutePath}")
+        }
 
         val keepRawOfPage =
             htmlRoot.resolve(
@@ -940,7 +1085,30 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
         if (htmlFiles.isEmpty()) {
             throw GradleException("Expected generated HTML files under ${htmlRoot.absolutePath}")
         }
-        return "Verified aggregated Dokka HTML (${htmlFiles.size} HTML pages) with cross-module links"
+
+        val forbiddenHtmlPaths =
+            htmlFiles
+                .map { it.relativeTo(htmlRoot).invariantSeparatorsPath }
+                .filter { relPath ->
+                    FORBIDDEN_DOKKA_HTML_PATH_SUBSTRINGS.any { forbidden ->
+                        relPath.contains(forbidden, ignoreCase = true)
+                    }
+                }
+        if (forbiddenHtmlPaths.isNotEmpty()) {
+            throw GradleException(
+                "Forbidden paths found in aggregated Dokka HTML: ${forbiddenHtmlPaths.take(20)}",
+            )
+        }
+
+        val brokenHtmlLinks = findBrokenRelativeLinksInDirectory(htmlRoot, IGNORED_DOKKA_HTML_INHERITED_JDK_LINKS)
+        if (brokenHtmlLinks.isNotEmpty()) {
+            val sample = brokenHtmlLinks.take(20).joinToString(separator = "\n  - ")
+            throw GradleException(
+                "Found ${brokenHtmlLinks.size} broken relative link(s) in aggregated Dokka HTML:\n  - $sample",
+            )
+        }
+
+        return "Verified aggregated Dokka HTML (${htmlFiles.size} HTML pages) with module docs, source/external links, and zero broken links"
     }
 
     private fun assertCrossModuleLink(
@@ -1009,6 +1177,13 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
         private val LAST_UPDATED_REGEX = Regex("""^\d{14}$""")
         private val SNAPSHOT_TIMESTAMP_REGEX = Regex("""^\d{8}\.\d{6}$""")
         private val BUILD_NUMBER_REGEX = Regex("""^[1-9]\d*$""")
+        private val ABI_TYPE_REGEX =
+            Regex(
+                """^public\s+(?:final\s+|abstract\s+|open\s+|sealed\s+|interface\s+|annotation\s+)*(?:class|interface)\s+([^\s:]+)""",
+                RegexOption.MULTILINE,
+            )
+        private val HTML_HREF_REGEX = Regex("""<a\b[^>]*\bhref=(?:"([^"]+)"|'([^']+)'|([^\s>]+))""")
+        private val JAVADOC_BLOCK_REGEX = Regex("""<div class="block">(.*?)</div>""", RegexOption.DOT_MATCHES_ALL)
         private val MODULE_HASH_SPECS =
             listOf(
                 "sha512" to 128,
@@ -1016,5 +1191,149 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
                 "sha1" to 40,
                 "md5" to 32,
             )
+        private val FORBIDDEN_DOKKA_HTML_PATH_SUBSTRINGS =
+            setOf("benchmark", "trusted-slice", "TrustedSlice", "ouroboros")
+
+        // Upstream Dokka 2.3.0 dokka-javadoc template navbar links emitted without target files.
+        internal val IGNORED_JAVADOC_TEMPLATE_LINKS: Set<String> =
+            setOf("overview-tree.html", "package-summary.html", "index-files/package-summary.html", "package-tree.html")
+
+        // Upstream Dokka 2.3.0 HTML bug linking inherited java.util.Comparator.thenComparing type parameter U locally.
+        internal val IGNORED_DOKKA_HTML_INHERITED_JDK_LINKS: Set<String> =
+            setOf("then-comparing.html")
+
+        internal fun extractRequiredJavadocEntriesFromAbi(abiText: String): Set<String> {
+            val required = LinkedHashSet<String>()
+            val packages = LinkedHashSet<String>()
+            for (match in ABI_TYPE_REGEX.findAll(abiText)) {
+                val internalName = match.groupValues[1]
+                if (internalName.endsWith("\$Companion") || internalName.endsWith("\$DefaultImpls")) {
+                    continue
+                }
+                val pkgDir = internalName.substringBeforeLast('/', "")
+                if (pkgDir.isNotEmpty()) {
+                    packages += pkgDir
+                }
+                required += "${internalName.replace('$', '.')}.html"
+            }
+            for (pkgDir in packages) {
+                required += "$pkgDir/package-summary.html"
+            }
+            return required
+        }
+
+        internal fun verifyNonEmptyJavadocBlock(
+            html: String,
+            entryName: String,
+            label: String,
+        ) {
+            val blockMatch =
+                JAVADOC_BLOCK_REGEX.find(html)
+                    ?: throw GradleException("Missing <div class=\"block\"> documentation section in $entryName of $label")
+            val strippedText = blockMatch.groupValues[1].replace(Regex("<[^>]+>"), "").trim()
+            if (strippedText.isEmpty()) {
+                throw GradleException("Empty module/package documentation block in $entryName of $label")
+            }
+        }
+
+        internal fun findBrokenRelativeLinksInDirectory(
+            rootDir: File,
+            ignoredTargets: Set<String> = emptySet(),
+        ): List<String> {
+            val canonicalRoot = rootDir.canonicalFile
+            val broken = mutableListOf<String>()
+            val htmlFiles =
+                canonicalRoot
+                    .walkTopDown()
+                    .filter { it.isFile && it.extension == "html" }
+                    .sortedBy { it.invariantSeparatorsPath }
+                    .toList()
+            for (htmlFile in htmlFiles) {
+                val sourceRel = htmlFile.relativeTo(canonicalRoot).invariantSeparatorsPath
+                val content = htmlFile.readText()
+                for (rawHref in extractHrefs(content)) {
+                    val cleanHref = sanitizeRelativeHref(rawHref) ?: continue
+                    if (cleanHref in ignoredTargets || cleanHref.substringAfterLast('/') in ignoredTargets) continue
+                    val target = htmlFile.parentFile.resolve(cleanHref).canonicalFile
+                    val insideRoot =
+                        target == canonicalRoot ||
+                            target.path.startsWith(canonicalRoot.path + File.separator)
+                    if (!insideRoot || !target.exists()) {
+                        broken += "$sourceRel -> $rawHref"
+                    }
+                }
+            }
+            return broken
+        }
+
+        internal fun findBrokenRelativeLinksInJar(
+            jarFile: File,
+            ignoredTargets: Set<String> = IGNORED_JAVADOC_TEMPLATE_LINKS,
+        ): List<String> {
+            val broken = mutableListOf<String>()
+            JarFile(jarFile).use { jar ->
+                val entries = jar.entries().asSequence().filterNot { it.isDirectory }.toList()
+                val allEntryNames = entries.map { it.name }.toHashSet()
+                val htmlEntries = entries.filter { it.name.endsWith(".html") }.sortedBy { it.name }
+                for (entry in htmlEntries) {
+                    val content = jar.getInputStream(entry).use { it.readBytes().toString(Charsets.UTF_8) }
+                    val parentDir = entry.name.substringBeforeLast('/', "")
+                    for (rawHref in extractHrefs(content)) {
+                        val cleanHref = sanitizeRelativeHref(rawHref) ?: continue
+                        val resolved = normalizeRelativeEntryPath(parentDir, cleanHref)
+                        if (resolved == null) {
+                            broken += "${entry.name} -> $rawHref"
+                            continue
+                        }
+                        if (resolved in ignoredTargets || resolved.substringAfterLast('/') == "package-tree.html") {
+                            continue
+                        }
+                        if (resolved !in allEntryNames) {
+                            broken += "${entry.name} -> $rawHref (resolved: $resolved)"
+                        }
+                    }
+                }
+            }
+            return broken
+        }
+
+        private fun extractHrefs(html: String): Sequence<String> =
+            HTML_HREF_REGEX
+                .findAll(html)
+                .map { match ->
+                    match.groupValues[1].ifEmpty { match.groupValues[2].ifEmpty { match.groupValues[3] } }
+                }
+
+        private fun sanitizeRelativeHref(rawHref: String): String? {
+            val trimmed = rawHref.trim()
+            if (trimmed.isEmpty() ||
+                trimmed.startsWith("#") ||
+                trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true) ||
+                trimmed.startsWith("mailto:", ignoreCase = true) ||
+                trimmed.startsWith("javascript:", ignoreCase = true) ||
+                trimmed.startsWith("//")
+            ) {
+                return null
+            }
+            val clean = trimmed.substringBefore('#').substringBefore('?')
+            return clean.takeIf(String::isNotEmpty)
+        }
+
+        private fun normalizeRelativeEntryPath(
+            parentDir: String,
+            relativeHref: String,
+        ): String? {
+            val combined = if (parentDir.isEmpty()) relativeHref else "$parentDir/$relativeHref"
+            val stack = ArrayDeque<String>()
+            for (segment in combined.split('/')) {
+                when (segment) {
+                    "", "." -> continue
+                    ".." -> if (stack.isEmpty()) return null else stack.removeLast()
+                    else -> stack.addLast(segment)
+                }
+            }
+            return stack.joinToString("/")
+        }
     }
 }

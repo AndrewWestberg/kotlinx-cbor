@@ -5,9 +5,13 @@ import java.io.IOException
 /**
  * Represents an exception that occurred while encoding or decoding CBOR data.
  *
+ * @constructor Creates a new [CborException] with optional diagnostic location metadata.
+ * @param message Human-readable description of the encoding or decoding failure.
+ * @param cause Optional underlying cause of the failure.
  * @property offset Monotonic byte offset from stream or slice byte zero where the failure occurred, if known.
- * @property offendingByte Unsigned byte value (`0..255`) at [offset] that triggered the failure, if known.
+ * @property offendingByte Unsigned byte value in the range `0` to `255` at [offset] that triggered the failure, if known.
  * @property containerPath Bounded container path (such as `"$"`, `"$[0]"`, or `"$.items[2]"`) where the failure occurred, if known.
+ * @throws IllegalArgumentException If [offendingByte] is non-null and outside the unsigned byte range `0` to `255`.
  */
 public class CborException
     @JvmOverloads

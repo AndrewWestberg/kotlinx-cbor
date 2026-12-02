@@ -26,8 +26,16 @@ internal open class ContainerAux(
 )
 
 /**
- * Represents a CBOR data item. This class is the base class for all CBOR data items. It contains the major type and
- * tag of the data item. The [encodeCbor] method is used to encode the data item to a CBOR byte array.
+ * Sealed base class for all RFC 8949 CBOR data items.
+ *
+ * Each item carries its `majorType` and optional semantic `tag` chain. Use [encodeCbor] or
+ * [technology.westberg.kotlinx.cbor.Cbor] encoders to serialize items into CBOR wire bytes.
+ *
+ * @property tag Optional innermost semantic [CborTag] enclosing this item, or `null` if untagged.
+ * @constructor Creates a CBOR data item with the specified `majorType` and optional enclosing `tag`.
+ * @param majorType High-order 3-bit CBOR major type.
+ * @param tag Optional innermost semantic [CborTag] enclosing this item.
+ * @param rawSlice Optional retained raw wire slice.
  */
 public sealed class CborDataItem protected constructor(
     majorType: CborMajorType,
@@ -38,6 +46,7 @@ public sealed class CborDataItem protected constructor(
     @JvmSynthetic
     internal var flags: Int = majorType.value and MAJOR_TYPE_MASK
 
+    /** High-order 3-bit RFC 8949 [CborMajorType] of this data item. */
     public val majorType: CborMajorType
         get() = CborMajorType.byValue(flags and MAJOR_TYPE_MASK)
 
@@ -115,29 +124,46 @@ public sealed class CborDataItem protected constructor(
     private fun sharedPeersOrNull(): ArrayList<CborDataItem>? = (parentStateOrNull() as? ContainerAux)?.sharedPeers
 
     /**
-     * Encodes the data item to a CBOR byte array. If a buffer is provided, the data item will be encoded into
-     * that buffer. If no buffer is provided, a new one will be allocated and re-allocated as needed. There
-     * are performance benefits to providing a memory segment, so it is recommended to provide one if possible.
+     * Encodes this data item into CBOR wire format and returns a flipped [LongByteBuffer].
+     *
+     * If [buffer] is provided, bytes are written into it starting at its current position and the
+     * buffer is flipped before returning. If [buffer] is `null`, an exact-size [LongByteBuffer]
+     * is pre-allocated using [encodedSize]. Retained raw wire slices are copied verbatim, bypassing
+     * [technology.westberg.kotlinx.cbor.CborEncoderConfig] formatting options.
+     *
+     * @param buffer Optional target [LongByteBuffer] to write into, or `null` to pre-allocate an exact-size buffer.
+     * @return Flipped [LongByteBuffer] containing the encoded CBOR bytes.
+     * @throws CborException If this item or any of its children cannot be encoded.
      */
     @Throws(CborException::class)
     public abstract suspend fun encodeCbor(buffer: LongByteBuffer? = null): LongByteBuffer
 
     /**
-     * Returns the additional information for the data item. This method is used to calculate the additional information
-     * in the cbor item header. Usually used to determine how many bytes are needed to encode the length of the data item.
+     * Low-order 5-bit [AdditionalInfo] header category for this data item.
+     *
+     * This property determines the header width needed for definite-length items, returns
+     * [AdditionalInfo.INDEFINITE] for chunked strings and containers, and reflects the simple-value
+     * or IEEE 754 floating-point header width on [CborOther] items.
      */
     protected abstract val additionalInfo: AdditionalInfo
 
     /**
-     * Returns the length of the data item in bytes. This method is used to calculate the length of the data item when
-     * encoding it to a CBOR byte array.
+     * Returns the encoded CBOR wire byte length of this data item.
+     *
+     * Includes the retained raw wire byte size when present, plus the encoded byte length of any
+     * enclosing [tag] chain.
+     *
+     * @return Total encoded CBOR wire byte length as an unsigned 64-bit integer.
+     * @throws CborException If the encoded length cannot be calculated.
      */
     @JvmSynthetic
     public abstract fun encodedSize(): ULong
 
     /**
-     * Java-friendly bridge returning the encoded CBOR byte length as a signed 64-bit [Long],
-     * or throwing [CborException] if the encoded length exceeds [Long.MAX_VALUE].
+     * Java-friendly bridge returning the encoded CBOR wire byte length as a signed 64-bit [Long].
+     *
+     * @return Encoded CBOR wire byte length.
+     * @throws CborException If the encoded length cannot be calculated or exceeds [Long.MAX_VALUE].
      */
     @JvmName("encodedSize")
     @Throws(CborException::class)
@@ -847,6 +873,14 @@ public sealed class CborDataItem protected constructor(
         writeBreak(buf)
     }
 
+    /**
+     * Compares this data item with [other] by runtime type, [majorType], and enclosing [tag] chain.
+     *
+     * Subclasses override this method to also compare their payload values.
+     *
+     * @param other Object to compare against.
+     * @return `true` if [other] has the same runtime class, [majorType], and [tag] chain.
+     */
     override fun equals(other: Any?): Boolean = this === other || (other is CborDataItem && headerEquals(other))
 
     @JvmSynthetic
@@ -862,18 +896,37 @@ public sealed class CborDataItem protected constructor(
         return left == null && right == null
     }
 
+    /**
+     * Computes a hash code from this data item's [majorType] and enclosing [tag] chain.
+     *
+     * Subclasses override this method to also incorporate their payload values.
+     *
+     * @return Hash code consistent with [equals].
+     */
     override fun hashCode(): Int = headerHashCode()
 
     /**
-     * Formats this CBOR data item in RFC 8949 Section 8 diagnostic notation.
+     * Formats this CBOR data item in RFC 8949 Section 8 diagnostic notation without interpreting bignums (`interpretBignums = false`).
      *
-     * When [includeEncodingIndicators] is `true`, emits RFC 8949 Section 8.1 encoding indicators
-     * (`_0`..`_3` for non-preferred definite widths and `_1`..`_3` for IEEE 754 float widths).
+     * Unlike [toDiagnosticNotation] (which defaults to `interpretBignums = true` and formats minimal
+     * `Tag 2`/`Tag 3` bignums as decimal integers), this method renders bignums explicitly as tagged
+     * byte strings. When [includeEncodingIndicators] is `true`, emits RFC 8949 Section 8.1 encoding
+     * indicators (`_0` through `_3` for non-preferred definite widths and `_1` through `_3` for IEEE
+     * 754 float widths). Non-canonical NaN payloads render as `float'...'`, cyclic container references
+     * render as `[...]` or `{...}`, and empty indefinite-length strings render as `''_` or `""_`.
+     *
+     * @param includeEncodingIndicators Whether to emit RFC 8949 Section 8.1 encoding width indicators.
+     * @return RFC 8949 diagnostic notation string for this item.
      */
     @JvmOverloads
     public fun toDiagnosticString(includeEncodingIndicators: Boolean = true): String =
         formatCborDiagnostic(this, includeEncodingIndicators = includeEncodingIndicators)
 
+    /**
+     * Formats this data item in RFC 8949 Section 8 diagnostic notation via [toDiagnosticString] with encoding indicators enabled.
+     *
+     * @return Diagnostic notation string for this item.
+     */
     override fun toString(): String = toDiagnosticString(includeEncodingIndicators = true)
 
     @JvmSynthetic
@@ -889,17 +942,21 @@ public sealed class CborDataItem protected constructor(
 }
 
 /**
- * Whether this item's parsed wire slice is locked for verbatim emission across all encoder configurations
- * (including `retainParsedSlices = false` and canonical modes) until invalidated by container mutation.
+ * Whether this item's parsed wire slice is locked for verbatim emission across all encoder configurations.
+ *
+ * When `true`, encoders emit the retained wire bytes verbatim even when
+ * [technology.westberg.kotlinx.cbor.CborEncoderConfig.retainParsedSlices] is `false` or a canonical
+ * mode is active, until invalidated by container mutation.
  */
 public val CborDataItem.isRawSliceLocked: Boolean
     get() = checkRawSliceLocked()
 
 /**
- * Locks this item's retained wire slice so encoders emit its exact parsed CBOR bytes verbatim
- * until this item or one of its mutable descendants is modified, and returns this item.
+ * Locks this item's retained wire slice so encoders emit its exact parsed CBOR bytes verbatim until mutation.
  *
  * Has no effect if this item was constructed in memory without a complete parsed wire slice.
+ *
+ * @return This item instance.
  */
 public fun <T : CborDataItem> T.lockRawSlice(): T {
     markRawSliceLocked()

@@ -16,8 +16,11 @@ import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 
 /**
- * An [AutoCloseable] read-only memory-mapped [LongByteBuffer] backed by a file channel mapping
- * supporting payloads larger than 2 GiB without exposing `java.lang.foreign` preview types.
+ * An [AutoCloseable] read-only memory-mapped [LongByteBuffer] backed by a file channel mapping.
+ *
+ * Supports payloads larger than 2 GiB without exposing `java.lang.foreign` types.
+ *
+ * @property buffer Read-only [LongByteBuffer] view over the mapped file contents.
  */
 public class MappedLongByteBuffer private constructor(
     public val buffer: LongByteBuffer,
@@ -25,6 +28,11 @@ public class MappedLongByteBuffer private constructor(
 ) : AutoCloseable {
     private val arena: Arena = rawArena as Arena
 
+    /**
+     * Releases the underlying memory-mapped file arena.
+     *
+     * After closing, accessing [buffer] or any zero-copy slices derived from it is invalid.
+     */
     override fun close() {
         arena.close()
     }
@@ -38,6 +46,17 @@ public class MappedLongByteBuffer private constructor(
     }
 }
 
+/**
+ * A 64-bit indexed byte buffer supporting both heap arrays and off-heap memory mappings larger than 2 GiB.
+ *
+ * Exposes `ByteBuffer`-style cursor fields ([mark], [position], [limit], [capacity]) with big-endian multi-byte
+ * reads and writes while encapsulating the underlying Foreign Function & Memory storage.
+ *
+ * @property mark Saved buffer cursor position set by [mark], or `-1L` when unset.
+ * @property position Current read or write byte offset within the buffer.
+ * @property limit Exclusive upper bound of readable or writable bytes within the buffer.
+ * @property capacity Total byte capacity of the underlying buffer segment.
+ */
 public class LongByteBuffer private constructor(
     public var mark: Long,
     public var position: Long,
@@ -47,6 +66,37 @@ public class LongByteBuffer private constructor(
 ) {
     private val memorySegment: MemorySegment = rawSegment as MemorySegment
 
+    /**
+     * Whether the underlying memory segment is read-only.
+     *
+     * Calling mutating methods such as [put], [putShort], [putInt], or [putLong] on a read-only
+     * buffer throws [UnsupportedOperationException].
+     */
+    public val isReadOnly: Boolean
+        get() = memorySegment.isReadOnly
+
+    /**
+     * Returns a read-only [LongByteBuffer] view sharing the same backing memory and cursor state
+     * (`mark`, `position`, `limit`, `capacity`).
+     *
+     * Mutating the returned buffer throws [UnsupportedOperationException].
+     *
+     * @return a read-only view backed by the same bytes
+     */
+    public fun asReadOnly(): LongByteBuffer =
+        LongByteBuffer(
+            mark = mark,
+            position = position,
+            limit = limit,
+            capacity = capacity,
+            rawSegment = if (memorySegment.isReadOnly) memorySegment else memorySegment.asReadOnly(),
+        )
+
+    /**
+     * Flips this buffer from writing to reading by setting [limit] to [position], resetting [position] to `0L`, and clearing [mark].
+     *
+     * @return This buffer instance.
+     */
     public fun flip(): LongByteBuffer {
         limit = position
         position = 0
@@ -54,12 +104,22 @@ public class LongByteBuffer private constructor(
         return this
     }
 
+    /**
+     * Rewinds this buffer by resetting [position] to `0L` and clearing [mark] without changing [limit].
+     *
+     * @return This buffer instance.
+     */
     public fun rewind(): LongByteBuffer {
         position = 0
         mark = -1
         return this
     }
 
+    /**
+     * Clears this buffer by setting [position] to `0L`, [limit] to [capacity], and [mark] to `-1L`.
+     *
+     * @return This buffer instance.
+     */
     public fun clear(): LongByteBuffer {
         position = 0
         limit = capacity
@@ -67,57 +127,141 @@ public class LongByteBuffer private constructor(
         return this
     }
 
+    /**
+     * Returns the number of bytes between [position] and [limit].
+     *
+     * @return Remaining byte count (`limit - position`).
+     */
     public fun remaining(): Long = limit - position
 
+    /**
+     * Returns whether at least one byte remains between [position] and [limit].
+     *
+     * @return `true` if `position < limit`.
+     */
     public fun hasRemaining(): Boolean = position < limit
 
+    /**
+     * Sets [position] to [newPosition] and returns the previous [position] value.
+     *
+     * @param newPosition New byte offset for [position].
+     * @return The previous [position] value before this update.
+     */
     public fun position(newPosition: Long): Long {
         val oldPosition = position
         position = newPosition
         return oldPosition
     }
 
+    /**
+     * Sets [limit] to [newLimit] and returns the previous [limit] value.
+     *
+     * @param newLimit New exclusive upper bound for [limit].
+     * @return The previous [limit] value before this update.
+     */
     public fun limit(newLimit: Long): Long {
         val oldLimit = limit
         limit = newLimit
         return oldLimit
     }
 
+    /**
+     * Returns the current [position] cursor.
+     *
+     * @return Current byte offset.
+     */
     public fun position(): Long = position
 
+    /**
+     * Returns the current [limit] cursor.
+     *
+     * @return Current exclusive upper bound.
+     */
     public fun limit(): Long = limit
 
+    /**
+     * Returns the total byte [capacity] of this buffer.
+     *
+     * @return Total capacity in bytes.
+     */
     public fun capacity(): Long = capacity
 
+    /**
+     * Records the current [position] in [mark] and returns the saved mark offset.
+     *
+     * @return The saved [mark] value (equal to [position]).
+     */
     public fun mark(): Long {
         mark = position
         return mark
     }
 
+    /**
+     * Writes a single byte [b] at [position] and advances [position] by `1`.
+     *
+     * @param b Byte value to write.
+     * @return This buffer instance.
+     * @throws UnsupportedOperationException If [isReadOnly] is `true`.
+     * @throws IndexOutOfBoundsException If [position] is outside the backing segment bounds.
+     */
     public fun put(b: Byte): LongByteBuffer {
         memorySegment.set(ValueLayout.JAVA_BYTE, position, b)
         position++
         return this
     }
 
+    /**
+     * Writes a 16-bit big-endian [Short] at [position] and advances [position] by `2`.
+     *
+     * @param s Short value to write in big-endian byte order.
+     * @return This buffer instance.
+     * @throws UnsupportedOperationException If [isReadOnly] is `true`.
+     * @throws IndexOutOfBoundsException If `[position, position + 2)` exceeds the backing segment bounds.
+     */
     public fun putShort(s: Short): LongByteBuffer {
         memorySegment.set(SHORT_BE_UNALIGNED, position, s)
         position += 2
         return this
     }
 
+    /**
+     * Writes a 32-bit big-endian [Int] at [position] and advances [position] by `4`.
+     *
+     * @param i Int value to write in big-endian byte order.
+     * @return This buffer instance.
+     * @throws UnsupportedOperationException If [isReadOnly] is `true`.
+     * @throws IndexOutOfBoundsException If `[position, position + 4)` exceeds the backing segment bounds.
+     */
     public fun putInt(i: Int): LongByteBuffer {
         memorySegment.set(INT_BE_UNALIGNED, position, i)
         position += 4
         return this
     }
 
+    /**
+     * Writes a 64-bit big-endian [Long] at [position] and advances [position] by `8`.
+     *
+     * @param l Long value to write in big-endian byte order.
+     * @return This buffer instance.
+     * @throws UnsupportedOperationException If [isReadOnly] is `true`.
+     * @throws IndexOutOfBoundsException If `[position, position + 8)` exceeds the backing segment bounds.
+     */
     public fun putLong(l: Long): LongByteBuffer {
         memorySegment.set(LONG_BE_UNALIGNED, position, l)
         position += 8
         return this
     }
 
+    /**
+     * Copies all remaining bytes from [src] into this buffer starting at [position].
+     *
+     * Advances this buffer's [position] by `src.remaining()` and advances `src.position` to `src.limit`.
+     *
+     * @param src Source buffer whose remaining bytes are copied.
+     * @return This buffer instance.
+     * @throws UnsupportedOperationException If [isReadOnly] is `true`.
+     * @throws IndexOutOfBoundsException If this buffer's backing segment cannot accommodate `src.remaining()` bytes.
+     */
     public fun put(src: LongByteBuffer): LongByteBuffer {
         MemorySegment.copy(src.memorySegment, src.position, memorySegment, position, src.remaining())
         position += src.remaining()
@@ -145,6 +289,12 @@ public class LongByteBuffer private constructor(
         return this
     }
 
+    /**
+     * Reads the single byte at [position] and advances [position] by `1`.
+     *
+     * @return The byte read at the previous [position].
+     * @throws IndexOutOfBoundsException If [position] is outside the backing segment bounds.
+     */
     public fun get(): Byte {
         val b = memorySegment.get(ValueLayout.JAVA_BYTE, position)
         position++
@@ -152,7 +302,13 @@ public class LongByteBuffer private constructor(
     }
 
     /**
-     * Reads the byte at absolute [index] (`0 <= index < limit`) without modifying [position], [limit], or [mark].
+     * Reads the byte at absolute [index] without modifying [position], [limit], or [mark].
+     *
+     * Requires `0 <= index < limit`.
+     *
+     * @param index Zero-based absolute byte offset to read.
+     * @return The byte stored at [index].
+     * @throws IndexOutOfBoundsException If [index] is negative or greater than or equal to [limit].
      */
     public fun get(index: Long): Byte {
         if (index < 0L || index >= limit) {
@@ -162,8 +318,14 @@ public class LongByteBuffer private constructor(
     }
 
     /**
-     * Copies [length] bytes starting at absolute [offset] (`0 <= offset <= limit - length`) into a newly
-     * allocated [ByteArray] without modifying [position], [limit], or [mark].
+     * Copies [length] bytes starting at absolute [offset] into a newly allocated [ByteArray] without modifying cursors.
+     *
+     * Requires `0 <= offset <= limit - length` and leaves [position], [limit], and [mark] unchanged.
+     *
+     * @param offset Zero-based inclusive starting byte offset.
+     * @param length Number of bytes to copy.
+     * @return A newly allocated [ByteArray] containing the copied bytes.
+     * @throws IndexOutOfBoundsException If [offset] or [length] is negative or exceeds [limit].
      */
     public fun copyRange(
         offset: Long,
@@ -178,18 +340,36 @@ public class LongByteBuffer private constructor(
         return out
     }
 
+    /**
+     * Reads a 16-bit big-endian [Short] at [position] and advances [position] by `2`.
+     *
+     * @return The big-endian [Short] value read.
+     * @throws IndexOutOfBoundsException If `[position, position + 2)` exceeds the backing segment bounds.
+     */
     public fun getShort(): Short {
         val s = memorySegment.get(SHORT_BE_UNALIGNED, position)
         position += 2
         return s
     }
 
+    /**
+     * Reads a 32-bit big-endian [Int] at [position] and advances [position] by `4`.
+     *
+     * @return The big-endian [Int] value read.
+     * @throws IndexOutOfBoundsException If `[position, position + 4)` exceeds the backing segment bounds.
+     */
     public fun getInt(): Int {
         val i = memorySegment.get(INT_BE_UNALIGNED, position)
         position += 4
         return i
     }
 
+    /**
+     * Reads a 64-bit big-endian [Long] at [position] and advances [position] by `8`.
+     *
+     * @return The big-endian [Long] value read.
+     * @throws IndexOutOfBoundsException If `[position, position + 8)` exceeds the backing segment bounds.
+     */
     public fun getLong(): Long {
         val l = memorySegment.get(LONG_BE_UNALIGNED, position)
         position += 8
@@ -223,6 +403,12 @@ public class LongByteBuffer private constructor(
         }
     }
 
+    /**
+     * Copies the remaining bytes (`position` to `limit`) into a newly allocated [ByteArray] without advancing [position].
+     *
+     * @return A newly allocated [ByteArray] containing the remaining bytes.
+     * @throws IllegalArgumentException If [remaining] exceeds [Int.MAX_VALUE].
+     */
     public fun toByteArray(): ByteArray {
         require(remaining() <= Int.MAX_VALUE) { "The buffer is too large" }
         return asSlice().toArray(ValueLayout.JAVA_BYTE)
@@ -247,6 +433,18 @@ public class LongByteBuffer private constructor(
         return result
     }
 
+    /**
+     * Decodes the remaining bytes (`position` to `limit`) as UTF-8 into a [String] without advancing [position].
+     *
+     * When [throwOnInvalidSequence] is `true` (the default), strictly validates UTF-8 and throws [CborException]
+     * with offset and offending-byte diagnostics on malformed or unmappable sequences. When `false`, invalid sequences
+     * are replaced with U+FFFD using standard UTF-8 replacement decoding.
+     *
+     * @param throwOnInvalidSequence Whether malformed UTF-8 sequences throw [CborException] instead of substituting replacement characters.
+     * @return The decoded UTF-8 string.
+     * @throws IllegalArgumentException If [remaining] exceeds [Int.MAX_VALUE].
+     * @throws CborException If [throwOnInvalidSequence] is `true` and the remaining bytes contain invalid UTF-8.
+     */
     @JvmOverloads
     @Throws(CborException::class)
     public fun asString(throwOnInvalidSequence: Boolean = true): String {
@@ -277,6 +475,11 @@ public class LongByteBuffer private constructor(
         }
     }
 
+    /**
+     * Returns a diagnostic string showing [position], [limit], [capacity], and a hexadecimal preview of up to 16 remaining bytes.
+     *
+     * @return Diagnostic summary of this buffer.
+     */
     override fun toString(): String {
         val sb = StringBuilder()
         val maxPreviewBytes = 16L
@@ -290,6 +493,15 @@ public class LongByteBuffer private constructor(
         return "LongByteBuffer(position=$position, limit=$limit, capacity=$capacity, memorySegment=$sb)"
     }
 
+    /**
+     * Compares this buffer to [other] for equality across cursor state and the full backing segment contents.
+     *
+     * Two [LongByteBuffer] instances are equal if and only if their [mark], [position], [limit], [capacity],
+     * backing segment byte sizes, and every byte of their full backing segments match.
+     *
+     * @param other Object to compare against.
+     * @return `true` if [other] is a [LongByteBuffer] with identical cursors and full backing segment bytes.
+     */
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is LongByteBuffer) return false
@@ -309,6 +521,13 @@ public class LongByteBuffer private constructor(
         ) < 0L
     }
 
+    /**
+     * Computes a hash code from [mark], [position], [limit], [capacity], and every byte of the full backing segment.
+     *
+     * Consistent with [equals].
+     *
+     * @return Hash code for this buffer.
+     */
     override fun hashCode(): Int {
         var result = mark.hashCode()
         result = 31 * result + position.hashCode()
@@ -322,6 +541,7 @@ public class LongByteBuffer private constructor(
         return result
     }
 
+    /** Factory methods for allocating, wrapping, and memory-mapping [LongByteBuffer] instances. */
     public companion object {
         private val SHORT_BE_UNALIGNED: ValueLayout.OfShort =
             ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(ByteOrder.BIG_ENDIAN)
@@ -339,6 +559,16 @@ public class LongByteBuffer private constructor(
             memorySegment: MemorySegment,
         ): LongByteBuffer = LongByteBuffer(mark, position, limit, capacity, memorySegment)
 
+        /**
+         * Allocates a zero-initialized, heap-backed writable [LongByteBuffer] of the requested [capacity].
+         *
+         * Because storage is backed by a JVM [ByteArray], [capacity] must be between `0` and [Int.MAX_VALUE] inclusive;
+         * use [mapReadOnly] for file-backed buffers larger than 2 GiB.
+         *
+         * @param capacity Requested buffer size in bytes (`0` to [Int.MAX_VALUE]).
+         * @return A newly allocated writable [LongByteBuffer] with `position == 0` and `limit == capacity`.
+         * @throws IllegalArgumentException If [capacity] is negative or exceeds [Int.MAX_VALUE].
+         */
         @JvmStatic
         public fun allocate(capacity: Long): LongByteBuffer {
             require(capacity in 0..Int.MAX_VALUE.toLong()) { "Capacity must fit a JVM byte array" }
@@ -347,12 +577,29 @@ public class LongByteBuffer private constructor(
             return LongByteBuffer(-1, 0, capacity, capacity, memorySegment)
         }
 
+        /**
+         * Wraps [array] directly into a writable [LongByteBuffer] without copying.
+         *
+         * Mutations to [array] or the returned buffer are mutually visible.
+         *
+         * @param array Backing byte array to wrap.
+         * @return A writable [LongByteBuffer] with `position == 0` and `limit == capacity == array.size`.
+         */
         @JvmStatic
         public fun wrap(array: ByteArray): LongByteBuffer {
             val memorySegment = MemorySegment.ofArray(array)
             return LongByteBuffer(-1, 0, array.size.toLong(), array.size.toLong(), memorySegment)
         }
 
+        /**
+         * Memory-maps the file at [path] in read-only mode into an [AutoCloseable] [MappedLongByteBuffer].
+         *
+         * Supports files larger than 2 GiB. Callers must close the returned [MappedLongByteBuffer] when finished.
+         *
+         * @param path Filesystem path of the file to map read-only.
+         * @return A [MappedLongByteBuffer] owning the shared mapping arena and exposing its read-only [LongByteBuffer].
+         * @throws IOException If opening or memory-mapping [path] fails.
+         */
         @JvmStatic
         @Throws(IOException::class)
         public fun mapReadOnly(path: Path): MappedLongByteBuffer {

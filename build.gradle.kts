@@ -17,6 +17,8 @@ import org.gradle.jvm.toolchain.JavaLanguageVersion
 import org.gradle.plugins.signing.SigningExtension
 import org.gradle.testing.base.TestingExtension
 import org.jetbrains.dokka.gradle.DokkaExtension
+import org.jetbrains.dokka.gradle.engine.parameters.VisibilityModifier
+import org.jetbrains.dokka.gradle.engine.plugins.DokkaHtmlPluginParameters
 import org.jetbrains.dokka.gradle.tasks.DokkaGeneratePublicationTask
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
@@ -286,17 +288,25 @@ tasks.register<Delete>("cleanStagingMaven") {
 }
 
 dokka {
+    moduleName.set("kotlinx-cbor")
     dokkaGeneratorIsolation.set(
         ProcessIsolation {
             maxHeapSize.set("2g")
             jvmArgs.add("-XX:MaxMetaspaceSize=1g")
         },
     )
+    pluginsConfiguration.withType<DokkaHtmlPluginParameters>().configureEach {
+        homepageLink.set("https://github.com/AndrewWestberg/kotlinx-cbor")
+        footerMessage.set("Apache License, Version 2.0")
+    }
     dokkaPublications.configureEach {
         failOnWarning.set(true)
+        suppressObviousFunctions.set(true)
+        suppressInheritedMembers.set(false)
     }
     dokkaPublications.named("html") {
         outputDirectory.set(layout.buildDirectory.dir("dokka/html"))
+        includes.from(layout.projectDirectory.file("docs/dokka-root.md"))
     }
 }
 
@@ -315,6 +325,10 @@ subprojects {
     apply(plugin = "signing")
     apply(plugin = Dependencies.MavenPublishPlugin.ID)
 
+    val subprojectName = project.name
+    val mainKotlinSourceDir = layout.projectDirectory.dir("src/main/kotlin")
+    val moduleDocFile = layout.projectDirectory.file("Module.md")
+
     configure<DokkaExtension> {
         dokkaGeneratorIsolation.set(
             ProcessIsolation {
@@ -322,8 +336,29 @@ subprojects {
                 jvmArgs.add("-XX:MaxMetaspaceSize=1g")
             },
         )
+        pluginsConfiguration.withType<DokkaHtmlPluginParameters>().configureEach {
+            homepageLink.set("https://github.com/AndrewWestberg/kotlinx-cbor")
+            footerMessage.set("Apache License, Version 2.0")
+        }
         dokkaPublications.configureEach {
             failOnWarning.set(true)
+            suppressObviousFunctions.set(true)
+            suppressInheritedMembers.set(false)
+        }
+        dokkaSourceSets.named("main") {
+            documentedVisibilities.set(setOf(VisibilityModifier.Public, VisibilityModifier.Protected))
+            jdkVersion.set(Versions.JAVA)
+            skipEmptyPackages.set(true)
+            reportUndocumented.set(true)
+            includes.from(moduleDocFile)
+            sourceLink {
+                localDirectory.set(mainKotlinSourceDir)
+                remoteUrl("https://github.com/AndrewWestberg/kotlinx-cbor/tree/master/$subprojectName/src/main/kotlin")
+                remoteLineSuffix.set("#L")
+            }
+            externalDocumentationLinks.register("kotlinxCoroutines") {
+                url("https://kotlinlang.org/api/kotlinx.coroutines/")
+            }
         }
         dokkaSourceSets.matching { it.name != "main" }.configureEach {
             suppress.set(true)
@@ -434,8 +469,14 @@ subprojects {
     }
 
     val dokkaJavadoc = tasks.named<DokkaGeneratePublicationTask>("dokkaGeneratePublicationJavadoc")
+    tasks.named("javadoc") {
+        enabled = false
+    }
     tasks.named<Jar>("javadocJar") {
         from(dokkaJavadoc.flatMap { it.outputDirectory })
+    }
+    tasks.named("check") {
+        dependsOn(dokkaJavadoc)
     }
 
     configure<KotlinJvmProjectExtension> {
@@ -612,6 +653,8 @@ val verifyPublishedArtifacts =
         stagedManifestFile.set(generateStagedPublicationManifest.flatMap { it.manifestFile })
         stagingRepoDirs.from(subprojectStagingDirs)
         dokkaHtmlDir.set(dokkaHtmlPublication.flatMap { it.outputDirectory })
+        coreAbiFile.set(layout.projectDirectory.file("kotlinx-cbor/api/kotlinx-cbor.api"))
+        cardanoAbiFile.set(layout.projectDirectory.file("kotlinx-cbor-cardano/api/kotlinx-cbor-cardano.api"))
         groupId.set(rootGroupId)
         projectVersion.set(Versions.PROJECT)
         coroutinesVersion.set(Versions.COROUTINES)

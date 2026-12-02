@@ -40,6 +40,8 @@ jobs:
           path: |
             **/build/reports/tests/
             **/build/test-results/
+            build/reports/verify-published-artifacts/
+            **/build/tmp/dokka*/dokka-worker.log
           if-no-files-found: ignore
 
   ledger:

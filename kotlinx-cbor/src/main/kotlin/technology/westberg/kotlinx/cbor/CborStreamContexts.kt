@@ -17,6 +17,9 @@ import java.lang.foreign.MemorySegment
  *
  * Context instances are pooled per nesting depth inside [CborGenerator] so non-canonical scalar
  * and container writes perform zero per-token heap allocations.
+ *
+ * @property parent Enclosing parent write context, or `null` at the root context.
+ * @property nestingDepth Zero-based nesting depth of this context (`0` at the root).
  */
 public class CborWriteContext private constructor(
     public val parent: CborWriteContext?,
@@ -120,36 +123,51 @@ public class CborWriteContext private constructor(
     @set:JvmSynthetic
     internal var bignumIndefSpool: ByteArrayOutputStream? = null
 
+    /** Whether this context represents the top-level root stream outside any container. */
     public val inRoot: Boolean
         get() = major == ROOT_MAJOR
 
+    /** Whether this context represents an open CBOR array (major type 4). */
     public val inArray: Boolean
         get() = major == 4
 
+    /** Whether this context represents an open CBOR map (major type 5). */
     public val inMap: Boolean
         get() = major == 5
 
+    /** Whether this context represents an open indefinite-length byte string (major type 2). */
     public val inIndefiniteByteString: Boolean
         get() = major == 2
 
+    /** Whether this context represents an open indefinite-length text string (major type 3). */
     public val inIndefiniteTextString: Boolean
         get() = major == 3
 
+    /** Whether the current container or string uses indefinite-length encoding. */
     public val isIndefinite: Boolean
         get() = indefinite
 
+    /** Declared definite element or entry count for an open definite array or map, or `-1L` otherwise. */
     public val expectedLength: Long
         get() = if (major in 4..5 && !indefinite) declaredLength else -1L
 
+    /** Remaining element or entry count for an open definite array or map, or `-1L` otherwise. */
     public val remainingExpectedLength: Long
         get() = if (major in 4..5 && !indefinite) remaining else -1L
 
+    /** Whether [expectedLength] is defined (non-negative) for the current definite array or map. */
     public val hasExpectedLength: Boolean
         get() = expectedLength >= 0L
 
+    /** Zero-based count of completed elements, map entries, or chunks written in this context. */
     public val currentIndex: Long
         get() = completedCount
 
+    /**
+     * Textual name of the active map key when [inMap] and [expectingValue] are `true`, or `null` otherwise.
+     *
+     * For integer map keys recorded as a field ID, formats the integer key lazily as a decimal string.
+     */
     public val currentName: String?
         get() {
             if (major != 5 || !inValue) return null
@@ -162,21 +180,32 @@ public class CborWriteContext private constructor(
             return null
         }
 
+    /** Whether a map key name or field ID is currently active for the value being written. */
     public val hasCurrentName: Boolean
         get() = major == 5 && inValue && (activeFieldName != null || activeHasFieldId)
 
+    /** Whether the active map key is a signed 64-bit integer field ID. */
     public val hasCurrentFieldId: Boolean
         get() = major == 5 && inValue && activeHasFieldId
 
+    /** Active signed 64-bit integer map key when [hasCurrentFieldId] is `true`, or `null` otherwise. */
     public val currentFieldId: Long?
         get() = if (hasCurrentFieldId) activeFieldId else null
 
+    /** Whether this context is inside a map and the next written item must be a key. */
     public val expectingFieldName: Boolean
         get() = major == 5 && !inValue
 
+    /** Whether this context is inside a map and the next written item must be a value. */
     public val expectingValue: Boolean
         get() = major == 5 && inValue
 
+    /**
+     * Returns a short human-readable description of this context kind (`"root"`, `"array"`, `"map"`,
+     * `"indefinite byte string"`, or `"indefinite text string"`).
+     *
+     * @return The human-readable context type name.
+     */
     public fun typeDesc(): String =
         when (major) {
             ROOT_MAJOR -> "root"
@@ -186,6 +215,11 @@ public class CborWriteContext private constructor(
             else -> "map"
         }
 
+    /**
+     * Formats the bounded container path from the root (`"$"`) down to this context.
+     *
+     * @return A bounded path expression suitable for diagnostics and error messages.
+     */
     public fun pathAsString(): String {
         if (nestingDepth == 0) return "$"
         val chain = ArrayList<CborWriteContext>(nestingDepth)
@@ -222,6 +256,11 @@ public class CborWriteContext private constructor(
         return sb.toString()
     }
 
+    /**
+     * Returns the bounded container path for this write context via [pathAsString].
+     *
+     * @return Bounded path expression from the root to this context.
+     */
     override fun toString(): String = pathAsString()
 
     @JvmSynthetic
@@ -773,6 +812,9 @@ public class CborWriteContext private constructor(
  *
  * Context instances are pooled per nesting depth inside [CborParser] so pull-parser token
  * traversal performs zero per-token heap allocations.
+ *
+ * @property parent Enclosing parent read context, or `null` at the root context.
+ * @property nestingDepth Zero-based nesting depth of this context (`0` at the root).
  */
 public class CborReadContext private constructor(
     private val owner: CborParser,
@@ -809,36 +851,51 @@ public class CborReadContext private constructor(
     internal val inValue: Boolean
         get() = if (nestingDepth == 0) false else owner.stackInValueAt(nestingDepth - 1)
 
+    /** Whether this context represents the top-level root stream outside any container. */
     public val inRoot: Boolean
         get() = major == ROOT_MAJOR
 
+    /** Whether this context represents an open CBOR array (major type 4). */
     public val inArray: Boolean
         get() = major == 4
 
+    /** Whether this context represents an open CBOR map (major type 5). */
     public val inMap: Boolean
         get() = major == 5
 
+    /** Whether this context represents an open indefinite-length byte string (major type 2). */
     public val inIndefiniteByteString: Boolean
         get() = major == 2
 
+    /** Whether this context represents an open indefinite-length text string (major type 3). */
     public val inIndefiniteTextString: Boolean
         get() = major == 3
 
+    /** Whether the current container or string uses indefinite-length encoding. */
     public val isIndefinite: Boolean
         get() = indefinite
 
+    /** Declared definite element or entry count for an open definite array or map, or `-1L` otherwise. */
     public val expectedLength: Long
         get() = if (major in 4..5 && !indefinite) declaredLength else -1L
 
+    /** Remaining element or entry count for an open definite array or map, or `-1L` otherwise. */
     public val remainingExpectedLength: Long
         get() = if (major in 4..5 && !indefinite) remaining else -1L
 
+    /** Whether [expectedLength] is defined (non-negative) for the current definite array or map. */
     public val hasExpectedLength: Boolean
         get() = expectedLength >= 0L
 
+    /** Zero-based index of the current element, map entry, or chunk within this context. */
     public val currentIndex: Long
         get() = index
 
+    /**
+     * Textual name of the active map key in this context, or `null` when not inside a map or no textual key is active.
+     *
+     * @throws CborException If resolving a deferred UTF-8 map key slice encounters invalid UTF-8.
+     */
     @get:Throws(CborException::class)
     public val currentName: String?
         get() {
@@ -846,22 +903,37 @@ public class CborReadContext private constructor(
             return owner.resolveFrameCurrentName(this)
         }
 
+    /**
+     * Whether [currentName] resolves to a non-null map key name in this context.
+     *
+     * @throws CborException If resolving a deferred UTF-8 map key slice encounters invalid UTF-8.
+     */
     @get:Throws(CborException::class)
     public val hasCurrentName: Boolean
         get() = currentName != null
 
+    /** Whether the active map key is a signed 64-bit integer field ID. */
     public val hasCurrentFieldId: Boolean
         get() = nestingDepth > 0 && major == 5 && owner.frameHasFieldIdAt(nestingDepth - 1)
 
+    /** Active signed 64-bit integer map key when [hasCurrentFieldId] is `true`, or `null` otherwise. */
     public val currentFieldId: Long?
         get() = if (hasCurrentFieldId) owner.frameFieldIdValueAt(nestingDepth - 1) else null
 
+    /** Whether this context is inside a map and positioned to read a key. */
     public val expectingFieldName: Boolean
         get() = major == 5 && !inValue
 
+    /** Whether this context is inside a map and positioned to read a value. */
     public val expectingValue: Boolean
         get() = major == 5 && inValue
 
+    /**
+     * Returns a short human-readable description of this context kind (`"root"`, `"array"`, `"map"`,
+     * `"indefinite byte string"`, or `"indefinite text string"`).
+     *
+     * @return The human-readable context type name.
+     */
     public fun typeDesc(): String =
         when (major) {
             ROOT_MAJOR -> "root"
@@ -871,8 +943,18 @@ public class CborReadContext private constructor(
             else -> "map"
         }
 
+    /**
+     * Formats the bounded container path from the root (`"$"`) down to this context.
+     *
+     * @return A bounded path expression suitable for diagnostics and error messages.
+     */
     public fun pathAsString(): String = owner.buildContainerPathUpTo(nestingDepth)
 
+    /**
+     * Returns the bounded container path for this read context via [pathAsString].
+     *
+     * @return Bounded path expression from the root to this context.
+     */
     override fun toString(): String = pathAsString()
 
     @JvmSynthetic

@@ -12,7 +12,11 @@ import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 
 /**
- * Result of [Cbor.decodeFirst] over a byte array slice, pairing the decoded [item] with [bytesConsumed].
+ * Result of [Cbor.decodeFirst] or [CborCodec.decodeFirst] over a byte array slice, pairing the decoded [item] with [bytesConsumed].
+ *
+ * @constructor Creates a decode result pairing a root item with its consumed byte length.
+ * @property item The decoded root [CborDataItem].
+ * @property bytesConsumed Exact number of wire bytes consumed to decode [item].
  */
 public data class CborDecodeResult(
     val item: CborDataItem,
@@ -20,8 +24,13 @@ public data class CborDecodeResult(
 )
 
 /**
- * Configured instance RFC 8949 CBOR codec pairing a [CborDecoderConfig] with a [CborEncoderConfig]
- * (including Core Deterministic and length-first canonical modes).
+ * Configured instance RFC 8949 CBOR codec pairing a [CborDecoderConfig] with a [CborEncoderConfig].
+ *
+ * Supports generic RFC 8949 decoding/encoding as well as Core Deterministic and length-first canonical modes.
+ *
+ * @constructor Creates a codec using the supplied decoder and encoder configurations.
+ * @property decoderConfig Configuration applied to all decode, diagnostic parse, and parser-creation operations.
+ * @property encoderConfig Configuration applied to all encode and generator-creation operations.
  */
 public class CborCodec
     @JvmOverloads
@@ -30,14 +39,26 @@ public class CborCodec
         public val encoderConfig: CborEncoderConfig = CborEncoderConfig.DEFAULT,
     ) {
         /**
-         * Decodes a single CBOR data item from [bytes] and fails with [CborException] if trailing bytes remain.
+         * Decodes a single CBOR data item from [bytes] and rejects trailing bytes.
+         *
+         * @param bytes Complete CBOR wire payload.
+         * @return The decoded root [CborDataItem].
+         * @throws CborException If the input is empty, malformed, violates [decoderConfig], or has trailing bytes.
          */
         @Throws(CborException::class)
         public fun decodeFull(bytes: ByteArray): CborDataItem = Cbor.decodeFull(bytes, 0, bytes.size, decoderConfig)
 
         /**
-         * Decodes a single CBOR data item from `bytes[offset .. offset + length)` and fails with [CborException]
-         * if trailing bytes remain.
+         * Decodes a single CBOR data item from a slice of [bytes] and rejects trailing bytes.
+         *
+         * Reads exactly [length] bytes starting at [offset].
+         *
+         * @param bytes Backing byte array containing the CBOR payload.
+         * @param offset Inclusive starting index within [bytes].
+         * @param length Number of bytes to decode.
+         * @return The decoded root [CborDataItem].
+         * @throws IllegalArgumentException If [offset] and [length] are out of bounds for [bytes].
+         * @throws CborException If the slice is empty, malformed, violates [decoderConfig], or has trailing bytes.
          */
         @Throws(CborException::class)
         public fun decodeFull(
@@ -47,22 +68,40 @@ public class CborCodec
         ): CborDataItem = Cbor.decodeFull(bytes, offset, length, decoderConfig)
 
         /**
-         * Decodes a single CBOR data item from [buffer] (`position..limit`), advancing `position` to `limit`,
-         * and fails with [CborException] if trailing bytes remain.
+         * Decodes a single CBOR data item from the remaining bytes of [buffer] and rejects trailing bytes.
+         *
+         * On success, advances `buffer.position` to `buffer.limit`.
+         *
+         * @param buffer Buffer whose remaining bytes (`position` to `limit`) contain one CBOR item.
+         * @return The decoded root [CborDataItem].
+         * @throws CborException If the remaining bytes are empty, malformed, violate [decoderConfig], or have trailing bytes.
          */
         @Throws(CborException::class)
         public fun decodeFull(buffer: LongByteBuffer): CborDataItem = Cbor.decodeFull(buffer, decoderConfig)
 
         /**
-         * Decodes a single CBOR data item from [buffer] (`position..limit`), advancing `position` to `limit`,
-         * and fails with [CborException] if trailing bytes remain.
+         * Decodes a single CBOR data item from the remaining bytes of [buffer] and rejects trailing bytes.
+         *
+         * On success, advances `buffer.position()` to `buffer.limit()`.
+         *
+         * @param buffer Buffer whose remaining bytes contain one CBOR item.
+         * @return The decoded root [CborDataItem].
+         * @throws CborException If the remaining bytes are empty, malformed, violate [decoderConfig], or have trailing bytes.
          */
         @Throws(CborException::class)
         public fun decodeFull(buffer: ByteBuffer): CborDataItem = Cbor.decodeFull(buffer, decoderConfig)
 
         /**
-         * Decodes the first CBOR data item from `bytes[offset .. offset + length)` and returns both
-         * the decoded item and the number of bytes consumed without rejecting trailing bytes.
+         * Decodes the first CBOR data item from a slice of [bytes] without rejecting trailing bytes.
+         *
+         * Reads from [offset] for up to [length] bytes and returns both the decoded item and the exact byte count consumed.
+         *
+         * @param bytes Backing byte array containing one or more CBOR items.
+         * @param offset Inclusive starting index within [bytes].
+         * @param length Maximum number of bytes available to decode.
+         * @return A [CborDecodeResult] containing the decoded item and bytes consumed.
+         * @throws IllegalArgumentException If [offset] and [length] are out of bounds for [bytes].
+         * @throws CborException If no valid CBOR item can be decoded under [decoderConfig].
          */
         @JvmOverloads
         @Throws(CborException::class)
@@ -73,33 +112,63 @@ public class CborCodec
         ): CborDecodeResult = Cbor.decodeFirst(bytes, offset, length, decoderConfig)
 
         /**
-         * Decodes the first CBOR data item from [buffer] (`position..limit`), advancing `buffer.position`
-         * by the exact number of bytes consumed while leaving any trailing bytes unread.
+         * Decodes the first CBOR data item from the remaining bytes of [buffer] while leaving trailing bytes unread.
+         *
+         * On success, advances `buffer.position` by the exact number of bytes consumed.
+         *
+         * @param buffer Buffer whose remaining bytes begin with a CBOR item.
+         * @return The decoded root [CborDataItem].
+         * @throws CborException If no valid CBOR item can be decoded under [decoderConfig].
          */
         @Throws(CborException::class)
         public fun decodeFirst(buffer: LongByteBuffer): CborDataItem = Cbor.decodeFirst(buffer, decoderConfig)
 
         /**
-         * Decodes the first CBOR data item from [buffer] (`position..limit`), advancing `buffer.position`
-         * by the exact number of bytes consumed while leaving any trailing bytes unread.
+         * Decodes the first CBOR data item from the remaining bytes of [buffer] while leaving trailing bytes unread.
+         *
+         * On success, advances `buffer.position()` by the exact number of bytes consumed.
+         *
+         * @param buffer Buffer whose remaining bytes begin with a CBOR item.
+         * @return The decoded root [CborDataItem].
+         * @throws CborException If no valid CBOR item can be decoded under [decoderConfig].
          */
         @Throws(CborException::class)
         public fun decodeFirst(buffer: ByteBuffer): CborDataItem = Cbor.decodeFirst(buffer, decoderConfig)
 
         /**
          * Decodes an RFC 8742 CBOR Sequence (zero or more concatenated root CBOR data items) from [bytes].
+         *
+         * @param bytes Byte array containing zero or more concatenated CBOR items.
+         * @return Decoded root items in wire order, or an empty list if [bytes] is empty.
+         * @throws CborException If any item in the sequence is truncated, malformed, or violates [decoderConfig].
          */
         @Throws(CborException::class)
         public fun decodeSequence(bytes: ByteArray): List<CborDataItem> = Cbor.decodeSequence(bytes, decoderConfig)
 
         /**
-         * Decodes an RFC 8742 CBOR Sequence (zero or more concatenated root CBOR data items) from [buffer].
+         * Decodes an RFC 8742 CBOR Sequence (zero or more concatenated root CBOR data items) from the remaining bytes of [buffer].
+         *
+         * On success, advances `buffer.position` to `buffer.limit`.
+         *
+         * @param buffer Buffer whose remaining bytes contain zero or more concatenated CBOR items.
+         * @return Decoded root items in wire order, or an empty list if [buffer] has no remaining bytes.
+         * @throws CborException If any item in the sequence is truncated, malformed, or violates [decoderConfig].
          */
         @Throws(CborException::class)
         public fun decodeSequence(buffer: LongByteBuffer): List<CborDataItem> = Cbor.decodeSequence(buffer, decoderConfig)
 
         /**
-         * Encodes [item] according to [encoderConfig], writing into [buffer] if provided or allocating a new [LongByteBuffer].
+         * Encodes [item] according to [encoderConfig] into [buffer] or a newly allocated [LongByteBuffer].
+         *
+         * When [buffer] is provided, bytes are written starting at `buffer.position` up to `buffer.limit`,
+         * and `buffer.flip()` is invoked before returning so the returned buffer is ready to read from `0` to the end of
+         * the written bytes (if encoding fails or overflows, `buffer.position` is restored). When [buffer] is `null`,
+         * a freshly sized [LongByteBuffer] ready to read (`position == 0`, `limit == encodedLength`) is returned.
+         *
+         * @param item CBOR data item to encode.
+         * @param buffer Optional writable destination buffer, or `null` to allocate a new buffer.
+         * @return A readable [LongByteBuffer] positioned at `0` with `limit` at the end of the encoded bytes.
+         * @throws CborException If encoding fails under [encoderConfig] or [buffer] overflows.
          */
         @JvmOverloads
         @Throws(CborException::class)
@@ -110,26 +179,45 @@ public class CborCodec
 
         /**
          * Encodes [item] according to [encoderConfig] into a newly allocated [ByteArray].
+         *
+         * @param item CBOR data item to encode.
+         * @return Exact encoded CBOR wire bytes.
+         * @throws CborException If encoding fails under [encoderConfig] or the encoded payload exceeds JVM array limits.
          */
         @Throws(CborException::class)
         public fun encodeToByteArray(item: CborDataItem): ByteArray = Cbor.encodeToByteArray(item, encoderConfig)
 
         /**
          * Parses a single [CborDataItem] from RFC 8949 / RFC 8610 diagnostic notation using [decoderConfig].
+         *
+         * @param diagnostic CBOR diagnostic notation string representing one item.
+         * @return The parsed [CborDataItem].
+         * @throws CborException If the diagnostic syntax is invalid or the item violates [decoderConfig].
          */
         @Throws(CborException::class)
         public fun parseDiagnostic(diagnostic: String): CborDataItem = Cbor.parseDiagnostic(diagnostic, decoderConfig)
 
         /**
          * Parses an RFC 8742 CBOR Sequence from diagnostic notation using [decoderConfig].
+         *
+         * @param diagnostic CBOR diagnostic notation string containing zero or more items.
+         * @return Parsed root items in source order.
+         * @throws CborException If the diagnostic syntax is invalid or any item violates [decoderConfig].
          */
         @Throws(CborException::class)
         public fun parseDiagnosticSequence(diagnostic: String): List<CborDataItem> =
             Cbor.parseDiagnosticSequence(diagnostic, decoderConfig)
 
         /**
-         * Formats [item] in RFC 8949 Section 8 / EDN diagnostic notation, preserving width indicators
-         * and non-preferred bignum tags by default.
+         * Formats [item] in RFC 8949 Section 8 / EDN diagnostic notation.
+         *
+         * Preserves width indicators and non-preferred bignum tags by default.
+         *
+         * @param item CBOR data item to format.
+         * @param interpretBignums Whether `Tag 2` / `Tag 3` bignums are rendered as decimal integers when valid.
+         * @param encodingIndicators Whether non-preferred width and indefinite-length encoding indicators are included.
+         * @return Formatted CBOR diagnostic notation string.
+         * @throws CborException If [item] cannot be formatted.
          */
         @JvmOverloads
         @Throws(CborException::class)
@@ -140,8 +228,15 @@ public class CborCodec
         ): String = Cbor.formatDiagnostic(item, interpretBignums, encodingIndicators)
 
         /**
-         * Formats [items] as a comma-delimited RFC 8742 Section 4.2 CBOR Sequence in diagnostic notation,
-         * preserving width indicators and non-preferred bignum tags by default.
+         * Formats [items] as a comma-delimited RFC 8742 Section 4.2 CBOR Sequence in diagnostic notation.
+         *
+         * Preserves width indicators and non-preferred bignum tags by default.
+         *
+         * @param items Sequence of CBOR data items to format.
+         * @param interpretBignums Whether `Tag 2` / `Tag 3` bignums are rendered as decimal integers when valid.
+         * @param encodingIndicators Whether non-preferred width and indefinite-length encoding indicators are included.
+         * @return Comma-delimited CBOR diagnostic notation string.
+         * @throws CborException If any item cannot be formatted.
          */
         @JvmOverloads
         @Throws(CborException::class)
@@ -153,6 +248,11 @@ public class CborCodec
 
         /**
          * Encodes [item] according to [encoderConfig] and wraps the encoded bytes in a `Tag 24` [CborByteString].
+         *
+         * @param item CBOR data item to embed.
+         * @param enclosingTag Optional outer tag chain wrapping the `Tag 24` tag.
+         * @return A `Tag 24`-tagged [CborByteString] containing the encoded CBOR bytes.
+         * @throws CborException If encoding [item] fails.
          */
         @JvmOverloads
         @Throws(CborException::class)
@@ -162,8 +262,12 @@ public class CborCodec
         ): CborByteString = CborEmbedded.encode(item, encoderConfig, enclosingTag)
 
         /**
-         * Encodes [items] as a concatenated CBOR sequence according to [encoderConfig] and wraps the bytes
-         * in a `Tag 24` [CborByteString].
+         * Encodes [items] as a concatenated CBOR sequence according to [encoderConfig] and wraps the bytes in a `Tag 24` [CborByteString].
+         *
+         * @param items CBOR data items to encode sequentially and embed.
+         * @param enclosingTag Optional outer tag chain wrapping the `Tag 24` tag.
+         * @return A `Tag 24`-tagged [CborByteString] containing the concatenated encoded CBOR bytes.
+         * @throws CborException If encoding any item fails.
          */
         @JvmOverloads
         @Throws(CborException::class)
@@ -173,8 +277,13 @@ public class CborCodec
         ): CborByteString = CborEmbedded.encodeSequence(items, encoderConfig, enclosingTag)
 
         /**
-         * Unwraps a definite or chunked `Tag 24` [CborByteString] and decodes the single embedded CBOR item
-         * according to [decoderConfig].
+         * Unwraps a definite or chunked `Tag 24` [CborByteString] and decodes the single embedded CBOR item according to [decoderConfig].
+         *
+         * @param item Outer CBOR data item expected to be a (typically `Tag 24`-tagged) [CborByteString].
+         * @param requireTag Whether `Tag 24` must be present on [item].
+         * @param ignoreOuterTags Whether additional outer tags enclosing `Tag 24` are permitted.
+         * @return The decoded embedded [CborDataItem].
+         * @throws CborException If [item] is not a valid embedded CBOR byte string or the embedded payload is invalid.
          */
         @JvmOverloads
         @Throws(CborException::class)
@@ -186,6 +295,12 @@ public class CborCodec
 
         /**
          * Decodes outer CBOR wire [bytes] and the enclosed `Tag 24` embedded CBOR item according to [decoderConfig].
+         *
+         * @param bytes Outer CBOR wire bytes encoding an embedded CBOR byte string.
+         * @param requireTag Whether `Tag 24` must be present on the decoded outer byte string.
+         * @param ignoreOuterTags Whether additional outer tags enclosing `Tag 24` are permitted.
+         * @return The decoded embedded [CborDataItem].
+         * @throws CborException If either the outer wire item or embedded CBOR payload is invalid.
          */
         @JvmOverloads
         @Throws(CborException::class)
@@ -196,8 +311,13 @@ public class CborCodec
         ): CborDataItem = CborEmbedded.decode(bytes, decoderConfig, requireTag, ignoreOuterTags)
 
         /**
-         * Unwraps a definite or chunked `Tag 24` [CborByteString] and decodes zero or more concatenated
-         * embedded CBOR items according to [decoderConfig].
+         * Unwraps a definite or chunked `Tag 24` [CborByteString] and decodes zero or more concatenated embedded CBOR items according to [decoderConfig].
+         *
+         * @param item Outer CBOR data item expected to be a (typically `Tag 24`-tagged) [CborByteString].
+         * @param requireTag Whether `Tag 24` must be present on [item].
+         * @param ignoreOuterTags Whether additional outer tags enclosing `Tag 24` are permitted.
+         * @return Decoded embedded items in wire order.
+         * @throws CborException If [item] is not a valid embedded CBOR byte string or the embedded sequence is invalid.
          */
         @JvmOverloads
         @Throws(CborException::class)
@@ -209,6 +329,12 @@ public class CborCodec
 
         /**
          * Decodes outer CBOR wire [bytes] and the enclosed `Tag 24` embedded CBOR sequence according to [decoderConfig].
+         *
+         * @param bytes Outer CBOR wire bytes encoding an embedded CBOR byte string.
+         * @param requireTag Whether `Tag 24` must be present on the decoded outer byte string.
+         * @param ignoreOuterTags Whether additional outer tags enclosing `Tag 24` are permitted.
+         * @return Decoded embedded items in wire order.
+         * @throws CborException If either the outer wire item or embedded CBOR sequence is invalid.
          */
         @JvmOverloads
         @Throws(CborException::class)
@@ -219,7 +345,15 @@ public class CborCodec
         ): List<CborDataItem> = CborEmbedded.decodeSequence(bytes, decoderConfig, requireTag, ignoreOuterTags)
 
         /**
-         * Creates a zero-copy [CborParser] configured with [decoderConfig] over `bytes[offset .. offset + length)`.
+         * Creates a zero-copy [CborParser] configured with [decoderConfig] over a slice of [bytes].
+         *
+         * Reads [length] bytes starting at [offset] without copying.
+         *
+         * @param bytes Backing byte array to parse.
+         * @param offset Inclusive starting index within [bytes].
+         * @param length Number of bytes exposed to the parser.
+         * @return A zero-copy [CborParser] bound to the slice.
+         * @throws IllegalArgumentException If [offset] and [length] are out of bounds for [bytes].
          */
         @JvmOverloads
         public fun createParser(
@@ -229,17 +363,31 @@ public class CborCodec
         ): CborParser = CborParser.fromBytes(bytes, offset, length, decoderConfig)
 
         /**
-         * Creates a zero-copy [CborParser] configured with [decoderConfig] over [buffer]'s remaining bytes.
+         * Creates a zero-copy [CborParser] configured with [decoderConfig] over the remaining bytes of [buffer].
+         *
+         * Snapshots the remaining slice (`position` to `limit`) and immediately advances `buffer.position` to `buffer.limit`.
+         *
+         * @param buffer Source buffer whose remaining bytes will be parsed.
+         * @return A zero-copy [CborParser] bound to the snapshotted slice.
          */
         public fun createParser(buffer: LongByteBuffer): CborParser = CborParser.fromBuffer(buffer, decoderConfig)
 
         /**
-         * Creates a zero-copy [CborParser] configured with [decoderConfig] over [buffer]'s remaining bytes.
+         * Creates a zero-copy [CborParser] configured with [decoderConfig] over the remaining bytes of [buffer].
+         *
+         * Snapshots the remaining slice (`position` to `limit`) and immediately advances `buffer.position()` to `buffer.limit()`.
+         *
+         * @param buffer Source buffer whose remaining bytes will be parsed.
+         * @return A zero-copy [CborParser] bound to the snapshotted slice.
          */
         public fun createParser(buffer: ByteBuffer): CborParser = CborParser.fromBuffer(buffer, decoderConfig)
 
         /**
          * Creates a streaming [CborParser] configured with [decoderConfig] over [pipe].
+         *
+         * @param pipe Bounded asynchronous byte pipe supplying CBOR wire bytes.
+         * @param closePipeOnClose Whether closing the parser also closes [pipe].
+         * @return A streaming [CborParser] reading from [pipe].
          */
         @JvmOverloads
         public fun createParser(
@@ -249,6 +397,11 @@ public class CborCodec
 
         /**
          * Creates a synchronous growable byte-array [CborGenerator] configured with [encoderConfig].
+         *
+         * @param initialCapacity Initial backing byte-array capacity in bytes.
+         * @param chunkSize Internal staging chunk size in bytes.
+         * @return A synchronous [CborGenerator] targeting an in-memory byte array.
+         * @throws IllegalArgumentException If [initialCapacity] is negative or [chunkSize] is smaller than [CborGenerator.MIN_CHUNK_SIZE].
          */
         @JvmOverloads
         public fun createGenerator(
@@ -258,6 +411,12 @@ public class CborCodec
 
         /**
          * Creates a synchronous [CborGenerator] configured with [encoderConfig] writing to [output].
+         *
+         * @param output Destination output stream receiving encoded CBOR bytes.
+         * @param chunkSize Internal staging buffer size in bytes before flushing to [output].
+         * @param closeOutputOnClose Whether closing the generator also closes [output].
+         * @return A synchronous [CborGenerator] writing to [output].
+         * @throws IllegalArgumentException If [chunkSize] is smaller than [CborGenerator.MIN_CHUNK_SIZE].
          */
         @JvmOverloads
         public fun createGenerator(
@@ -268,6 +427,11 @@ public class CborCodec
 
         /**
          * Creates a synchronous [CborGenerator] configured with [encoderConfig] writing into [buffer].
+         *
+         * @param buffer Writable destination buffer receiving encoded CBOR bytes.
+         * @param chunkSize Internal staging buffer size in bytes before flushing to [buffer].
+         * @return A synchronous [CborGenerator] writing into [buffer].
+         * @throws IllegalArgumentException If [chunkSize] is smaller than [CborGenerator.MIN_CHUNK_SIZE].
          */
         @JvmOverloads
         public fun createGenerator(
@@ -277,6 +441,12 @@ public class CborCodec
 
         /**
          * Creates an asynchronous [CborGenerator] configured with [encoderConfig] writing into [pipe].
+         *
+         * @param pipe Bounded asynchronous byte pipe receiving encoded CBOR chunks.
+         * @param chunkSize Internal staging chunk size in bytes before flushing to [pipe].
+         * @param closePipeOnClose Whether closing the generator also closes [pipe].
+         * @return An asynchronous [CborGenerator] writing into [pipe].
+         * @throws IllegalArgumentException If [chunkSize] is smaller than [CborGenerator.MIN_CHUNK_SIZE].
          */
         @JvmOverloads
         public fun createGenerator(
@@ -286,8 +456,14 @@ public class CborCodec
         ): CborGenerator = CborGenerator(pipe, encoderConfig, chunkSize, closePipeOnClose)
 
         /**
-         * Returns a deep-cloned copy of [item] whose retained CBOR wire slices and byte-string buffers own a
-         * compact [ByteArray] and hold no parent links to any enclosing container.
+         * Returns a deep-cloned copy of [item] whose retained CBOR wire slices and byte-string buffers are detached from any enclosing buffer or container.
+         *
+         * Copies retained slices up to `Int.MAX_VALUE - 8` bytes into a compact heap [ByteArray] and falls back to a
+         * garbage-collected off-heap auto arena for payloads larger than 2 GiB, without re-parsing CBOR wire bytes.
+         *
+         * @param T Concrete [CborDataItem] subtype of [item].
+         * @param item Decoded or in-memory CBOR item to detach.
+         * @return A detached deep copy of [item] holding no parent links to any enclosing container.
          */
         public fun <T : CborDataItem> detachRawSlice(item: T): T = Cbor.detachRawSlice(item)
     }
@@ -311,6 +487,10 @@ public object Cbor {
 
     /**
      * Returns a configured [CborCodec] instance for Java and Kotlin callers.
+     *
+     * @param decoderConfig Decoder configuration for the codec.
+     * @param encoderConfig Encoder configuration for the codec.
+     * @return A configured [CborCodec] instance.
      */
     @JvmStatic
     @JvmOverloads
@@ -319,12 +499,29 @@ public object Cbor {
         encoderConfig: CborEncoderConfig = CborEncoderConfig.DEFAULT,
     ): CborCodec = CborCodec(decoderConfig, encoderConfig)
 
+    /**
+     * Kotlin-only operator alias for [configured], returning a configured [CborCodec].
+     *
+     * Hidden from Java callers via `@JvmSynthetic`; Java callers should use [configured].
+     *
+     * @param decoderConfig Decoder configuration for the codec.
+     * @param encoderConfig Encoder configuration for the codec.
+     * @return A configured [CborCodec] instance.
+     */
     @JvmSynthetic
     public operator fun invoke(
         decoderConfig: CborDecoderConfig = CborDecoderConfig.DEFAULT,
         encoderConfig: CborEncoderConfig = CborEncoderConfig.DEFAULT,
     ): CborCodec = CborCodec(decoderConfig, encoderConfig)
 
+    /**
+     * Decodes a single CBOR data item from [bytes] and rejects trailing bytes.
+     *
+     * @param bytes Complete CBOR wire payload.
+     * @param config Decoder configuration controlling validation and resource bounds.
+     * @return The decoded root [CborDataItem].
+     * @throws CborException If [bytes] is empty, malformed, violates [config], or has trailing bytes.
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -333,6 +530,19 @@ public object Cbor {
         config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
     ): CborDataItem = decodeFull(bytes, 0, bytes.size, config)
 
+    /**
+     * Decodes a single CBOR data item from a slice of [bytes] and rejects trailing bytes.
+     *
+     * Reads exactly [length] bytes starting at [offset].
+     *
+     * @param bytes Backing byte array containing the CBOR payload.
+     * @param offset Inclusive starting index within [bytes].
+     * @param length Number of bytes to decode.
+     * @param config Decoder configuration controlling validation and resource bounds.
+     * @return The decoded root [CborDataItem].
+     * @throws IllegalArgumentException If [offset] and [length] are out of bounds for [bytes].
+     * @throws CborException If the slice is empty, malformed, violates [config], or has trailing bytes.
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -357,6 +567,16 @@ public object Cbor {
         return item
     }
 
+    /**
+     * Decodes a single CBOR data item from the remaining bytes of [buffer] and rejects trailing bytes.
+     *
+     * On success, advances `buffer.position` to `buffer.limit`.
+     *
+     * @param buffer Buffer whose remaining bytes contain one CBOR item.
+     * @param config Decoder configuration controlling validation and resource bounds.
+     * @return The decoded root [CborDataItem].
+     * @throws CborException If the remaining bytes are empty, malformed, violate [config], or have trailing bytes.
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -379,6 +599,16 @@ public object Cbor {
         return item
     }
 
+    /**
+     * Decodes a single CBOR data item from the remaining bytes of [buffer] and rejects trailing bytes.
+     *
+     * On success, advances `buffer.position()` to `buffer.limit()`.
+     *
+     * @param buffer Buffer whose remaining bytes contain one CBOR item.
+     * @param config Decoder configuration controlling validation and resource bounds.
+     * @return The decoded root [CborDataItem].
+     * @throws CborException If the remaining bytes are empty, malformed, violate [config], or have trailing bytes.
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -401,6 +631,14 @@ public object Cbor {
         return item
     }
 
+    /**
+     * Decodes the first CBOR data item from [bytes] without rejecting trailing bytes.
+     *
+     * @param bytes Byte array starting with a CBOR item.
+     * @param config Decoder configuration controlling validation and resource bounds.
+     * @return A [CborDecodeResult] containing the decoded item and exact bytes consumed.
+     * @throws CborException If no valid CBOR item can be decoded under [config].
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -409,6 +647,19 @@ public object Cbor {
         config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
     ): CborDecodeResult = decodeFirst(bytes, 0, bytes.size, config)
 
+    /**
+     * Decodes the first CBOR data item from a slice of [bytes] without rejecting trailing bytes.
+     *
+     * Reads up to [length] bytes starting at [offset].
+     *
+     * @param bytes Backing byte array containing one or more CBOR items.
+     * @param offset Inclusive starting index within [bytes].
+     * @param length Maximum number of bytes available to decode.
+     * @param config Decoder configuration controlling validation and resource bounds.
+     * @return A [CborDecodeResult] containing the decoded item and exact bytes consumed.
+     * @throws IllegalArgumentException If [offset] and [length] are out of bounds for [bytes].
+     * @throws CborException If no valid CBOR item can be decoded under [config].
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -423,6 +674,16 @@ public object Cbor {
         return decodeSegmentFirst(segment, baseOffset = 0L, config = config)
     }
 
+    /**
+     * Decodes the first CBOR data item from the remaining bytes of [buffer] while leaving trailing bytes unread.
+     *
+     * On success, advances `buffer.position` by the exact number of bytes consumed.
+     *
+     * @param buffer Buffer whose remaining bytes begin with a CBOR item.
+     * @param config Decoder configuration controlling validation and resource bounds.
+     * @return The decoded root [CborDataItem].
+     * @throws CborException If no valid CBOR item can be decoded under [config].
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -436,6 +697,16 @@ public object Cbor {
         return item
     }
 
+    /**
+     * Decodes the first CBOR data item from the remaining bytes of [buffer] while leaving trailing bytes unread.
+     *
+     * On success, advances `buffer.position()` by the exact number of bytes consumed.
+     *
+     * @param buffer Buffer whose remaining bytes begin with a CBOR item.
+     * @param config Decoder configuration controlling validation and resource bounds.
+     * @return The decoded root [CborDataItem].
+     * @throws CborException If no valid CBOR item can be decoded under [config].
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -449,6 +720,14 @@ public object Cbor {
         return item
     }
 
+    /**
+     * Decodes an RFC 8742 CBOR Sequence (zero or more concatenated root CBOR data items) from [bytes].
+     *
+     * @param bytes Byte array containing zero or more concatenated CBOR items.
+     * @param config Decoder configuration controlling validation and resource bounds.
+     * @return Decoded root items in wire order, or an empty list if [bytes] is empty.
+     * @throws CborException If any item in the sequence is truncated, malformed, or violates [config].
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -460,6 +739,16 @@ public object Cbor {
         return CborSliceParsers.decodeSequenceSegment(MemorySegment.ofArray(bytes), config, initialDepth = 0)
     }
 
+    /**
+     * Decodes an RFC 8742 CBOR Sequence (zero or more concatenated root CBOR data items) from the remaining bytes of [buffer].
+     *
+     * On success, advances `buffer.position` to `buffer.limit`.
+     *
+     * @param buffer Buffer whose remaining bytes contain zero or more concatenated CBOR items.
+     * @param config Decoder configuration controlling validation and resource bounds.
+     * @return Decoded root items in wire order, or an empty list if [buffer] has no remaining bytes.
+     * @throws CborException If any item in the sequence is truncated, malformed, or violates [config].
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -474,6 +763,19 @@ public object Cbor {
         return items
     }
 
+    /**
+     * Encodes [item] according to [config] into [buffer] or a newly allocated [LongByteBuffer].
+     *
+     * When [buffer] is provided, bytes are written starting at `buffer.position` up to `buffer.limit`,
+     * and `buffer.flip()` is invoked before returning (on failure or overflow, `buffer.position` is restored).
+     * When [buffer] is `null`, a freshly sized [LongByteBuffer] ready to read (`position == 0`, `limit == encodedLength`) is returned.
+     *
+     * @param item CBOR data item to encode.
+     * @param config Encoder configuration controlling canonicalization and wire-slice reuse.
+     * @param buffer Optional writable destination buffer, or `null` to allocate a new buffer.
+     * @return A readable [LongByteBuffer] positioned at `0` with `limit` at the end of the encoded bytes.
+     * @throws CborException If encoding fails under [config] or [buffer] overflows.
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -483,6 +785,14 @@ public object Cbor {
         buffer: LongByteBuffer? = null,
     ): LongByteBuffer = CborDirectEncoder.encodeToBuffer(item, config, buffer)
 
+    /**
+     * Encodes [item] according to [config] into a newly allocated [ByteArray].
+     *
+     * @param item CBOR data item to encode.
+     * @param config Encoder configuration controlling canonicalization and wire-slice reuse.
+     * @return Exact encoded CBOR wire bytes.
+     * @throws CborException If encoding fails under [config] or the encoded payload exceeds JVM array limits.
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -492,8 +802,14 @@ public object Cbor {
     ): ByteArray = CborDirectEncoder.encodeToByteArray(item, config)
 
     /**
-     * Parses a single [CborDataItem] from RFC 8949 Section 8 / RFC 8610 Appendix G diagnostic notation,
-     * applying [config] constraints and validation rules.
+     * Parses a single [CborDataItem] from RFC 8949 Section 8 / RFC 8610 Appendix G diagnostic notation.
+     *
+     * Applies [config] constraints and validation rules to the parsed item.
+     *
+     * @param diagnostic CBOR diagnostic notation string representing one item.
+     * @param config Decoder configuration controlling validation and resource bounds.
+     * @return The parsed [CborDataItem].
+     * @throws CborException If the diagnostic syntax is invalid or the item violates [config].
      */
     @JvmStatic
     @JvmOverloads
@@ -504,8 +820,14 @@ public object Cbor {
     ): CborDataItem = parseCborDiagnostic(diagnostic, config)
 
     /**
-     * Parses an RFC 8742 CBOR Sequence from diagnostic notation (zero or more comma-separated or
-     * whitespace-separated root CBOR data items), applying [config] constraints and validation rules.
+     * Parses an RFC 8742 CBOR Sequence from diagnostic notation.
+     *
+     * Accepts zero or more comma-separated or whitespace-separated root CBOR data items and applies [config] constraints.
+     *
+     * @param diagnostic CBOR diagnostic notation string representing zero or more items.
+     * @param config Decoder configuration controlling validation and resource bounds.
+     * @return Parsed root items in source order.
+     * @throws CborException If the diagnostic syntax is invalid or any item violates [config].
      */
     @JvmStatic
     @JvmOverloads
@@ -516,8 +838,15 @@ public object Cbor {
     ): List<CborDataItem> = parseCborDiagnosticSequence(diagnostic, config)
 
     /**
-     * Formats [item] in RFC 8949 Section 8 / EDN diagnostic notation, preserving width indicators
-     * and non-preferred bignum tags by default.
+     * Formats [item] in RFC 8949 Section 8 / EDN diagnostic notation.
+     *
+     * Preserves width indicators and non-preferred bignum tags by default.
+     *
+     * @param item CBOR data item to format.
+     * @param interpretBignums Whether `Tag 2` / `Tag 3` bignums are rendered as decimal integers when valid.
+     * @param encodingIndicators Whether non-preferred width and indefinite-length encoding indicators are included.
+     * @return Formatted CBOR diagnostic notation string.
+     * @throws CborException If [item] cannot be formatted.
      */
     @JvmStatic
     @JvmOverloads
@@ -529,8 +858,15 @@ public object Cbor {
     ): String = CborDiagnosticNotation.format(item, interpretBignums = interpretBignums, encodingIndicators = encodingIndicators)
 
     /**
-     * Formats [items] as a comma-delimited RFC 8742 Section 4.2 CBOR Sequence in diagnostic notation,
-     * preserving width indicators and non-preferred bignum tags by default.
+     * Formats [items] as a comma-delimited RFC 8742 Section 4.2 CBOR Sequence in diagnostic notation.
+     *
+     * Preserves width indicators and non-preferred bignum tags by default.
+     *
+     * @param items Sequence of CBOR data items to format.
+     * @param interpretBignums Whether `Tag 2` / `Tag 3` bignums are rendered as decimal integers when valid.
+     * @param encodingIndicators Whether non-preferred width and indefinite-length encoding indicators are included.
+     * @return Comma-delimited CBOR diagnostic notation string.
+     * @throws CborException If any item cannot be formatted.
      */
     @JvmStatic
     @JvmOverloads
@@ -546,6 +882,15 @@ public object Cbor {
             encodingIndicators = encodingIndicators,
         )
 
+    /**
+     * Encodes [item] according to [config] and wraps the encoded bytes in a `Tag 24` [CborByteString].
+     *
+     * @param item CBOR data item to embed.
+     * @param config Encoder configuration controlling canonicalization and wire-slice reuse.
+     * @param enclosingTag Optional outer tag chain wrapping the `Tag 24` tag.
+     * @return A `Tag 24`-tagged [CborByteString] containing the encoded CBOR bytes.
+     * @throws CborException If encoding [item] fails.
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -555,6 +900,13 @@ public object Cbor {
         enclosingTag: CborTag? = null,
     ): CborByteString = CborEmbedded.encode(item, config, enclosingTag)
 
+    /**
+     * Wraps pre-encoded [rawCborBytes] in a `Tag 24` [CborByteString] without re-encoding.
+     *
+     * @param rawCborBytes Pre-encoded CBOR wire bytes to embed verbatim.
+     * @param enclosingTag Optional outer tag chain wrapping the `Tag 24` tag.
+     * @return A `Tag 24`-tagged [CborByteString] containing [rawCborBytes].
+     */
     @JvmStatic
     @JvmOverloads
     public fun encodeEmbeddedCborBytes(
@@ -562,6 +914,15 @@ public object Cbor {
         enclosingTag: CborTag? = null,
     ): CborByteString = CborEmbedded.encodeBytes(rawCborBytes, enclosingTag)
 
+    /**
+     * Encodes [items] as a concatenated CBOR sequence according to [config] and wraps the bytes in a `Tag 24` [CborByteString].
+     *
+     * @param items CBOR data items to encode sequentially and embed.
+     * @param config Encoder configuration controlling canonicalization and wire-slice reuse.
+     * @param enclosingTag Optional outer tag chain wrapping the `Tag 24` tag.
+     * @return A `Tag 24`-tagged [CborByteString] containing the concatenated encoded CBOR bytes.
+     * @throws CborException If encoding any item fails.
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -571,6 +932,16 @@ public object Cbor {
         enclosingTag: CborTag? = null,
     ): CborByteString = CborEmbedded.encodeSequence(items, config, enclosingTag)
 
+    /**
+     * Unwraps a definite or chunked `Tag 24` [CborByteString] and decodes the single embedded CBOR item.
+     *
+     * @param item Outer CBOR data item expected to be a (typically `Tag 24`-tagged) [CborByteString].
+     * @param config Decoder configuration applied to the embedded CBOR item.
+     * @param requireTag Whether `Tag 24` must be present on [item].
+     * @param ignoreOuterTags Whether additional outer tags enclosing `Tag 24` are permitted.
+     * @return The decoded embedded [CborDataItem].
+     * @throws CborException If [item] is not a valid embedded CBOR byte string or the embedded payload is invalid.
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -581,6 +952,16 @@ public object Cbor {
         ignoreOuterTags: Boolean = false,
     ): CborDataItem = CborEmbedded.decode(item, config, requireTag, ignoreOuterTags)
 
+    /**
+     * Decodes outer CBOR wire [bytes] and the enclosed `Tag 24` embedded CBOR item.
+     *
+     * @param bytes Outer CBOR wire bytes encoding an embedded CBOR byte string.
+     * @param config Decoder configuration applied to both outer and embedded decoding.
+     * @param requireTag Whether `Tag 24` must be present on the decoded outer byte string.
+     * @param ignoreOuterTags Whether additional outer tags enclosing `Tag 24` are permitted.
+     * @return The decoded embedded [CborDataItem].
+     * @throws CborException If either the outer wire item or embedded CBOR payload is invalid.
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -591,6 +972,16 @@ public object Cbor {
         ignoreOuterTags: Boolean = false,
     ): CborDataItem = CborEmbedded.decode(bytes, config, requireTag, ignoreOuterTags)
 
+    /**
+     * Unwraps a definite or chunked `Tag 24` [CborByteString] and decodes zero or more concatenated embedded CBOR items.
+     *
+     * @param item Outer CBOR data item expected to be a (typically `Tag 24`-tagged) [CborByteString].
+     * @param config Decoder configuration applied to the embedded CBOR sequence.
+     * @param requireTag Whether `Tag 24` must be present on [item].
+     * @param ignoreOuterTags Whether additional outer tags enclosing `Tag 24` are permitted.
+     * @return Decoded embedded items in wire order.
+     * @throws CborException If [item] is not a valid embedded CBOR byte string or the embedded sequence is invalid.
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -601,6 +992,16 @@ public object Cbor {
         ignoreOuterTags: Boolean = false,
     ): List<CborDataItem> = CborEmbedded.decodeSequence(item, config, requireTag, ignoreOuterTags)
 
+    /**
+     * Decodes outer CBOR wire [bytes] and the enclosed `Tag 24` embedded CBOR sequence.
+     *
+     * @param bytes Outer CBOR wire bytes encoding an embedded CBOR byte string.
+     * @param config Decoder configuration applied to both outer and embedded decoding.
+     * @param requireTag Whether `Tag 24` must be present on the decoded outer byte string.
+     * @param ignoreOuterTags Whether additional outer tags enclosing `Tag 24` are permitted.
+     * @return Decoded embedded items in wire order.
+     * @throws CborException If either the outer wire item or embedded CBOR sequence is invalid.
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -612,15 +1013,22 @@ public object Cbor {
     ): List<CborDataItem> = CborEmbedded.decodeSequence(bytes, config, requireTag, ignoreOuterTags)
 
     /**
-     * Returns a read-only [LongByteBuffer] over the exact parsed CBOR bytes of [item] (including any
-     * enclosing tags) if [item] and its tag chain were decoded from wire input, or `null` if constructed in memory.
+     * Returns a genuinely read-only [LongByteBuffer] (`isReadOnly == true`) over the exact parsed CBOR wire bytes of [item], or `null` if unavailable.
+     *
+     * Includes any enclosing [CborTag] headers when both [item] and every enclosing tag retain their original wire bytes.
+     * Returns `null` if [item] was constructed in memory, if any enclosing [CborTag] lacks retained wire bytes, or if
+     * subsequent container mutation invalidated the retained slice.
+     *
+     * @param item CBOR data item whose retained wire slice is requested.
+     * @return A read-only [LongByteBuffer] over the exact parsed CBOR bytes, or `null`.
      */
     @JvmStatic
     public fun rawSliceOrNull(item: CborDataItem): LongByteBuffer? {
         val firstTag = item.tag
         if (firstTag == null) {
             val body = item.cbor ?: return null
-            return body.asLongByteBuffer()
+            val readOnly = if (body.isReadOnly) body else body.asReadOnly()
+            return readOnly.asLongByteBuffer()
         }
         if (item.isMultiSlabRawWire() && item.cbor == null) {
             return null
@@ -633,12 +1041,12 @@ public object Cbor {
                 val combined = ByteArray(totalBytes.toInt())
                 val afterTag = firstTag.writeRawWireToByteArray(combined, 0)
                 item.writeRawWireToByteArray(combined, afterTag)
-                return LongByteBuffer.wrap(combined)
+                return LongByteBuffer.wrap(combined).asReadOnly()
             }
             val combined = java.lang.foreign.Arena.ofAuto().allocate(totalBytes)
             val afterTag = firstTag.writeRawWireToSegment(combined, 0L)
             item.writeRawWireToSegment(combined, afterTag)
-            return combined.asLongByteBuffer()
+            return combined.asReadOnly().asLongByteBuffer()
         }
         val tags = ArrayList<CborTag>(4)
         var current: CborTag? = firstTag
@@ -655,7 +1063,7 @@ public object Cbor {
                 pos = tags[i].writeRawWireToSegment(combined, pos)
             }
             item.writeRawWireToSegment(combined, pos)
-            return combined.asLongByteBuffer()
+            return combined.asReadOnly().asLongByteBuffer()
         }
         val combined = ByteArray(totalBytes.toInt())
         var pos = 0
@@ -663,12 +1071,18 @@ public object Cbor {
             pos = tags[i].writeRawWireToByteArray(combined, pos)
         }
         item.writeRawWireToByteArray(combined, pos)
-        return LongByteBuffer.wrap(combined)
+        return LongByteBuffer.wrap(combined).asReadOnly()
     }
 
     /**
-     * Returns a [ByteArray] copy of the exact parsed CBOR bytes of [item] (including enclosing tags)
-     * if [item] was decoded from wire input, or `null` if constructed in memory.
+     * Returns a [ByteArray] copy of the exact parsed CBOR wire bytes of [item], or `null` if unavailable.
+     *
+     * Includes any enclosing [CborTag] headers when both [item] and every enclosing tag retain their original wire bytes.
+     * Returns `null` if [item] was constructed in memory, if any enclosing [CborTag] lacks retained wire bytes, or if
+     * subsequent container mutation invalidated the retained slice.
+     *
+     * @param item CBOR data item whose retained wire bytes are requested.
+     * @return A newly allocated [ByteArray] containing the exact parsed CBOR bytes, or `null`.
      */
     @JvmStatic
     public fun rawBytesOrNull(item: CborDataItem): ByteArray? {
@@ -682,10 +1096,14 @@ public object Cbor {
     }
 
     /**
-     * Locks [item]'s retained wire slice so encoders ([Cbor] and [CborGenerator]) emit its exact parsed CBOR bytes
-     * verbatim even when `retainParsedSlices = false` or canonical mode is active, until invalidated by container mutation.
+     * Locks [item]'s retained wire slice so encoders emit its exact parsed CBOR bytes verbatim until invalidated by container mutation.
      *
-     * Has no effect if [item] was constructed in memory without a complete parsed wire slice.
+     * Takes precedence even when `retainParsedSlices = false` or canonical encoding mode is active. Has no effect if
+     * [item] was constructed in memory without a complete parsed wire slice.
+     *
+     * @param T Concrete [CborDataItem] subtype of [item].
+     * @param item Decoded CBOR data item to lock.
+     * @return The same [item] instance for fluent chaining.
      */
     @JvmStatic
     public fun <T : CborDataItem> lockRawSlice(item: T): T {
@@ -694,20 +1112,38 @@ public object Cbor {
     }
 
     /**
-     * Returns `true` if [item] holds a complete parsed wire slice that has been locked via [lockRawSlice]
-     * and has not been invalidated by container mutation.
+     * Returns whether [item] holds a complete parsed wire slice that is currently locked via [lockRawSlice].
+     *
+     * @param item CBOR data item to inspect.
+     * @return `true` if [item] has a locked wire slice that has not been invalidated by container mutation.
      */
     @JvmStatic
     public fun isRawSliceLocked(item: CborDataItem): Boolean = item.checkRawSliceLocked()
 
     /**
-     * Returns a deep-cloned copy of [item] whose retained CBOR wire slices and byte-string buffers own a
-     * compact [ByteArray] and hold no parent links (`cachedParents`) to any enclosing [CborArray] or [CborMap],
-     * without re-parsing CBOR wire bytes.
+     * Returns a deep-cloned copy of [item] whose retained CBOR wire slices and byte-string buffers are detached from any enclosing buffer or container.
+     *
+     * Copies retained slices up to `Int.MAX_VALUE - 8` bytes into a compact heap [ByteArray] and falls back to a
+     * garbage-collected off-heap auto arena for payloads larger than 2 GiB, holding no parent links to any enclosing
+     * [CborArray] or [CborMap] and without re-parsing CBOR wire bytes.
+     *
+     * @param T Concrete [CborDataItem] subtype of [item].
+     * @param item Decoded or in-memory CBOR item to detach.
+     * @return A detached deep copy of [item].
      */
     @JvmStatic
     public fun <T : CborDataItem> detachRawSlice(item: T): T = detachDataItemTree(item, unmodifiableMaps = false)
 
+    /**
+     * Kotlin-only variant of [detachRawSlice] that marks detached [CborMap] instances in the returned tree as unmodifiable.
+     *
+     * Hidden from Java callers via `@JvmSynthetic`. Copies retained slices up to `Int.MAX_VALUE - 8` bytes into a
+     * compact heap [ByteArray] and falls back to a garbage-collected off-heap auto arena for payloads larger than 2 GiB.
+     *
+     * @param T Concrete [CborDataItem] subtype of [item].
+     * @param item Decoded or in-memory CBOR item to detach.
+     * @return A detached deep copy of [item] with unmodifiable map storage.
+     */
     @JvmSynthetic
     public fun <T : CborDataItem> detachRawSliceUnmodifiable(item: T): T = detachDataItemTree(item, unmodifiableMaps = true)
 

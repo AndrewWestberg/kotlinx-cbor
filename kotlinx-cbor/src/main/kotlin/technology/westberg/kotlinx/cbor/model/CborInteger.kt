@@ -5,11 +5,13 @@ import java.lang.foreign.MemorySegment
 import java.math.BigInteger
 
 /**
- * An integer in the basic CBOR range `-2^64` through `2^64 - 1`.
+ * Represents an integer in the basic CBOR range `-2^64` through `2^64 - 1` (major types 0 and 1).
  *
  * Constructing from signed or unsigned 8-, 16-, 32-, or 64-bit primitives and reading via
- * [byteValueExact], [shortValueExact], [intValueExact], [longValueExact], [uintValueExact], or
- * [ulongValueExact] operates directly on the 64-bit wire representation without allocating a [BigInteger].
+ * [byteValueExact], [shortValueExact], [intValueExact], [longValueExact], [ubyteValueExact],
+ * [ushortValueExact], [uintValueExact], or [ulongValueExact] operates directly on the 64-bit wire
+ * representation without allocating a [BigInteger]. For arbitrary-precision integers outside this
+ * range, use [fromBigInteger] or [CborBignum].
  */
 public class CborInteger : CborDiscreteNumber {
     private var cachedValue: BigInteger?
@@ -52,6 +54,7 @@ public class CborInteger : CborDiscreteNumber {
         cachedValue = cachedBigInt
     }
 
+    /** Lazily materialized arbitrary-precision [BigInteger] value of this CBOR integer. */
     public val value: BigInteger
         get() =
             cachedValue ?: run {
@@ -64,15 +67,39 @@ public class CborInteger : CborDiscreteNumber {
                 (if (majorType == CborMajorType.NEGATIVE_INTEGER) unsigned.not() else unsigned).also { cachedValue = it }
             }
 
+    /**
+     * Creates a [CborInteger] from a signed [Byte].
+     *
+     * @param value Signed 8-bit integer value.
+     * @param tag Optional innermost semantic [CborTag] enclosing this integer.
+     */
     @JvmOverloads
     public constructor(value: Byte, tag: CborTag? = null) : this(value.toLong(), tag)
 
+    /**
+     * Creates a [CborInteger] from a signed [Short].
+     *
+     * @param value Signed 16-bit integer value.
+     * @param tag Optional innermost semantic [CborTag] enclosing this integer.
+     */
     @JvmOverloads
     public constructor(value: Short, tag: CborTag? = null) : this(value.toLong(), tag)
 
+    /**
+     * Creates a [CborInteger] from a signed [Int].
+     *
+     * @param value Signed 32-bit integer value.
+     * @param tag Optional innermost semantic [CborTag] enclosing this integer.
+     */
     @JvmOverloads
     public constructor(value: Int, tag: CborTag? = null) : this(value.toLong(), tag)
 
+    /**
+     * Creates a [CborInteger] from a signed [Long] without allocating a [BigInteger].
+     *
+     * @param value Signed 64-bit integer value.
+     * @param tag Optional innermost semantic [CborTag] enclosing this integer.
+     */
     @JvmOverloads
     public constructor(value: Long, tag: CborTag? = null) : super(
         if (value < 0L) value.inv() else value,
@@ -85,6 +112,14 @@ public class CborInteger : CborDiscreteNumber {
         cachedValue = null
     }
 
+    /**
+     * Creates a [CborInteger] from a [BigInteger] within the 64-bit CBOR range `[MIN_VALUE, MAX_VALUE]`.
+     *
+     * @param value Integer value from `-2^64` through `2^64 - 1`.
+     * @param tag Optional innermost semantic [CborTag] enclosing this integer.
+     * @throws IllegalArgumentException If `value` is outside `[MIN_VALUE, MAX_VALUE]`; use [fromBigInteger]
+     * or [CborBignum.encode] for larger magnitudes.
+     */
     @JvmOverloads
     public constructor(value: BigInteger, tag: CborTag? = null) : super(
         run {
@@ -102,6 +137,14 @@ public class CborInteger : CborDiscreteNumber {
         cachedValue = value
     }
 
+    /**
+     * Creates a [CborInteger] by parsing a base-10 decimal [String] via [BigInteger].
+     *
+     * @param value Decimal integer string representing a value within `[MIN_VALUE, MAX_VALUE]`.
+     * @param tag Optional innermost semantic [CborTag] enclosing this integer.
+     * @throws NumberFormatException If `value` is not a valid base-10 integer string.
+     * @throws IllegalArgumentException If the parsed value lies outside `[MIN_VALUE, MAX_VALUE]`.
+     */
     @JvmOverloads
     public constructor(value: String, tag: CborTag? = null) : this(BigInteger(value), tag)
 
@@ -155,29 +198,63 @@ public class CborInteger : CborDiscreteNumber {
             trustedSlice = true,
         )
 
+    /** Range constants and unsigned or arbitrary-precision factories for [CborInteger]. */
     public companion object {
+        /** Constant [BigInteger] value `-1` used in major-type-1 negative integer calculations. */
         public val MINUS_ONE: BigInteger = BigInteger.valueOf(-1)
+
+        /** Minimum basic 64-bit CBOR integer value (`-2^64`, `-18446744073709551616`). */
         public val MIN_VALUE: BigInteger = BigInteger.ONE.shiftLeft(64).negate()
+
+        /** Maximum basic 64-bit CBOR integer value (`2^64 - 1`, `18446744073709551615`). */
         public val MAX_VALUE: BigInteger = BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE)
 
+        /**
+         * Creates an unsigned [CborInteger] from a [UByte] without allocating a [BigInteger].
+         *
+         * @param value Unsigned 8-bit integer value.
+         * @param tag Optional innermost semantic [CborTag] enclosing this integer.
+         * @return A [CborInteger] with [CborMajorType.POSITIVE_INTEGER].
+         */
         @JvmSynthetic
         public operator fun invoke(
             value: UByte,
             tag: CborTag? = null,
         ): CborInteger = CborInteger(value.toULong().toLong(), CborMajorType.POSITIVE_INTEGER, tag, null, 0, null, trustedSlice = true)
 
+        /**
+         * Creates an unsigned [CborInteger] from a [UShort] without allocating a [BigInteger].
+         *
+         * @param value Unsigned 16-bit integer value.
+         * @param tag Optional innermost semantic [CborTag] enclosing this integer.
+         * @return A [CborInteger] with [CborMajorType.POSITIVE_INTEGER].
+         */
         @JvmSynthetic
         public operator fun invoke(
             value: UShort,
             tag: CborTag? = null,
         ): CborInteger = CborInteger(value.toULong().toLong(), CborMajorType.POSITIVE_INTEGER, tag, null, 0, null, trustedSlice = true)
 
+        /**
+         * Creates an unsigned [CborInteger] from a [UInt] without allocating a [BigInteger].
+         *
+         * @param value Unsigned 32-bit integer value.
+         * @param tag Optional innermost semantic [CborTag] enclosing this integer.
+         * @return A [CborInteger] with [CborMajorType.POSITIVE_INTEGER].
+         */
         @JvmSynthetic
         public operator fun invoke(
             value: UInt,
             tag: CborTag? = null,
         ): CborInteger = CborInteger(value.toULong().toLong(), CborMajorType.POSITIVE_INTEGER, tag, null, 0, null, trustedSlice = true)
 
+        /**
+         * Creates an unsigned [CborInteger] from a [ULong] without allocating a [BigInteger].
+         *
+         * @param value Unsigned 64-bit integer value.
+         * @param tag Optional innermost semantic [CborTag] enclosing this integer.
+         * @return A [CborInteger] with [CborMajorType.POSITIVE_INTEGER].
+         */
         @JvmSynthetic
         public operator fun invoke(
             value: ULong,
@@ -251,9 +328,15 @@ public class CborInteger : CborDiscreteNumber {
             )
 
         /**
-         * Creates an unsigned [CborInteger] ([CborMajorType.POSITIVE_INTEGER]) interpreting the 64
-         * two's-complement bits of [value] as an unsigned integer in `0 .. 2^64 - 1` without
-         * allocating a [BigInteger] (for example, `-1L` encodes `18446744073709551615`, `0x1bffffffffffffffff`).
+         * Creates an unsigned [CborInteger] ([CborMajorType.POSITIVE_INTEGER]) from the raw 64 unsigned bits of [value].
+         *
+         * Interprets the 64 two's-complement bits of [value] as an unsigned integer from `0` through
+         * `2^64 - 1` without allocating a [BigInteger] (for example, `-1L` encodes
+         * `18446744073709551615`, `0x1bffffffffffffffff`).
+         *
+         * @param value Signed 64-bit integer whose raw bit pattern is interpreted as an unsigned integer.
+         * @param tag Optional innermost semantic [CborTag] enclosing this integer.
+         * @return A [CborInteger] with [CborMajorType.POSITIVE_INTEGER].
          */
         @JvmStatic
         @JvmOverloads
@@ -262,6 +345,15 @@ public class CborInteger : CborDiscreteNumber {
             tag: CborTag? = null,
         ): CborInteger = CborInteger(value, CborMajorType.POSITIVE_INTEGER, tag, null, 0, null, trustedSlice = true)
 
+        /**
+         * Encodes an arbitrary-precision [BigInteger] as a [CborInteger] when in `[MIN_VALUE, MAX_VALUE]`, or as a `Tag 2`/`Tag 3` bignum otherwise.
+         *
+         * Delegates to [CborBignum.encode] with `preferBasicInteger = true`.
+         *
+         * @param value Arbitrary-precision integer to encode.
+         * @param tag Optional enclosing [CborTag].
+         * @return A [CborInteger] or tagged [CborByteString] bignum representing [value].
+         */
         @JvmStatic
         @JvmOverloads
         public fun fromBigInteger(
