@@ -27,9 +27,11 @@ import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
 import java.lang.management.ManagementFactory
 import java.math.BigInteger
+import java.util.AbstractMap
 import java.util.Comparator
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
+import java.util.function.BiConsumer
 import kotlin.math.sign
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -1241,5 +1243,436 @@ class CanonicalStructuralComparatorAndBatchTest {
         val unnarrowedCanonicalNaNConfig = unnarrowedStrictConfig.copy(canonicalizeNaN = true)
         val encodedCanonicalized = Cbor.encodeToByteArray(plainNaNMap, unnarrowedCanonicalNaNConfig)
         assertTrue(encodedCanonicalized.isNotEmpty())
+    }
+
+    @Test
+    fun `tagged scalars bignums and multi-tag chains match canonical byte encoding across width and depth boundaries`() {
+        fun uLongBytes(v: ULong): ByteArray {
+            if (v == 0uL) return byteArrayOf(0)
+            var tmp = v
+            val buf = ByteArray(8)
+            var pos = 8
+            while (tmp != 0uL) {
+                pos--
+                buf[pos] = (tmp and 0xffuL).toByte()
+                tmp = tmp shr 8
+            }
+            return buf.copyOfRange(pos, 8)
+        }
+
+        val items =
+            buildList<CborDataItem> {
+                val boundaryValues =
+                    listOf(
+                        0uL,
+                        1uL,
+                        23uL,
+                        24uL,
+                        255uL,
+                        256uL,
+                        65535uL,
+                        65536uL,
+                        0xffffffffuL,
+                        0x100000000uL,
+                        ULong.MAX_VALUE,
+                    )
+                for (v in boundaryValues) {
+                    val mag = uLongBytes(v)
+                    val paddedMag = byteArrayOf(0, 0) + mag
+                    add(CborInteger(v))
+                    add(CborInteger(BigInteger.ONE.negate().subtract(BigInteger(1, mag))))
+                    add(CborByteString(mag, tag = CborTag(2)))
+                    add(CborByteString(paddedMag, tag = CborTag(2)))
+                    add(CborByteString(mag, tag = CborTag(3)))
+                    add(CborByteString(paddedMag, tag = CborTag(3)))
+                    add(CborByteString(paddedMag, tag = CborTag(2, CborTag(55799))))
+                    add(CborByteString(paddedMag, tag = CborTag(3, CborTag(24, CborTag(55799)))))
+                }
+
+                // > 8-byte bignums around 9-byte and 23/24-byte header boundaries (minimal, padded, and outer-tagged)
+                val bignumMagnitudes =
+                    listOf(
+                        ByteArray(9).apply { this[0] = 1 },
+                        ByteArray(9).apply {
+                            this[0] = 1
+                            this[8] = 1
+                        },
+                        ByteArray(23).apply { this[0] = 1 },
+                        ByteArray(24).apply { this[0] = 1 },
+                        ByteArray(24).apply {
+                            this[0] = 1
+                            this[23] = 7
+                        },
+                    )
+                for (mag in bignumMagnitudes) {
+                    val padded = byteArrayOf(0, 0, 0) + mag
+                    add(CborByteString(mag, tag = CborTag(2)))
+                    add(CborByteString(padded, tag = CborTag(2)))
+                    add(CborByteString(mag, tag = CborTag(3)))
+                    add(CborByteString(padded, tag = CborTag(3)))
+                    add(CborByteString(padded, tag = CborTag(2, CborTag(55799))))
+                    add(CborByteString(padded, tag = CborTag(3, CborTag(24, CborTag(55799)))))
+                }
+
+                // Multi-tag chains of depth 0..5 across all scalar major types (0, 1, 2, 3, 7)
+                val tagChains: List<CborTag?> =
+                    listOf(
+                        null,
+                        CborTag(0),
+                        CborTag(1),
+                        CborTag(24),
+                        CborTag(256),
+                        CborTag(55799),
+                        CborTag(ULong.MAX_VALUE),
+                        CborTag(1, CborTag(55799)),
+                        CborTag(24, CborTag(55799)),
+                        CborTag(0, CborTag(1, CborTag(24, CborTag(32, CborTag(55799))))),
+                        CborTag(1, CborTag(1, CborTag(24, CborTag(32, CborTag(55799))))),
+                    )
+                for (chain in tagChains) {
+                    add(CborInteger(1, tag = chain))
+                    add(CborInteger(-1, tag = chain))
+                    add(CborByteString(byteArrayOf(1, 2), tag = chain))
+                    add(CborTextString("\uE000a", tag = chain))
+                    add(CborTextString("\uD800\uDC00", tag = chain))
+                    add(CborSimpleValue(true, tag = chain))
+                    add(CborFloat(-0.0, tag = chain))
+                    add(CborFloat(+0.0, tag = chain))
+                    add(CborFloat(1.1, tag = chain))
+                }
+            }
+
+        val coreEncoded = items.map { encodeCanonicalKeyToByteArray(it, CborEncoderConfig.CORE_DETERMINISTIC) }
+        val lenEncoded = items.map { encodeCanonicalKeyToByteArray(it, CborEncoderConfig.LENGTH_FIRST_CANONICAL) }
+
+        for (i in items.indices) {
+            val a = items[i]
+            for (j in items.indices) {
+                val b = items[j]
+                val expectedCore = compareEncodedBytes(coreEncoded[i], coreEncoded[j], CanonicalSortOrder.CORE_DETERMINISTIC).sign
+                val actualCore = CoreDeterministicComparator.compare(a, b).sign
+                assertEquals(
+                    expectedCore,
+                    actualCore,
+                    "CoreDeterministic mismatch at ($i, $j): a=$a (${coreEncoded[i].toHexString()}) vs b=$b (${coreEncoded[j].toHexString()})",
+                )
+
+                val expectedLen = compareEncodedBytes(lenEncoded[i], lenEncoded[j], CanonicalSortOrder.LENGTH_FIRST).sign
+                val actualLen = CanonicalComparator.compare(a, b).sign
+                assertEquals(
+                    expectedLen,
+                    actualLen,
+                    "LengthFirst mismatch at ($i, $j): a=$a (${lenEncoded[i].toHexString()}) vs b=$b (${lenEncoded[j].toHexString()})",
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `tagged scalars bignums tuples and nested maps allocate zero steady-state heap bytes`() {
+        val laxDecoder = CborDecoderConfig.DEFAULT
+        val largePlainA =
+            LinkedHashMap<CborDataItem, CborDataItem>().apply {
+                for (k in 40 downTo 1) {
+                    put(CborTextString("k-$k"), CborInteger(k))
+                }
+            }
+        val largePlainB =
+            LinkedHashMap<CborDataItem, CborDataItem>().apply {
+                for (k in 40 downTo 1) {
+                    put(CborTextString("k-$k"), CborInteger(if (k == 20) 999 else k))
+                }
+            }
+        val decodedTupleA =
+            Cbor.decodeFull(
+                Cbor.CORE_DETERMINISTIC.encodeToByteArray(
+                    cborArray {
+                        add(1)
+                        add("hello")
+                        add(-500)
+                    }
+                )
+            )
+        val decodedTupleB =
+            Cbor.decodeFull(
+                Cbor.CORE_DETERMINISTIC.encodeToByteArray(
+                    cborArray {
+                        add(1)
+                        add("world")
+                        add(-500)
+                    }
+                )
+            )
+        val decodedFlatMapA =
+            Cbor.decodeFull(
+                Cbor.CORE_DETERMINISTIC.encodeToByteArray(
+                    cborMap {
+                        put("aa", 1)
+                        put("b", 2)
+                        put("ccc", 3)
+                    }
+                )
+            )
+        val decodedFlatMapB =
+            Cbor.decodeFull(
+                Cbor.CORE_DETERMINISTIC.encodeToByteArray(
+                    cborMap {
+                        put("aa", 1)
+                        put("b", 9)
+                        put("ccc", 3)
+                    }
+                )
+            )
+
+        val corpus =
+            listOf<CborDataItem>(
+                // Tagged scalars & deep tag chains
+                CborInteger(42, tag = CborTag(1)),
+                CborInteger(42, tag = CborTag(1, CborTag(55799))),
+                CborInteger(42, tag = CborTag(0, CborTag(1, CborTag(24, CborTag(32, CborTag(55799)))))),
+                CborTextString("\uD83D\uDE80-launch", tag = CborTag(32, CborTag(55799))),
+                CborByteString(byteArrayOf(1, 2, 3, 4), tag = CborTag(24)),
+                CborFloat(-0.0, tag = CborTag(99)),
+                CborFloat(+0.0, tag = CborTag(99)),
+                // Demoted & >8-byte bignums with leading zeros and outer tags
+                CborByteString(byteArrayOf(0, 0, 42), tag = CborTag(2)),
+                CborByteString(byteArrayOf(0, 0, 42), tag = CborTag(2, CborTag(55799))),
+                CborByteString(byteArrayOf(0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0), tag = CborTag(2)),
+                CborByteString(byteArrayOf(0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1), tag = CborTag(2)),
+                CborByteString(byteArrayOf(0, 1, 0, 0, 0, 0, 0, 0, 0, 0), tag = CborTag(3, CborTag(55799))),
+                // Composite tuples (mutableList, decoded rawArray, 64-bit ints, doubles, surrogates, locked slice)
+                cborArray {
+                    add(0x123456789abcdef0L)
+                    add(1.1)
+                    add("\uE000a")
+                },
+                cborArray {
+                    add(0x123456789abcdef0L)
+                    add(1.1)
+                    add("\uD800\uDC00")
+                },
+                decodedTupleA,
+                decodedTupleB,
+                Cbor.lockRawSlice(Cbor.decodeFull(hex("8218011802"), laxDecoder)),
+                // Nested CanonicalMap, decoded flatKvs CborMap, >32-entry plain CborMap, and map-in-map keys
+                cborMap {
+                    put("aa", 1)
+                    put("b", 2)
+                },
+                cborMap(sortOrder = CanonicalSortOrder.LENGTH_FIRST) {
+                    put("aa", 1)
+                    put("b", 3)
+                },
+                decodedFlatMapA,
+                decodedFlatMapB,
+                CborMap(largePlainA),
+                CborMap(largePlainB),
+                CborMap(
+                    linkedMapOf<CborDataItem, CborDataItem>(
+                        cborMap { put("nested", 1) } to CborInteger(10),
+                        cborMap { put("nested", 2) } to CborInteger(20),
+                    ),
+                ),
+            )
+
+        // Warm up JIT and thread-local scratch pools thoroughly
+        var sink = 0
+        repeat(1_500) {
+            for (i in corpus.indices) {
+                for (j in corpus.indices) {
+                    sink += CoreDeterministicComparator.compare(corpus[i], corpus[j])
+                    sink += CanonicalComparator.compare(corpus[i], corpus[j])
+                }
+            }
+        }
+
+        val mxBean = ManagementFactory.getThreadMXBean() as? ThreadMXBean
+        if (mxBean != null && mxBean.isThreadAllocatedMemorySupported) {
+            mxBean.isThreadAllocatedMemoryEnabled = true
+            val tid = Thread.currentThread().threadId()
+            val before = mxBean.getThreadAllocatedBytes(tid)
+            repeat(200) {
+                for (i in corpus.indices) {
+                    for (j in corpus.indices) {
+                        sink += CoreDeterministicComparator.compare(corpus[i], corpus[j])
+                        sink += CanonicalComparator.compare(corpus[i], corpus[j])
+                    }
+                }
+            }
+            val allocated = mxBean.getThreadAllocatedBytes(tid) - before
+            assertEquals(
+                0L,
+                allocated,
+                "Expected zero steady-state heap bytes allocated across tagged scalars, bignums, tuples, and nested maps, got $allocated (sink=$sink)",
+            )
+        }
+    }
+
+    @Test
+    fun `composite keys with plain nested maps sort each nested map at most once per comparison`() {
+        class CountingMap(
+            private val backing: LinkedHashMap<CborDataItem, CborDataItem>,
+        ) : AbstractMap<CborDataItem, CborDataItem>() {
+            var traversals: Int = 0
+
+            override val size: Int
+                get() = backing.size
+
+            override val entries: MutableSet<MutableMap.MutableEntry<CborDataItem, CborDataItem>>
+                get() {
+                    traversals++
+                    return backing.entries
+                }
+
+            override fun forEach(action: BiConsumer<in CborDataItem, in CborDataItem>) {
+                traversals++
+                backing.forEach(action)
+            }
+        }
+
+        val backingA =
+            linkedMapOf<CborDataItem, CborDataItem>(
+                CborTextString("zz") to CborInteger(1),
+                CborTextString("a") to CborInteger(2),
+                CborInteger(100) to CborInteger(3),
+                CborInteger(5) to CborInteger(4),
+            )
+        val backingB =
+            linkedMapOf<CborDataItem, CborDataItem>(
+                CborInteger(5) to CborInteger(4),
+                CborTextString("zz") to CborInteger(99),
+                CborTextString("a") to CborInteger(2),
+                CborInteger(100) to CborInteger(3),
+            )
+        val countingA = CountingMap(backingA)
+        val countingB = CountingMap(backingB)
+        val keyA = CborArray(mutableListOf<CborDataItem>(CborInteger(1), CborMap(countingA)))
+        val keyB = CborArray(mutableListOf<CborDataItem>(CborInteger(1), CborMap(countingB)))
+
+        val expectedCore =
+            compareEncodedBytes(
+                encodeCanonicalKeyToByteArray(keyA, CborEncoderConfig.CORE_DETERMINISTIC),
+                encodeCanonicalKeyToByteArray(keyB, CborEncoderConfig.CORE_DETERMINISTIC),
+                CanonicalSortOrder.CORE_DETERMINISTIC,
+            ).sign
+        val expectedLen =
+            compareEncodedBytes(
+                encodeCanonicalKeyToByteArray(keyA, CborEncoderConfig.LENGTH_FIRST_CANONICAL),
+                encodeCanonicalKeyToByteArray(keyB, CborEncoderConfig.LENGTH_FIRST_CANONICAL),
+                CanonicalSortOrder.LENGTH_FIRST,
+            ).sign
+
+        countingA.traversals = 0
+        countingB.traversals = 0
+        val coreCmp = CoreDeterministicComparator.compare(keyA, keyB).sign
+        assertEquals(expectedCore, coreCmp)
+        assertEquals(1, countingA.traversals, "Expected plain nested map A to be staged and sorted once in CoreDeterministicComparator")
+        assertEquals(1, countingB.traversals, "Expected plain nested map B to be staged and sorted once in CoreDeterministicComparator")
+
+        countingA.traversals = 0
+        countingB.traversals = 0
+        val lenCmp = CanonicalComparator.compare(keyA, keyB).sign
+        assertEquals(expectedLen, lenCmp)
+        assertEquals(1, countingA.traversals, "Expected plain nested map A to be staged and sorted once in CanonicalComparator")
+        assertEquals(1, countingB.traversals, "Expected plain nested map B to be staged and sorted once in CanonicalComparator")
+
+        // Locked entry order on plain map preserves insertion order instead of sorting keys
+        val lockedOrderA = CborMap(LinkedHashMap(backingA), preserveEntryOrder = true)
+        val lockedOrderB = CborMap(LinkedHashMap(backingB), preserveEntryOrder = true)
+        assertEquals(
+            compareEncodedBytes(
+                encodeCanonicalKeyToByteArray(lockedOrderA, CborEncoderConfig.CORE_DETERMINISTIC),
+                encodeCanonicalKeyToByteArray(lockedOrderB, CborEncoderConfig.CORE_DETERMINISTIC),
+                CanonicalSortOrder.CORE_DETERMINISTIC,
+            ).sign,
+            CoreDeterministicComparator.compare(lockedOrderA, lockedOrderB).sign,
+        )
+    }
+
+    @Test
+    fun `mutated composite keys and putAll enforce canonical order across container boundaries and reject oversized keys`() {
+        // 1. CanonicalMap with a leading composite key followed by scalar keys copies cleanly via putAll without corrupting order
+        val leadingComposite = CborArray(mutableListOf<CborDataItem>(CborInteger(1)))
+        val source =
+            CanonicalMap(CanonicalSortOrder.CORE_DETERMINISTIC).apply {
+                put(leadingComposite, CborInteger(0))
+                for (i in 1..64) {
+                    put(CborInteger(i), CborInteger(i))
+                }
+            }
+        val copied = CanonicalMap(CanonicalSortOrder.CORE_DETERMINISTIC).apply { putAll(source) }
+        assertEquals(source.entries.toList(), copied.entries.toList())
+
+        // 2. Mutating a composite key so it inverts order relative to a neighboring SCALAR key is caught by putAll and encoders
+        val mutArrBeforeScalar = CborArray(mutableListOf<CborDataItem>())
+        val mapWithScalarNeighbor =
+            CanonicalMap(CanonicalSortOrder.LENGTH_FIRST).apply {
+                put(mutArrBeforeScalar, CborTextString("arr")) // [] (1 byte: 0x80) sorts before "ab" (3 bytes: 0x626162)
+                put(CborTextString("ab"), CborTextString("str"))
+            }
+        // Mutate [] -> [1, 2, 3, 4] (5 bytes: 0x8401020304), which now sorts AFTER "ab" (3 bytes) in LENGTH_FIRST!
+        mutArrBeforeScalar.add(CborInteger(1))
+        mutArrBeforeScalar.add(CborInteger(2))
+        mutArrBeforeScalar.add(CborInteger(3))
+        mutArrBeforeScalar.add(CborInteger(4))
+
+        val resortedViaPutAll = CanonicalMap(CanonicalSortOrder.LENGTH_FIRST).apply { putAll(mapWithScalarNeighbor) }
+        assertEquals(
+            listOf<CborDataItem>(CborTextString("ab"), mutArrBeforeScalar),
+            resortedViaPutAll.keys.toList(),
+        )
+        val plainRef =
+            CborMap(
+                linkedMapOf<CborDataItem, CborDataItem>(
+                    mutArrBeforeScalar to CborTextString("arr"),
+                    CborTextString("ab") to CborTextString("str"),
+                ),
+            )
+        assertContentEquals(
+            Cbor.encodeToByteArray(plainRef, CborEncoderConfig.LENGTH_FIRST_CANONICAL),
+            Cbor.encodeToByteArray(CborMap(mapWithScalarNeighbor), CborEncoderConfig.LENGTH_FIRST_CANONICAL),
+        )
+
+        // Nested mutated CanonicalMap inside a composite key is also re-sorted during comparison
+        val outerMutatedKey = CborArray(mutableListOf<CborDataItem>(CborMap(mapWithScalarNeighbor)))
+        val outerCleanKey = CborArray(mutableListOf<CborDataItem>(CborMap(resortedViaPutAll)))
+        assertEquals(0, CanonicalComparator.compare(outerMutatedKey, outerCleanKey))
+        assertEquals(0, CoreDeterministicComparator.compare(outerMutatedKey, outerCleanKey))
+
+        // 3. Mutating a composite key in source map to collide with another composite key is rejected by putAll
+        val dup1 = CborArray(mutableListOf<CborDataItem>(CborInteger(1)))
+        val dup2 = CborArray(mutableListOf<CborDataItem>(CborInteger(1), CborInteger(2)))
+        val collidingSource =
+            CanonicalMap(CanonicalSortOrder.CORE_DETERMINISTIC).apply {
+                put(CborInteger(0), CborInteger(0))
+                put(dup1, CborInteger(1))
+                put(dup2, CborInteger(2))
+            }
+        dup1.add(CborInteger(2))
+        assertFailsWith<CborException> {
+            CanonicalMap(CanonicalSortOrder.CORE_DETERMINISTIC).putAll(collidingSource)
+        }
+
+        // 4. Oversized keys (> Long.MAX_VALUE encoded bytes) fail across untagged scalar, tagged scalar, and composite container paths
+        val hugeBuf = LongByteBuffer.wrap(byteArrayOf(1)).apply { limit = Long.MAX_VALUE - 2L }
+        val hugeUntagged = CborByteString(hugeBuf)
+        val hugeTagged = CborByteString(hugeBuf, tag = CborTag(32))
+        val hugeContainer = CborArray(mutableListOf<CborDataItem>(hugeUntagged))
+
+        for (oversized in listOf(hugeUntagged, hugeTagged, hugeContainer)) {
+            val coreEx =
+                assertFailsWith<IllegalArgumentException> {
+                    CoreDeterministicComparator.compare(oversized, CborInteger(1))
+                }
+            assertTrue(coreEx.message!!.contains("CoreDeterministicComparator"))
+            assertTrue(coreEx.message!!.contains(Long.MAX_VALUE.toString()))
+
+            val lenEx =
+                assertFailsWith<IllegalArgumentException> {
+                    CanonicalComparator.compare(CborInteger(1), oversized)
+                }
+            assertTrue(lenEx.message!!.contains("CanonicalComparator"))
+            assertTrue(lenEx.message!!.contains(Long.MAX_VALUE.toString()))
+        }
     }
 }
