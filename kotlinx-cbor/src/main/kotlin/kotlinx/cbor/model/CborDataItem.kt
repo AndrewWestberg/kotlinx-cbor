@@ -18,7 +18,6 @@ internal const val FLAG_FLOW_COLLECTED: Int = 1 shl 6
 internal const val FLAG_SUBCLASS_EXTRA: Int = 1 shl 7
 internal const val FLAG_UNMODIFIABLE: Int = 1 shl 8
 internal const val FLAG_EXCLUSIVE_RAW_ITEMS: Int = 1 shl 9
-internal const val FLAG_VERIFIED_IMMUTABLE_PLAIN_KEYS: Int = 1 shl 10
 internal const val FLAG_UPDATING_RAW_PAIRS: Int = 1 shl 11
 
 internal open class ContainerAux(
@@ -695,7 +694,7 @@ public sealed class CborDataItem protected constructor(
             }
             is CborMap -> {
                 node.clearCachedHash()
-                node.verifiedImmutablePlainKeys = false
+                node.clearPlainKeyCache()
                 node.headerWidthIndicator = -1
             }
             else -> {}

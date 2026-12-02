@@ -28,7 +28,7 @@ public object CborEmbedded {
         enclosingTag: CborTag? = null,
     ): CborByteString {
         val innerBytes = Cbor.encodeToByteArray(item, config)
-        return CborByteString(LongByteBuffer.wrap(innerBytes), tag = CborTag(TAG_ULONG, enclosingTag))
+        return CborByteString.fromOwnedBuffer(LongByteBuffer.wrap(innerBytes), tag = CborTag(TAG_ULONG, enclosingTag))
     }
 
     /**
@@ -40,7 +40,7 @@ public object CborEmbedded {
         rawCborBytes: ByteArray,
         enclosingTag: CborTag? = null,
     ): CborByteString =
-        CborByteString(LongByteBuffer.wrap(rawCborBytes.copyOf()), tag = CborTag(TAG_ULONG, enclosingTag))
+        CborByteString.fromOwnedBuffer(LongByteBuffer.wrap(rawCborBytes.copyOf()), tag = CborTag(TAG_ULONG, enclosingTag))
 
     /**
      * Encodes [items] as a concatenated CBOR sequence using [config] and wraps the resulting bytes
