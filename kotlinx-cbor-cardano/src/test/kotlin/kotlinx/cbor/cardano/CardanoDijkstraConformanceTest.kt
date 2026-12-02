@@ -1,11 +1,22 @@
 package kotlinx.cbor.cardano
 
+import com.sun.management.ThreadMXBean
+import kotlinx.cbor.CanonicalSortOrder
 import kotlinx.cbor.Cbor
+import kotlinx.cbor.CborBytePipe
+import kotlinx.cbor.CborEncoderConfig
 import kotlinx.cbor.CborException
+import kotlinx.cbor.CborGenerator
 import kotlinx.cbor.buffer.LongByteBuffer
+import kotlinx.cbor.canonical.CanonicalMap
 import kotlinx.cbor.cardano.ledger.*
+import kotlinx.cbor.ktx.cborMap
 import kotlinx.cbor.model.*
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
+import java.io.ByteArrayOutputStream
+import java.lang.management.ManagementFactory
 import java.math.BigInteger
 import kotlin.test.*
 
@@ -486,5 +497,127 @@ class CardanoDijkstraConformanceTest {
         assertEquals(2, decodedBlock.value.blockBody.transactions.size)
         assertEquals(leiosCert, decodedBlock.value.blockBody.leiosCertificate)
         assertContentEquals(perasCert, decodedBlock.value.blockBody.perasCertificate())
+    }
+
+    @Test
+    fun `CardanoCbor CONWAY and DIJKSTRA stream clean CanonicalMap UTxO and Plutus Constr keys without scratch re-sorting and match all encoders`() {
+        val conway = CardanoCbor(CardanoEra.CONWAY)
+        val dijkstra = CardanoCbor(CardanoEra.DIJKSTRA)
+
+        // Build pre-sorted LENGTH_FIRST CanonicalMap with UTxO [txHash, ix], Plutus Constr, tagged scalars, and nested CanonicalMap keys
+        val utxoAndConstrMap =
+            cborMap(sortOrder = CanonicalSortOrder.LENGTH_FIRST) {
+                for (i in 0 until 250) {
+                    val utxoKey = CborArray(mutableListOf<CborDataItem>(cborBytes(hash32(i + 1)), CborInteger((i and 3).toLong())))
+                    val constrVal =
+                        CborArray(
+                            mutableListOf<CborDataItem>(
+                                cborBytes(hash28(i + 1)),
+                                CborInteger((i * 1_000_000L) + 42L),
+                            ),
+                            tag = CborTag(121),
+                        )
+                    put(utxoKey, constrVal)
+                }
+                put(
+                    CborArray(
+                        mutableListOf<CborDataItem>(
+                            CborInteger(9),
+                            CborArray(mutableListOf<CborDataItem>(cborBytes(hash28(99)), CborInteger(7))),
+                        ),
+                        tag = CborTag(102),
+                    ),
+                    cborMap(sortOrder = CanonicalSortOrder.LENGTH_FIRST) {
+                        put("ada", 5_000_000L)
+                        put("token", 123L)
+                    },
+                )
+            }
+
+        val conwayBytes = conway.encodeToByteArray(utxoAndConstrMap)
+        val dijkstraBytes = dijkstra.encodeToByteArray(utxoAndConstrMap)
+        val lengthFirstBytes = Cbor.LENGTH_FIRST_CANONICAL.encodeToByteArray(utxoAndConstrMap)
+        val defaultBytes = Cbor.DEFAULT.encodeToByteArray(utxoAndConstrMap)
+        val genSyncOut = ByteArrayOutputStream(conwayBytes.size)
+        CborGenerator(genSyncOut, CborEncoderConfig.LENGTH_FIRST_CANONICAL).use { gen ->
+            gen.writeDataItemBlocking(utxoAndConstrMap)
+        }
+        val genAsyncBytes =
+            runBlocking {
+                val pipe = CborBytePipe()
+                val writerJob =
+                    launch {
+                        CborGenerator(pipe, CborEncoderConfig.LENGTH_FIRST_CANONICAL, closePipeOnClose = true).use { gen ->
+                            gen.writeDataItem(utxoAndConstrMap)
+                        }
+                    }
+                val out = ByteArrayOutputStream(conwayBytes.size)
+                val buf = ByteArray(2048)
+                while (true) {
+                    val n = pipe.readAvailable(buf)
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                }
+                writerJob.join()
+                out.toByteArray()
+            }
+
+        assertContentEquals(lengthFirstBytes, conwayBytes)
+        assertContentEquals(lengthFirstBytes, dijkstraBytes)
+        assertContentEquals(lengthFirstBytes, defaultBytes)
+        assertContentEquals(lengthFirstBytes, genSyncOut.toByteArray())
+        assertContentEquals(lengthFirstBytes, genAsyncBytes)
+
+        // Also verify CORE_DETERMINISTIC parity across CoreDeterministic CanonicalMap, Cbor.DEFAULT, Cbor.CORE_DETERMINISTIC, and CborGenerator
+        val coreMap = CborMap(CanonicalMap(CanonicalSortOrder.CORE_DETERMINISTIC).apply { putAll(utxoAndConstrMap) })
+        val coreDirectBytes = Cbor.CORE_DETERMINISTIC.encodeToByteArray(coreMap)
+        val coreDefaultBytes = Cbor.DEFAULT.encodeToByteArray(coreMap)
+        val coreGenOut = ByteArrayOutputStream(coreDirectBytes.size)
+        CborGenerator(coreGenOut, CborEncoderConfig.CORE_DETERMINISTIC).use { gen ->
+            gen.writeDataItemBlocking(coreMap)
+        }
+        assertContentEquals(coreDirectBytes, coreDefaultBytes)
+        assertContentEquals(coreDirectBytes, coreGenOut.toByteArray())
+
+        // Verify CardanoCbor CONWAY and DIJKSTRA allocate only the output ByteArray + tiny context (no CanonicalScratch key re-encoding)
+        repeat(50) {
+            conway.encodeToByteArray(utxoAndConstrMap)
+            dijkstra.encodeToByteArray(utxoAndConstrMap)
+        }
+        val mxBean = ManagementFactory.getThreadMXBean() as? ThreadMXBean
+        if (mxBean != null && mxBean.isThreadAllocatedMemorySupported) {
+            mxBean.isThreadAllocatedMemoryEnabled = true
+            val tid = Thread.currentThread().threadId()
+            val before = mxBean.getThreadAllocatedBytes(tid)
+            val encoded = dijkstra.encodeToByteArray(utxoAndConstrMap)
+            val overhead = (mxBean.getThreadAllocatedBytes(tid) - before) - encoded.size
+            assertTrue(
+                overhead < 512L,
+                "Expected clean CanonicalMap encode in CardanoCbor.DIJKSTRA to stream directly without CanonicalScratch allocation, got overhead=$overhead bytes",
+            )
+        }
+
+        // Verify in-place composite key mutation after insertion triggers fallback re-sorting and duplicate rejection in CONWAY & DIJKSTRA
+        val mutableUtxo1 = CborArray(mutableListOf<CborDataItem>(cborBytes(hash32(10)), CborInteger(0)))
+        val mutableUtxo2 = CborArray(mutableListOf<CborDataItem>(cborBytes(hash32(10)), CborInteger(1)))
+        val mutatedLedgerMap =
+            CanonicalMap(CanonicalSortOrder.LENGTH_FIRST).apply {
+                put(mutableUtxo1, CborInteger(100))
+                put(mutableUtxo2, CborInteger(200))
+            }
+        mutableUtxo1[1] = CborInteger(500) // 2-byte uint now sorts AFTER 1-byte uint in LENGTH_FIRST!
+        val expectedMutatedPlain =
+            CborMap(
+                linkedMapOf<CborDataItem, CborDataItem>(
+                    mutableUtxo2 to CborInteger(200),
+                    mutableUtxo1 to CborInteger(100),
+                ),
+            )
+        assertContentEquals(conway.encodeToByteArray(expectedMutatedPlain), conway.encodeToByteArray(CborMap(mutatedLedgerMap)))
+        assertContentEquals(dijkstra.encodeToByteArray(expectedMutatedPlain), dijkstra.encodeToByteArray(CborMap(mutatedLedgerMap)))
+
+        mutableUtxo1[1] = CborInteger(1) // now collides with mutableUtxo2!
+        assertFailsWith<CborException> { conway.encodeToByteArray(CborMap(mutatedLedgerMap)) }
+        assertFailsWith<CborException> { dijkstra.encodeToByteArray(CborMap(mutatedLedgerMap)) }
     }
 }

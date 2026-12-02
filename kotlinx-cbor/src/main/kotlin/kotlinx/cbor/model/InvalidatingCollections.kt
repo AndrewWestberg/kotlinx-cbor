@@ -14,7 +14,12 @@ internal class InvalidatingMutableList<E>(
     @set:JvmSynthetic
     internal var owner: CborDataItem? = null
 
+    @get:JvmSynthetic
+    internal var mutationEpoch: Int = 0
+        private set
+
     private fun onMutate() {
+        mutationEpoch++
         beforeInvalidate?.invoke()
         owner?.invalidateCbor()
     }
@@ -114,7 +119,12 @@ internal class InvalidatingMutableMap<K, V>(
     @set:JvmSynthetic
     internal var beforeInvalidate: (() -> Unit)? = null
 
+    @get:JvmSynthetic
+    internal var mutationEpoch: Int = 0
+        private set
+
     private fun onMutate() {
+        mutationEpoch++
         beforeInvalidate?.invoke()
         owner?.invalidateCbor()
     }
