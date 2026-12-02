@@ -12,6 +12,12 @@ import java.util.AbstractMap.SimpleImmutableEntry
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
+internal const val PLAIN_KEYS_BASIC: Int = 1
+internal const val PLAIN_KEYS_NORMALIZED: Int = 2
+
+private val DEFAULT_ITEMS_SENTINEL: MutableMap<CborDataItem, CborDataItem> =
+    java.util.Collections.emptyMap()
+
 private class MapAux(
     cachedParents: Any? = null,
     var rawEntryPairs: MutableList<Pair<CborDataItem, CborDataItem>>? = null,
@@ -138,18 +144,32 @@ public class CborMap
         internal val exclusiveRawItems: Boolean
             get() = (flags and FLAG_EXCLUSIVE_RAW_ITEMS) != 0
 
-        @get:JvmSynthetic
-        @set:JvmSynthetic
-        internal var verifiedImmutablePlainKeys: Boolean
-            get() = (flags and FLAG_VERIFIED_IMMUTABLE_PLAIN_KEYS) != 0
-            set(value) {
-                flags =
-                    if (value) {
-                        flags or FLAG_VERIFIED_IMMUTABLE_PLAIN_KEYS
-                    } else {
-                        flags and FLAG_VERIFIED_IMMUTABLE_PLAIN_KEYS.inv()
-                    }
+        @Volatile
+        private var plainKeyCacheState: Int = 0
+
+        @JvmSynthetic
+        internal fun hasVerifiedPlainKeys(
+            normalizeBignums: Boolean,
+            canonicalizeNaN: Boolean,
+        ): Boolean {
+            if (!exclusiveRawItems) return false
+            val requiredBit = if (normalizeBignums || canonicalizeNaN) PLAIN_KEYS_NORMALIZED else PLAIN_KEYS_BASIC
+            return (plainKeyCacheState and requiredBit) != 0
+        }
+
+        @JvmSynthetic
+        internal fun markPlainKeysVerified(mask: Int) {
+            if (exclusiveRawItems) {
+                plainKeyCacheState = plainKeyCacheState or mask
             }
+        }
+
+        @JvmSynthetic
+        internal fun clearPlainKeyCache() {
+            if (plainKeyCacheState != 0) {
+                plainKeyCacheState = 0
+            }
+        }
 
         private var updatingRawPairs: Boolean
             get() = (flags and FLAG_UPDATING_RAW_PAIRS) != 0
@@ -165,13 +185,13 @@ public class CborMap
 
         @JvmOverloads
         public constructor(
-            items: MutableMap<CborDataItem, CborDataItem> = mutableMapOf(),
+            items: MutableMap<CborDataItem, CborDataItem> = DEFAULT_ITEMS_SENTINEL,
             tag: CborTag? = null,
             chunked: Boolean = false,
             chunkWriterFlow: Flow<Pair<CborDataItem, CborDataItem>>? = null,
             preserveEntryOrder: Boolean = false,
         ) : this(
-            items,
+            if (items === DEFAULT_ITEMS_SENTINEL) LinkedHashMap() else items,
             tag,
             null,
             0,
@@ -181,6 +201,7 @@ public class CborMap
             trustedSlice = false,
             rawEntryPairs = null,
             preserveEntryOrder = preserveEntryOrder,
+            exclusiveRawItems = items === DEFAULT_ITEMS_SENTINEL,
         )
 
         public constructor(
@@ -334,7 +355,7 @@ public class CborMap
 
         @JvmSynthetic
         internal fun onMapMutate() {
-            verifiedImmutablePlainKeys = false
+            clearPlainKeyCache()
             if (!updatingRawPairs) {
                 setRawEntryPairs(null)
             }
@@ -515,6 +536,8 @@ public class CborMap
                 }
             }
             // Share the same MutableMap so structural mutations on either copy stay in sync.
+            flags = flags and FLAG_EXCLUSIVE_RAW_ITEMS.inv()
+            clearPlainKeyCache()
             val sharedMap = promoteToMutableMap()
             return CborMap(
                 rawStorage = sharedMap,
@@ -2292,6 +2315,24 @@ public class CborMap
                     exclusiveRawItems = true,
                 )
             }
+
+            @JvmSynthetic
+            internal fun owned(
+                items: MutableMap<CborDataItem, CborDataItem>,
+                tag: CborTag? = null,
+                chunked: Boolean = false,
+            ): CborMap =
+                CborMap(
+                    rawStorage = items,
+                    tag = tag,
+                    rawSlice = null,
+                    rawWireOffset = 0,
+                    rawWireLength = -1,
+                    chunked = chunked,
+                    chunkWriterFlow = null,
+                    trustedSlice = false,
+                    exclusiveRawItems = true,
+                )
 
             @JvmSynthetic
             internal operator fun invoke(
