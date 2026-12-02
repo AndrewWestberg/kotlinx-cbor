@@ -103,34 +103,34 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
                         ),
                     requiredClassEntries =
                         setOf(
-                            "kotlinx/cbor/Cbor.class",
-                            "kotlinx/cbor/CborChannel.class",
-                            "kotlinx/cbor/CborDecoderConfig.class",
-                            "kotlinx/cbor/CborEncoderConfig.class",
+                            "technology/westberg/kotlinx/cbor/Cbor.class",
+                            "technology/westberg/kotlinx/cbor/CborChannel.class",
+                            "technology/westberg/kotlinx/cbor/CborDecoderConfig.class",
+                            "technology/westberg/kotlinx/cbor/CborEncoderConfig.class",
                         ),
                     requiredSourceEntries =
                         setOf(
-                            "kotlinx/cbor/Cbor.kt",
-                            "kotlinx/cbor/CborChannel.kt",
-                            "kotlinx/cbor/buffer/LongByteBuffer.kt",
-                            "kotlinx/cbor/model/CborDataItem.kt",
+                            "technology/westberg/kotlinx/cbor/Cbor.kt",
+                            "technology/westberg/kotlinx/cbor/CborChannel.kt",
+                            "technology/westberg/kotlinx/cbor/buffer/LongByteBuffer.kt",
+                            "technology/westberg/kotlinx/cbor/model/CborDataItem.kt",
                         ),
                     requiredJavadocEntries =
                         setOf(
                             "index.html",
-                            "kotlinx/cbor/Cbor.html",
-                            "kotlinx/cbor/CborChannel.html",
-                            "kotlinx/cbor/CborDecoderConfig.html",
-                            "kotlinx/cbor/CborEncoderConfig.html",
+                            "technology/westberg/kotlinx/cbor/Cbor.html",
+                            "technology/westberg/kotlinx/cbor/CborChannel.html",
+                            "technology/westberg/kotlinx/cbor/CborDecoderConfig.html",
+                            "technology/westberg/kotlinx/cbor/CborEncoderConfig.html",
                         ),
                     forbiddenPathSubstrings = setOf("cardano", "TrustedSlice"),
                     allowedPackageDirs =
                         setOf(
-                            "kotlinx/cbor",
-                            "kotlinx/cbor/buffer",
-                            "kotlinx/cbor/canonical",
-                            "kotlinx/cbor/ktx",
-                            "kotlinx/cbor/model",
+                            "technology/westberg/kotlinx/cbor",
+                            "technology/westberg/kotlinx/cbor/buffer",
+                            "technology/westberg/kotlinx/cbor/canonical",
+                            "technology/westberg/kotlinx/cbor/ktx",
+                            "technology/westberg/kotlinx/cbor/model",
                         ),
                 ),
                 ModuleExpectation(
@@ -157,30 +157,35 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
                         ),
                     requiredClassEntries =
                         setOf(
-                            "kotlinx/cbor/cardano/KeepRaw.class",
-                            "kotlinx/cbor/cardano/PlutusData.class",
-                            "kotlinx/cbor/cardano/ledger/CardanoTransactionReader.class",
+                            "technology/westberg/kotlinx/cbor/cardano/KeepRaw.class",
+                            "technology/westberg/kotlinx/cbor/cardano/PlutusData.class",
+                            "technology/westberg/kotlinx/cbor/cardano/ledger/CardanoTransactionReader.class",
                         ),
                     requiredSourceEntries =
                         setOf(
-                            "kotlinx/cbor/cardano/KeepRaw.kt",
-                            "kotlinx/cbor/cardano/PlutusData.kt",
-                            "kotlinx/cbor/cardano/CborSet.kt",
-                            "kotlinx/cbor/cardano/CborOrderedMap.kt",
-                            "kotlinx/cbor/cardano/CardanoIntervals.kt",
-                            "kotlinx/cbor/cardano/CardanoEra.kt",
-                            "kotlinx/cbor/cardano/CborItemCodecs.kt",
-                            "kotlinx/cbor/cardano/ledger/CardanoLedgerModels.kt",
-                            "kotlinx/cbor/cardano/ledger/CardanoDijkstraModels.kt",
+                            "technology/westberg/kotlinx/cbor/cardano/KeepRaw.kt",
+                            "technology/westberg/kotlinx/cbor/cardano/PlutusData.kt",
+                            "technology/westberg/kotlinx/cbor/cardano/CborSet.kt",
+                            "technology/westberg/kotlinx/cbor/cardano/CborOrderedMap.kt",
+                            "technology/westberg/kotlinx/cbor/cardano/CardanoIntervals.kt",
+                            "technology/westberg/kotlinx/cbor/cardano/CardanoEra.kt",
+                            "technology/westberg/kotlinx/cbor/cardano/CborItemCodecs.kt",
+                            "technology/westberg/kotlinx/cbor/cardano/ledger/CardanoLedgerModels.kt",
+                            "technology/westberg/kotlinx/cbor/cardano/ledger/CardanoDijkstraModels.kt",
                         ),
                     requiredJavadocEntries =
                         setOf(
                             "index.html",
-                            "kotlinx/cbor/cardano/KeepRaw.html",
-                            "kotlinx/cbor/cardano/PlutusData.html",
-                            "kotlinx/cbor/cardano/ledger/CardanoTransactionReader.html",
+                            "technology/westberg/kotlinx/cbor/cardano/KeepRaw.html",
+                            "technology/westberg/kotlinx/cbor/cardano/PlutusData.html",
+                            "technology/westberg/kotlinx/cbor/cardano/ledger/CardanoTransactionReader.html",
                         ),
-                    forbiddenPathSubstrings = setOf("kotlinx/cbor/cardano/ouroboros/", "TrustedSlice"),
+                    forbiddenPathSubstrings =
+                        setOf(
+                            "technology/westberg/kotlinx/cbor/cardano/ouroboros/",
+                            "kotlinx/cbor/cardano/ouroboros/",
+                            "TrustedSlice",
+                        ),
                 ),
             )
 
@@ -879,7 +884,8 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
                 val unexpected =
                     if (requireHtmlEntries) {
                         fileEntryNames.filter {
-                            it.startsWith("kotlinx/") && it.substringBeforeLast('/', "") !in allowedPackageDirs
+                            (it.startsWith("technology/") || it.startsWith("kotlinx/")) &&
+                                it.substringBeforeLast('/', "") !in allowedPackageDirs
                         }
                     } else {
                         fileEntryNames.filterNot {
@@ -900,7 +906,9 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
         requireFile(htmlRoot.resolve("kotlinx-cbor-cardano/index.html"), "Cardano module Dokka index.html")
 
         val keepRawOfPage =
-            htmlRoot.resolve("kotlinx-cbor-cardano/kotlinx.cbor.cardano/-keep-raw/-companion/of.html")
+            htmlRoot.resolve(
+                "kotlinx-cbor-cardano/technology.westberg.kotlinx.cbor.cardano/-keep-raw/-companion/of.html",
+            )
         requireFile(keepRawOfPage, "KeepRaw.Companion.of Dokka HTML page")
         assertCrossModuleLink(
             sourcePage = keepRawOfPage,
@@ -912,7 +920,8 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
 
         val decodeBlockTxPage =
             htmlRoot.resolve(
-                "kotlinx-cbor-cardano/kotlinx.cbor.cardano.ledger/-cardano-transaction-reader/decode-block-transactions.html",
+                "kotlinx-cbor-cardano/technology.westberg.kotlinx.cbor.cardano.ledger/" +
+                    "-cardano-transaction-reader/decode-block-transactions.html",
             )
         requireFile(decodeBlockTxPage, "CardanoTransactionReader.decodeBlockTransactions Dokka HTML page")
         assertCrossModuleLink(
