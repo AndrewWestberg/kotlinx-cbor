@@ -80,13 +80,105 @@ public class EbReferencesAnnouncement
             public fun decodeEbReferences(
                 bytes: ByteArray,
                 era: CardanoEra = CardanoEra.DIJKSTRA,
+            ): CborOrderedMap<String, Long> = CardanoStreamDecoders.decodeEbReferences(bytes, era.decoderConfig)
+
+            @JvmStatic
+            @JvmOverloads
+            @Throws(CborException::class)
+            public fun decodeEbReferences(
+                bytes: ByteArray,
+                config: CborDecoderConfig,
+                maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+            ): CborOrderedMap<String, Long> = CardanoStreamDecoders.decodeEbReferences(bytes, config, maxMessageBytes)
+
+            @JvmStatic
+            @Throws(CborException::class)
+            public fun decodeEbReferences(
+                bytes: ByteArray,
+                era: CardanoEra,
+                config: CborDecoderConfig,
+            ): CborOrderedMap<String, Long> = CardanoStreamDecoders.decodeEbReferences(bytes, config)
+
+            @JvmStatic
+            @JvmOverloads
+            @Throws(CborException::class)
+            public fun decodeEbReferences(
+                buffer: LongByteBuffer,
+                era: CardanoEra = CardanoEra.DIJKSTRA,
+            ): CborOrderedMap<String, Long> = CardanoStreamDecoders.decodeEbReferences(buffer, era.decoderConfig)
+
+            @JvmStatic
+            @JvmOverloads
+            @Throws(CborException::class)
+            public fun decodeEbReferences(
+                buffer: LongByteBuffer,
+                config: CborDecoderConfig,
+                maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+            ): CborOrderedMap<String, Long> = CardanoStreamDecoders.decodeEbReferences(buffer, config, maxMessageBytes)
+
+            @JvmStatic
+            @Throws(CborException::class)
+            public fun decodeEbReferences(
+                buffer: LongByteBuffer,
+                era: CardanoEra,
+                config: CborDecoderConfig,
+            ): CborOrderedMap<String, Long> = CardanoStreamDecoders.decodeEbReferences(buffer, config)
+
+            @JvmStatic
+            @JvmOverloads
+            @Throws(CborException::class)
+            public fun decodeFirstEbReferences(
+                bytes: ByteArray,
+                era: CardanoEra = CardanoEra.DIJKSTRA,
             ): CborOrderedMap<String, Long> =
-                CborOrderedMap.decodeNonEmpty(
-                    bytes,
-                    era,
-                    { keyItem -> requireBytes(keyItem, "eb_references.txHash", expectedSize = 32).toHexString() },
-                    { valItem -> requireUint32(valItem, "eb_references.txSize") },
-                )
+                CardanoStreamDecoders.decodeEbReferences(bytes, era.decoderConfig, requireFullInput = false)
+
+            @JvmStatic
+            @JvmOverloads
+            @Throws(CborException::class)
+            public fun decodeFirstEbReferences(
+                bytes: ByteArray,
+                config: CborDecoderConfig,
+                maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+            ): CborOrderedMap<String, Long> =
+                CardanoStreamDecoders.decodeEbReferences(bytes, config, maxMessageBytes, requireFullInput = false)
+
+            @JvmStatic
+            @Throws(CborException::class)
+            public fun decodeFirstEbReferences(
+                bytes: ByteArray,
+                era: CardanoEra,
+                config: CborDecoderConfig,
+            ): CborOrderedMap<String, Long> =
+                CardanoStreamDecoders.decodeEbReferences(bytes, config, requireFullInput = false)
+
+            @JvmStatic
+            @JvmOverloads
+            @Throws(CborException::class)
+            public fun decodeFirstEbReferences(
+                buffer: LongByteBuffer,
+                era: CardanoEra = CardanoEra.DIJKSTRA,
+            ): CborOrderedMap<String, Long> =
+                CardanoStreamDecoders.decodeEbReferences(buffer, era.decoderConfig, requireFullInput = false)
+
+            @JvmStatic
+            @JvmOverloads
+            @Throws(CborException::class)
+            public fun decodeFirstEbReferences(
+                buffer: LongByteBuffer,
+                config: CborDecoderConfig,
+                maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+            ): CborOrderedMap<String, Long> =
+                CardanoStreamDecoders.decodeEbReferences(buffer, config, maxMessageBytes, requireFullInput = false)
+
+            @JvmStatic
+            @Throws(CborException::class)
+            public fun decodeFirstEbReferences(
+                buffer: LongByteBuffer,
+                era: CardanoEra,
+                config: CborDecoderConfig,
+            ): CborOrderedMap<String, Long> =
+                CardanoStreamDecoders.decodeEbReferences(buffer, config, requireFullInput = false)
 
             /**
              * Encodes Dijkstra `eb_references = nonempty_omap<hash32, uint .size 4>` while strictly
@@ -1090,6 +1182,104 @@ public class CardanoWitnessSet
             @JvmStatic
             @JvmOverloads
             @Throws(CborException::class)
+            public fun decode(
+                bytes: ByteArray,
+                config: CborDecoderConfig,
+                era: CardanoEra = CardanoEra.DIJKSTRA,
+                maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+            ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBytes(bytes, era, config, maxMessageBytes)
+
+            @JvmStatic
+            @Throws(CborException::class)
+            public fun decode(
+                bytes: ByteArray,
+                era: CardanoEra,
+                config: CborDecoderConfig,
+            ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBytes(bytes, era, config)
+
+            @JvmStatic
+            @JvmOverloads
+            @Throws(CborException::class)
+            public fun decode(
+                buffer: LongByteBuffer,
+                era: CardanoEra = CardanoEra.DIJKSTRA,
+            ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBuffer(buffer, era)
+
+            @JvmStatic
+            @JvmOverloads
+            @Throws(CborException::class)
+            public fun decode(
+                buffer: LongByteBuffer,
+                config: CborDecoderConfig,
+                era: CardanoEra = CardanoEra.DIJKSTRA,
+                maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+            ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBuffer(buffer, era, config, maxMessageBytes)
+
+            @JvmStatic
+            @Throws(CborException::class)
+            public fun decode(
+                buffer: LongByteBuffer,
+                era: CardanoEra,
+                config: CborDecoderConfig,
+            ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBuffer(buffer, era, config)
+
+            @JvmStatic
+            @JvmOverloads
+            @Throws(CborException::class)
+            public fun decodeFirst(
+                bytes: ByteArray,
+                era: CardanoEra = CardanoEra.DIJKSTRA,
+            ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBytes(bytes, era, requireFullInput = false)
+
+            @JvmStatic
+            @JvmOverloads
+            @Throws(CborException::class)
+            public fun decodeFirst(
+                bytes: ByteArray,
+                config: CborDecoderConfig,
+                era: CardanoEra = CardanoEra.DIJKSTRA,
+                maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+            ): CardanoWitnessSet =
+                CardanoStreamDecoders.decodeWitnessSetBytes(bytes, era, config, maxMessageBytes, requireFullInput = false)
+
+            @JvmStatic
+            @Throws(CborException::class)
+            public fun decodeFirst(
+                bytes: ByteArray,
+                era: CardanoEra,
+                config: CborDecoderConfig,
+            ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBytes(bytes, era, config, requireFullInput = false)
+
+            @JvmStatic
+            @JvmOverloads
+            @Throws(CborException::class)
+            public fun decodeFirst(
+                buffer: LongByteBuffer,
+                era: CardanoEra = CardanoEra.DIJKSTRA,
+            ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBuffer(buffer, era, requireFullInput = false)
+
+            @JvmStatic
+            @JvmOverloads
+            @Throws(CborException::class)
+            public fun decodeFirst(
+                buffer: LongByteBuffer,
+                config: CborDecoderConfig,
+                era: CardanoEra = CardanoEra.DIJKSTRA,
+                maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+            ): CardanoWitnessSet =
+                CardanoStreamDecoders.decodeWitnessSetBuffer(buffer, era, config, maxMessageBytes, requireFullInput = false)
+
+            @JvmStatic
+            @Throws(CborException::class)
+            public fun decodeFirst(
+                buffer: LongByteBuffer,
+                era: CardanoEra,
+                config: CborDecoderConfig,
+            ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBuffer(buffer, era, config, requireFullInput = false)
+
+            @JvmStatic
+            @JvmOverloads
+            @Throws(CborException::class)
             public fun fromDataItem(
                 item: CborDataItem,
                 era: CardanoEra = CardanoEra.DIJKSTRA,
@@ -1700,6 +1890,71 @@ public class DijkstraTransaction(
             CardanoStreamDecoders.decodeDijkstraBlockTransactionKeepRaw(bytes)
 
         @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeBlockTransaction(
+            bytes: ByteArray,
+            config: CborDecoderConfig,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<DijkstraTransaction> =
+            CardanoStreamDecoders.decodeDijkstraBlockTransactionKeepRaw(bytes, config, maxMessageBytes)
+
+        @JvmStatic
+        @Throws(CborException::class)
+        public fun decodeBlockTransaction(buffer: LongByteBuffer): KeepRaw<DijkstraTransaction> =
+            CardanoStreamDecoders.decodeDijkstraBlockTransactionKeepRaw(buffer)
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeBlockTransaction(
+            buffer: LongByteBuffer,
+            config: CborDecoderConfig,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<DijkstraTransaction> =
+            CardanoStreamDecoders.decodeDijkstraBlockTransactionKeepRaw(buffer, config, maxMessageBytes)
+
+        @JvmStatic
+        @Throws(CborException::class)
+        public fun decodeFirstBlockTransaction(bytes: ByteArray): KeepRaw<DijkstraTransaction> =
+            CardanoStreamDecoders.decodeDijkstraBlockTransactionKeepRaw(bytes, requireFullInput = false)
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirstBlockTransaction(
+            bytes: ByteArray,
+            config: CborDecoderConfig,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<DijkstraTransaction> =
+            CardanoStreamDecoders.decodeDijkstraBlockTransactionKeepRaw(
+                bytes = bytes,
+                config = config,
+                maxMessageBytes = maxMessageBytes,
+                requireFullInput = false,
+            )
+
+        @JvmStatic
+        @Throws(CborException::class)
+        public fun decodeFirstBlockTransaction(buffer: LongByteBuffer): KeepRaw<DijkstraTransaction> =
+            CardanoStreamDecoders.decodeDijkstraBlockTransactionKeepRaw(buffer, requireFullInput = false)
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirstBlockTransaction(
+            buffer: LongByteBuffer,
+            config: CborDecoderConfig,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<DijkstraTransaction> =
+            CardanoStreamDecoders.decodeDijkstraBlockTransactionKeepRaw(
+                buffer = buffer,
+                config = config,
+                maxMessageBytes = maxMessageBytes,
+                requireFullInput = false,
+            )
+
+        @JvmStatic
         @Throws(CborException::class)
         public fun fromBlockDataItem(item: CborDataItem): DijkstraTransaction {
             val era = CardanoEra.DIJKSTRA
@@ -1720,6 +1975,71 @@ public class DijkstraTransaction(
         @Throws(CborException::class)
         public fun decodeMempoolTransaction(bytes: ByteArray): KeepRaw<DijkstraTransaction> =
             CardanoStreamDecoders.decodeDijkstraMempoolTransactionKeepRaw(bytes)
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeMempoolTransaction(
+            bytes: ByteArray,
+            config: CborDecoderConfig,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<DijkstraTransaction> =
+            CardanoStreamDecoders.decodeDijkstraMempoolTransactionKeepRaw(bytes, config, maxMessageBytes)
+
+        @JvmStatic
+        @Throws(CborException::class)
+        public fun decodeMempoolTransaction(buffer: LongByteBuffer): KeepRaw<DijkstraTransaction> =
+            CardanoStreamDecoders.decodeDijkstraMempoolTransactionKeepRaw(buffer)
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeMempoolTransaction(
+            buffer: LongByteBuffer,
+            config: CborDecoderConfig,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<DijkstraTransaction> =
+            CardanoStreamDecoders.decodeDijkstraMempoolTransactionKeepRaw(buffer, config, maxMessageBytes)
+
+        @JvmStatic
+        @Throws(CborException::class)
+        public fun decodeFirstMempoolTransaction(bytes: ByteArray): KeepRaw<DijkstraTransaction> =
+            CardanoStreamDecoders.decodeDijkstraMempoolTransactionKeepRaw(bytes, requireFullInput = false)
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirstMempoolTransaction(
+            bytes: ByteArray,
+            config: CborDecoderConfig,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<DijkstraTransaction> =
+            CardanoStreamDecoders.decodeDijkstraMempoolTransactionKeepRaw(
+                bytes = bytes,
+                config = config,
+                maxMessageBytes = maxMessageBytes,
+                requireFullInput = false,
+            )
+
+        @JvmStatic
+        @Throws(CborException::class)
+        public fun decodeFirstMempoolTransaction(buffer: LongByteBuffer): KeepRaw<DijkstraTransaction> =
+            CardanoStreamDecoders.decodeDijkstraMempoolTransactionKeepRaw(buffer, requireFullInput = false)
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirstMempoolTransaction(
+            buffer: LongByteBuffer,
+            config: CborDecoderConfig,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<DijkstraTransaction> =
+            CardanoStreamDecoders.decodeDijkstraMempoolTransactionKeepRaw(
+                buffer = buffer,
+                config = config,
+                maxMessageBytes = maxMessageBytes,
+                requireFullInput = false,
+            )
 
         @JvmStatic
         @Throws(CborException::class)
@@ -1823,7 +2143,7 @@ public class DijkstraBlock(
         @JvmStatic
         @Throws(CborException::class)
         public fun decode(bytes: ByteArray): KeepRaw<DijkstraBlock> =
-            decode(bytes, CardanoEra.DIJKSTRA.decoderConfig)
+            decode(bytes, CardanoEra.DIJKSTRA.readerDecoderConfig)
 
         @JvmStatic
         @JvmOverloads
@@ -1833,6 +2153,50 @@ public class DijkstraBlock(
             config: CborDecoderConfig,
             maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
         ): KeepRaw<DijkstraBlock> = CardanoStreamDecoders.decodeDijkstraBlockKeepRaw(bytes, config, maxMessageBytes)
+
+        @JvmStatic
+        @Throws(CborException::class)
+        public fun decode(buffer: LongByteBuffer): KeepRaw<DijkstraBlock> =
+            decode(buffer, CardanoEra.DIJKSTRA.readerDecoderConfig)
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decode(
+            buffer: LongByteBuffer,
+            config: CborDecoderConfig,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<DijkstraBlock> = CardanoStreamDecoders.decodeDijkstraBlockKeepRaw(buffer, config, maxMessageBytes)
+
+        @JvmStatic
+        @Throws(CborException::class)
+        public fun decodeFirst(bytes: ByteArray): KeepRaw<DijkstraBlock> =
+            decodeFirst(bytes, CardanoEra.DIJKSTRA.readerDecoderConfig)
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirst(
+            bytes: ByteArray,
+            config: CborDecoderConfig,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<DijkstraBlock> =
+            CardanoStreamDecoders.decodeDijkstraBlockKeepRaw(bytes, config, maxMessageBytes, requireFullInput = false)
+
+        @JvmStatic
+        @Throws(CborException::class)
+        public fun decodeFirst(buffer: LongByteBuffer): KeepRaw<DijkstraBlock> =
+            decodeFirst(buffer, CardanoEra.DIJKSTRA.readerDecoderConfig)
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirst(
+            buffer: LongByteBuffer,
+            config: CborDecoderConfig,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<DijkstraBlock> =
+            CardanoStreamDecoders.decodeDijkstraBlockKeepRaw(buffer, config, maxMessageBytes, requireFullInput = false)
 
         @JvmStatic
         @Throws(CborException::class)

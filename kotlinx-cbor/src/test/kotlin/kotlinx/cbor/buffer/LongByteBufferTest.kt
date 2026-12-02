@@ -336,4 +336,53 @@ class LongByteBufferTest {
         )
         assertEquals(5L, sliced.position)
     }
+
+    @Test
+    fun testIndexedGetAndCopyRangeDoNotMutateCursorAcrossHeapAndNativeSegments() {
+        val raw = ByteArray(32) { (0xa0 + it).toByte() }
+        val heap = LongByteBuffer.wrap(raw)
+        heap.position(7L)
+        heap.limit(19L)
+        heap.mark()
+
+        // Indexed get reads across [0, limit) without touching position, limit, or mark
+        for (i in 0 until 19) {
+            assertEquals(raw[i], heap.get(i.toLong()))
+        }
+        assertCursor(heap, position = 7L, limit = 19L, capacity = 32L, mark = 7L)
+
+        // copyRange copies exact slices within [0, limit) into an owned ByteArray
+        val copied = heap.copyRange(3L, 10)
+        assertContentEquals(raw.copyOfRange(3, 13), copied)
+        copied[0] = 0x00 // mutating returned copy does not mutate buffer
+        assertEquals(raw[3], heap.get(3L))
+        assertContentEquals(ByteArray(0), heap.copyRange(19L, 0))
+        assertContentEquals(ByteArray(0), heap.copyRange(0L, 0))
+        assertCursor(heap, position = 7L, limit = 19L, capacity = 32L, mark = 7L)
+
+        // Bounds checks against [0, limit)
+        assertFailsWith<IndexOutOfBoundsException> { heap.get(-1L) }
+        assertFailsWith<IndexOutOfBoundsException> { heap.get(19L) }
+        assertFailsWith<IndexOutOfBoundsException> { heap.get(32L) }
+        assertFailsWith<IndexOutOfBoundsException> { heap.copyRange(0L, -1) }
+        assertFailsWith<IndexOutOfBoundsException> { heap.copyRange(-1L, 1) }
+        assertFailsWith<IndexOutOfBoundsException> { heap.copyRange(10L, 10) }
+        assertFailsWith<IndexOutOfBoundsException> { heap.copyRange(Long.MAX_VALUE - 2L, 8) }
+        assertCursor(heap, position = 7L, limit = 19L, capacity = 32L, mark = 7L)
+
+        Arena.ofConfined().use { arena ->
+            val native = arena.allocate(raw.size.toLong()).asLongByteBuffer()
+            for (b in raw) native.put(b)
+            native.position(5L)
+            native.limit(28L)
+            native.mark()
+
+            assertEquals(raw[0], native.get(0L))
+            assertEquals(raw[27], native.get(27L))
+            assertContentEquals(raw.copyOfRange(10, 26), native.copyRange(10L, 16))
+            assertFailsWith<IndexOutOfBoundsException> { native.get(28L) }
+            assertFailsWith<IndexOutOfBoundsException> { native.copyRange(25L, 4) }
+            assertCursor(native, position = 5L, limit = 28L, capacity = 32L, mark = 5L)
+        }
+    }
 }

@@ -301,6 +301,10 @@ public class CborOrderedMap<K, V> private constructor(
         ): CborOrderedMap<K, V> = fromDataItem(item, nonEmpty = true, keyDecoder = keyDecoder, valueDecoder = valueDecoder)
 
         @JvmSynthetic
+        internal fun <K, V> ofOwnedUniqueMap(owned: LinkedHashMap<K, V>): CborOrderedMap<K, V> =
+            CborOrderedMap(owned)
+
+        @JvmSynthetic
         internal fun <K, V> fromVerifiedDataItem(
             item: CborDataItem,
             nonEmpty: Boolean,

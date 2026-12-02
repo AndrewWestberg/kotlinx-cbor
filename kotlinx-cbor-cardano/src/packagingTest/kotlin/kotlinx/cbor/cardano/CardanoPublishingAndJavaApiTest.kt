@@ -493,6 +493,157 @@ class CardanoPublishingAndJavaApiTest {
                     if (!(nearOne.toDouble() < 1.0) || interval.compareTo(nearOne) >= 0 || nearOne.toBigDecimal() == null) {
                         throw new AssertionError("Expected UnitInterval Comparable, toBigDecimal, and < 1.0 toDouble in Java");
                     }
+
+                    // Exercise LongByteBuffer + decodeFirst + CborDecoderConfig overloads across all 8 ledger classes
+                    byte[] txWire = Cbor.DEFAULT.encodeToByteArray(conwayTxTuple);
+                    byte[] bodyWire = decodedTx.getValue().getBody().rawBytes();
+                    byte[] witWire = new byte[] {(byte) 0xa0};
+                    LongByteBuffer txStream = LongByteBuffer.wrap(concat(txWire, txWire));
+                    KeepRaw<CardanoTransaction> firstReaderTx = CardanoTransactionReader.decodeFirst(txStream, CardanoEra.CONWAY);
+                    KeepRaw<CardanoTransaction> secondReaderTx = CardanoTransaction.decode(
+                        txStream,
+                        CardanoEra.CONWAY,
+                        CardanoEra.CONWAY.getDecoderConfig()
+                    );
+                    if (!firstReaderTx.equals(secondReaderTx) || txStream.hasRemaining()) {
+                        throw new AssertionError("Expected CardanoTransactionReader.decodeFirst + CardanoTransaction.decode(LongByteBuffer) parity");
+                    }
+
+                    LongByteBuffer mempoolStream = LongByteBuffer.wrap(concat(txWire, new byte[] {0x01}));
+                    KeepRaw<CardanoTransaction> firstMempool = CardanoTransactionReader.decodeFirstMempool(
+                        mempoolStream,
+                        CardanoEra.CONWAY,
+                        CardanoEra.CONWAY.getDecoderConfig()
+                    );
+                    if (!firstMempool.equals(decodedTx) || mempoolStream.getPosition() != txWire.length) {
+                        throw new AssertionError("Expected decodeFirstMempool(LongByteBuffer) to consume exact tx bytes");
+                    }
+
+                    LongByteBuffer bodyStream = LongByteBuffer.wrap(concat(bodyWire, new byte[] {0x02}));
+                    KeepRaw<CardanoTxBody> firstBody = CardanoTxBody.decodeFirstKeepRaw(bodyStream, CardanoEra.CONWAY);
+                    if (!firstBody.getValue().equals(body) || bodyStream.getPosition() != bodyWire.length) {
+                        throw new AssertionError("Expected CardanoTxBody.decodeFirstKeepRaw(LongByteBuffer)");
+                    }
+
+                    LongByteBuffer witStream = LongByteBuffer.wrap(concat(witWire, witWire));
+                    CardanoWitnessSet wit1 = CardanoWitnessSet.decodeFirst(witStream, CardanoEra.CONWAY);
+                    CardanoWitnessSet wit2 = CardanoWitnessSet.decode(witStream, CardanoEra.CONWAY, CardanoEra.CONWAY.getDecoderConfig());
+                    if (!wit1.equals(wit2) || witStream.hasRemaining()) {
+                        throw new AssertionError("Expected CardanoWitnessSet.decodeFirst/decode(LongByteBuffer)");
+                    }
+
+                    CborOrderedMap<String, Long> ebRefs = CborOrderedMap.ofNonEmpty(
+                        List.of(new kotlin.Pair<>("11".repeat(32), 512L))
+                    );
+                    byte[] ebRefsWire = EbReferencesAnnouncement.encodeEbReferences(ebRefs);
+                    LongByteBuffer ebStream = LongByteBuffer.wrap(concat(ebRefsWire, ebRefsWire));
+                    CborOrderedMap<String, Long> eb1 = EbReferencesAnnouncement.decodeFirstEbReferences(ebStream);
+                    CborOrderedMap<String, Long> eb2 = EbReferencesAnnouncement.decodeEbReferences(
+                        ebStream,
+                        CardanoEra.DIJKSTRA.getDecoderConfig()
+                    );
+                    if (!ebRefs.equals(eb1) || !ebRefs.equals(eb2) || ebStream.hasRemaining()) {
+                        throw new AssertionError("Expected EbReferencesAnnouncement LongByteBuffer round-trip");
+                    }
+
+                    CborArray dijkstraBlockTxTuple = new CborArray(List.of(
+                        new CborMap(txBodyEntries),
+                        new CborMap(),
+                        new CborSimpleValue(CborSimpleValueType.NULL),
+                        new CborSimpleValue(true)
+                    ), null, false);
+                    byte[] dBlockTxWire = Cbor.DEFAULT.encodeToByteArray(dijkstraBlockTxTuple);
+                    LongByteBuffer dBlockTxStream = LongByteBuffer.wrap(concat(dBlockTxWire, dBlockTxWire));
+                    KeepRaw<DijkstraTransaction> dt1 = DijkstraTransaction.decodeFirstBlockTransaction(dBlockTxStream);
+                    KeepRaw<DijkstraTransaction> dt2 = DijkstraTransaction.decodeBlockTransaction(
+                        dBlockTxStream,
+                        CardanoEra.DIJKSTRA.getDecoderConfig()
+                    );
+                    if (!dt1.equals(dt2) || dBlockTxStream.hasRemaining()) {
+                        throw new AssertionError("Expected DijkstraTransaction.decodeFirstBlockTransaction/decodeBlockTransaction");
+                    }
+
+                    CborArray dijkstraMempoolTxTuple = new CborArray(List.of(
+                        new CborMap(txBodyEntries),
+                        new CborMap(),
+                        new CborSimpleValue(CborSimpleValueType.NULL)
+                    ), null, false);
+                    byte[] dMemTxWire = Cbor.DEFAULT.encodeToByteArray(dijkstraMempoolTxTuple);
+                    LongByteBuffer dMemTxStream = LongByteBuffer.wrap(concat(dMemTxWire, dMemTxWire));
+                    KeepRaw<DijkstraTransaction> dm1 = DijkstraTransaction.decodeFirstMempoolTransaction(dMemTxStream);
+                    KeepRaw<DijkstraTransaction> dm2 = DijkstraTransaction.decodeMempoolTransaction(
+                        dMemTxStream,
+                        CardanoEra.DIJKSTRA.getDecoderConfig()
+                    );
+                    if (!dm1.equals(dm2) || dMemTxStream.hasRemaining()) {
+                        throw new AssertionError("Expected DijkstraTransaction.decodeFirstMempoolTransaction/decodeMempoolTransaction");
+                    }
+
+                    CborArray dijkstraHeaderBody = new CborArray(List.of(
+                        new CborInteger(1L),
+                        new CborInteger(2L),
+                        new CborByteString(LongByteBuffer.wrap(new byte[32])),
+                        new CborByteString(LongByteBuffer.wrap(new byte[32])),
+                        new CborByteString(LongByteBuffer.wrap(new byte[32])),
+                        new CborArray(List.of(
+                            new CborByteString(LongByteBuffer.wrap(new byte[64])),
+                            new CborByteString(LongByteBuffer.wrap(new byte[80]))
+                        ), null, false),
+                        new CborInteger(128L),
+                        new CborByteString(LongByteBuffer.wrap(new byte[32])),
+                        new CborArray(List.of(
+                            new CborByteString(LongByteBuffer.wrap(new byte[32])),
+                            new CborInteger(1L),
+                            new CborInteger(1L),
+                            new CborByteString(LongByteBuffer.wrap(new byte[64]))
+                        ), null, false),
+                        new CborArray(List.of(new CborInteger(12L), new CborInteger(0L)), null, false),
+                        new CborSimpleValue(false),
+                        new EbReferencesAnnouncement(new byte[32], 256L).toDataItem()
+                    ), null, false);
+                    CborArray dijkstraHeader = new CborArray(List.of(
+                        dijkstraHeaderBody,
+                        new CborByteString(LongByteBuffer.wrap(new byte[448]))
+                    ), null, false);
+                    byte[] headerEnvWire = Cbor.DEFAULT.encodeToByteArray(new CborArray(List.of(
+                        new CborInteger(7L),
+                        KeepRaw.encodeTag24(Cbor.DEFAULT.encodeToByteArray(dijkstraHeader))
+                    ), null, false));
+                    LongByteBuffer headerStream = LongByteBuffer.wrap(concat(headerEnvWire, headerEnvWire));
+                    MultiEraHeaderEnvelope h1 = MultiEraHeaderEnvelope.decodeFirst(headerStream);
+                    MultiEraHeaderEnvelope h2 = MultiEraHeaderEnvelope.decode(headerStream, CardanoEra.DIJKSTRA.getDecoderConfig());
+                    if (!h1.equals(h2) || headerStream.hasRemaining()) {
+                        throw new AssertionError("Expected MultiEraHeaderEnvelope.decodeFirst/decode(LongByteBuffer)");
+                    }
+
+                    byte[] dijkstraBlockWire = Cbor.DEFAULT.encodeToByteArray(new CborArray(List.of(
+                        dijkstraHeader,
+                        new CborArray(List.of(
+                            new CborArray(List.of(dijkstraBlockTxTuple), null, false),
+                            new CborSimpleValue(CborSimpleValueType.NULL),
+                            new CborSimpleValue(CborSimpleValueType.NULL)
+                        ), null, false)
+                    ), null, false));
+                    LongByteBuffer blockStream = LongByteBuffer.wrap(concat(dijkstraBlockWire, dijkstraBlockWire));
+                    KeepRaw<DijkstraBlock> db1 = DijkstraBlock.decodeFirst(blockStream);
+                    KeepRaw<DijkstraBlock> db2 = DijkstraBlock.decode(blockStream, CardanoEra.DIJKSTRA.getDecoderConfig());
+                    if (!db1.equals(db2) || blockStream.hasRemaining()) {
+                        throw new AssertionError("Expected DijkstraBlock.decodeFirst/decode(LongByteBuffer)");
+                    }
+                    LongByteBuffer readerBlockStream = LongByteBuffer.wrap(concat(dijkstraBlockWire, new byte[] {0x00}));
+                    List<CardanoTransaction> rbt = CardanoTransactionReader.decodeFirstBlockTransactions(
+                        readerBlockStream,
+                        CardanoEra.DIJKSTRA
+                    );
+                    if (rbt.size() != 1 || readerBlockStream.getPosition() != dijkstraBlockWire.length) {
+                        throw new AssertionError("Expected CardanoTransactionReader.decodeFirstBlockTransactions(LongByteBuffer)");
+                    }
+                }
+
+                private static byte[] concat(byte[] a, byte[] b) {
+                    byte[] out = Arrays.copyOf(a, a.length + b.length);
+                    System.arraycopy(b, 0, out, a.length, b.length);
+                    return out;
                 }
             }
             """.trimIndent(),
@@ -611,6 +762,7 @@ class CardanoPublishingAndJavaApiTest {
         val signature: String?,
         val synthetic: Boolean,
         val exceptions: List<String>,
+        val codeByteLength: Int = 0,
     )
 
     private data class BytecodeClassInfo(
@@ -669,6 +821,7 @@ class CardanoPublishingAndJavaApiTest {
                     var isSynthetic = (mFlags and 0x1000) != 0
                     var signature: String? = null
                     val thrown = ArrayList<String>()
+                    var codeLen = 0
                     repeat(attrCount) {
                         val attrName = cpUtf8(input.readUnsignedShort())
                         val attrLen = input.readInt()
@@ -684,6 +837,12 @@ class CardanoPublishingAndJavaApiTest {
                                     thrown.add(cpClassName(input.readUnsignedShort()))
                                 }
                             }
+                            "Code" -> {
+                                input.readUnsignedShort() // max_stack
+                                input.readUnsignedShort() // max_locals
+                                codeLen = input.readInt()
+                                input.skipBytes(attrLen - 8)
+                            }
                             else -> input.skipBytes(attrLen)
                         }
                     }
@@ -697,6 +856,7 @@ class CardanoPublishingAndJavaApiTest {
                             signature = signature,
                             synthetic = isSynthetic,
                             exceptions = thrown,
+                            codeByteLength = codeLen,
                         ),
                     )
                 }
@@ -806,11 +966,85 @@ class CardanoPublishingAndJavaApiTest {
                 requireMethod("kotlinx/cbor/cardano/CardanoCbor", "decodePlutusData", "([B)Lkotlinx/cbor/cardano/PlutusData;"),
                 requireMethod("kotlinx/cbor/cardano/CborItemDecoder", "decode", "(Lkotlinx/cbor/model/CborDataItem;)Ljava/lang/Object;"),
                 requireMethod("kotlinx/cbor/cardano/CborItemEncoder", "encode", "(Ljava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;"),
+                requireMethod(
+                    "kotlinx/cbor/cardano/ledger/CardanoTransactionReader",
+                    "decode",
+                    "(Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;",
+                ),
+                requireMethod(
+                    "kotlinx/cbor/cardano/ledger/CardanoTransactionReader",
+                    "decodeFirst",
+                    "(Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;",
+                ),
+                requireMethod(
+                    "kotlinx/cbor/cardano/ledger/CardanoTransactionReader",
+                    "decodeBlockTransactions",
+                    "(Lkotlinx/cbor/buffer/LongByteBuffer;)Ljava/util/List;",
+                ),
+                requireMethod(
+                    "kotlinx/cbor/cardano/ledger/CardanoTransactionReader",
+                    "decodeFirstBlockTransactions",
+                    "(Lkotlinx/cbor/buffer/LongByteBuffer;)Ljava/util/List;",
+                ),
+                requireMethod(
+                    "kotlinx/cbor/cardano/ledger/CardanoTxBody",
+                    "decodeKeepRaw",
+                    "(Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;",
+                ),
+                requireMethod(
+                    "kotlinx/cbor/cardano/ledger/CardanoWitnessSet",
+                    "decode",
+                    "(Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;",
+                ),
+                requireMethod(
+                    "kotlinx/cbor/cardano/ledger/DijkstraTransaction",
+                    "decodeBlockTransaction",
+                    "(Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;",
+                ),
+                requireMethod(
+                    "kotlinx/cbor/cardano/ledger/DijkstraBlock",
+                    "decode",
+                    "(Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;",
+                ),
+                requireMethod(
+                    "kotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope",
+                    "decode",
+                    "(Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;",
+                ),
+                requireMethod(
+                    "kotlinx/cbor/cardano/ledger/EbReferencesAnnouncement",
+                    "decodeEbReferences",
+                    "(Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/CborOrderedMap;",
+                ),
             )
         for (method in checkedMethods) {
             assertTrue(
                 "kotlinx/cbor/CborException" in method.exceptions,
                 "Expected ${method.owner}.${method.name}${method.descriptor} to declare throws CborException, got ${method.exceptions}",
+            )
+        }
+
+        // Guard JIT inlining & JVM 64 KiB method limits on CardanoStreamDecoders and CardanoByteSource
+        val streamClasses =
+            classesByName.values.filter {
+                it.name == "kotlinx/cbor/cardano/ledger/CardanoStreamDecoders" ||
+                    it.name.startsWith("kotlinx/cbor/cardano/ledger/CardanoStreamDecoders$") ||
+                    it.name == "kotlinx/cbor/cardano/ledger/CardanoByteSource"
+            }
+        assertTrue(streamClasses.isNotEmpty(), "Expected CardanoStreamDecoders classes in published JAR")
+        for (cls in streamClasses) {
+            for (method in cls.methods) {
+                assertTrue(
+                    method.codeByteLength < 48_000,
+                    "Method ${cls.name}.${method.name}${method.descriptor} exceeds 48,000 B bytecode budget: ${method.codeByteLength}",
+                )
+            }
+        }
+        val byteSourceCls = requireNotNull(classesByName["kotlinx/cbor/cardano/ledger/CardanoStreamDecoders\$CardanoByteSource"])
+        for (method in byteSourceCls.methods) {
+            assertTrue(
+                method.codeByteLength < 4_000,
+                "Hot CardanoByteSource method ${method.name}${method.descriptor} exceeds 4,000 B budget: ${method.codeByteLength}",
             )
         }
     }

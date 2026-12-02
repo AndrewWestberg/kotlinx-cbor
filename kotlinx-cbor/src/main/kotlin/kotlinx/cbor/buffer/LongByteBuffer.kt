@@ -151,6 +151,33 @@ public class LongByteBuffer private constructor(
         return b
     }
 
+    /**
+     * Reads the byte at absolute [index] (`0 <= index < limit`) without modifying [position], [limit], or [mark].
+     */
+    public fun get(index: Long): Byte {
+        if (index < 0L || index >= limit) {
+            throw IndexOutOfBoundsException("Index $index out of bounds for limit $limit")
+        }
+        return memorySegment.get(ValueLayout.JAVA_BYTE, index)
+    }
+
+    /**
+     * Copies [length] bytes starting at absolute [offset] (`0 <= offset <= limit - length`) into a newly
+     * allocated [ByteArray] without modifying [position], [limit], or [mark].
+     */
+    public fun copyRange(
+        offset: Long,
+        length: Int,
+    ): ByteArray {
+        if (offset < 0L || length < 0 || offset > limit - length.toLong()) {
+            throw IndexOutOfBoundsException("Range [offset=$offset, length=$length) out of bounds for limit $limit")
+        }
+        if (length == 0) return ByteArray(0)
+        val out = ByteArray(length)
+        MemorySegment.copy(memorySegment, ValueLayout.JAVA_BYTE, offset, out, 0, length)
+        return out
+    }
+
     public fun getShort(): Short {
         val s = memorySegment.get(SHORT_BE_UNALIGNED, position)
         position += 2
