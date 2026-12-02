@@ -805,6 +805,7 @@ public final class technology/westberg/kotlinx/cbor/MapKeyTracking : java/lang/E
 public final class technology/westberg/kotlinx/cbor/buffer/LongByteBuffer {
 	public static final field Companion Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer$Companion;
 	public static final fun allocate (J)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;
+	public final fun asReadOnly ()Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;
 	public final fun asString ()Ljava/lang/String;
 	public final fun asString (Z)Ljava/lang/String;
 	public static synthetic fun asString$default (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;ZILjava/lang/Object;)Ljava/lang/String;
@@ -824,6 +825,7 @@ public final class technology/westberg/kotlinx/cbor/buffer/LongByteBuffer {
 	public final fun getShort ()S
 	public final fun hasRemaining ()Z
 	public fun hashCode ()I
+	public final fun isReadOnly ()Z
 	public final fun limit ()J
 	public final fun limit (J)J
 	public static final fun mapReadOnly (Ljava/nio/file/Path;)Ltechnology/westberg/kotlinx/cbor/buffer/MappedLongByteBuffer;
@@ -1514,6 +1516,7 @@ public final class technology/westberg/kotlinx/cbor/model/AdditionalInfo : java/
 	public static final field TWO_BYTES Ltechnology/westberg/kotlinx/cbor/model/AdditionalInfo;
 	public static fun getEntries ()Lkotlin/enums/EnumEntries;
 	public final fun getValue ()I
+	public static final fun ofByte (B)Ltechnology/westberg/kotlinx/cbor/model/AdditionalInfo;
 	public static fun valueOf (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/model/AdditionalInfo;
 	public static fun values ()[Ltechnology/westberg/kotlinx/cbor/model/AdditionalInfo;
 }
@@ -2582,6 +2585,7 @@ public final class technology/westberg/kotlinx/cbor/model/CborSimpleValueType : 
 	public static final field UNDEFINED Ltechnology/westberg/kotlinx/cbor/model/CborSimpleValueType;
 	public static fun getEntries ()Lkotlin/enums/EnumEntries;
 	public final fun getValue ()I
+	public static final fun ofByte (B)Ltechnology/westberg/kotlinx/cbor/model/CborSimpleValueType;
 	public static fun valueOf (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/model/CborSimpleValueType;
 	public static fun values ()[Ltechnology/westberg/kotlinx/cbor/model/CborSimpleValueType;
 }

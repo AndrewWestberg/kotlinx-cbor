@@ -13,25 +13,42 @@ import java.util.Collections
 
 /**
  * Cardano CDDL `set<T> = #6.258([* T]) / [* T]`, `nonempty_set<T> = #6.258([+ T]) / [+ T]`,
- * and `nonempty_oset<T> = #6.258([+ T]) / [+ T]` (CIP-0099 / Conway & Dijkstra ledgers).
+ * and `nonempty_oset<T> = #6.258([+ T]) / [+ T]` (CIP-0099 / Conway and Dijkstra ledgers).
  *
  * - Under [CardanoEra.CONWAY] and [CardanoEra.DIJKSTRA]: accepts both CBOR Tag `258` (`#6.258`)
  *   and untagged arrays per `conway.cddl`, `dijkstra.cddl`, and `cardano-ledger-binary` (`decodeSetNamed`),
  *   emits Tag `258` on encode by default, emits indefinite `0x9f` arrays above 23 elements, strictly
  *   rejects duplicate elements, and rejects empty sets when `nonEmpty = true` (or via [decodeNonEmpty]).
- * - Under [CardanoEra.SHELLEY] through [CardanoEra.BABBAGE] (protocol versions `2..8`): forbids CBOR
+ * - Under [CardanoEra.SHELLEY] through [CardanoEra.BABBAGE] (protocol versions `2` through `8`): forbids CBOR
  *   Tag `258` on decode, accepts untagged arrays (deduplicating repeated elements in insertion order),
  *   omits Tag `258` on encode by default, and emits indefinite `0x9f` arrays above 23 elements.
  * - Under [CardanoEra.BYRON]: requires CBOR Tag `258` (`#6.258`), enforces strictly ascending duplicate-free
  *   canonical CBOR element order per `cardano-ledger-binary` (`decodeSetSkel`), and emits Tag `258` on encode.
+ *
+ * **Equality contract:** [equals] and [hashCode] are both order-sensitive and [hasTag258]-sensitive,
+ * and [equals] returns `false` for non-[CborSet] instances. This intentionally differs from the
+ * unordered `java.util.Set` equality contract so wire order and Tag `258` presence remain distinguishable.
+ *
+ * @param T Set element type.
+ * @property hasTag258 Whether this set carried (or was constructed with) CBOR Tag `258` (`#6.258`).
  */
 public class CborSet<T> private constructor(
     private val backing: Set<T>,
     public val hasTag258: Boolean,
 ) : AbstractSet<T>() {
+    /**
+     * Number of elements in this set.
+     */
     override val size: Int
         get() = backing.size
 
+    /**
+     * Returns an unmodifiable iterator over this set's elements in their preserved wire or insertion order.
+     *
+     * Calling `remove()` on the returned iterator always throws [UnsupportedOperationException].
+     *
+     * @return Read-only iterator preserving element order.
+     */
     override fun iterator(): MutableIterator<T> {
         val iter = backing.iterator()
         return object : MutableIterator<T> {
@@ -43,10 +60,31 @@ public class CborSet<T> private constructor(
         }
     }
 
+    /**
+     * Returns `true` if this set contains [element].
+     *
+     * @param element Element whose presence is tested.
+     * @return `true` if [element] is present, or `false` otherwise.
+     */
     override fun contains(element: T): Boolean = backing.contains(element)
 
+    /**
+     * Returns a defensive copy of this set's elements as a list in their preserved wire or insertion order.
+     *
+     * @return Ordered list containing this set's elements.
+     */
     public fun toList(): List<T> = ArrayList(backing)
 
+    /**
+     * Converts this set into a [CborArray] under [CardanoEra.CONWAY] framing rules using [elementEncoder].
+     *
+     * Emits an indefinite-length array (`0x9f`) when the set contains more than 23 elements.
+     *
+     * @param includeTag258 Whether to attach CBOR Tag `258` (`#6.258`) to the returned array.
+     * @param elementEncoder Encoder mapping each element of type [T] to a [CborDataItem].
+     * @return Encoded [CborArray] data item.
+     * @throws CborException If encoding any element fails.
+     */
     @JvmOverloads
     @Throws(CborException::class)
     public fun toDataItem(
@@ -54,6 +92,18 @@ public class CborSet<T> private constructor(
         elementEncoder: CborItemEncoder<T>,
     ): CborArray = toDataItem(CardanoEra.CONWAY, includeTag258, elementEncoder)
 
+    /**
+     * Converts this set into a [CborArray] under [era] framing rules using [elementEncoder].
+     *
+     * Emits an indefinite-length array (`0x9f`) when [era] is not [CardanoEra.BYRON] and the set
+     * contains more than 23 elements.
+     *
+     * @param era Cardano era determining indefinite-length array framing and default Tag `258` behavior.
+     * @param includeTag258 Whether to attach CBOR Tag `258` (`#6.258`) to the returned array.
+     * @param elementEncoder Encoder mapping each element of type [T] to a [CborDataItem].
+     * @return Encoded [CborArray] data item.
+     * @throws CborException If encoding any element fails.
+     */
     @JvmOverloads
     @Throws(CborException::class)
     public fun toDataItem(
@@ -72,8 +122,16 @@ public class CborSet<T> private constructor(
     }
 
     /**
-     * Appends this set encoded under [era] rules into [buffer] without flipping its cursor
-     * (or allocates and returns a new readable [LongByteBuffer] if [buffer] is `null`).
+     * Appends this set encoded under [era] rules into [buffer] without flipping its cursor.
+     *
+     * If [buffer] is `null`, allocates and returns a new readable [LongByteBuffer] containing the encoded bytes.
+     *
+     * @param buffer Optional destination buffer to append to, or `null` to allocate a new readable buffer.
+     * @param era Cardano era supplying framing rules and [CborEncoderConfig].
+     * @param includeTag258 Whether to prefix the array with CBOR Tag `258` (`#6.258`).
+     * @param elementEncoder Encoder mapping each element of type [T] to a [CborDataItem].
+     * @return Destination [buffer] (with advanced position) or newly allocated readable [LongByteBuffer].
+     * @throws CborException If encoding any element or serializing the CBOR array fails.
      */
     @JvmOverloads
     @Throws(CborException::class)
@@ -91,6 +149,15 @@ public class CborSet<T> private constructor(
         return buffer
     }
 
+    /**
+     * Encodes this set to CBOR bytes under [era] rules using [elementEncoder].
+     *
+     * @param era Cardano era supplying framing rules and [CborEncoderConfig].
+     * @param includeTag258 Whether to prefix the array with CBOR Tag `258` (`#6.258`).
+     * @param elementEncoder Encoder mapping each element of type [T] to a [CborDataItem].
+     * @return Encoded CBOR byte array.
+     * @throws CborException If encoding any element or serializing the CBOR array fails.
+     */
     @JvmOverloads
     @Throws(CborException::class)
     public fun encodeToByteArray(
@@ -99,6 +166,16 @@ public class CborSet<T> private constructor(
         elementEncoder: CborItemEncoder<T>,
     ): ByteArray = Cbor.encodeToByteArray(toDataItem(era, includeTag258, elementEncoder), era.encoderConfig)
 
+    /**
+     * Compares this set to [other] using strictly order-sensitive and [hasTag258]-sensitive equality.
+     *
+     * Unlike the standard `java.util.Set` equality contract, returns `true` only when [other] is a
+     * [CborSet] with the same [hasTag258] value, the same size, and equal elements in the exact same
+     * iteration order.
+     *
+     * @param other Object to compare against.
+     * @return `true` if [other] is a [CborSet] with matching [hasTag258] and identical ordered elements, or `false` otherwise.
+     */
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is CborSet<*>) return false
@@ -112,6 +189,13 @@ public class CborSet<T> private constructor(
         return !leftIter.hasNext() && !rightIter.hasNext()
     }
 
+    /**
+     * Computes an order-sensitive and [hasTag258]-sensitive hash code for this set.
+     *
+     * Differs from standard `java.util.Set.hashCode` to remain consistent with [equals].
+     *
+     * @return Order-sensitive and tag-sensitive hash code.
+     */
     override fun hashCode(): Int {
         var result = hasTag258.hashCode()
         for (element in backing) {
@@ -120,9 +204,20 @@ public class CborSet<T> private constructor(
         return result
     }
 
+    /**
+     * Returns a string representation of this set, its elements, and its [hasTag258] flag.
+     *
+     * @return Human-readable representation of this set.
+     */
     override fun toString(): String = "CborSet(elements=$backing, hasTag258=$hasTag258)"
 
+    /**
+     * Constants, factory methods, and decoders for [CborSet].
+     */
     public companion object {
+        /**
+         * CBOR semantic tag number (`258`) for mathematical finite sets (`#6.258`).
+         */
         public const val SET_TAG: Long = 258L
         private val SET_TAG_ULONG: ULong = 258uL
 
@@ -147,6 +242,17 @@ public class CborSet<T> private constructor(
             hasTag258: Boolean,
         ): CborSet<T> = CborSet(SmallOrderedSet(elements), hasTag258 = hasTag258)
 
+        /**
+         * Creates a [CborSet] from [elements] in iteration order.
+         *
+         * @param T Set element type.
+         * @param elements Source elements in desired order.
+         * @param nonEmpty When `true`, rejects empty [elements] to match CDDL `[+ T]`.
+         * @param rejectDuplicates When `true`, throws [CborException] on duplicate elements; when `false`, deduplicates in insertion order.
+         * @param hasTag258 Value to record in [CborSet.hasTag258].
+         * @return New [CborSet] preserving insertion order.
+         * @throws CborException If a duplicate element is encountered while [rejectDuplicates] is `true`, or if the set is empty while [nonEmpty] is `true`.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -168,11 +274,30 @@ public class CborSet<T> private constructor(
             return CborSet(set, hasTag258 = hasTag258)
         }
 
+        /**
+         * Creates a [CborSet] with `hasTag258 = true` from [elements] in argument order, rejecting duplicates.
+         *
+         * @param T Set element type.
+         * @param elements Unique elements in desired order.
+         * @return New [CborSet] containing [elements].
+         * @throws CborException If [elements] contains duplicate values.
+         */
         @JvmStatic
         @SafeVarargs
         @Throws(CborException::class)
         public fun <T> ofElements(vararg elements: T): CborSet<T> = of(elements.asList(), nonEmpty = false, rejectDuplicates = true)
 
+        /**
+         * Decodes a complete CBOR set from [bytes] under [era] rules.
+         *
+         * @param T Decoded element type.
+         * @param bytes Complete CBOR-encoded set payload.
+         * @param era Cardano era supplying CBOR decoder configuration, Tag `258` policy, and duplicate policy.
+         * @param nonEmpty When `true`, rejects an empty set to match CDDL `[+ T]`.
+         * @param elementDecoder Decoder mapping each CBOR element item to [T].
+         * @return Decoded [CborSet] preserving wire element order and Tag `258` presence.
+         * @throws CborException If [bytes] is malformed, has trailing bytes, violates [era] Tag `258`, duplicate, or Byron ordering rules, or is empty when [nonEmpty] is `true`.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -183,6 +308,17 @@ public class CborSet<T> private constructor(
             elementDecoder: CborItemDecoder<T>,
         ): CborSet<T> = fromDataItem(Cbor.decodeFull(bytes, era.decoderConfig), era, nonEmpty, elementDecoder)
 
+        /**
+         * Decodes a complete CBOR set from [buffer] under [era] rules, advancing `buffer.position()` to `buffer.limit()`.
+         *
+         * @param T Decoded element type.
+         * @param buffer Readable buffer containing a complete CBOR-encoded set payload.
+         * @param era Cardano era supplying CBOR decoder configuration, Tag `258` policy, and duplicate policy.
+         * @param nonEmpty When `true`, rejects an empty set to match CDDL `[+ T]`.
+         * @param elementDecoder Decoder mapping each CBOR element item to [T].
+         * @return Decoded [CborSet] preserving wire element order and Tag `258` presence.
+         * @throws CborException If [buffer] is malformed, has trailing bytes, violates [era] Tag `258`, duplicate, or Byron ordering rules, or is empty when [nonEmpty] is `true`.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -193,6 +329,16 @@ public class CborSet<T> private constructor(
             elementDecoder: CborItemDecoder<T>,
         ): CborSet<T> = fromDataItem(Cbor.decodeFull(buffer, era.decoderConfig), era, nonEmpty, elementDecoder)
 
+        /**
+         * Decodes a complete non-empty CBOR set (`[+ T]`) from [bytes] under [era] rules.
+         *
+         * @param T Decoded element type.
+         * @param bytes Complete CBOR-encoded non-empty set payload.
+         * @param era Cardano era supplying CBOR decoder configuration, Tag `258` policy, and duplicate policy.
+         * @param elementDecoder Decoder mapping each CBOR element item to [T].
+         * @return Decoded non-empty [CborSet] preserving wire element order and Tag `258` presence.
+         * @throws CborException If [bytes] is malformed, has trailing bytes, is empty, or violates [era] set validation rules.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -202,6 +348,16 @@ public class CborSet<T> private constructor(
             elementDecoder: CborItemDecoder<T>,
         ): CborSet<T> = decode(bytes, era, nonEmpty = true, elementDecoder = elementDecoder)
 
+        /**
+         * Decodes a complete non-empty CBOR set (`[+ T]`) from [buffer] under [era] rules, advancing `buffer.position()` to `buffer.limit()`.
+         *
+         * @param T Decoded element type.
+         * @param buffer Readable buffer containing a complete CBOR-encoded non-empty set payload.
+         * @param era Cardano era supplying CBOR decoder configuration, Tag `258` policy, and duplicate policy.
+         * @param elementDecoder Decoder mapping each CBOR element item to [T].
+         * @return Decoded non-empty [CborSet] preserving wire element order and Tag `258` presence.
+         * @throws CborException If [buffer] is malformed, has trailing bytes, is empty, or violates [era] set validation rules.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -211,6 +367,17 @@ public class CborSet<T> private constructor(
             elementDecoder: CborItemDecoder<T>,
         ): CborSet<T> = decode(buffer, era, nonEmpty = true, elementDecoder = elementDecoder)
 
+        /**
+         * Decodes the first CBOR set from [bytes] under [era] rules, ignoring trailing bytes.
+         *
+         * @param T Decoded element type.
+         * @param bytes CBOR bytes starting with a set payload.
+         * @param era Cardano era supplying CBOR decoder configuration, Tag `258` policy, and duplicate policy.
+         * @param nonEmpty When `true`, rejects an empty set to match CDDL `[+ T]`.
+         * @param elementDecoder Decoder mapping each CBOR element item to [T].
+         * @return Decoded [CborSet] preserving wire element order and Tag `258` presence.
+         * @throws CborException If the leading item is malformed, violates [era] set validation rules, or is empty when [nonEmpty] is `true`.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -221,6 +388,17 @@ public class CborSet<T> private constructor(
             elementDecoder: CborItemDecoder<T>,
         ): CborSet<T> = fromDataItem(Cbor.decodeFirst(bytes, era.decoderConfig).item, era, nonEmpty, elementDecoder)
 
+        /**
+         * Decodes the first CBOR set from [buffer] under [era] rules, advancing `buffer.position()` past the consumed item.
+         *
+         * @param T Decoded element type.
+         * @param buffer Readable buffer starting with a CBOR set payload.
+         * @param era Cardano era supplying CBOR decoder configuration, Tag `258` policy, and duplicate policy.
+         * @param nonEmpty When `true`, rejects an empty set to match CDDL `[+ T]`.
+         * @param elementDecoder Decoder mapping each CBOR element item to [T].
+         * @return Decoded [CborSet] preserving wire element order and Tag `258` presence.
+         * @throws CborException If the leading item is malformed, violates [era] set validation rules, or is empty when [nonEmpty] is `true`.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -231,6 +409,16 @@ public class CborSet<T> private constructor(
             elementDecoder: CborItemDecoder<T>,
         ): CborSet<T> = fromDataItem(Cbor.decodeFirst(buffer, era.decoderConfig), era, nonEmpty, elementDecoder)
 
+        /**
+         * Decodes the first non-empty CBOR set (`[+ T]`) from [bytes] under [era] rules, ignoring trailing bytes.
+         *
+         * @param T Decoded element type.
+         * @param bytes CBOR bytes starting with a non-empty set payload.
+         * @param era Cardano era supplying CBOR decoder configuration, Tag `258` policy, and duplicate policy.
+         * @param elementDecoder Decoder mapping each CBOR element item to [T].
+         * @return Decoded non-empty [CborSet] preserving wire element order and Tag `258` presence.
+         * @throws CborException If the leading item is malformed, empty, or violates [era] set validation rules.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -240,6 +428,16 @@ public class CborSet<T> private constructor(
             elementDecoder: CborItemDecoder<T>,
         ): CborSet<T> = decodeFirst(bytes, era, nonEmpty = true, elementDecoder = elementDecoder)
 
+        /**
+         * Decodes the first non-empty CBOR set (`[+ T]`) from [buffer] under [era] rules, advancing `buffer.position()` past the consumed item.
+         *
+         * @param T Decoded element type.
+         * @param buffer Readable buffer starting with a non-empty CBOR set payload.
+         * @param era Cardano era supplying CBOR decoder configuration, Tag `258` policy, and duplicate policy.
+         * @param elementDecoder Decoder mapping each CBOR element item to [T].
+         * @return Decoded non-empty [CborSet] preserving wire element order and Tag `258` presence.
+         * @throws CborException If the leading item is malformed, empty, or violates [era] set validation rules.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -249,6 +447,20 @@ public class CborSet<T> private constructor(
             elementDecoder: CborItemDecoder<T>,
         ): CborSet<T> = decodeFirst(buffer, era, nonEmpty = true, elementDecoder = elementDecoder)
 
+        /**
+         * Converts a [CborDataItem] into a [CborSet] enforcing [era] Tag `258`, duplicate, and ordering rules.
+         *
+         * Under [CardanoEra.BYRON], elements must additionally appear in strictly ascending
+         * [CborEncoderConfig.LENGTH_FIRST_CANONICAL] byte order.
+         *
+         * @param T Decoded element type.
+         * @param item CBOR array item (tagged `#6.258` or untagged as permitted by [era]).
+         * @param era Cardano era supplying Tag `258`, duplicate, and ordering rules.
+         * @param nonEmpty When `true`, rejects an empty array to match CDDL `[+ T]`.
+         * @param elementDecoder Decoder mapping each CBOR element item to [T].
+         * @return Converted [CborSet] preserving wire element order and Tag `258` presence.
+         * @throws CborException If [item] has an invalid or disallowed tag, is not a [CborArray], violates [era] duplicate or Byron ordering rules, or is empty when [nonEmpty] is `true`.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -306,6 +518,16 @@ public class CborSet<T> private constructor(
             return CborSet(result, hasTag258 = hasTag)
         }
 
+        /**
+         * Converts a non-empty [CborDataItem] (`[+ T]`) into a [CborSet] enforcing [era] set validation rules.
+         *
+         * @param T Decoded element type.
+         * @param item Non-empty CBOR array item (tagged `#6.258` or untagged as permitted by [era]).
+         * @param era Cardano era supplying Tag `258`, duplicate, and ordering rules.
+         * @param elementDecoder Decoder mapping each CBOR element item to [T].
+         * @return Converted non-empty [CborSet] preserving wire element order and Tag `258` presence.
+         * @throws CborException If [item] is empty, not a [CborArray], or violates [era] Tag `258`, duplicate, or Byron ordering rules.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)

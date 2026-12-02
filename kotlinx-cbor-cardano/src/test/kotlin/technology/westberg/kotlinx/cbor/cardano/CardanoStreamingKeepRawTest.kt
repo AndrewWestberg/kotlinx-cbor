@@ -209,6 +209,12 @@ class CardanoStreamingKeepRawTest {
                 }
             assertEquals(3, keepRaw.value)
             assertContentEquals(multiSlabWire, keepRaw.rawBytes())
+            val slice = keepRaw.rawSlice
+            assertEquals(true, slice.isReadOnly)
+            assertEquals(0L, slice.position)
+            assertEquals(keepRaw.byteLength, slice.limit)
+            kotlin.test.assertFailsWith<UnsupportedOperationException> { slice.put(0x00) }
+            assertContentEquals(multiSlabWire, keepRaw.rawBytes())
 
             // 2. Mutating a child inside an uncoalesced multi-slab item invalidates its raw wire slice
             // and KeepRaw.fromDataItem re-emits updated wire bytes while streaming untouched multi-slab siblings verbatim

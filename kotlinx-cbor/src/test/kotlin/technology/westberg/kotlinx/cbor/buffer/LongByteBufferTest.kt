@@ -1,5 +1,6 @@
 package technology.westberg.kotlinx.cbor.buffer
 
+import technology.westberg.kotlinx.cbor.Cbor
 import technology.westberg.kotlinx.cbor.CborException
 import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import org.junit.jupiter.api.Test
@@ -8,7 +9,9 @@ import java.nio.charset.CharacterCodingException
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class LongByteBufferTest {
@@ -384,5 +387,35 @@ class LongByteBufferTest {
             assertFailsWith<IndexOutOfBoundsException> { native.copyRange(25L, 4) }
             assertCursor(native, position = 5L, limit = 28L, capacity = 32L, mark = 5L)
         }
+    }
+
+    @Test
+    fun testAsReadOnlyAndRawSliceOrNullEnforceReadOnly() {
+        val mutable = LongByteBuffer.wrap(byteArrayOf(0x01, 0x02, 0x03, 0x04))
+        mutable.position(1L)
+        mutable.limit(3L)
+        mutable.mark()
+        assertFalse(mutable.isReadOnly)
+
+        val ro = mutable.asReadOnly()
+        assertTrue(ro.isReadOnly)
+        assertCursor(ro, position = 1L, limit = 3L, capacity = 4L, mark = 1L)
+        assertEquals(0x02.toByte(), ro.get())
+        assertFailsWith<UnsupportedOperationException> { ro.put(0x7f) }
+        assertFailsWith<UnsupportedOperationException> { ro.putShort(0x0102) }
+        assertFailsWith<UnsupportedOperationException> { ro.putInt(0x01020304) }
+        assertFailsWith<UnsupportedOperationException> { ro.putLong(0x0102030405060708L) }
+        assertEquals(mutable.apply { position(ro.position) }, ro)
+
+        val untagged = Cbor.decodeFull(byteArrayOf(0x82.toByte(), 0x01, 0x02))
+        val untaggedSlice = assertNotNull(Cbor.rawSliceOrNull(untagged))
+        assertTrue(untaggedSlice.isReadOnly)
+        assertFailsWith<UnsupportedOperationException> { untaggedSlice.put(0x00) }
+        assertContentEquals(byteArrayOf(0x82.toByte(), 0x01, 0x02), Cbor.rawBytesOrNull(untagged))
+
+        val tagged = Cbor.decodeFull(byteArrayOf(0xd8.toByte(), 0x18, 0x41, 0x01))
+        val taggedSlice = assertNotNull(Cbor.rawSliceOrNull(tagged))
+        assertTrue(taggedSlice.isReadOnly)
+        assertFailsWith<UnsupportedOperationException> { taggedSlice.put(0x00) }
     }
 }

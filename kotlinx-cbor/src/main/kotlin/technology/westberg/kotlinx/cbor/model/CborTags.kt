@@ -5,29 +5,41 @@ import technology.westberg.kotlinx.cbor.CborException
 /**
  * Iterative outer-to-inner CBOR tag inspection and zero-loss tag removal helpers.
  *
- * `CborDataItem.tag` stores the innermost tag first (`tag.tag` points outward to enclosing tags).
+ * [CborDataItem.tag] stores the innermost tag first ([CborTag.tag] points outward to enclosing tags).
  * All helpers here traverse and rebuild tag chains iteratively without recursion so deeply nested
- * tag chains never overflow the JVM call stack, and preserve underlying `cbor` wire slices on
- * remaining tags and body items so [technology.westberg.kotlinx.cbor.Cbor.rawBytesOrNull] remains zero-loss.
+ * tag chains never overflow the JVM call stack, and preserve retained wire slices on remaining tags
+ * and body items so [technology.westberg.kotlinx.cbor.Cbor.rawBytesOrNull] remains zero-loss.
  */
 public object CborTags {
     /**
-     * Returns the outermost tag number on [item] (interpreted as a 64-bit integer whose unsigned
-     * bit pattern matches `CborTag.ulongValue`), or `null` if [item] is untagged.
+     * Returns the outermost tag number on [item], or `null` if [item] is untagged.
+     *
+     * The returned [Long] carries the raw 64-bit unsigned bit pattern of [CborTag.ulongValue].
+     *
+     * @param item CBOR data item to inspect.
+     * @return Outermost tag number, or `null` if [item] has no tags.
      */
     @JvmStatic
     public fun outermostTag(item: CborDataItem): Long? = outermostULongTag(item)?.toLong()
 
     /**
-     * Returns the innermost tag number on [item] (interpreted as a 64-bit integer whose unsigned
-     * bit pattern matches `CborTag.ulongValue`), or `null` if [item] is untagged.
+     * Returns the innermost tag number on [item], or `null` if [item] is untagged.
+     *
+     * The returned [Long] carries the raw 64-bit unsigned bit pattern of [CborTag.ulongValue].
+     *
+     * @param item CBOR data item to inspect.
+     * @return Innermost tag number, or `null` if [item] has no tags.
      */
     @JvmStatic
     public fun innermostTag(item: CborDataItem): Long? = innermostULongTag(item)?.toLong()
 
     /**
-     * Returns all tag numbers enclosing [item] ordered from **outermost to innermost**,
-     * or an empty list if [item] is untagged.
+     * Returns all tag numbers enclosing [item] ordered from outermost to innermost, or an empty list if [item] is untagged.
+     *
+     * Each returned [Long] carries the raw 64-bit unsigned bit pattern of [CborTag.ulongValue].
+     *
+     * @param item CBOR data item to inspect.
+     * @return Tag numbers ordered from outermost to innermost.
      */
     @JvmStatic
     public fun allTags(item: CborDataItem): List<Long> {
@@ -41,14 +53,26 @@ public object CborTags {
         return result
     }
 
-    /** Returns `true` if [item] is enclosed by [tagValue] anywhere in its tag chain. */
+    /**
+     * Returns `true` if [item] is enclosed by [tagValue] anywhere in its tag chain.
+     *
+     * @param item CBOR data item to inspect.
+     * @param tagValue Tag number (raw 64-bit unsigned bits) to search for.
+     * @return `true` if [tagValue] is present in [item]'s tag chain.
+     */
     @JvmStatic
     public fun hasTag(
         item: CborDataItem,
         tagValue: Long,
     ): Boolean = hasTagULong(item, tagValue.toULong())
 
-    /** Returns `true` if [item] is tagged and its outermost tag equals [tagValue]. */
+    /**
+     * Returns `true` if [item] is tagged and its outermost tag equals [tagValue].
+     *
+     * @param item CBOR data item to inspect.
+     * @param tagValue Expected outermost tag number (raw 64-bit unsigned bits).
+     * @return `true` if [item] is tagged and its outermost tag matches [tagValue].
+     */
     @JvmStatic
     public fun hasOutermostTag(
         item: CborDataItem,
@@ -56,8 +80,15 @@ public object CborTags {
     ): Boolean = outermostULongTag(item) == tagValue.toULong()
 
     /**
-     * Removes the single outermost tag from [item] while preserving any remaining inner tags
-     * and all underlying `cbor` wire slices. Returns [item] unchanged if it has no tags.
+     * Removes the single outermost tag from [item] while preserving any remaining inner tags and retained wire slices.
+     *
+     * Returns [item] unchanged if it has no tags. For mutable containers ([CborArray], [CborMap], and
+     * chunked [CborByteString]), the returned copy shares underlying collection storage with [item]
+     * and links both instances for slice invalidation so mutating either container stays synchronized
+     * and invalidates retained wire slices on both.
+     *
+     * @param item CBOR data item to untag.
+     * @return A copy without the outermost tag, or [item] unchanged if untagged.
      */
     @JvmStatic
     public fun untag(item: CborDataItem): CborDataItem {
@@ -74,9 +105,15 @@ public object CborTags {
     }
 
     /**
-     * Removes the single outermost tag from [item] if its value equals [tagValue], preserving
-     * any remaining inner tags and all underlying `cbor` wire slices. Returns [item] unchanged
-     * if [item] is untagged or its outermost tag does not equal [tagValue].
+     * Removes the single outermost tag from [item] if its value equals [tagValue], preserving remaining inner tags and retained wire slices.
+     *
+     * Returns [item] unchanged if [item] is untagged or its outermost tag does not equal [tagValue].
+     * For mutable containers ([CborArray], [CborMap], and chunked [CborByteString]), the returned copy
+     * shares underlying collection storage with [item] and links both instances for slice invalidation.
+     *
+     * @param item CBOR data item to untag.
+     * @param tagValue Outermost tag number (raw 64-bit unsigned bits) to remove.
+     * @return A copy without the matching outermost tag, or [item] unchanged otherwise.
      */
     @JvmStatic
     public fun untag(
@@ -85,8 +122,15 @@ public object CborTags {
     ): CborDataItem = untagULong(item, tagValue.toULong())
 
     /**
-     * Removes all tags from [item] while preserving the body item's underlying `cbor` wire slice.
-     * Returns [item] unchanged if it has no tags.
+     * Removes all tags from [item] while preserving the body item's retained wire slice.
+     *
+     * Returns [item] unchanged if it has no tags. For mutable containers ([CborArray], [CborMap], and
+     * chunked [CborByteString]), the returned copy shares underlying collection storage with [item]
+     * and links both instances for slice invalidation so mutating either container stays synchronized
+     * and invalidates retained wire slices on both.
+     *
+     * @param item CBOR data item to untag.
+     * @return An untagged copy of [item], or [item] unchanged if already untagged.
      */
     @JvmStatic
     public fun untagAll(item: CborDataItem): CborDataItem {
@@ -95,8 +139,16 @@ public object CborTags {
     }
 
     /**
-     * Removes all occurrences of [tagValue] from [item]'s tag chain while preserving any remaining
-     * tags and all underlying `cbor` wire slices. Returns [item] unchanged if [tagValue] is absent.
+     * Removes all occurrences of [tagValue] from [item]'s tag chain while preserving remaining tags and retained wire slices.
+     *
+     * Returns [item] unchanged if [tagValue] is absent. For mutable containers ([CborArray], [CborMap],
+     * and chunked [CborByteString]), the returned copy shares underlying collection storage with [item]
+     * and links both instances for slice invalidation so mutating either container stays synchronized
+     * and invalidates retained wire slices on both.
+     *
+     * @param item CBOR data item to untag.
+     * @param tagValue Tag number (raw 64-bit unsigned bits) to remove throughout the tag chain.
+     * @return A copy with every occurrence of [tagValue] removed, or [item] unchanged if absent.
      */
     @JvmStatic
     public fun untagAll(
@@ -252,22 +304,68 @@ public fun CborDataItem.hasOutermostTag(tagValue: Long): Boolean = CborTags.hasO
 @JvmSynthetic
 public fun CborDataItem.hasOutermostTag(tagValue: ULong): Boolean = CborTags.outermostULongTag(this) == tagValue
 
-/** Removes the single outermost tag from this [CborDataItem], preserving remaining tags and wire slices. */
+/**
+ * Removes the single outermost tag from this [CborDataItem], preserving remaining tags and retained wire slices.
+ *
+ * For mutable containers, the returned copy shares underlying collection storage and invalidates
+ * retained wire slices across both instances on mutation.
+ *
+ * @return A copy without the outermost tag, or this item unchanged if untagged.
+ */
 public fun CborDataItem.untag(): CborDataItem = CborTags.untag(this)
 
-/** Removes the single outermost tag from this [CborDataItem] if it equals [tagValue], preserving wire slices. */
+/**
+ * Removes the single outermost tag from this [CborDataItem] if it equals [tagValue], preserving retained wire slices.
+ *
+ * For mutable containers, the returned copy shares underlying collection storage and invalidates
+ * retained wire slices across both instances on mutation.
+ *
+ * @param tagValue Outermost tag number (raw 64-bit unsigned bits) to remove.
+ * @return A copy without the matching outermost tag, or this item unchanged otherwise.
+ */
 public fun CborDataItem.untag(tagValue: Long): CborDataItem = CborTags.untag(this, tagValue)
 
-/** Removes the single outermost tag from this [CborDataItem] if it equals [tagValue], preserving wire slices. */
+/**
+ * Removes the single outermost tag from this [CborDataItem] if it equals [tagValue], preserving retained wire slices.
+ *
+ * For mutable containers, the returned copy shares underlying collection storage and invalidates
+ * retained wire slices across both instances on mutation.
+ *
+ * @param tagValue Outermost unsigned 64-bit tag number to remove.
+ * @return A copy without the matching outermost tag, or this item unchanged otherwise.
+ */
 @JvmSynthetic
 public fun CborDataItem.untag(tagValue: ULong): CborDataItem = CborTags.untagULong(this, tagValue)
 
-/** Removes all tags from this [CborDataItem], preserving the body item's wire slice. */
+/**
+ * Removes all tags from this [CborDataItem], preserving the body item's retained wire slice.
+ *
+ * For mutable containers, the returned copy shares underlying collection storage and invalidates
+ * retained wire slices across both instances on mutation.
+ *
+ * @return An untagged copy of this item, or this item unchanged if already untagged.
+ */
 public fun CborDataItem.untagAll(): CborDataItem = CborTags.untagAll(this)
 
-/** Removes all occurrences of [tagValue] from this [CborDataItem]'s tag chain, preserving remaining tags and wire slices. */
+/**
+ * Removes all occurrences of [tagValue] from this [CborDataItem]'s tag chain, preserving remaining tags and retained wire slices.
+ *
+ * For mutable containers, the returned copy shares underlying collection storage and invalidates
+ * retained wire slices across both instances on mutation.
+ *
+ * @param tagValue Tag number (raw 64-bit unsigned bits) to remove throughout the tag chain.
+ * @return A copy with every occurrence of [tagValue] removed, or this item unchanged if absent.
+ */
 public fun CborDataItem.untagAll(tagValue: Long): CborDataItem = CborTags.untagAll(this, tagValue)
 
-/** Removes all occurrences of [tagValue] from this [CborDataItem]'s tag chain, preserving remaining tags and wire slices. */
+/**
+ * Removes all occurrences of [tagValue] from this [CborDataItem]'s tag chain, preserving remaining tags and retained wire slices.
+ *
+ * For mutable containers, the returned copy shares underlying collection storage and invalidates
+ * retained wire slices across both instances on mutation.
+ *
+ * @param tagValue Unsigned 64-bit tag number to remove throughout the tag chain.
+ * @return A copy with every occurrence of [tagValue] removed, or this item unchanged if absent.
+ */
 @JvmSynthetic
 public fun CborDataItem.untagAll(tagValue: ULong): CborDataItem = CborTags.untagAllULong(this, tagValue)

@@ -10,7 +10,17 @@ import technology.westberg.kotlinx.cbor.ktx.readShort
 import technology.westberg.kotlinx.cbor.singleBitsToDoublePreservingNaN
 import java.lang.foreign.MemorySegment
 
-/** Floating-point values compare across encoding widths; NaN payloads remain distinct. */
+/**
+ * Represents a CBOR IEEE 754 floating-point data item (major type 7, half, single, or double precision).
+ *
+ * Equality compares numeric values across encoding widths with `+0.0 == -0.0`, while distinct NaN
+ * bit patterns (sign and payload bits) remain distinct. Half-precision rounding for
+ * [CborOtherType.IEEE_754_HALF_PRECISION_FLOAT] is deferred until encoding rather than applied
+ * eagerly when constructing this item.
+ *
+ * @property value Double-precision IEEE 754 representation of this float (retaining NaN sign and
+ * payload bits, and unrounded until encoding when `type` is [CborOtherType.IEEE_754_HALF_PRECISION_FLOAT]).
+ */
 public class CborFloat private constructor(
     public val value: Double,
     type: CborOtherType,
@@ -18,6 +28,18 @@ public class CborFloat private constructor(
     wireWidthCode: Int,
     trustedSlice: Boolean,
 ) : CborOther(type, tag, null, trustedSlice = true) {
+    /**
+     * Creates a [CborFloat] from a [Double] with the requested IEEE 754 wire precision `type`.
+     *
+     * When `type` is [CborOtherType.IEEE_754_HALF_PRECISION_FLOAT], `value` is stored unrounded in
+     * `value` and rounded to IEEE 754 binary16 only when encoded.
+     *
+     * @param value Double-precision floating-point value.
+     * @param type IEEE 754 wire precision ([CborOtherType.IEEE_754_HALF_PRECISION_FLOAT],
+     * [CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT], or [CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT]).
+     * @param tag Optional innermost semantic tag enclosing this float.
+     * @throws IllegalArgumentException If `type` is not an IEEE 754 floating-point [CborOtherType].
+     */
     @JvmOverloads
     public constructor(
         value: Double,
@@ -25,6 +47,18 @@ public class CborFloat private constructor(
         tag: CborTag? = null,
     ) : this(value, type, tag, 0, trustedSlice = false)
 
+    /**
+     * Creates a [CborFloat] from a [Float] while preserving NaN sign and payload bits.
+     *
+     * When `type` is [CborOtherType.IEEE_754_HALF_PRECISION_FLOAT], rounding to IEEE 754 binary16
+     * is deferred until encoding.
+     *
+     * @param value Single-precision floating-point value.
+     * @param type IEEE 754 wire precision ([CborOtherType.IEEE_754_HALF_PRECISION_FLOAT],
+     * [CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT], or [CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT]).
+     * @param tag Optional innermost semantic tag enclosing this float.
+     * @throws IllegalArgumentException If `type` is not an IEEE 754 floating-point [CborOtherType].
+     */
     @JvmOverloads
     public constructor(
         value: Float,
@@ -45,7 +79,12 @@ public class CborFloat private constructor(
         }
     }
 
-    /** Single-precision IEEE 754 view of [value] (preserving NaN sign and payload bits). */
+    /**
+     * Single-precision IEEE 754 view of [value].
+     *
+     * Preserves the NaN sign bit and upper 23 significand bits while truncating the lower 29 NaN
+     * payload bits of a binary64 NaN.
+     */
     public val floatValue: Float
         get() = Float.fromBits(floatRawBits())
 
@@ -115,6 +154,14 @@ public class CborFloat private constructor(
             else -> value.toRawBits()
         }
 
+    /**
+     * Compares this float with [other] by [tag] chain and numeric [value] across IEEE 754 wire widths.
+     *
+     * Treats `+0.0` and `-0.0` as equal while keeping distinct NaN sign and payload bit patterns distinct.
+     *
+     * @param other Object to compare against.
+     * @return `true` if [other] is a [CborFloat] with an equal [tag] chain and semantically equal floating-point value.
+     */
     override fun equals(other: Any?): Boolean =
         this === other ||
             (
@@ -122,6 +169,11 @@ public class CborFloat private constructor(
                     (value == other.value || (value.isNaN() && other.value.isNaN() && equalityBits() == other.equalityBits()))
             )
 
+    /**
+     * Computes a hash code from this float's [tag] chain and normalized IEEE 754 bit pattern.
+     *
+     * @return Hash code consistent with [equals].
+     */
     override fun hashCode(): Int = 31 * super.hashCode() + equalityBits().hashCode()
 
     internal companion object {

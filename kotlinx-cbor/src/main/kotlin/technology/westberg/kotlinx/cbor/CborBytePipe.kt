@@ -16,8 +16,12 @@ import kotlin.coroutines.resume
  * A bounded asynchronous byte pipe for streaming CBOR payloads in fixed memory.
  *
  * Writers advance caller buffer cursors by the exact byte count transferred and suspend whenever
- * unread buffered bytes reach [capacity]. Closing the pipe delivers all remaining buffered chunks
+ * unread buffered bytes reach [CborBytePipe.capacity]. Closing the pipe delivers all remaining buffered chunks
  * and completes active [asByteBufferFlow] collectors and readers deterministically.
+ *
+ * @constructor Creates a bounded pipe with the specified `capacity` in bytes.
+ * @param capacity Maximum number of unread bytes that may be buffered before writers suspend.
+ * @throws IllegalArgumentException If `capacity` is not positive.
  */
 public class CborBytePipe
     @JvmOverloads
@@ -52,24 +56,31 @@ public class CborBytePipe
         private var singleWaiter: CancellableContinuation<Unit>? = null
         private var extraWaiters: ArrayList<CancellableContinuation<Unit>>? = null
 
+        /** Maximum number of unread bytes that this pipe can buffer before writers suspend. */
         public val capacity: Long
             get() = ring.capacity
 
+        /** Number of unread bytes currently buffered in this pipe. */
         public val unreadBytes: Long
             get() = synchronized(lock) { ring.currentSize }
 
+        /** Remaining writable buffer capacity in bytes (`capacity - unreadBytes`). */
         public val availableSpace: Long
             get() = synchronized(lock) { ring.availableSpace }
 
+        /** Cumulative number of bytes written to this pipe since creation or the last [reset]. */
         public val totalBytesWritten: Long
             get() = synchronized(lock) { bytesWrittenTotal }
 
+        /** Cumulative number of bytes read, skipped, or cleared from this pipe since creation or the last [reset]. */
         public val totalBytesRead: Long
             get() = synchronized(lock) { bytesReadTotal }
 
+        /** Whether this pipe has been closed via [close] or [abort]. */
         public val isClosed: Boolean
             get() = synchronized(lock) { closed }
 
+        /** Whether this pipe was terminated via [abort]. */
         public val isAborted: Boolean
             get() = synchronized(lock) { aborted }
 
@@ -86,8 +97,16 @@ public class CborBytePipe
             get() = synchronized(lock) { ring.arrayReplacementCount }
 
         /**
-         * Writes all remaining bytes from [source] into the pipe in bounded chunks, advancing
-         * `source.position()` on each transferred chunk and suspending whenever the pipe is full.
+         * Writes all remaining bytes from [source] into the pipe in bounded chunks, suspending whenever the pipe is full.
+         *
+         * Advances `source.position()` on each transferred chunk. A zero-length write (`!source.hasRemaining()`)
+         * records a pending empty chunk delivered by [readChunk] and [asByteBufferFlow] if the pipe is open.
+         * If the pipe is closed or aborted, writes fail fast with [CborException] (when aborted with a [CborException] cause)
+         * or [IllegalStateException] (when closed normally or aborted with any other or null cause), whereas readers observe clean EOF.
+         *
+         * @param source Buffer whose remaining bytes are written to this pipe.
+         * @throws CborException If this pipe was aborted with a [CborException] cause.
+         * @throws IllegalStateException If this pipe is closed or aborted with a non-[CborException] cause.
          */
         public suspend fun write(source: ByteBuffer) {
             if (!source.hasRemaining()) {
@@ -103,8 +122,16 @@ public class CborBytePipe
         }
 
         /**
-         * Writes all remaining bytes from [source] into the pipe in bounded chunks, advancing
-         * `source.position()` on each transferred chunk and suspending whenever the pipe is full.
+         * Writes all remaining bytes from [source] into the pipe in bounded chunks, suspending whenever the pipe is full.
+         *
+         * Advances `source.position()` on each transferred chunk. A zero-length write (`!source.hasRemaining()`)
+         * records a pending empty chunk delivered by [readChunk] and [asByteBufferFlow] if the pipe is open.
+         * If the pipe is closed or aborted, writes fail fast with [CborException] (when aborted with a [CborException] cause)
+         * or [IllegalStateException] (when closed normally or aborted with any other or null cause), whereas readers observe clean EOF.
+         *
+         * @param source Buffer whose remaining bytes are written to this pipe.
+         * @throws CborException If this pipe was aborted with a [CborException] cause.
+         * @throws IllegalStateException If this pipe is closed or aborted with a non-[CborException] cause.
          */
         public suspend fun write(source: LongByteBuffer) {
             if (!source.hasRemaining()) {
@@ -120,8 +147,19 @@ public class CborBytePipe
         }
 
         /**
-         * Writes `source[offset .. offset + length)` into the pipe in bounded chunks, suspending
-         * whenever unread bytes fill [capacity].
+         * Writes a byte-array slice into the pipe in bounded chunks, suspending whenever unread bytes fill [capacity].
+         *
+         * Transfers [length] bytes starting at [offset]. A zero-length write (`length == 0`) records a pending
+         * empty chunk delivered by [readChunk] and [asByteBufferFlow] if the pipe is open.
+         * If the pipe is closed or aborted, writes fail fast with [CborException] (when aborted with a [CborException] cause)
+         * or [IllegalStateException] (when closed normally or aborted with any other or null cause), whereas readers observe clean EOF.
+         *
+         * @param source Source byte array.
+         * @param offset Inclusive starting index within [source].
+         * @param length Number of bytes to write.
+         * @throws IllegalArgumentException If [offset] and [length] are out of bounds for [source].
+         * @throws CborException If this pipe was aborted with a [CborException] cause.
+         * @throws IllegalStateException If this pipe is closed or aborted with a non-[CborException] cause.
          */
         @JvmOverloads
         public suspend fun write(
@@ -148,8 +186,17 @@ public class CborBytePipe
         }
 
         /**
-         * Transfers up to [availableSpace] bytes from [source], suspending only while the pipe is full,
-         * advancing `source.position()` by the transferred byte count, and returning that count.
+         * Transfers up to [availableSpace] bytes from [source], suspending only while the pipe is full.
+         *
+         * Advances `source.position()` by the transferred byte count and returns that count. Unlike `write`, a
+         * zero-length call (`!source.hasRemaining()`) validates that the pipe is open and returns `0` without queueing
+         * an empty chunk. If the pipe is closed or aborted, throws [CborException] (when aborted with a [CborException]
+         * cause) or [IllegalStateException], whereas readers observe clean EOF.
+         *
+         * @param source Buffer supplying bytes to write.
+         * @return Exact number of bytes transferred.
+         * @throws CborException If this pipe was aborted with a [CborException] cause.
+         * @throws IllegalStateException If this pipe is closed or aborted with a non-[CborException] cause.
          */
         public suspend fun writeAvailable(source: ByteBuffer): Int {
             if (!source.hasRemaining()) {
@@ -164,8 +211,17 @@ public class CborBytePipe
         }
 
         /**
-         * Transfers up to [availableSpace] bytes from [source], suspending only while the pipe is full,
-         * advancing `source.position()` by the transferred byte count, and returning that count.
+         * Transfers up to [availableSpace] bytes from [source], suspending only while the pipe is full.
+         *
+         * Advances `source.position()` by the transferred byte count and returns that count. Unlike `write`, a
+         * zero-length call (`!source.hasRemaining()`) validates that the pipe is open and returns `0L` without queueing
+         * an empty chunk. If the pipe is closed or aborted, throws [CborException] (when aborted with a [CborException]
+         * cause) or [IllegalStateException], whereas readers observe clean EOF.
+         *
+         * @param source Buffer supplying bytes to write.
+         * @return Exact number of bytes transferred.
+         * @throws CborException If this pipe was aborted with a [CborException] cause.
+         * @throws IllegalStateException If this pipe is closed or aborted with a non-[CborException] cause.
          */
         public suspend fun writeAvailable(source: LongByteBuffer): Long {
             if (!source.hasRemaining()) {
@@ -294,8 +350,16 @@ public class CborBytePipe
         }
 
         /**
-         * Reads up to [maxLength] available bytes into `dst[offset .. offset + maxLength)`, suspending
-         * while the pipe is open and empty. Returns `-1` when the pipe is closed and all bytes have been read.
+         * Reads up to [maxLength] available bytes into [dst], suspending while the pipe is open and empty.
+         *
+         * Writes into [dst] starting at [offset]. Returns `-1` when the pipe is closed (or aborted) and all
+         * buffered bytes have been read, or `0` immediately when [maxLength] is `0`.
+         *
+         * @param dst Destination byte array.
+         * @param offset Inclusive starting index within [dst].
+         * @param maxLength Maximum number of bytes to read.
+         * @return Number of bytes read, `0` when [maxLength] is `0`, or `-1` at EOF.
+         * @throws IllegalArgumentException If [offset] and [maxLength] are out of bounds for [dst].
          */
         @JvmOverloads
         public suspend fun readAvailable(
@@ -331,8 +395,14 @@ public class CborBytePipe
         }
 
         /**
-         * Reads the next buffered chunk (up to [maxBytes] bytes) as an independent [LongByteBuffer],
-         * or returns `null` when the pipe is closed and all buffered chunks have been delivered.
+         * Reads the next buffered chunk (up to [maxBytes] bytes) as an independent [LongByteBuffer], or returns `null` at EOF.
+         *
+         * Also yields zero-length buffers recorded by zero-length writes before returning `null` once the pipe is
+         * closed (or aborted) and drained.
+         *
+         * @param maxBytes Maximum byte length of the returned chunk.
+         * @return The next buffered chunk, or `null` when the pipe is closed and drained.
+         * @throws IllegalArgumentException If [maxBytes] is not positive.
          */
         @JvmOverloads
         public suspend fun readChunk(maxBytes: Int = DEFAULT_CHUNK_SIZE): LongByteBuffer? {
@@ -406,8 +476,13 @@ public class CborBytePipe
         }
 
         /**
-         * Collects buffered chunks from this pipe as a cold [Flow] that suspends when empty
-         * and completes once [close] is called and all buffered bytes are drained.
+         * Collects buffered chunks from this pipe as a cold [Flow] that suspends when empty.
+         *
+         * Completes cleanly once [close] (or [abort]) is called and all buffered bytes and pending empty chunks are drained.
+         *
+         * @param maxChunkBytes Maximum byte length of each emitted [LongByteBuffer] chunk.
+         * @return A cold [Flow] emitting buffered [LongByteBuffer] chunks until EOF.
+         * @throws IllegalArgumentException If [maxChunkBytes] is not positive when collection starts.
          */
         @JvmOverloads
         public fun asByteBufferFlow(maxChunkBytes: Int = DEFAULT_CHUNK_SIZE): Flow<LongByteBuffer> =
@@ -513,8 +588,13 @@ public class CborBytePipe
         }
 
         /**
-         * Skips up to [maxBytes] unread bytes currently buffered in this pipe without copying,
-         * waking any suspended writers and returning the exact number of bytes skipped.
+         * Skips up to [maxBytes] unread bytes currently buffered in this pipe without copying.
+         *
+         * Wakes any suspended writers and returns the exact number of bytes skipped.
+         *
+         * @param maxBytes Maximum number of buffered bytes to discard.
+         * @return Exact number of bytes skipped (`0L` if the pipe currently has no unread bytes).
+         * @throws IllegalArgumentException If [maxBytes] is negative.
          */
         public fun skipBytes(maxBytes: Long): Long {
             require(maxBytes >= 0L) { "maxBytes must be non-negative, got $maxBytes" }
@@ -584,13 +664,34 @@ public class CborBytePipe
             resumeWaiters(wakeSingle, wakeList)
         }
 
-        /** Blocking convenience wrapper around [write] for synchronous Java callers. */
+        /**
+         * Blocking convenience wrapper around `write(ByteBuffer)` for synchronous Java and Kotlin callers.
+         *
+         * @param source Buffer whose remaining bytes are written to this pipe.
+         * @throws CborException If this pipe was aborted with a [CborException] cause.
+         * @throws IllegalStateException If this pipe is closed or aborted with a non-[CborException] cause.
+         */
         public fun writeBlocking(source: ByteBuffer): Unit = runBlocking { write(source) }
 
-        /** Blocking convenience wrapper around [write] for synchronous Java callers. */
+        /**
+         * Blocking convenience wrapper around `write(LongByteBuffer)` for synchronous Java and Kotlin callers.
+         *
+         * @param source Buffer whose remaining bytes are written to this pipe.
+         * @throws CborException If this pipe was aborted with a [CborException] cause.
+         * @throws IllegalStateException If this pipe is closed or aborted with a non-[CborException] cause.
+         */
         public fun writeBlocking(source: LongByteBuffer): Unit = runBlocking { write(source) }
 
-        /** Blocking convenience wrapper around [write] for synchronous Java callers. */
+        /**
+         * Blocking convenience wrapper around `write(ByteArray, Int, Int)` for synchronous Java and Kotlin callers.
+         *
+         * @param source Source byte array.
+         * @param offset Inclusive starting index within [source].
+         * @param length Number of bytes to write.
+         * @throws IllegalArgumentException If [offset] and [length] are out of bounds for [source].
+         * @throws CborException If this pipe was aborted with a [CborException] cause.
+         * @throws IllegalStateException If this pipe is closed or aborted with a non-[CborException] cause.
+         */
         @JvmOverloads
         public fun writeBlocking(
             source: ByteArray,
@@ -598,7 +699,15 @@ public class CborBytePipe
             length: Int = source.size - offset,
         ): Unit = runBlocking { write(source, offset, length) }
 
-        /** Blocking convenience wrapper around [readAvailable] for synchronous Java callers. */
+        /**
+         * Blocking convenience wrapper around [readAvailable] for synchronous Java and Kotlin callers.
+         *
+         * @param dst Destination byte array.
+         * @param offset Inclusive starting index within [dst].
+         * @param maxLength Maximum number of bytes to read.
+         * @return Number of bytes read, `0` when [maxLength] is `0`, or `-1` at EOF.
+         * @throws IllegalArgumentException If [offset] and [maxLength] are out of bounds for [dst].
+         */
         @JvmOverloads
         public fun readAvailableBlocking(
             dst: ByteArray,
@@ -606,12 +715,22 @@ public class CborBytePipe
             maxLength: Int = dst.size - offset,
         ): Int = runBlocking { readAvailable(dst, offset, maxLength) }
 
-        /** Blocking convenience wrapper around [readChunk] for synchronous Java callers. */
+        /**
+         * Blocking convenience wrapper around [readChunk] for synchronous Java and Kotlin callers.
+         *
+         * @param maxBytes Maximum byte length of the returned chunk.
+         * @return The next buffered chunk, or `null` when the pipe is closed and drained.
+         * @throws IllegalArgumentException If [maxBytes] is not positive.
+         */
         @JvmOverloads
         public fun readChunkBlocking(maxBytes: Int = DEFAULT_CHUNK_SIZE): LongByteBuffer? =
             runBlocking { readChunk(maxBytes) }
 
-        /** Marks end of input and wakes all suspended readers and writers. Buffered bytes remain readable. */
+        /**
+         * Marks end of input and wakes all suspended readers and writers.
+         *
+         * Previously buffered bytes remain readable until drained.
+         */
         override fun close() {
             var wakeSingle: CancellableContinuation<Unit>? = null
             var wakeList: ArrayList<CancellableContinuation<Unit>>? = null
@@ -627,8 +746,12 @@ public class CborBytePipe
         }
 
         /**
-         * Aborts the pipe from the reader side, discarding unread buffered bytes and immediately
-         * waking all suspended readers and writers so writers fail fast instead of deadlocking.
+         * Aborts the pipe from the reader side, discarding unread buffered bytes and immediately waking all waiters.
+         *
+         * Subsequent writes fail fast with [CborException] (when [cause] is a [CborException]) or [IllegalStateException],
+         * while readers observe clean EOF.
+         *
+         * @param cause Optional failure cause propagated to blocked or subsequent writers.
          */
         @JvmOverloads
         public fun abort(cause: Throwable? = null) {
@@ -695,8 +818,12 @@ public class CborBytePipe
             }
         }
 
+        /** Default capacity and chunk-size constants for [CborBytePipe]. */
         public companion object {
+            /** Default pipe capacity in bytes (`16_384`). */
             public const val DEFAULT_CAPACITY: Long = 16_384L
+
+            /** Default chunk size in bytes (`16_384`) for [readChunk] and [asByteBufferFlow]. */
             public const val DEFAULT_CHUNK_SIZE: Int = 16_384
 
             private fun validateBounds(

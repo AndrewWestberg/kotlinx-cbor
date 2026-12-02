@@ -7,11 +7,14 @@ import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer
 import java.math.BigInteger
 
 /**
- * RFC 8949 section 3.4.3 bignum codec (`Tag 2` unsigned bignums and `Tag 3` negative bignums)
- * with seamless promotion/demotion across the 64-bit [CborInteger] range.
+ * RFC 8949 Section 3.4.3 bignum codec (`Tag 2` unsigned bignums and `Tag 3` negative bignums)
+ * with seamless promotion and demotion across the 64-bit [CborInteger] range.
  */
 public object CborBignum {
+    /** CBOR Tag `2` for unsigned arbitrary-precision bignums (RFC 8949 Section 3.4.3). */
     public const val UNSIGNED_TAG: Long = 2L
+
+    /** CBOR Tag `3` for negative arbitrary-precision bignums encoding `-1 - value` (RFC 8949 Section 3.4.3). */
     public const val NEGATIVE_TAG: Long = 3L
 
     @get:JvmSynthetic
@@ -23,9 +26,15 @@ public object CborBignum {
     /**
      * Encodes an arbitrary-precision [value] as a CBOR data item.
      *
-     * When [preferBasicInteger] is `true` (RFC 8949 section 3.4.3 / 4.2.1 preferred serialization),
-     * values in `-2^64 .. 2^64 - 1` are represented as [CborInteger]; larger magnitudes are represented
-     * as `Tag 2` (`>= 0`) or `Tag 3` (`< 0`, encoding `-1 - value`) wrapping a minimal big-endian [CborByteString].
+     * When [preferBasicInteger] is `true` (RFC 8949 Sections 3.4.3 and 4.2.1 preferred serialization),
+     * values from `-2^64` through `2^64 - 1` are represented as [CborInteger]; larger magnitudes are
+     * represented as `Tag 2` (`>= 0`) or `Tag 3` (`< 0`, encoding `-1 - value`) wrapping a minimal
+     * big-endian [CborByteString].
+     *
+     * @param value Arbitrary-precision integer to encode.
+     * @param enclosingTag Optional outer tag wrapping the resulting [CborInteger] or `Tag 2`/`Tag 3` bignum.
+     * @param preferBasicInteger Whether to emit [CborInteger] when [value] fits in the 64-bit CBOR integer range.
+     * @return The encoded [CborInteger] or tagged [CborByteString].
      */
     @JvmStatic
     @JvmOverloads
@@ -44,8 +53,17 @@ public object CborBignum {
     }
 
     /**
-     * Encodes an arbitrary-precision [value] as a CBOR data item, chunking bignum byte-string payloads
-     * exceeding [maxChunkBytes] into an indefinite-length [CborByteString] of definite chunks `<= maxChunkBytes`.
+     * Encodes an arbitrary-precision [value] as a CBOR data item, chunking bignum byte-string payloads exceeding [maxChunkBytes].
+     *
+     * When the minimal big-endian magnitude exceeds [maxChunkBytes], emits an indefinite-length
+     * [CborByteString] of definite chunks each at most [maxChunkBytes] bytes long.
+     *
+     * @param value Arbitrary-precision integer to encode.
+     * @param maxChunkBytes Maximum byte length per definite chunk; must be strictly positive (`> 0`).
+     * @param enclosingTag Optional outer tag wrapping the resulting item.
+     * @param preferBasicInteger Whether to emit [CborInteger] when [value] fits in the 64-bit CBOR integer range.
+     * @return The encoded [CborInteger] or tagged definite/chunked [CborByteString].
+     * @throws IllegalArgumentException If [maxChunkBytes] is less than or equal to zero.
      */
     @JvmStatic
     @JvmOverloads
@@ -75,7 +93,16 @@ public object CborBignum {
         return CborByteString(tag = bignumTag, chunked = true, chunks = chunks)
     }
 
-    /** Returns `true` if [item] is a [CborByteString] whose innermost tag is `2` or `3` without enclosing bignum tags. */
+    /**
+     * Returns `true` if [item] is a [CborByteString] whose innermost tag is `2` or `3` without enclosing bignum tags.
+     *
+     * Unlike [decode] and [decodeOrNull] with `ignoreOuterTags = false`, this predicate allows
+     * non-bignum outer tags (such as `Tag 55799`) enclosing `Tag 2` or `Tag 3`; only nested bignum
+     * tags (`2` or `3` outside `2` or `3`) are rejected.
+     *
+     * @param item CBOR data item to test.
+     * @return `true` if [item] is a `Tag 2` or `Tag 3` byte string without enclosing bignum tags.
+     */
     @JvmStatic
     public fun isBignum(item: CborDataItem): Boolean {
         val innerTag = item.tag ?: return false
@@ -86,12 +113,19 @@ public object CborBignum {
     }
 
     /**
-     * Decodes [item] as a [BigInteger] from either a [CborInteger] (when [allowBasicInteger] is `true`)
-     * or a `Tag 2` / `Tag 3` [CborByteString].
+     * Decodes [item] as a [BigInteger] from either a [CborInteger] or a `Tag 2` or `Tag 3` [CborByteString].
      *
      * When [requireMinimal] is `true`, rejects indefinite-length bignum byte strings, leading `0x00` bytes,
-     * and bignum payloads that fit within the basic `-2^64 .. 2^64 - 1` CBOR integer range.
-     * When [ignoreOuterTags] is `true`, enclosing non-bignum outer tags (such as `Tag 55799`) are ignored.
+     * and bignum payloads that fit within the basic `-2^64` through `2^64 - 1` CBOR integer range.
+     * When [ignoreOuterTags] is `true`, enclosing non-bignum outer tags (such as `Tag 55799`) are ignored;
+     * enclosing bignum tags (`2` or `3`) are always rejected.
+     *
+     * @param item CBOR data item to decode.
+     * @param requireMinimal Whether to enforce RFC 8949 minimal bignum encoding rules.
+     * @param allowBasicInteger Whether to accept [CborInteger] in addition to `Tag 2`/`Tag 3` bignums.
+     * @param ignoreOuterTags Whether to ignore non-bignum outer tags enclosing [item].
+     * @return Decoded [BigInteger] value.
+     * @throws CborException If [item] is not a valid integer or bignum under the requested options.
      */
     @JvmStatic
     @JvmOverloads
@@ -149,6 +183,14 @@ public object CborBignum {
 
     /**
      * Decodes CBOR wire [bytes] using [config] and then decodes the resulting item via [decode].
+     *
+     * @param bytes Complete CBOR wire encoding of a single integer or bignum item.
+     * @param config Decoder configuration applied when parsing [bytes].
+     * @param requireMinimal Whether to enforce RFC 8949 minimal bignum encoding rules.
+     * @param allowBasicInteger Whether to accept [CborInteger] in addition to `Tag 2`/`Tag 3` bignums.
+     * @param ignoreOuterTags Whether to ignore non-bignum outer tags enclosing the decoded item.
+     * @return Decoded [BigInteger] value.
+     * @throws CborException If [bytes] are malformed CBOR, contain trailing bytes, or do not represent a valid integer/bignum.
      */
     @JvmStatic
     @JvmOverloads
@@ -162,8 +204,14 @@ public object CborBignum {
     ): BigInteger = decode(Cbor.decodeFull(bytes, config), requireMinimal, allowBasicInteger, ignoreOuterTags)
 
     /**
-     * Returns the [BigInteger] value of [item] if it is an untagged [CborInteger] or an unenclosed
-     * `Tag 2` / `Tag 3` [CborByteString] (ignoring non-bignum outer tags when [ignoreOuterTags] is `true`), or `null` otherwise.
+     * Decodes [item] as a [BigInteger] if it is a valid [CborInteger] or `Tag 2`/`Tag 3` [CborByteString], or returns `null`.
+     *
+     * Rejects enclosing non-bignum outer tags unless [ignoreOuterTags] is `true`, and always returns
+     * `null` for nested bignum tags or malformed payloads.
+     *
+     * @param item CBOR data item to decode.
+     * @param ignoreOuterTags Whether to ignore non-bignum outer tags enclosing [item].
+     * @return Decoded [BigInteger], or `null` if [item] is not a valid integer or bignum.
      */
     @JvmStatic
     @JvmOverloads
@@ -236,13 +284,25 @@ public object CborBignum {
     internal fun extractByteStringBytes(item: CborByteString): ByteArray = item.toByteArray()
 }
 
-/** Decodes this [CborDataItem] as a [BigInteger] via [CborBignum.decode]. */
+/**
+ * Decodes this [CborDataItem] as a [BigInteger] via [CborBignum.decode].
+ *
+ * @param requireMinimal Whether to enforce RFC 8949 minimal bignum encoding rules.
+ * @param ignoreOuterTags Whether to ignore non-bignum outer tags enclosing this item.
+ * @return Decoded [BigInteger] value.
+ * @throws CborException If this item is not a valid integer or bignum under the requested options.
+ */
 @Throws(CborException::class)
 public fun CborDataItem.toBigInteger(
     requireMinimal: Boolean = false,
     ignoreOuterTags: Boolean = false,
 ): BigInteger = CborBignum.decode(this, requireMinimal = requireMinimal, ignoreOuterTags = ignoreOuterTags)
 
-/** Decodes this [CborDataItem] as a [BigInteger] or returns `null` via [CborBignum.decodeOrNull]. */
+/**
+ * Decodes this [CborDataItem] as a [BigInteger] or returns `null` via [CborBignum.decodeOrNull].
+ *
+ * @param ignoreOuterTags Whether to ignore non-bignum outer tags enclosing this item.
+ * @return Decoded [BigInteger], or `null` if this item is not a valid integer or bignum.
+ */
 public fun CborDataItem.toBigIntegerOrNull(ignoreOuterTags: Boolean = false): BigInteger? =
     CborBignum.decodeOrNull(this, ignoreOuterTags = ignoreOuterTags)

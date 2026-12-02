@@ -10,11 +10,19 @@ import java.math.BigInteger
 import java.util.Collections
 
 /**
- * Era-typed Cardano block header hierarchy spanning Byron, TPraos (Shelley..Alonzo), Praos (Babbage..Conway),
- * and Dijkstra (Praos + Leios/EB announcement).
+ * Era-typed Cardano block header hierarchy spanning Byron, TPraos (Shelley through Alonzo),
+ * Praos (Babbage through Conway), and Dijkstra (Praos with Leios endorsement-block announcement).
  */
 public sealed class CardanoBlockHeader {
+    /** Cardano ledger era to which this block header belongs. */
     public abstract val era: CardanoEra
+
+    /**
+     * Era-specific slot number or Byron epoch-boundary slot index.
+     *
+     * For [ByronBlockHeader], computed as `epoch * 21_600L + relativeSlot`; for [ShelleyFamilyBlockHeader],
+     * equals [ShelleyFamilyHeaderBody.slot].
+     */
     public abstract val slotOrBoundaryIndex: Long
 
     /** Unsigned 64-bit view of [slotOrBoundaryIndex]. */
@@ -25,6 +33,14 @@ public sealed class CardanoBlockHeader {
 
 /**
  * Byron main or epoch-boundary block header.
+ *
+ * @constructor Creates a Byron block header, defensively copying `prevBlockHash`.
+ * @property protocolMagic Network protocol magic identifying the Byron chain.
+ * @param prevBlockHash 32-byte previous block header hash (defensively copied).
+ * @property epoch Byron epoch number.
+ * @property relativeSlot Slot offset within [epoch] (`0` for epoch-boundary headers).
+ * @property chainDifficulty Byron chain difficulty (block count) value.
+ * @property isEpochBoundary `true` for a Byron epoch-boundary block (EBB) header, `false` for a main block header.
  */
 public class ByronBlockHeader(
     public val protocolMagic: Long,
@@ -36,9 +52,13 @@ public class ByronBlockHeader(
 ) : CardanoBlockHeader() {
     private val prevHashBytes = prevBlockHash.copyOf()
 
+    /** Always returns [CardanoEra.BYRON]. */
     override val era: CardanoEra
         get() = CardanoEra.BYRON
 
+    /**
+     * Linearized Byron slot index computed as `epoch * 21_600L + relativeSlot`.
+     */
     override val slotOrBoundaryIndex: Long
         get() = epoch * 21_600L + relativeSlot
 
@@ -62,8 +82,20 @@ public class ByronBlockHeader(
     public val chainDifficultyU64: ULong
         get() = chainDifficulty.toULong()
 
+    /**
+     * Returns a defensive copy of the 32-byte previous block header hash.
+     *
+     * @return Fresh copy of the previous block hash bytes.
+     */
     public fun prevBlockHash(): ByteArray = prevHashBytes.copyOf()
 
+    /**
+     * Compares this header to [other] by [protocolMagic], [prevBlockHash] bytes, [epoch], [relativeSlot],
+     * [chainDifficulty], and [isEpochBoundary].
+     *
+     * @param other Object to compare against.
+     * @return `true` if [other] is a [ByronBlockHeader] with identical field values and hash bytes, or `false` otherwise.
+     */
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is ByronBlockHeader) return false
@@ -75,6 +107,11 @@ public class ByronBlockHeader(
             isEpochBoundary == other.isEpochBoundary
     }
 
+    /**
+     * Computes a hash code consistent with [equals] over all [ByronBlockHeader] fields and previous block hash bytes.
+     *
+     * @return Hash code for this [ByronBlockHeader].
+     */
     override fun hashCode(): Int {
         var result = protocolMagic.hashCode()
         result = 31 * result + prevHashBytes.contentHashCode()
@@ -85,10 +122,16 @@ public class ByronBlockHeader(
         return result
     }
 
+    /** Factory and decoding helpers for [ByronBlockHeader]. */
     public companion object {
         /**
          * Decodes a Byron main header `[protocol_magic, prev_block, body_proof, [slot_id, pubkey, difficulty, sig], extra]`
          * or EBB header `[protocol_magic, prev_block, body_proof, [epoch, difficulty], extra]`.
+         *
+         * @param item Parsed CBOR array representing a Byron main or epoch-boundary block header.
+         * @param isEpochBoundary `true` to parse the 2-element EBB consensus tuple, or `false` for the 4-element main header tuple.
+         * @return Decoded [ByronBlockHeader].
+         * @throws CborException If [item] does not match the expected Byron header layout or field types.
          */
         @JvmStatic
         @JvmOverloads
@@ -125,8 +168,23 @@ public class ByronBlockHeader(
 }
 
 /**
- * Common header-body fields shared by TPraos (Shelley..Alonzo, 15-field tuple), Praos (Babbage..Conway, 10-field tuple),
- * and Dijkstra (12-field tuple adding `header_version_info`, `block_body_contains_leios_cert`, and `eb_references_announcement`).
+ * Common header-body fields shared by TPraos (Shelley through Alonzo, 15-field tuple),
+ * Praos (Babbage through Conway, 10-field tuple), and Dijkstra (12-field tuple adding
+ * `header_version_info`, `block_body_contains_leios_cert`, and `eb_references_announcement`).
+ *
+ * @constructor Creates a Shelley-family header body, defensively copying all byte-array arguments.
+ * @property era Cardano ledger era for this header body (Shelley through Dijkstra).
+ * @property blockNumber Monotonically increasing block number (use [blockNumberU64] for unsigned 64-bit access).
+ * @property slot Absolute slot number in which the block was minted (use [slotU64] for unsigned 64-bit access).
+ * @param prevHash 32-byte previous block header hash, or `null` for the first block after genesis (defensively copied).
+ * @param issuerVkey 32-byte block issuer cold verification key (defensively copied).
+ * @param vrfVkey 32-byte VRF verification key (defensively copied).
+ * @property blockBodySize Serialized block body byte size (use [blockBodySizeU64] for unsigned 64-bit access).
+ * @param blockBodyHash 32-byte hash of the block body (defensively copied).
+ * @property protocolMajor Protocol major version, or Dijkstra `highest_supported_major_version`.
+ * @property protocolMinor Protocol minor version, or Dijkstra `self_reported_software_tag` (see [softwareTag]).
+ * @property containsLeiosCert Dijkstra `block_body_contains_leios_cert` flag, or `null` for pre-Dijkstra eras.
+ * @property ebReferencesAnnouncement Optional Dijkstra Leios endorsement-block announcement, or `null` when absent.
  */
 public class ShelleyFamilyHeaderBody
     @JvmOverloads
@@ -164,18 +222,44 @@ public class ShelleyFamilyHeaderBody
         public val blockBodySizeU64: ULong
             get() = blockBodySize.toULong()
 
-        /** Unsigned 32-bit view of `self_reported_software_tag` (Dijkstra `header_version_info[1]`) or `protocolMinor`. */
+        /** Unsigned 32-bit view of `self_reported_software_tag` (Dijkstra `header_version_info[1]`) or [protocolMinor]. */
         public val softwareTag: Long
             get() = protocolMinor.toLong() and 0xffffffffL
 
+        /**
+         * Returns a defensive copy of the 32-byte previous block header hash, or `null` when absent.
+         *
+         * @return Fresh copy of the previous block hash bytes, or `null`.
+         */
         public fun prevHash(): ByteArray? = prevHashBytes?.copyOf()
 
+        /**
+         * Returns a defensive copy of the 32-byte block issuer verification key.
+         *
+         * @return Fresh copy of the issuer verification key bytes.
+         */
         public fun issuerVkey(): ByteArray = issuerBytes.copyOf()
 
+        /**
+         * Returns a defensive copy of the 32-byte VRF verification key.
+         *
+         * @return Fresh copy of the VRF verification key bytes.
+         */
         public fun vrfVkey(): ByteArray = vrfBytes.copyOf()
 
+        /**
+         * Returns a defensive copy of the 32-byte block body hash.
+         *
+         * @return Fresh copy of the block body hash bytes.
+         */
         public fun blockBodyHash(): ByteArray = bodyHashBytes.copyOf()
 
+        /**
+         * Compares this header body to [other] across all Shelley-family fields, using content equality for hash and key byte arrays.
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is a [ShelleyFamilyHeaderBody] with equal fields and byte contents, or `false` otherwise.
+         */
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is ShelleyFamilyHeaderBody) return false
@@ -199,6 +283,11 @@ public class ShelleyFamilyHeaderBody
                 ebReferencesAnnouncement == other.ebReferencesAnnouncement
         }
 
+        /**
+         * Computes a hash code consistent with [equals] over all [ShelleyFamilyHeaderBody] fields and byte arrays.
+         *
+         * @return Hash code for this [ShelleyFamilyHeaderBody].
+         */
         override fun hashCode(): Int {
             var result = era.hashCode()
             result = 31 * result + blockNumber.hashCode()
@@ -215,7 +304,20 @@ public class ShelleyFamilyHeaderBody
             return result
         }
 
+        /** Factory and decoding helpers for [ShelleyFamilyHeaderBody]. */
         public companion object {
+            /**
+             * Decodes a Shelley through Dijkstra `header_body` CBOR array under [era] rules.
+             *
+             * Expects 15 elements for Shelley through Alonzo, 10 elements for Babbage and Conway,
+             * and 12 elements for Dijkstra.
+             *
+             * @param item Parsed CBOR array representing `header_body`.
+             * @param era Target Shelley-family ledger era (must not be [CardanoEra.BYRON]).
+             * @return Decoded [ShelleyFamilyHeaderBody].
+             * @throws IllegalArgumentException If [era] is [CardanoEra.BYRON].
+             * @throws CborException If [item] does not match the expected arity or field constraints for [era].
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun fromDataItem(
@@ -306,8 +408,13 @@ public class ShelleyFamilyHeaderBody
     }
 
 /**
- * Shelley..Dijkstra block header `[header_body, body_signature]` retaining the exact [KeepRaw] slice of `header_body`
- * so callers can verify KES signatures externally.
+ * Shelley through Dijkstra block header `[header_body, body_signature]` retaining the exact [KeepRaw] slice
+ * of `header_body` so callers can verify KES signatures externally.
+ *
+ * @constructor Creates a Shelley-family block header, defensively copying `kesSignature`.
+ * @property era Cardano ledger era for this header (Shelley through Dijkstra).
+ * @property headerBody Decoded header body wrapped in [KeepRaw] to preserve its exact wire bytes.
+ * @param kesSignature Raw KES body signature bytes (defensively copied).
  */
 public class ShelleyFamilyBlockHeader(
     override val era: CardanoEra,
@@ -316,11 +423,23 @@ public class ShelleyFamilyBlockHeader(
 ) : CardanoBlockHeader() {
     private val kesSigBytes = kesSignature.copyOf()
 
+    /** Absolute slot number from [headerBody] (`headerBody.value.slot`). */
     override val slotOrBoundaryIndex: Long
         get() = headerBody.value.slot
 
+    /**
+     * Returns a defensive copy of the KES `body_signature` bytes.
+     *
+     * @return Fresh copy of the KES signature bytes.
+     */
     public fun kesSignature(): ByteArray = kesSigBytes.copyOf()
 
+    /**
+     * Compares this block header to [other] by [era], [headerBody], and [kesSignature] bytes.
+     *
+     * @param other Object to compare against.
+     * @return `true` if [other] is a [ShelleyFamilyBlockHeader] with equal fields and KES signature bytes, or `false` otherwise.
+     */
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is ShelleyFamilyBlockHeader) return false
@@ -329,6 +448,11 @@ public class ShelleyFamilyBlockHeader(
             kesSigBytes.contentEquals(other.kesSigBytes)
     }
 
+    /**
+     * Computes a hash code consistent with [equals] over [era], [headerBody], and KES signature bytes.
+     *
+     * @return Hash code for this [ShelleyFamilyBlockHeader].
+     */
     override fun hashCode(): Int {
         var result = era.hashCode()
         result = 31 * result + headerBody.hashCode()
@@ -336,7 +460,17 @@ public class ShelleyFamilyBlockHeader(
         return result
     }
 
+    /** Factory and decoding helpers for [ShelleyFamilyBlockHeader]. */
     public companion object {
+        /**
+         * Decodes a Shelley through Dijkstra `[header_body, body_signature]` CBOR array under [era] rules.
+         *
+         * @param item Parsed 2-element CBOR array containing `header_body` and `body_signature`.
+         * @param era Target Shelley-family ledger era (must not be [CardanoEra.BYRON]).
+         * @return Decoded [ShelleyFamilyBlockHeader] with [ShelleyFamilyBlockHeader.headerBody] preserved in [KeepRaw].
+         * @throws IllegalArgumentException If [era] is [CardanoEra.BYRON].
+         * @throws CborException If [item] is not a valid 2-element block header for [era].
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun fromDataItem(
@@ -352,24 +486,60 @@ public class ShelleyFamilyBlockHeader(
 }
 
 /**
- * Ouroboros HardForkCombinator multi-era ChainSync header envelope (`[era_id, header_or_tag24]`), preserving
- * the exact [KeepRaw] wire slice of the era-specific block header so callers can compute block digests externally.
+ * CBOR wire envelope for Ouroboros HardForkCombinator multi-era ChainSync headers
+ * (`[era_id, header_or_tag24]`), preserving the exact [KeepRaw] wire slice of the era-specific block
+ * header so callers can compute block digests externally.
+ *
+ * @constructor Creates a multi-era header envelope pairing [era] with its wire-preserving [header].
+ * @property era Cardano ledger era identified by the envelope's `era_id`.
+ * @property header Decoded block header wrapped in [KeepRaw] to retain its exact wire CBOR bytes.
  */
 public class MultiEraHeaderEnvelope(
     public val era: CardanoEra,
     public val header: KeepRaw<CardanoBlockHeader>,
 ) {
+    /**
+     * Compares this envelope to [other] by [era] and [header].
+     *
+     * @param other Object to compare against.
+     * @return `true` if [other] is a [MultiEraHeaderEnvelope] with equal [era] and [header], or `false` otherwise.
+     */
     override fun equals(other: Any?): Boolean =
         this === other || (other is MultiEraHeaderEnvelope && era == other.era && header == other.header)
 
+    /**
+     * Computes a hash code consistent with [equals] from [era] and [header].
+     *
+     * @return Hash code for this [MultiEraHeaderEnvelope].
+     */
     override fun hashCode(): Int = 31 * era.hashCode() + header.hashCode()
 
+    /** Factory and decoding helpers for [MultiEraHeaderEnvelope]. */
     public companion object {
+        /**
+         * Decodes a complete multi-era header envelope from [bytes] using [CardanoEra.BYRON] outer decoder settings
+         * and the detected era's decoder rules for the embedded header payload.
+         *
+         * @param bytes Complete CBOR-encoded `[era_id, header_or_tag24]` envelope bytes.
+         * @return Decoded [MultiEraHeaderEnvelope].
+         * @throws CborException If [bytes] is malformed, has trailing data, contains an unknown era ID,
+         * or fails header validation.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun decode(bytes: ByteArray): MultiEraHeaderEnvelope =
             decode(bytes, CardanoEra.BYRON.decoderConfig)
 
+        /**
+         * Decodes a complete multi-era header envelope from [bytes] under explicit [config] and [maxMessageBytes].
+         *
+         * @param bytes Complete CBOR-encoded `[era_id, header_or_tag24]` envelope bytes.
+         * @param config Custom [CborDecoderConfig] applied to both the outer envelope and embedded header.
+         * @param maxMessageBytes Maximum permitted message size in bytes.
+         * @return Decoded [MultiEraHeaderEnvelope].
+         * @throws CborException If [bytes] exceeds [maxMessageBytes], is malformed, has trailing data,
+         * contains an unknown era ID, or fails header validation.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -379,11 +549,31 @@ public class MultiEraHeaderEnvelope(
             maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
         ): MultiEraHeaderEnvelope = CardanoStreamDecoders.decodeMultiEraHeaderEnvelope(bytes, config, maxMessageBytes)
 
+        /**
+         * Decodes a complete multi-era header envelope from [buffer] using [CardanoEra.BYRON] outer decoder settings,
+         * advancing the buffer position to its limit.
+         *
+         * @param buffer Readable buffer containing a complete `[era_id, header_or_tag24]` envelope.
+         * @return Decoded [MultiEraHeaderEnvelope].
+         * @throws CborException If [buffer] is malformed, has trailing data, contains an unknown era ID,
+         * or fails header validation.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun decode(buffer: LongByteBuffer): MultiEraHeaderEnvelope =
             decode(buffer, CardanoEra.BYRON.decoderConfig)
 
+        /**
+         * Decodes a complete multi-era header envelope from [buffer] under explicit [config] and [maxMessageBytes],
+         * advancing the buffer position to its limit.
+         *
+         * @param buffer Readable buffer containing a complete `[era_id, header_or_tag24]` envelope.
+         * @param config Custom [CborDecoderConfig] applied to both the outer envelope and embedded header.
+         * @param maxMessageBytes Maximum permitted message size in bytes.
+         * @return Decoded [MultiEraHeaderEnvelope].
+         * @throws CborException If [buffer] exceeds [maxMessageBytes], is malformed, has trailing data,
+         * contains an unknown era ID, or fails header validation.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -393,11 +583,30 @@ public class MultiEraHeaderEnvelope(
             maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
         ): MultiEraHeaderEnvelope = CardanoStreamDecoders.decodeMultiEraHeaderEnvelope(buffer, config, maxMessageBytes)
 
+        /**
+         * Decodes the first multi-era header envelope from [bytes], ignoring any trailing bytes after the envelope.
+         *
+         * @param bytes CBOR bytes starting with a `[era_id, header_or_tag24]` envelope.
+         * @return Decoded [MultiEraHeaderEnvelope].
+         * @throws CborException If the leading envelope is malformed, contains an unknown era ID,
+         * or fails header validation.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun decodeFirst(bytes: ByteArray): MultiEraHeaderEnvelope =
             decodeFirst(bytes, CardanoEra.BYRON.decoderConfig)
 
+        /**
+         * Decodes the first multi-era header envelope from [bytes] under explicit [config] and [maxMessageBytes],
+         * ignoring any trailing bytes after the envelope.
+         *
+         * @param bytes CBOR bytes starting with a `[era_id, header_or_tag24]` envelope.
+         * @param config Custom [CborDecoderConfig] applied to both the outer envelope and embedded header.
+         * @param maxMessageBytes Maximum permitted message size in bytes.
+         * @return Decoded [MultiEraHeaderEnvelope].
+         * @throws CborException If the envelope exceeds [maxMessageBytes], is malformed, contains an unknown era ID,
+         * or fails header validation.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -413,11 +622,31 @@ public class MultiEraHeaderEnvelope(
                 requireFullInput = false,
             )
 
+        /**
+         * Decodes the first multi-era header envelope from [buffer], advancing the buffer position past the
+         * consumed envelope while leaving any trailing bytes unread.
+         *
+         * @param buffer Readable buffer starting with a `[era_id, header_or_tag24]` envelope.
+         * @return Decoded [MultiEraHeaderEnvelope].
+         * @throws CborException If the leading envelope is malformed, contains an unknown era ID,
+         * or fails header validation.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun decodeFirst(buffer: LongByteBuffer): MultiEraHeaderEnvelope =
             decodeFirst(buffer, CardanoEra.BYRON.decoderConfig)
 
+        /**
+         * Decodes the first multi-era header envelope from [buffer] under explicit [config] and [maxMessageBytes],
+         * advancing the buffer position past the consumed envelope while leaving any trailing bytes unread.
+         *
+         * @param buffer Readable buffer starting with a `[era_id, header_or_tag24]` envelope.
+         * @param config Custom [CborDecoderConfig] applied to both the outer envelope and embedded header.
+         * @param maxMessageBytes Maximum permitted message size in bytes.
+         * @return Decoded [MultiEraHeaderEnvelope].
+         * @throws CborException If the envelope exceeds [maxMessageBytes], is malformed, contains an unknown era ID,
+         * or fails header validation.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -433,6 +662,17 @@ public class MultiEraHeaderEnvelope(
                 requireFullInput = false,
             )
 
+        /**
+         * Decodes a multi-era header envelope from a parsed [CborDataItem].
+         *
+         * Supports both inline headers and CBOR Tag 24 (`#6.24`) embedded header byte strings, including
+         * Byron EBB and main header prefix tuples.
+         *
+         * @param item Parsed 2-element CBOR array `[era_id, header_or_tag24]`.
+         * @return Decoded [MultiEraHeaderEnvelope].
+         * @throws IllegalArgumentException If the envelope `era_id` is not a recognized [CardanoEra] ID.
+         * @throws CborException If [item] or the embedded block header is malformed.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun fromDataItem(item: CborDataItem): MultiEraHeaderEnvelope =
@@ -498,7 +738,7 @@ public class CardanoTxInput private constructor(
     /** Signed 64-bit representation of the output index (use [indexU64] for full unsigned `uint64` range). */
     public val index: Long = rawIndexBits
 
-    /** Unsigned 64-bit view of the output index (`0..2^64-1`). */
+    /** Unsigned 64-bit view of the output index spanning `0` through `2^64 - 1`. */
     @get:JvmName("getIndexU64")
     public val indexU64: ULong
         get() = index.toULong()
@@ -507,6 +747,14 @@ public class CardanoTxInput private constructor(
         checkHashSize(hashBytes, 32, "CardanoTxInput.txHash")
     }
 
+    /**
+     * Creates a [CardanoTxInput] from a 32-byte transaction hash and non-negative output `index`.
+     *
+     * @param txHash 32-byte transaction ID hash (defensively copied).
+     * @param index Non-negative output index within the referenced transaction.
+     * @throws IllegalArgumentException If `index < 0`.
+     * @throws CborException If `txHash.size != 32`.
+     */
     @Throws(CborException::class)
     public constructor(
         txHash: ByteArray,
@@ -520,8 +768,18 @@ public class CardanoTxInput private constructor(
         true,
     )
 
+    /**
+     * Returns a defensive copy of the 32-byte referenced transaction hash.
+     *
+     * @return Fresh copy of the 32-byte transaction ID.
+     */
     public fun txHash(): ByteArray = hashBytes.copyOf()
 
+    /**
+     * Converts this input into its canonical 2-element CBOR array `[transaction_id, index]`.
+     *
+     * @return CBOR array representing this transaction input.
+     */
     public fun toDataItem(): CborArray =
         CborArray(
             mutableListOf(
@@ -530,17 +788,42 @@ public class CardanoTxInput private constructor(
             ),
         )
 
+    /**
+     * Compares this transaction input to [other] by [txHash] bytes and [index].
+     *
+     * @param other Object to compare against.
+     * @return `true` if [other] is a [CardanoTxInput] with identical hash bytes and output index, or `false` otherwise.
+     */
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is CardanoTxInput) return false
         return index == other.index && hashBytes.contentEquals(other.hashBytes)
     }
 
+    /**
+     * Computes a hash code consistent with [equals] from the transaction hash bytes and [index].
+     *
+     * @return Hash code for this [CardanoTxInput].
+     */
     override fun hashCode(): Int = 31 * hashBytes.contentHashCode() + index.hashCode()
 
+    /**
+     * Returns a string representation formatted with the lowercase hex transaction hash and [indexU64].
+     *
+     * @return Human-readable representation of this [CardanoTxInput].
+     */
     override fun toString(): String = "CardanoTxInput(${hashBytes.toHexString()}#$indexU64)"
 
+    /** Factory and decoding helpers for [CardanoTxInput]. */
     public companion object {
+        /**
+         * Kotlin-only (`@JvmSynthetic`) factory creating a [CardanoTxInput] with a full unsigned 64-bit [index].
+         *
+         * @param txHash 32-byte transaction ID hash (defensively copied).
+         * @param index Unsigned 64-bit output index.
+         * @return Newly constructed [CardanoTxInput].
+         * @throws CborException If `txHash.size != 32`.
+         */
         @JvmSynthetic
         public operator fun invoke(
             txHash: ByteArray,
@@ -553,6 +836,13 @@ public class CardanoTxInput private constructor(
             rawIndexBits: Long,
         ): CardanoTxInput = CardanoTxInput(ownedTxHash, rawIndexBits, true)
 
+        /**
+         * Decodes a `[transaction_id, index]` CBOR array into a [CardanoTxInput].
+         *
+         * @param item Parsed 2-element CBOR array containing a 32-byte hash and an unsigned 64-bit index.
+         * @return Decoded [CardanoTxInput].
+         * @throws CborException If [item] is not a valid 2-element transaction input.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun fromDataItem(item: CborDataItem): CardanoTxInput {
@@ -565,14 +855,23 @@ public class CardanoTxInput private constructor(
 }
 
 /**
- * Babbage/Conway `datum_option = [0, $hash32 // 1, #6.24(bytes .cbor plutus_data)]`.
+ * Babbage through Dijkstra `datum_option = [0, $hash32 // 1, #6.24(bytes .cbor plutus_data)]`.
  */
 public sealed class DatumOption {
+    /**
+     * Datum hash reference variant `[0, $hash32]`.
+     */
     public class Hash private constructor(
         private val hashBytes: ByteArray,
         @Suppress("UNUSED_PARAMETER")
         trustedMarker: Boolean,
     ) : DatumOption() {
+        /**
+         * Creates a datum hash option from a 32-byte hash.
+         *
+         * @param hash 32-byte datum hash (defensively copied).
+         * @throws CborException If `hash.size != 32`.
+         */
         @Throws(CborException::class)
         public constructor(hash: ByteArray) : this(hash.copyOf(), true)
 
@@ -580,11 +879,27 @@ public sealed class DatumOption {
             checkHashSize(hashBytes, 32, "DatumOption.Hash")
         }
 
+        /**
+         * Returns a defensive copy of the 32-byte datum hash.
+         *
+         * @return Fresh copy of the datum hash bytes.
+         */
         public fun hash(): ByteArray = hashBytes.copyOf()
 
+        /**
+         * Compares this datum hash option to [other] by [hash] byte content.
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is a [Hash] with identical 32-byte hash contents, or `false` otherwise.
+         */
         override fun equals(other: Any?): Boolean =
             this === other || (other is Hash && hashBytes.contentEquals(other.hashBytes))
 
+        /**
+         * Computes a content hash code over the 32-byte datum hash.
+         *
+         * @return Hash code for this [Hash].
+         */
         override fun hashCode(): Int = hashBytes.contentHashCode()
 
         internal companion object {
@@ -593,14 +908,40 @@ public sealed class DatumOption {
         }
     }
 
+    /**
+     * Inline datum variant `[1, #6.24(bytes .cbor plutus_data)]`.
+     *
+     * @constructor Creates an inline datum option retaining the exact wire slice of [data].
+     * @property data Decoded [PlutusData] wrapped in [KeepRaw] to preserve its exact CBOR bytes.
+     */
     public class Inline(public val data: KeepRaw<PlutusData>) : DatumOption() {
+        /**
+         * Compares this inline datum option to [other] by its [data] wrapper.
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is an [Inline] with equal [data], or `false` otherwise.
+         */
         override fun equals(other: Any?): Boolean =
             this === other || (other is Inline && data == other.data)
 
+        /**
+         * Computes a hash code from [data].
+         *
+         * @return Hash code for this [Inline].
+         */
         override fun hashCode(): Int = data.hashCode()
     }
 
+    /** Factory and decoding helpers for [DatumOption]. */
     public companion object {
+        /**
+         * Decodes a Babbage through Dijkstra `datum_option` CBOR array under [era] rules.
+         *
+         * @param item Parsed 2-element CBOR array `[0, hash32]` or `[1, #6.24(plutus_data)]`.
+         * @param era Target ledger era governing embedded [PlutusData] decoding (defaults to [CardanoEra.CONWAY]).
+         * @return Decoded [DatumOption] ([Hash] or [Inline]).
+         * @throws CborException If [item] does not match a valid datum option variant.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -612,9 +953,15 @@ public sealed class DatumOption {
 }
 
 /**
- * Cardano transaction output supporting both legacy Shelley..Alonzo array outputs
- * `[address, amount, datum_hash?]` and Babbage..Dijkstra map outputs `{0: address, 1: amount, 2?: datum_option, 3?: script_ref}`,
- * retaining `multiasset` CBOR maps and raw map entries without loss.
+ * Cardano transaction output supporting both legacy Shelley through Alonzo array outputs
+ * `[address, amount, datum_hash?]` and Babbage through Dijkstra map outputs
+ * `{0: address, 1: amount, 2?: datum_option, 3?: script_ref}`, retaining `multiasset` CBOR maps
+ * and raw map entries without loss.
+ *
+ * @property lovelace Coin amount in lovelace as signed 64-bit bits (use [lovelaceU64] for unsigned 64-bit access).
+ * @property datumOption Optional datum hash or inline datum attached to the output, or `null` when absent.
+ * @property scriptRef Optional Tag 24 reference script payload preserved in [KeepRaw], or `null` when absent.
+ * @property multiAsset Optional multi-asset CBOR map when the output carries native tokens, or `null` for coin-only outputs.
  */
 public class CardanoTxOutput private constructor(
     private val addressBytes: ByteArray,
@@ -627,6 +974,16 @@ public class CardanoTxOutput private constructor(
     @Suppress("UNUSED_PARAMETER")
     trustedMarker: Boolean,
 ) {
+    /**
+     * Creates a [CardanoTxOutput], defensively copying `address` and wrapping `rawFields` in an unmodifiable map.
+     *
+     * @param address Raw Cardano address bytes (defensively copied).
+     * @param lovelace Lovelace coin amount (stored as raw 64-bit bits; see [lovelaceU64]).
+     * @param datumOption Optional datum hash or inline datum.
+     * @param scriptRef Optional Tag 24 reference script payload preserved in [KeepRaw].
+     * @param multiAsset Optional multi-asset CBOR map for native tokens.
+     * @param rawFields Integer-keyed map entries from a post-Alonzo map output (defaults to empty).
+     */
     @JvmOverloads
     public constructor(
         address: ByteArray,
@@ -645,13 +1002,25 @@ public class CardanoTxOutput private constructor(
         trustedMarker = true,
     )
 
-    /** Unsigned 64-bit view of [lovelace] (`0..2^64-1`). */
+    /** Unsigned 64-bit view of [lovelace] spanning `0` through `2^64 - 1`. */
     @get:JvmName("getLovelaceU64")
     public val lovelaceU64: ULong
         get() = lovelace.toULong()
 
+    /**
+     * Returns a defensive copy of the raw output address bytes.
+     *
+     * @return Fresh copy of the address bytes.
+     */
     public fun address(): ByteArray = addressBytes.copyOf()
 
+    /**
+     * Compares this transaction output to [other] by `address` bytes, [lovelace], [datumOption], [scriptRef],
+     * [multiAsset], and `rawFields`.
+     *
+     * @param other Object to compare against.
+     * @return `true` if [other] is a [CardanoTxOutput] with equal fields and address bytes, or `false` otherwise.
+     */
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is CardanoTxOutput) return false
@@ -663,6 +1032,11 @@ public class CardanoTxOutput private constructor(
             rawFields == other.rawFields
     }
 
+    /**
+     * Computes a hash code consistent with [equals] over all [CardanoTxOutput] fields and address bytes.
+     *
+     * @return Hash code for this [CardanoTxOutput].
+     */
     override fun hashCode(): Int {
         var result = addressBytes.contentHashCode()
         result = 31 * result + lovelace.hashCode()
@@ -673,9 +1047,15 @@ public class CardanoTxOutput private constructor(
         return result
     }
 
+    /**
+     * Returns a string summary containing the lowercase hex address, [lovelaceU64], and whether [multiAsset] is present.
+     *
+     * @return Human-readable summary of this [CardanoTxOutput].
+     */
     override fun toString(): String =
         "CardanoTxOutput(address=${addressBytes.toHexString()}, lovelace=$lovelaceU64, hasMultiAsset=${multiAsset != null})"
 
+    /** Factory and decoding helpers for [CardanoTxOutput]. */
     public companion object {
         @JvmSynthetic
         internal fun trusted(
@@ -696,6 +1076,14 @@ public class CardanoTxOutput private constructor(
                 trustedMarker = true,
             )
 
+        /**
+         * Decodes a legacy array or post-Alonzo map transaction output [CborDataItem] under [era] rules.
+         *
+         * @param item Parsed CBOR array or map representing `transaction_output`.
+         * @param era Target ledger era governing output format and embedded datum decoding.
+         * @return Decoded [CardanoTxOutput].
+         * @throws CborException If [item] does not conform to a valid transaction output for [era].
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun fromDataItem(
@@ -706,12 +1094,31 @@ public class CardanoTxOutput private constructor(
 }
 
 /**
- * Era-aware Shelley..Dijkstra transaction body (`transaction_body` CDDL map) and Byron transaction helper.
+ * Era-aware Shelley through Dijkstra transaction body (`transaction_body` CDDL map) and Byron transaction helper.
  *
  * All integer-keyed entries from the wire `transaction_body` map (including unmodeled CDDL fields such as
  * certificates `4`, withdrawals `5`, updates `6`, auxiliary data hash `7`, mint `9`, network ID `15`,
  * collateral return `16`, total collateral `17`, voting procedures `19`, and proposal procedures `20`)
- * are preserved in [rawFields].
+ * are preserved in `rawFields`.
+ *
+ * @property era Cardano ledger era under which this transaction body was decoded or constructed.
+ * @property inputs Set of transaction inputs spent by this transaction (key `0`).
+ * @property outputs Ordered list of transaction outputs produced by this transaction (key `1`).
+ * @property fee Explicit transaction fee in lovelace (key `2`; `0L` for Byron transactions, use [feeU64] for unsigned 64-bit access).
+ * @property ttl Optional upper validity slot bound (key `3`; use [ttlU64] for unsigned 64-bit access).
+ * @property validityIntervalStart Optional lower validity slot bound (key `8`; use [validityIntervalStartU64] for unsigned 64-bit access).
+ * @property collateralInputs Optional set of collateral inputs for Plutus execution (key `13`).
+ * @property requiredSigners Optional set of lowercase hex-encoded 28-byte required signer key hashes (key `14` in Alonzo through Conway, or legacy Dijkstra key-hash form).
+ * @property referenceInputs Optional set of reference UTxO inputs (key `18`).
+ * @property currentTreasuryValue Optional current treasury value in lovelace (key `21`; use [currentTreasuryValueU64] for unsigned 64-bit access).
+ * @property treasuryDonation Optional positive treasury donation in lovelace (key `22`; use [treasuryDonationU64] for unsigned 64-bit access).
+ * @property governanceThreshold Optional governance proposal [UnitInterval] extracted from key `20`, when present.
+ * @property guards Optional set of required guard credentials (Dijkstra key `14`).
+ * @property subTransactions Optional set of wire-preserving [DijkstraSubTransaction] entries (Dijkstra key `23`).
+ * @property requiredTopLevelGuards Optional map of required top-level guard credentials to optional [PlutusData] (Dijkstra key `24`).
+ * @property directDeposits Optional map of lowercase hex reward accounts to lovelace deposit amounts (Dijkstra key `25`).
+ * @property accountBalanceIntervals Optional map of lowercase hex reward accounts to ending [AccountBalanceInterval] constraints (Dijkstra key `26`).
+ * @property startingAccountBalanceIntervals Optional map of lowercase hex reward accounts to starting [AccountBalanceInterval] constraints (Dijkstra key `27`).
  */
 public class CardanoTxBody private constructor(
     public val era: CardanoEra,
@@ -738,6 +1145,30 @@ public class CardanoTxBody private constructor(
     @Suppress("UNUSED_PARAMETER")
     trustedMarker: Boolean,
 ) {
+    /**
+     * Creates a [CardanoTxBody], defensively copying `scriptDataHash` and wrapping `rawFields` in an unmodifiable map.
+     *
+     * @param era Cardano ledger era for this transaction body.
+     * @param inputs Transaction inputs (key `0`).
+     * @param outputs Transaction outputs (key `1`).
+     * @param fee Explicit fee in lovelace (key `2`; `0L` for Byron).
+     * @param ttl Optional time-to-live slot (key `3`).
+     * @param validityIntervalStart Optional validity interval start slot (key `8`).
+     * @param scriptDataHash Optional 32-byte script data integrity hash (key `11`, defensively copied).
+     * @param collateralInputs Optional collateral input set (key `13`).
+     * @param requiredSigners Optional required signer hex key-hash set (key `14`).
+     * @param referenceInputs Optional reference input set (key `18`).
+     * @param currentTreasuryValue Optional current treasury value in lovelace (key `21`).
+     * @param treasuryDonation Optional positive treasury donation in lovelace (key `22`).
+     * @param governanceThreshold Optional governance proposal [UnitInterval] threshold.
+     * @param guards Optional Dijkstra guard credential set (key `14`).
+     * @param subTransactions Optional Dijkstra sub-transaction set (key `23`).
+     * @param requiredTopLevelGuards Optional Dijkstra required top-level guards map (key `24`).
+     * @param directDeposits Optional Dijkstra direct deposits map (key `25`).
+     * @param accountBalanceIntervals Optional Dijkstra ending account balance intervals map (key `26`).
+     * @param startingAccountBalanceIntervals Optional Dijkstra starting account balance intervals map (key `27`).
+     * @param rawFields Integer-keyed raw CBOR entries from the `transaction_body` map (defaults to empty).
+     */
     @JvmOverloads
     public constructor(
         era: CardanoEra,
@@ -784,33 +1215,44 @@ public class CardanoTxBody private constructor(
         trustedMarker = true,
     )
 
-    /** Unsigned 64-bit view of [fee] (`0..2^64-1`). */
+    /** Unsigned 64-bit view of [fee] spanning `0` through `2^64 - 1`. */
     @get:JvmName("getFeeU64")
     public val feeU64: ULong
         get() = fee.toULong()
 
-    /** Unsigned 64-bit view of [ttl] (`0..2^64-1`). */
+    /** Unsigned 64-bit view of [ttl] spanning `0` through `2^64 - 1`. */
     @get:JvmName("getTtlU64")
     public val ttlU64: ULong?
         get() = ttl?.toULong()
 
-    /** Unsigned 64-bit view of [validityIntervalStart] (`0..2^64-1`). */
+    /** Unsigned 64-bit view of [validityIntervalStart] spanning `0` through `2^64 - 1`. */
     @get:JvmName("getValidityIntervalStartU64")
     public val validityIntervalStartU64: ULong?
         get() = validityIntervalStart?.toULong()
 
-    /** Unsigned 64-bit view of [currentTreasuryValue] (`0..2^64-1`). */
+    /** Unsigned 64-bit view of [currentTreasuryValue] spanning `0` through `2^64 - 1`. */
     @get:JvmName("getCurrentTreasuryValueU64")
     public val currentTreasuryValueU64: ULong?
         get() = currentTreasuryValue?.toULong()
 
-    /** Unsigned 64-bit view of [treasuryDonation] (`1..2^64-1`). */
+    /** Unsigned 64-bit view of [treasuryDonation] spanning `1` through `2^64 - 1`. */
     @get:JvmName("getTreasuryDonationU64")
     public val treasuryDonationU64: ULong?
         get() = treasuryDonation?.toULong()
 
+    /**
+     * Returns a defensive copy of the 32-byte `script_data_hash` (key `11`), or `null` when absent.
+     *
+     * @return Fresh copy of the script data hash bytes, or `null`.
+     */
     public fun scriptDataHash(): ByteArray? = scriptDataHashBytes?.copyOf()
 
+    /**
+     * Compares this transaction body to [other] across all modeled fields, [scriptDataHash] bytes, and [rawFields].
+     *
+     * @param other Object to compare against.
+     * @return `true` if [other] is a [CardanoTxBody] with equal fields and script data hash bytes, or `false` otherwise.
+     */
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is CardanoTxBody) return false
@@ -843,6 +1285,11 @@ public class CardanoTxBody private constructor(
             rawFields == other.rawFields
     }
 
+    /**
+     * Computes a hash code consistent with [equals] over all [CardanoTxBody] fields, script data hash bytes, and [rawFields].
+     *
+     * @return Hash code for this [CardanoTxBody].
+     */
     override fun hashCode(): Int {
         var result = era.hashCode()
         result = 31 * result + inputs.hashCode()
@@ -867,6 +1314,7 @@ public class CardanoTxBody private constructor(
         return result
     }
 
+    /** Factory and decoding helpers for [CardanoTxBody]. */
     public companion object {
         @get:JvmSynthetic
         internal val DIJKSTRA_ONLY_KEYS = setOf(23L, 24L, 25L, 26L, 27L)
@@ -919,8 +1367,14 @@ public class CardanoTxBody private constructor(
             )
 
         /**
-         * Decodes a Shelley..Dijkstra map-based transaction body or Byron `[inputs, outputs, attributes]` tx body
-         * while retaining the exact wire slice in [KeepRaw] so callers can compute external transaction IDs.
+         * Decodes a Shelley through Dijkstra map-based transaction body or Byron `[inputs, outputs, attributes]`
+         * transaction body while retaining the exact wire slice in [KeepRaw] so callers can compute external
+         * transaction IDs.
+         *
+         * @param bytes Complete CBOR-encoded transaction body bytes.
+         * @param era Target ledger era rules (defaults to [CardanoEra.CONWAY]).
+         * @return Decoded [CardanoTxBody] wrapped in [KeepRaw].
+         * @throws CborException If [bytes] is malformed, has trailing data, or violates [era] body constraints.
          */
         @JvmStatic
         @JvmOverloads
@@ -936,6 +1390,18 @@ public class CardanoTxBody private constructor(
                 maxMessageBytes = era.readerDecoderConfig.streamConstraints.maxDocumentBytes,
             )
 
+        /**
+         * Decodes a complete transaction body from [bytes] under explicit [config], [era], and [maxMessageBytes],
+         * retaining the exact wire slice in [KeepRaw].
+         *
+         * @param bytes Complete CBOR-encoded transaction body bytes.
+         * @param config Custom [CborDecoderConfig] overriding the era's default decoder settings.
+         * @param era Target ledger era rules (defaults to [CardanoEra.CONWAY]).
+         * @param maxMessageBytes Maximum permitted message size in bytes.
+         * @return Decoded [CardanoTxBody] wrapped in [KeepRaw].
+         * @throws CborException If [bytes] exceeds [maxMessageBytes], is malformed, has trailing data,
+         * or violates [era] body constraints.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -946,6 +1412,16 @@ public class CardanoTxBody private constructor(
             maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
         ): KeepRaw<CardanoTxBody> = CardanoStreamDecoders.decodeTxBodyKeepRaw(bytes, config, era, maxMessageBytes)
 
+        /**
+         * Decodes a complete transaction body from [bytes] under [era] semantic rules and custom [config],
+         * retaining the exact wire slice in [KeepRaw].
+         *
+         * @param bytes Complete CBOR-encoded transaction body bytes.
+         * @param era Target ledger era rules.
+         * @param config Custom [CborDecoderConfig] overriding the era's default decoder settings.
+         * @return Decoded [CardanoTxBody] wrapped in [KeepRaw].
+         * @throws CborException If [bytes] is malformed, has trailing data, or violates [era] body constraints.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun decodeKeepRaw(
@@ -960,6 +1436,15 @@ public class CardanoTxBody private constructor(
                 maxMessageBytes = config.streamConstraints.maxDocumentBytes,
             )
 
+        /**
+         * Decodes a complete transaction body from [buffer] under [era] rules, advancing the buffer position
+         * to its limit and retaining the exact wire slice in [KeepRaw].
+         *
+         * @param buffer Readable buffer containing a complete CBOR-encoded transaction body.
+         * @param era Target ledger era rules (defaults to [CardanoEra.CONWAY]).
+         * @return Decoded [CardanoTxBody] wrapped in [KeepRaw].
+         * @throws CborException If [buffer] is malformed, has trailing data, or violates [era] body constraints.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -974,6 +1459,18 @@ public class CardanoTxBody private constructor(
                 maxMessageBytes = era.readerDecoderConfig.streamConstraints.maxDocumentBytes,
             )
 
+        /**
+         * Decodes a complete transaction body from [buffer] under explicit [config], [era], and [maxMessageBytes],
+         * advancing the buffer position to its limit and retaining the exact wire slice in [KeepRaw].
+         *
+         * @param buffer Readable buffer containing a complete CBOR-encoded transaction body.
+         * @param config Custom [CborDecoderConfig] overriding the era's default decoder settings.
+         * @param era Target ledger era rules (defaults to [CardanoEra.CONWAY]).
+         * @param maxMessageBytes Maximum permitted message size in bytes.
+         * @return Decoded [CardanoTxBody] wrapped in [KeepRaw].
+         * @throws CborException If [buffer] exceeds [maxMessageBytes], is malformed, has trailing data,
+         * or violates [era] body constraints.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -984,6 +1481,16 @@ public class CardanoTxBody private constructor(
             maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
         ): KeepRaw<CardanoTxBody> = CardanoStreamDecoders.decodeTxBodyKeepRaw(buffer, config, era, maxMessageBytes)
 
+        /**
+         * Decodes a complete transaction body from [buffer] under [era] semantic rules and custom [config],
+         * advancing the buffer position to its limit and retaining the exact wire slice in [KeepRaw].
+         *
+         * @param buffer Readable buffer containing a complete CBOR-encoded transaction body.
+         * @param era Target ledger era rules.
+         * @param config Custom [CborDecoderConfig] overriding the era's default decoder settings.
+         * @return Decoded [CardanoTxBody] wrapped in [KeepRaw].
+         * @throws CborException If [buffer] is malformed, has trailing data, or violates [era] body constraints.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun decodeKeepRaw(
@@ -998,6 +1505,15 @@ public class CardanoTxBody private constructor(
                 maxMessageBytes = config.streamConstraints.maxDocumentBytes,
             )
 
+        /**
+         * Decodes the first transaction body from [bytes] under [era] rules while ignoring trailing bytes,
+         * retaining the exact consumed wire slice in [KeepRaw].
+         *
+         * @param bytes CBOR bytes starting with an encoded transaction body.
+         * @param era Target ledger era rules (defaults to [CardanoEra.CONWAY]).
+         * @return Decoded [CardanoTxBody] wrapped in [KeepRaw].
+         * @throws CborException If the leading transaction body is malformed or violates [era] constraints.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -1013,6 +1529,18 @@ public class CardanoTxBody private constructor(
                 requireFullInput = false,
             )
 
+        /**
+         * Decodes the first transaction body from [bytes] under explicit [config], [era], and [maxMessageBytes],
+         * ignoring trailing bytes and retaining the exact consumed wire slice in [KeepRaw].
+         *
+         * @param bytes CBOR bytes starting with an encoded transaction body.
+         * @param config Custom [CborDecoderConfig] overriding the era's default decoder settings.
+         * @param era Target ledger era rules (defaults to [CardanoEra.CONWAY]).
+         * @param maxMessageBytes Maximum permitted message size in bytes.
+         * @return Decoded [CardanoTxBody] wrapped in [KeepRaw].
+         * @throws CborException If the leading transaction body exceeds [maxMessageBytes], is malformed,
+         * or violates [era] constraints.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -1030,6 +1558,16 @@ public class CardanoTxBody private constructor(
                 requireFullInput = false,
             )
 
+        /**
+         * Decodes the first transaction body from [bytes] under [era] semantic rules and custom [config],
+         * ignoring trailing bytes and retaining the exact consumed wire slice in [KeepRaw].
+         *
+         * @param bytes CBOR bytes starting with an encoded transaction body.
+         * @param era Target ledger era rules.
+         * @param config Custom [CborDecoderConfig] overriding the era's default decoder settings.
+         * @return Decoded [CardanoTxBody] wrapped in [KeepRaw].
+         * @throws CborException If the leading transaction body is malformed or violates [era] constraints.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun decodeFirstKeepRaw(
@@ -1045,6 +1583,15 @@ public class CardanoTxBody private constructor(
                 requireFullInput = false,
             )
 
+        /**
+         * Decodes the first transaction body from [buffer] under [era] rules, advancing the buffer position
+         * past the consumed body while leaving trailing bytes unread and retaining the exact wire slice in [KeepRaw].
+         *
+         * @param buffer Readable buffer starting with an encoded transaction body.
+         * @param era Target ledger era rules (defaults to [CardanoEra.CONWAY]).
+         * @return Decoded [CardanoTxBody] wrapped in [KeepRaw].
+         * @throws CborException If the leading transaction body is malformed or violates [era] constraints.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -1060,6 +1607,18 @@ public class CardanoTxBody private constructor(
                 requireFullInput = false,
             )
 
+        /**
+         * Decodes the first transaction body from [buffer] under explicit [config], [era], and [maxMessageBytes],
+         * advancing the buffer position past the consumed body and retaining the exact wire slice in [KeepRaw].
+         *
+         * @param buffer Readable buffer starting with an encoded transaction body.
+         * @param config Custom [CborDecoderConfig] overriding the era's default decoder settings.
+         * @param era Target ledger era rules (defaults to [CardanoEra.CONWAY]).
+         * @param maxMessageBytes Maximum permitted message size in bytes.
+         * @return Decoded [CardanoTxBody] wrapped in [KeepRaw].
+         * @throws CborException If the leading transaction body exceeds [maxMessageBytes], is malformed,
+         * or violates [era] constraints.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -1077,6 +1636,16 @@ public class CardanoTxBody private constructor(
                 requireFullInput = false,
             )
 
+        /**
+         * Decodes the first transaction body from [buffer] under [era] semantic rules and custom [config],
+         * advancing the buffer position past the consumed body and retaining the exact wire slice in [KeepRaw].
+         *
+         * @param buffer Readable buffer starting with an encoded transaction body.
+         * @param era Target ledger era rules.
+         * @param config Custom [CborDecoderConfig] overriding the era's default decoder settings.
+         * @return Decoded [CardanoTxBody] wrapped in [KeepRaw].
+         * @throws CborException If the leading transaction body is malformed or violates [era] constraints.
+         */
         @JvmStatic
         @Throws(CborException::class)
         public fun decodeFirstKeepRaw(
@@ -1092,6 +1661,19 @@ public class CardanoTxBody private constructor(
                 requireFullInput = false,
             )
 
+        /**
+         * Decodes a transaction body [CborDataItem] under [era] rules.
+         *
+         * For [CardanoEra.BYRON], decodes the 3-element Byron array `[inputs, outputs, attributes]` and
+         * sets [CardanoTxBody.fee] to `0L` with an empty [CardanoTxBody.rawFields] map (Byron transaction fees are implicit UTxO differences).
+         * For Shelley through Dijkstra, decodes the integer-keyed `transaction_body` CBOR map and rejects
+         * Dijkstra-only keys (`23` through `27`) in pre-Dijkstra eras.
+         *
+         * @param item Parsed CBOR map (Shelley through Dijkstra) or 3-element CBOR array (Byron).
+         * @param era Target ledger era rules (defaults to [CardanoEra.CONWAY]).
+         * @return Decoded [CardanoTxBody].
+         * @throws CborException If [item] is missing required keys, contains era-disallowed keys, or has invalid field encodings.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -1215,10 +1797,17 @@ public class CardanoTxBody private constructor(
 }
 
 /**
- * Decoded read-only Cardano transaction spanning Shelley..Dijkstra eras.
+ * Decoded read-only Cardano transaction spanning Shelley through Dijkstra eras.
  *
  * Retains exact [KeepRaw] wire slices for [body] and [auxiliaryData] so callers can compute external
  * transaction IDs or auxiliary data digests without built-in cryptographic hashing.
+ *
+ * @constructor Creates a decoded Cardano transaction.
+ * @property era Cardano ledger era for this transaction.
+ * @property body Decoded transaction body wrapped in [KeepRaw] to preserve its exact wire bytes.
+ * @property witnessSet Decoded transaction witness set.
+ * @property auxiliaryData Optional auxiliary data wrapped in [KeepRaw] to preserve its exact wire bytes, or `null` when absent.
+ * @property isValid Phase-2 script validation flag (`true` for Shelley through Mary and mempool transactions).
  */
 public class CardanoTransaction
     @JvmOverloads
@@ -1229,6 +1818,12 @@ public class CardanoTransaction
         public val auxiliaryData: KeepRaw<CardanoAuxiliaryData>? = null,
         public val isValid: Boolean = true,
     ) {
+        /**
+         * Compares this transaction to [other] by [era], [body], [witnessSet], [auxiliaryData], and [isValid].
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is a [CardanoTransaction] with equal fields, or `false` otherwise.
+         */
         override fun equals(other: Any?): Boolean =
             this === other ||
                 (
@@ -1240,6 +1835,11 @@ public class CardanoTransaction
                         isValid == other.isValid
                 )
 
+        /**
+         * Computes a hash code consistent with [equals] from [era], [body], [witnessSet], [auxiliaryData], and [isValid].
+         *
+         * @return Hash code for this [CardanoTransaction].
+         */
         override fun hashCode(): Int {
             var result = era.hashCode()
             result = 31 * result + body.hashCode()
@@ -1249,14 +1849,37 @@ public class CardanoTransaction
             return result
         }
 
+        /**
+         * Returns a summary string containing [era], input and output counts from [body], and [isValid].
+         *
+         * @return Human-readable summary of this [CardanoTransaction].
+         */
         override fun toString(): String =
             "CardanoTransaction(era=$era, inputs=${body.value.inputs.size}, outputs=${body.value.outputs.size}, isValid=$isValid)"
 
+        /** Factory and decoding delegates forwarding to [CardanoTransactionReader]. */
         public companion object {
+            /**
+             * Decodes a complete standalone transaction (or HFC `[hfc_tag, tx]` envelope) from [bytes],
+             * auto-detecting the era and retaining the exact wire slice in [KeepRaw].
+             *
+             * @param bytes Complete CBOR-encoded transaction bytes.
+             * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+             * @throws CborException If [bytes] is malformed, has trailing data, or represents an unsupported Byron transaction.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun decode(bytes: ByteArray): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decode(bytes)
 
+            /**
+             * Decodes a complete standalone transaction (or HFC `[hfc_tag, tx]` envelope) from [bytes]
+             * using explicit [config], auto-detecting the era and retaining the exact wire slice in [KeepRaw].
+             *
+             * @param bytes Complete CBOR-encoded transaction bytes.
+             * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+             * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+             * @throws CborException If [bytes] is malformed, has trailing data, or represents an unsupported Byron transaction.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun decode(
@@ -1264,6 +1887,16 @@ public class CardanoTransaction
                 config: CborDecoderConfig,
             ): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decode(bytes, config)
 
+            /**
+             * Decodes a complete standalone transaction (or matching HFC `[hfc_tag, tx]` envelope) from [bytes]
+             * under [era] rules, retaining the exact wire slice in [KeepRaw].
+             *
+             * @param bytes Complete CBOR-encoded transaction bytes.
+             * @param era Target Shelley through Dijkstra ledger era.
+             * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+             * @throws CborException If [era] is [CardanoEra.BYRON], or if [bytes] is malformed, has trailing data,
+             * or violates [era] rules.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun decode(
@@ -1271,6 +1904,17 @@ public class CardanoTransaction
                 era: CardanoEra,
             ): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decode(bytes, era)
 
+            /**
+             * Decodes a complete standalone transaction (or matching HFC `[hfc_tag, tx]` envelope) from [bytes]
+             * under [era] rules and custom [config], retaining the exact wire slice in [KeepRaw].
+             *
+             * @param bytes Complete CBOR-encoded transaction bytes.
+             * @param era Target Shelley through Dijkstra ledger era.
+             * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+             * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+             * @throws CborException If [era] is [CardanoEra.BYRON], or if [bytes] is malformed, has trailing data,
+             * or violates [era] rules.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun decode(
@@ -1279,10 +1923,27 @@ public class CardanoTransaction
                 config: CborDecoderConfig,
             ): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decode(bytes, era, config)
 
+            /**
+             * Decodes a complete standalone transaction (or HFC `[hfc_tag, tx]` envelope) from [buffer],
+             * advancing the buffer position to its limit and retaining the exact wire slice in [KeepRaw].
+             *
+             * @param buffer Readable buffer containing a complete CBOR-encoded transaction.
+             * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+             * @throws CborException If [buffer] is malformed, has trailing data, or represents an unsupported Byron transaction.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun decode(buffer: LongByteBuffer): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decode(buffer)
 
+            /**
+             * Decodes a complete standalone transaction (or HFC `[hfc_tag, tx]` envelope) from [buffer]
+             * using explicit [config], advancing the buffer position to its limit and retaining the exact wire slice in [KeepRaw].
+             *
+             * @param buffer Readable buffer containing a complete CBOR-encoded transaction.
+             * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+             * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+             * @throws CborException If [buffer] is malformed, has trailing data, or represents an unsupported Byron transaction.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun decode(
@@ -1290,6 +1951,16 @@ public class CardanoTransaction
                 config: CborDecoderConfig,
             ): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decode(buffer, config)
 
+            /**
+             * Decodes a complete standalone transaction (or matching HFC `[hfc_tag, tx]` envelope) from [buffer]
+             * under [era] rules, advancing the buffer position to its limit and retaining the exact wire slice in [KeepRaw].
+             *
+             * @param buffer Readable buffer containing a complete CBOR-encoded transaction.
+             * @param era Target Shelley through Dijkstra ledger era.
+             * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+             * @throws CborException If [era] is [CardanoEra.BYRON], or if [buffer] is malformed, has trailing data,
+             * or violates [era] rules.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun decode(
@@ -1297,6 +1968,17 @@ public class CardanoTransaction
                 era: CardanoEra,
             ): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decode(buffer, era)
 
+            /**
+             * Decodes a complete standalone transaction (or matching HFC `[hfc_tag, tx]` envelope) from [buffer]
+             * under [era] rules and custom [config], advancing the buffer position to its limit.
+             *
+             * @param buffer Readable buffer containing a complete CBOR-encoded transaction.
+             * @param era Target Shelley through Dijkstra ledger era.
+             * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+             * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+             * @throws CborException If [era] is [CardanoEra.BYRON], or if [buffer] is malformed, has trailing data,
+             * or violates [era] rules.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun decode(
@@ -1305,10 +1987,27 @@ public class CardanoTransaction
                 config: CborDecoderConfig,
             ): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decode(buffer, era, config)
 
+            /**
+             * Decodes the first transaction (or HFC `[hfc_tag, tx]` envelope) from [bytes], ignoring any trailing
+             * bytes and auto-detecting the era.
+             *
+             * @param bytes CBOR bytes starting with an encoded transaction.
+             * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+             * @throws CborException If the leading transaction is malformed or represents an unsupported Byron transaction.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun decodeFirst(bytes: ByteArray): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decodeFirst(bytes)
 
+            /**
+             * Decodes the first transaction (or HFC `[hfc_tag, tx]` envelope) from [bytes] under explicit [config],
+             * ignoring any trailing bytes and auto-detecting the era.
+             *
+             * @param bytes CBOR bytes starting with an encoded transaction.
+             * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+             * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+             * @throws CborException If the leading transaction is malformed or represents an unsupported Byron transaction.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun decodeFirst(
@@ -1316,6 +2015,16 @@ public class CardanoTransaction
                 config: CborDecoderConfig,
             ): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decodeFirst(bytes, config)
 
+            /**
+             * Decodes the first transaction (or matching HFC `[hfc_tag, tx]` envelope) from [bytes] under [era] rules,
+             * ignoring any trailing bytes.
+             *
+             * @param bytes CBOR bytes starting with an encoded transaction.
+             * @param era Target Shelley through Dijkstra ledger era.
+             * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+             * @throws CborException If [era] is [CardanoEra.BYRON], or if the leading transaction is malformed
+             * or violates [era] rules.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun decodeFirst(
@@ -1323,6 +2032,17 @@ public class CardanoTransaction
                 era: CardanoEra,
             ): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decodeFirst(bytes, era)
 
+            /**
+             * Decodes the first transaction (or matching HFC `[hfc_tag, tx]` envelope) from [bytes] under [era] rules
+             * and custom [config], ignoring any trailing bytes.
+             *
+             * @param bytes CBOR bytes starting with an encoded transaction.
+             * @param era Target Shelley through Dijkstra ledger era.
+             * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+             * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+             * @throws CborException If [era] is [CardanoEra.BYRON], or if the leading transaction is malformed
+             * or violates [era] rules.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun decodeFirst(
@@ -1331,10 +2051,27 @@ public class CardanoTransaction
                 config: CborDecoderConfig,
             ): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decodeFirst(bytes, era, config)
 
+            /**
+             * Decodes the first transaction (or HFC `[hfc_tag, tx]` envelope) from [buffer], advancing the buffer
+             * position past the consumed transaction while leaving trailing bytes unread.
+             *
+             * @param buffer Readable buffer starting with an encoded transaction.
+             * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+             * @throws CborException If the leading transaction is malformed or represents an unsupported Byron transaction.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun decodeFirst(buffer: LongByteBuffer): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decodeFirst(buffer)
 
+            /**
+             * Decodes the first transaction (or HFC `[hfc_tag, tx]` envelope) from [buffer] under explicit [config],
+             * advancing the buffer position past the consumed transaction while leaving trailing bytes unread.
+             *
+             * @param buffer Readable buffer starting with an encoded transaction.
+             * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+             * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+             * @throws CborException If the leading transaction is malformed or represents an unsupported Byron transaction.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun decodeFirst(
@@ -1342,6 +2079,16 @@ public class CardanoTransaction
                 config: CborDecoderConfig,
             ): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decodeFirst(buffer, config)
 
+            /**
+             * Decodes the first transaction (or matching HFC `[hfc_tag, tx]` envelope) from [buffer] under [era] rules,
+             * advancing the buffer position past the consumed transaction while leaving trailing bytes unread.
+             *
+             * @param buffer Readable buffer starting with an encoded transaction.
+             * @param era Target Shelley through Dijkstra ledger era.
+             * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+             * @throws CborException If [era] is [CardanoEra.BYRON], or if the leading transaction is malformed
+             * or violates [era] rules.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun decodeFirst(
@@ -1349,6 +2096,17 @@ public class CardanoTransaction
                 era: CardanoEra,
             ): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decodeFirst(buffer, era)
 
+            /**
+             * Decodes the first transaction (or matching HFC `[hfc_tag, tx]` envelope) from [buffer] under [era] rules
+             * and custom [config], advancing the buffer position past the consumed transaction.
+             *
+             * @param buffer Readable buffer starting with an encoded transaction.
+             * @param era Target Shelley through Dijkstra ledger era.
+             * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+             * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+             * @throws CborException If [era] is [CardanoEra.BYRON], or if the leading transaction is malformed
+             * or violates [era] rules.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun decodeFirst(
@@ -1357,10 +2115,25 @@ public class CardanoTransaction
                 config: CborDecoderConfig,
             ): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decodeFirst(buffer, era, config)
 
+            /**
+             * Decodes a standalone transaction [CborDataItem] (or HFC `[hfc_tag, tx]` envelope), auto-detecting the era.
+             *
+             * @param item Parsed CBOR transaction tuple or HFC wrapper.
+             * @return Decoded [CardanoTransaction].
+             * @throws CborException If [item] is malformed or represents an unsupported Byron transaction.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun fromDataItem(item: CborDataItem): CardanoTransaction = CardanoTransactionReader.fromDataItem(item)
 
+            /**
+             * Decodes a standalone transaction [CborDataItem] (or matching HFC `[hfc_tag, tx]` envelope) under [era] rules.
+             *
+             * @param item Parsed CBOR transaction tuple or HFC wrapper.
+             * @param era Target Shelley through Dijkstra ledger era.
+             * @return Decoded [CardanoTransaction].
+             * @throws CborException If [era] is [CardanoEra.BYRON], or if [item] is malformed or violates [era] rules.
+             */
             @JvmStatic
             @Throws(CborException::class)
             public fun fromDataItem(
@@ -1371,27 +2144,42 @@ public class CardanoTransaction
     }
 
 /**
- * Read-only multi-era Cardano transaction and block-transaction reader supporting:
- * - Shelley..Mary 3-element transactions `[transaction_body, transaction_witness_set, auxiliary_data / nil]`
- * - Alonzo..Conway 4-element transactions `[transaction_body, transaction_witness_set, is_valid : bool, auxiliary_data / nil]`
- *   and 3-element transactions `[transaction_body, transaction_witness_set, auxiliary_data / nil]`
+ * Read-only multi-era Cardano transaction and block-transaction reader spanning Shelley through Dijkstra eras.
+ *
+ * Supported wire layouts include:
+ * - Shelley through Mary 3-element transactions `[transaction_body, transaction_witness_set, auxiliary_data / nil]`.
+ * - Alonzo through Conway 4-element transactions `[transaction_body, transaction_witness_set, is_valid : bool, auxiliary_data / nil]`
+ *   and 3-element transactions `[transaction_body, transaction_witness_set, auxiliary_data / nil]`.
  * - Dijkstra 4-element `block_transaction` (`[transaction_body, transaction_witness_set, auxiliary_data / nil, is_valid : bool]`)
- *   and 3- or 4-element `mempool_transaction` (`[body, wits, aux/nil]` or `[body, wits, true, aux/nil]`)
- * - HardForkCombinator `[hfc_tag, tx]` and `[hfc_tag, block]` envelopes (`hfc_tag` in `2..8` via [CardanoEra.fromHfcBlockTag]).
+ *   and 3- or 4-element `mempool_transaction` (`[body, wits, aux/nil]` or `[body, wits, true, aux/nil]`).
+ * - HardForkCombinator `[hfc_tag, tx]` and `[hfc_tag, block]` envelopes (`hfc_tag` in `2` through `8` via [CardanoEra.fromHfcBlockTag]).
  *
  * Retains exact [KeepRaw] wire slices on [CardanoTransaction.body] and [CardanoTransaction.auxiliaryData] so callers
  * can compute external digests (such as `Blake2b-256` transaction IDs) outside `kotlinx-cbor`.
  */
 public object CardanoTransactionReader {
     /**
-     * Decodes a standalone transaction (or HFC-wrapped `[hfc_tag, tx]` envelope), auto-detecting HFC era tags
-     * or Dijkstra layout features and defaulting to [CardanoEra.CONWAY] otherwise.
+     * Decodes a complete standalone transaction (or HFC-wrapped `[hfc_tag, tx]` envelope) from [bytes],
+     * auto-detecting HFC era tags or Dijkstra layout features and defaulting to [CardanoEra.CONWAY] otherwise.
+     *
+     * @param bytes Complete CBOR-encoded transaction bytes.
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If [bytes] is malformed, has trailing data, or represents an unsupported Byron transaction.
      */
     @JvmStatic
     @Throws(CborException::class)
     public fun decode(bytes: ByteArray): KeepRaw<CardanoTransaction> =
         CardanoStreamDecoders.decodeTransactionAuto(bytes)
 
+    /**
+     * Decodes a complete standalone transaction (or HFC-wrapped `[hfc_tag, tx]` envelope) from [bytes]
+     * under explicit [config], auto-detecting the era and defaulting to [CardanoEra.CONWAY] otherwise.
+     *
+     * @param bytes Complete CBOR-encoded transaction bytes.
+     * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If [bytes] is malformed, has trailing data, or represents an unsupported Byron transaction.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decode(
@@ -1400,7 +2188,14 @@ public object CardanoTransactionReader {
     ): KeepRaw<CardanoTransaction> = CardanoStreamDecoders.decodeTransactionAuto(bytes, explicitConfig = config)
 
     /**
-     * Decodes a standalone transaction (or matching HFC-wrapped `[hfc_tag, tx]` envelope) under [era] rules.
+     * Decodes a complete standalone transaction (or matching HFC-wrapped `[hfc_tag, tx]` envelope) from [bytes]
+     * under [era] rules.
+     *
+     * @param bytes Complete CBOR-encoded transaction bytes.
+     * @param era Target Shelley through Dijkstra ledger era.
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If [era] is [CardanoEra.BYRON], or if [bytes] is malformed, has trailing data,
+     * or violates [era] rules.
      */
     @JvmStatic
     @Throws(CborException::class)
@@ -1409,6 +2204,17 @@ public object CardanoTransactionReader {
         era: CardanoEra,
     ): KeepRaw<CardanoTransaction> = CardanoStreamDecoders.decodeTransactionForEra(bytes, era, explicitConfig = null)
 
+    /**
+     * Decodes a complete standalone transaction (or matching HFC-wrapped `[hfc_tag, tx]` envelope) from [bytes]
+     * under [era] rules and custom [config].
+     *
+     * @param bytes Complete CBOR-encoded transaction bytes.
+     * @param era Target Shelley through Dijkstra ledger era.
+     * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If [era] is [CardanoEra.BYRON], or if [bytes] is malformed, has trailing data,
+     * or violates [era] rules.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decode(
@@ -1417,11 +2223,28 @@ public object CardanoTransactionReader {
         config: CborDecoderConfig,
     ): KeepRaw<CardanoTransaction> = CardanoStreamDecoders.decodeTransactionForEra(bytes, era, explicitConfig = config)
 
+    /**
+     * Decodes a complete standalone transaction (or HFC-wrapped `[hfc_tag, tx]` envelope) from [buffer],
+     * advancing the buffer position to its limit and auto-detecting the era.
+     *
+     * @param buffer Readable buffer containing a complete CBOR-encoded transaction.
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If [buffer] is malformed, has trailing data, or represents an unsupported Byron transaction.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decode(buffer: LongByteBuffer): KeepRaw<CardanoTransaction> =
         CardanoStreamDecoders.decodeTransactionAuto(buffer)
 
+    /**
+     * Decodes a complete standalone transaction (or HFC-wrapped `[hfc_tag, tx]` envelope) from [buffer]
+     * under explicit [config], advancing the buffer position to its limit and auto-detecting the era.
+     *
+     * @param buffer Readable buffer containing a complete CBOR-encoded transaction.
+     * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If [buffer] is malformed, has trailing data, or represents an unsupported Byron transaction.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decode(
@@ -1429,6 +2252,16 @@ public object CardanoTransactionReader {
         config: CborDecoderConfig,
     ): KeepRaw<CardanoTransaction> = CardanoStreamDecoders.decodeTransactionAuto(buffer, explicitConfig = config)
 
+    /**
+     * Decodes a complete standalone transaction (or matching HFC-wrapped `[hfc_tag, tx]` envelope) from [buffer]
+     * under [era] rules, advancing the buffer position to its limit.
+     *
+     * @param buffer Readable buffer containing a complete CBOR-encoded transaction.
+     * @param era Target Shelley through Dijkstra ledger era.
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If [era] is [CardanoEra.BYRON], or if [buffer] is malformed, has trailing data,
+     * or violates [era] rules.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decode(
@@ -1436,6 +2269,17 @@ public object CardanoTransactionReader {
         era: CardanoEra,
     ): KeepRaw<CardanoTransaction> = CardanoStreamDecoders.decodeTransactionForEra(buffer, era, explicitConfig = null)
 
+    /**
+     * Decodes a complete standalone transaction (or matching HFC-wrapped `[hfc_tag, tx]` envelope) from [buffer]
+     * under [era] rules and custom [config], advancing the buffer position to its limit.
+     *
+     * @param buffer Readable buffer containing a complete CBOR-encoded transaction.
+     * @param era Target Shelley through Dijkstra ledger era.
+     * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If [era] is [CardanoEra.BYRON], or if [buffer] is malformed, has trailing data,
+     * or violates [era] rules.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decode(
@@ -1444,11 +2288,28 @@ public object CardanoTransactionReader {
         config: CborDecoderConfig,
     ): KeepRaw<CardanoTransaction> = CardanoStreamDecoders.decodeTransactionForEra(buffer, era, explicitConfig = config)
 
+    /**
+     * Decodes the first standalone transaction (or HFC-wrapped `[hfc_tag, tx]` envelope) from [bytes],
+     * ignoring any trailing bytes and auto-detecting the era.
+     *
+     * @param bytes CBOR bytes starting with an encoded transaction.
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If the leading transaction is malformed or represents an unsupported Byron transaction.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeFirst(bytes: ByteArray): KeepRaw<CardanoTransaction> =
         CardanoStreamDecoders.decodeTransactionAuto(bytes, explicitConfig = null, requireFullInput = false)
 
+    /**
+     * Decodes the first standalone transaction (or HFC-wrapped `[hfc_tag, tx]` envelope) from [bytes]
+     * under explicit [config], ignoring any trailing bytes and auto-detecting the era.
+     *
+     * @param bytes CBOR bytes starting with an encoded transaction.
+     * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If the leading transaction is malformed or represents an unsupported Byron transaction.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeFirst(
@@ -1457,6 +2318,16 @@ public object CardanoTransactionReader {
     ): KeepRaw<CardanoTransaction> =
         CardanoStreamDecoders.decodeTransactionAuto(bytes, explicitConfig = config, requireFullInput = false)
 
+    /**
+     * Decodes the first standalone transaction (or matching HFC-wrapped `[hfc_tag, tx]` envelope) from [bytes]
+     * under [era] rules, ignoring any trailing bytes.
+     *
+     * @param bytes CBOR bytes starting with an encoded transaction.
+     * @param era Target Shelley through Dijkstra ledger era.
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If [era] is [CardanoEra.BYRON], or if the leading transaction is malformed
+     * or violates [era] rules.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeFirst(
@@ -1465,6 +2336,17 @@ public object CardanoTransactionReader {
     ): KeepRaw<CardanoTransaction> =
         CardanoStreamDecoders.decodeTransactionForEra(bytes, era, explicitConfig = null, requireFullInput = false)
 
+    /**
+     * Decodes the first standalone transaction (or matching HFC-wrapped `[hfc_tag, tx]` envelope) from [bytes]
+     * under [era] rules and custom [config], ignoring any trailing bytes.
+     *
+     * @param bytes CBOR bytes starting with an encoded transaction.
+     * @param era Target Shelley through Dijkstra ledger era.
+     * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If [era] is [CardanoEra.BYRON], or if the leading transaction is malformed
+     * or violates [era] rules.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeFirst(
@@ -1474,11 +2356,28 @@ public object CardanoTransactionReader {
     ): KeepRaw<CardanoTransaction> =
         CardanoStreamDecoders.decodeTransactionForEra(bytes, era, explicitConfig = config, requireFullInput = false)
 
+    /**
+     * Decodes the first standalone transaction (or HFC-wrapped `[hfc_tag, tx]` envelope) from [buffer],
+     * advancing the buffer position past the consumed transaction while leaving trailing bytes unread.
+     *
+     * @param buffer Readable buffer starting with an encoded transaction.
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If the leading transaction is malformed or represents an unsupported Byron transaction.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeFirst(buffer: LongByteBuffer): KeepRaw<CardanoTransaction> =
         CardanoStreamDecoders.decodeTransactionAuto(buffer, explicitConfig = null, requireFullInput = false)
 
+    /**
+     * Decodes the first standalone transaction (or HFC-wrapped `[hfc_tag, tx]` envelope) from [buffer]
+     * under explicit [config], advancing the buffer position past the consumed transaction.
+     *
+     * @param buffer Readable buffer starting with an encoded transaction.
+     * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If the leading transaction is malformed or represents an unsupported Byron transaction.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeFirst(
@@ -1487,6 +2386,16 @@ public object CardanoTransactionReader {
     ): KeepRaw<CardanoTransaction> =
         CardanoStreamDecoders.decodeTransactionAuto(buffer, explicitConfig = config, requireFullInput = false)
 
+    /**
+     * Decodes the first standalone transaction (or matching HFC-wrapped `[hfc_tag, tx]` envelope) from [buffer]
+     * under [era] rules, advancing the buffer position past the consumed transaction.
+     *
+     * @param buffer Readable buffer starting with an encoded transaction.
+     * @param era Target Shelley through Dijkstra ledger era.
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If [era] is [CardanoEra.BYRON], or if the leading transaction is malformed
+     * or violates [era] rules.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeFirst(
@@ -1495,6 +2404,17 @@ public object CardanoTransactionReader {
     ): KeepRaw<CardanoTransaction> =
         CardanoStreamDecoders.decodeTransactionForEra(buffer, era, explicitConfig = null, requireFullInput = false)
 
+    /**
+     * Decodes the first standalone transaction (or matching HFC-wrapped `[hfc_tag, tx]` envelope) from [buffer]
+     * under [era] rules and custom [config], advancing the buffer position past the consumed transaction.
+     *
+     * @param buffer Readable buffer starting with an encoded transaction.
+     * @param era Target Shelley through Dijkstra ledger era.
+     * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If [era] is [CardanoEra.BYRON], or if the leading transaction is malformed
+     * or violates [era] rules.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeFirst(
@@ -1505,7 +2425,12 @@ public object CardanoTransactionReader {
         CardanoStreamDecoders.decodeTransactionForEra(buffer, era, explicitConfig = config, requireFullInput = false)
 
     /**
-     * Decodes a standalone [CborDataItem] transaction (or HFC-wrapped `[hfc_tag, tx]` envelope).
+     * Decodes a standalone [CborDataItem] transaction (or HFC-wrapped `[hfc_tag, tx]` envelope),
+     * auto-detecting HFC era tags or Dijkstra layout features and defaulting to [CardanoEra.CONWAY].
+     *
+     * @param item Parsed CBOR transaction tuple or HFC wrapper.
+     * @return Decoded [CardanoTransaction].
+     * @throws CborException If [item] is malformed or represents an unsupported Byron transaction.
      */
     @JvmStatic
     @Throws(CborException::class)
@@ -1523,7 +2448,14 @@ public object CardanoTransactionReader {
     }
 
     /**
-     * Decodes a standalone [CborDataItem] transaction (or matching HFC-wrapped `[hfc_tag, tx]` envelope) under [era] rules.
+     * Decodes a standalone [CborDataItem] transaction (or matching HFC-wrapped `[hfc_tag, tx]` envelope)
+     * under [era] rules.
+     *
+     * @param item Parsed CBOR transaction tuple or HFC wrapper.
+     * @param era Target Shelley through Dijkstra ledger era.
+     * @return Decoded [CardanoTransaction].
+     * @throws CborException If [era] is [CardanoEra.BYRON], if an HFC wrapper tag mismatches [era],
+     * or if [item] is malformed.
      */
     @JvmStatic
     @Throws(CborException::class)
@@ -1546,8 +2478,14 @@ public object CardanoTransactionReader {
     }
 
     /**
-     * Decodes a mempool transaction under [era] rules (for [CardanoEra.DIJKSTRA], strictly enforces
-     * `mempool_transaction` layout `[body, wits, aux/nil]` or `[body, wits, true, aux/nil]`).
+     * Decodes a complete mempool transaction from [bytes] under [era] rules (for [CardanoEra.DIJKSTRA],
+     * strictly enforces `mempool_transaction` layout `[body, wits, aux/nil]` or `[body, wits, true, aux/nil]`).
+     *
+     * @param bytes Complete CBOR-encoded mempool transaction bytes.
+     * @param era Target Shelley through Dijkstra ledger era (defaults to [CardanoEra.DIJKSTRA]).
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If [era] is [CardanoEra.BYRON], or if [bytes] is malformed, has trailing data,
+     * sets `is_valid` to `false`, or violates [era] mempool layout rules.
      */
     @JvmStatic
     @JvmOverloads
@@ -1557,6 +2495,15 @@ public object CardanoTransactionReader {
         era: CardanoEra = CardanoEra.DIJKSTRA,
     ): KeepRaw<CardanoTransaction> = CardanoStreamDecoders.decodeMempoolTransactionForEra(bytes, era)
 
+    /**
+     * Decodes a complete Dijkstra mempool transaction from [bytes] under custom [config].
+     *
+     * @param bytes Complete CBOR-encoded Dijkstra mempool transaction bytes.
+     * @param config Custom [CborDecoderConfig] overriding Dijkstra default decoder settings.
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If [bytes] is malformed, has trailing data, sets `is_valid` to `false`,
+     * or violates Dijkstra `mempool_transaction` rules.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeMempool(
@@ -1565,6 +2512,16 @@ public object CardanoTransactionReader {
     ): KeepRaw<CardanoTransaction> =
         CardanoStreamDecoders.decodeMempoolTransactionForEra(bytes, CardanoEra.DIJKSTRA, explicitConfig = config)
 
+    /**
+     * Decodes a complete mempool transaction from [bytes] under [era] rules and custom [config].
+     *
+     * @param bytes Complete CBOR-encoded mempool transaction bytes.
+     * @param era Target Shelley through Dijkstra ledger era.
+     * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If [era] is [CardanoEra.BYRON], or if [bytes] is malformed, has trailing data,
+     * sets `is_valid` to `false`, or violates [era] mempool layout rules.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeMempool(
@@ -1574,6 +2531,16 @@ public object CardanoTransactionReader {
     ): KeepRaw<CardanoTransaction> =
         CardanoStreamDecoders.decodeMempoolTransactionForEra(bytes, era, explicitConfig = config)
 
+    /**
+     * Decodes a complete mempool transaction from [buffer] under [era] rules, advancing the buffer position
+     * to its limit.
+     *
+     * @param buffer Readable buffer containing a complete CBOR-encoded mempool transaction.
+     * @param era Target Shelley through Dijkstra ledger era (defaults to [CardanoEra.DIJKSTRA]).
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If [era] is [CardanoEra.BYRON], or if [buffer] is malformed, has trailing data,
+     * sets `is_valid` to `false`, or violates [era] mempool layout rules.
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -1582,6 +2549,16 @@ public object CardanoTransactionReader {
         era: CardanoEra = CardanoEra.DIJKSTRA,
     ): KeepRaw<CardanoTransaction> = CardanoStreamDecoders.decodeMempoolTransactionForEra(buffer, era)
 
+    /**
+     * Decodes a complete Dijkstra mempool transaction from [buffer] under custom [config], advancing the
+     * buffer position to its limit.
+     *
+     * @param buffer Readable buffer containing a complete CBOR-encoded Dijkstra mempool transaction.
+     * @param config Custom [CborDecoderConfig] overriding Dijkstra default decoder settings.
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If [buffer] is malformed, has trailing data, sets `is_valid` to `false`,
+     * or violates Dijkstra `mempool_transaction` rules.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeMempool(
@@ -1590,6 +2567,17 @@ public object CardanoTransactionReader {
     ): KeepRaw<CardanoTransaction> =
         CardanoStreamDecoders.decodeMempoolTransactionForEra(buffer, CardanoEra.DIJKSTRA, explicitConfig = config)
 
+    /**
+     * Decodes a complete mempool transaction from [buffer] under [era] rules and custom [config], advancing
+     * the buffer position to its limit.
+     *
+     * @param buffer Readable buffer containing a complete CBOR-encoded mempool transaction.
+     * @param era Target Shelley through Dijkstra ledger era.
+     * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If [era] is [CardanoEra.BYRON], or if [buffer] is malformed, has trailing data,
+     * sets `is_valid` to `false`, or violates [era] mempool layout rules.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeMempool(
@@ -1599,6 +2587,15 @@ public object CardanoTransactionReader {
     ): KeepRaw<CardanoTransaction> =
         CardanoStreamDecoders.decodeMempoolTransactionForEra(buffer, era, explicitConfig = config)
 
+    /**
+     * Decodes the first mempool transaction from [bytes] under [era] rules, ignoring any trailing bytes.
+     *
+     * @param bytes CBOR bytes starting with an encoded mempool transaction.
+     * @param era Target Shelley through Dijkstra ledger era (defaults to [CardanoEra.DIJKSTRA]).
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If [era] is [CardanoEra.BYRON], or if the leading transaction is malformed,
+     * sets `is_valid` to `false`, or violates [era] mempool layout rules.
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -1608,6 +2605,15 @@ public object CardanoTransactionReader {
     ): KeepRaw<CardanoTransaction> =
         CardanoStreamDecoders.decodeMempoolTransactionForEra(bytes, era, explicitConfig = null, requireFullInput = false)
 
+    /**
+     * Decodes the first Dijkstra mempool transaction from [bytes] under custom [config], ignoring any trailing bytes.
+     *
+     * @param bytes CBOR bytes starting with an encoded Dijkstra mempool transaction.
+     * @param config Custom [CborDecoderConfig] overriding Dijkstra default decoder settings.
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If the leading transaction is malformed, sets `is_valid` to `false`,
+     * or violates Dijkstra `mempool_transaction` rules.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeFirstMempool(
@@ -1621,6 +2627,16 @@ public object CardanoTransactionReader {
             requireFullInput = false,
         )
 
+    /**
+     * Decodes the first mempool transaction from [bytes] under [era] rules and custom [config], ignoring trailing bytes.
+     *
+     * @param bytes CBOR bytes starting with an encoded mempool transaction.
+     * @param era Target Shelley through Dijkstra ledger era.
+     * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If [era] is [CardanoEra.BYRON], or if the leading transaction is malformed,
+     * sets `is_valid` to `false`, or violates [era] mempool layout rules.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeFirstMempool(
@@ -1635,6 +2651,16 @@ public object CardanoTransactionReader {
             requireFullInput = false,
         )
 
+    /**
+     * Decodes the first mempool transaction from [buffer] under [era] rules, advancing the buffer position
+     * past the consumed transaction while leaving trailing bytes unread.
+     *
+     * @param buffer Readable buffer starting with an encoded mempool transaction.
+     * @param era Target Shelley through Dijkstra ledger era (defaults to [CardanoEra.DIJKSTRA]).
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If [era] is [CardanoEra.BYRON], or if the leading transaction is malformed,
+     * sets `is_valid` to `false`, or violates [era] mempool layout rules.
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -1644,6 +2670,16 @@ public object CardanoTransactionReader {
     ): KeepRaw<CardanoTransaction> =
         CardanoStreamDecoders.decodeMempoolTransactionForEra(buffer, era, explicitConfig = null, requireFullInput = false)
 
+    /**
+     * Decodes the first Dijkstra mempool transaction from [buffer] under custom [config], advancing the
+     * buffer position past the consumed transaction while leaving trailing bytes unread.
+     *
+     * @param buffer Readable buffer starting with an encoded Dijkstra mempool transaction.
+     * @param config Custom [CborDecoderConfig] overriding Dijkstra default decoder settings.
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If the leading transaction is malformed, sets `is_valid` to `false`,
+     * or violates Dijkstra `mempool_transaction` rules.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeFirstMempool(
@@ -1657,6 +2693,17 @@ public object CardanoTransactionReader {
             requireFullInput = false,
         )
 
+    /**
+     * Decodes the first mempool transaction from [buffer] under [era] rules and custom [config], advancing
+     * the buffer position past the consumed transaction while leaving trailing bytes unread.
+     *
+     * @param buffer Readable buffer starting with an encoded mempool transaction.
+     * @param era Target Shelley through Dijkstra ledger era.
+     * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+     * @return Decoded [CardanoTransaction] wrapped in [KeepRaw].
+     * @throws CborException If [era] is [CardanoEra.BYRON], or if the leading transaction is malformed,
+     * sets `is_valid` to `false`, or violates [era] mempool layout rules.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeFirstMempool(
@@ -1672,7 +2719,12 @@ public object CardanoTransactionReader {
         )
 
     /**
-     * Decodes a mempool transaction [CborDataItem] under [era] rules.
+     * Decodes a mempool transaction [CborDataItem] under [era] rules, rejecting `is_valid = false`.
+     *
+     * @param item Parsed CBOR mempool transaction tuple.
+     * @param era Target Shelley through Dijkstra ledger era (defaults to [CardanoEra.DIJKSTRA]).
+     * @return Decoded [CardanoTransaction] with [CardanoTransaction.isValid] equal to `true`.
+     * @throws CborException If [era] is [CardanoEra.BYRON], if `is_valid` is `false`, or if [item] violates [era] mempool rules.
      */
     @JvmStatic
     @JvmOverloads
@@ -1695,8 +2747,13 @@ public object CardanoTransactionReader {
     }
 
     /**
-     * Decodes all transactions from a Shelley..Dijkstra block or HFC-wrapped `[hfc_tag, block]` envelope,
-     * selecting the era-appropriate [technology.westberg.kotlinx.cbor.CborDecoderConfig] before parsing the block.
+     * Decodes all transactions from a complete Shelley through Dijkstra block or HFC-wrapped `[hfc_tag, block]`
+     * envelope, selecting the era-appropriate [CborDecoderConfig] before parsing the block.
+     *
+     * @param bytes Complete CBOR-encoded block or HFC block envelope bytes.
+     * @return Ordered list of decoded [CardanoTransaction] instances contained in the block.
+     * @throws CborException If [bytes] is malformed, has trailing data, represents a Byron block,
+     * or fails block or transaction validation.
      */
     @JvmStatic
     @Throws(CborException::class)
@@ -1704,8 +2761,14 @@ public object CardanoTransactionReader {
         CardanoStreamDecoders.decodeBlockTransactionsAuto(bytes, explicitConfig = null)
 
     /**
-     * Decodes all transactions from a Shelley..Dijkstra block or HFC-wrapped `[hfc_tag, block]` envelope
-     * using an explicit [config].
+     * Decodes all transactions from a complete Shelley through Dijkstra block or HFC-wrapped `[hfc_tag, block]`
+     * envelope using an explicit [config].
+     *
+     * @param bytes Complete CBOR-encoded block or HFC block envelope bytes.
+     * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+     * @return Ordered list of decoded [CardanoTransaction] instances contained in the block.
+     * @throws CborException If [bytes] is malformed, has trailing data, represents a Byron block,
+     * or fails block or transaction validation.
      */
     @JvmStatic
     @Throws(CborException::class)
@@ -1715,8 +2778,14 @@ public object CardanoTransactionReader {
     ): List<CardanoTransaction> = CardanoStreamDecoders.decodeBlockTransactionsAuto(bytes, explicitConfig = config)
 
     /**
-     * Decodes all transactions from a Shelley..Dijkstra block (or matching HFC-wrapped `[hfc_tag, block]` envelope)
-     * under [era] rules.
+     * Decodes all transactions from a complete Shelley through Dijkstra block (or matching HFC-wrapped
+     * `[hfc_tag, block]` envelope) under [era] rules.
+     *
+     * @param bytes Complete CBOR-encoded block or HFC block envelope bytes.
+     * @param era Target Shelley through Dijkstra ledger era.
+     * @return Ordered list of decoded [CardanoTransaction] instances contained in the block.
+     * @throws CborException If [era] is [CardanoEra.BYRON], or if [bytes] is malformed, has trailing data,
+     * or violates [era] block rules.
      */
     @JvmStatic
     @Throws(CborException::class)
@@ -1726,8 +2795,15 @@ public object CardanoTransactionReader {
     ): List<CardanoTransaction> = CardanoStreamDecoders.decodeBlockTransactionsForEra(bytes, era, era.readerDecoderConfig)
 
     /**
-     * Decodes all transactions from a Shelley..Dijkstra block (or matching HFC-wrapped `[hfc_tag, block]` envelope)
-     * under [era] rules and custom [config].
+     * Decodes all transactions from a complete Shelley through Dijkstra block (or matching HFC-wrapped
+     * `[hfc_tag, block]` envelope) under [era] rules and custom [config].
+     *
+     * @param bytes Complete CBOR-encoded block or HFC block envelope bytes.
+     * @param era Target Shelley through Dijkstra ledger era.
+     * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+     * @return Ordered list of decoded [CardanoTransaction] instances contained in the block.
+     * @throws CborException If [era] is [CardanoEra.BYRON], or if [bytes] is malformed, has trailing data,
+     * or violates [era] block rules.
      */
     @JvmStatic
     @Throws(CborException::class)
@@ -1737,11 +2813,30 @@ public object CardanoTransactionReader {
         config: CborDecoderConfig,
     ): List<CardanoTransaction> = CardanoStreamDecoders.decodeBlockTransactionsForEra(bytes, era, config)
 
+    /**
+     * Decodes all transactions from a complete Shelley through Dijkstra block or HFC-wrapped `[hfc_tag, block]`
+     * envelope in [buffer], advancing the buffer position to its limit.
+     *
+     * @param buffer Readable buffer containing a complete CBOR-encoded block or HFC block envelope.
+     * @return Ordered list of decoded [CardanoTransaction] instances contained in the block.
+     * @throws CborException If [buffer] is malformed, has trailing data, represents a Byron block,
+     * or fails block or transaction validation.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeBlockTransactions(buffer: LongByteBuffer): List<CardanoTransaction> =
         CardanoStreamDecoders.decodeBlockTransactionsAuto(buffer, explicitConfig = null)
 
+    /**
+     * Decodes all transactions from a complete Shelley through Dijkstra block or HFC-wrapped `[hfc_tag, block]`
+     * envelope in [buffer] using an explicit [config], advancing the buffer position to its limit.
+     *
+     * @param buffer Readable buffer containing a complete CBOR-encoded block or HFC block envelope.
+     * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+     * @return Ordered list of decoded [CardanoTransaction] instances contained in the block.
+     * @throws CborException If [buffer] is malformed, has trailing data, represents a Byron block,
+     * or fails block or transaction validation.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeBlockTransactions(
@@ -1749,6 +2844,16 @@ public object CardanoTransactionReader {
         config: CborDecoderConfig,
     ): List<CardanoTransaction> = CardanoStreamDecoders.decodeBlockTransactionsAuto(buffer, explicitConfig = config)
 
+    /**
+     * Decodes all transactions from a complete Shelley through Dijkstra block (or matching HFC-wrapped
+     * `[hfc_tag, block]` envelope) in [buffer] under [era] rules, advancing the buffer position to its limit.
+     *
+     * @param buffer Readable buffer containing a complete CBOR-encoded block or HFC block envelope.
+     * @param era Target Shelley through Dijkstra ledger era.
+     * @return Ordered list of decoded [CardanoTransaction] instances contained in the block.
+     * @throws CborException If [era] is [CardanoEra.BYRON], or if [buffer] is malformed, has trailing data,
+     * or violates [era] block rules.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeBlockTransactions(
@@ -1756,6 +2861,18 @@ public object CardanoTransactionReader {
         era: CardanoEra,
     ): List<CardanoTransaction> = CardanoStreamDecoders.decodeBlockTransactionsForEra(buffer, era, era.readerDecoderConfig)
 
+    /**
+     * Decodes all transactions from a complete Shelley through Dijkstra block (or matching HFC-wrapped
+     * `[hfc_tag, block]` envelope) in [buffer] under [era] rules and custom [config], advancing the buffer
+     * position to its limit.
+     *
+     * @param buffer Readable buffer containing a complete CBOR-encoded block or HFC block envelope.
+     * @param era Target Shelley through Dijkstra ledger era.
+     * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+     * @return Ordered list of decoded [CardanoTransaction] instances contained in the block.
+     * @throws CborException If [era] is [CardanoEra.BYRON], or if [buffer] is malformed, has trailing data,
+     * or violates [era] block rules.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeBlockTransactions(
@@ -1764,11 +2881,28 @@ public object CardanoTransactionReader {
         config: CborDecoderConfig,
     ): List<CardanoTransaction> = CardanoStreamDecoders.decodeBlockTransactionsForEra(buffer, era, config)
 
+    /**
+     * Decodes all transactions from the first Shelley through Dijkstra block (or HFC-wrapped `[hfc_tag, block]`
+     * envelope) in [bytes], ignoring any trailing bytes after the block.
+     *
+     * @param bytes CBOR bytes starting with an encoded block or HFC block envelope.
+     * @return Ordered list of decoded [CardanoTransaction] instances contained in the leading block.
+     * @throws CborException If the leading block is malformed, represents a Byron block, or fails validation.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeFirstBlockTransactions(bytes: ByteArray): List<CardanoTransaction> =
         CardanoStreamDecoders.decodeBlockTransactionsAuto(bytes, explicitConfig = null, requireFullInput = false)
 
+    /**
+     * Decodes all transactions from the first Shelley through Dijkstra block (or HFC-wrapped `[hfc_tag, block]`
+     * envelope) in [bytes] under explicit [config], ignoring any trailing bytes after the block.
+     *
+     * @param bytes CBOR bytes starting with an encoded block or HFC block envelope.
+     * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+     * @return Ordered list of decoded [CardanoTransaction] instances contained in the leading block.
+     * @throws CborException If the leading block is malformed, represents a Byron block, or fails validation.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeFirstBlockTransactions(
@@ -1777,6 +2911,15 @@ public object CardanoTransactionReader {
     ): List<CardanoTransaction> =
         CardanoStreamDecoders.decodeBlockTransactionsAuto(bytes, explicitConfig = config, requireFullInput = false)
 
+    /**
+     * Decodes all transactions from the first Shelley through Dijkstra block (or matching HFC-wrapped
+     * `[hfc_tag, block]` envelope) in [bytes] under [era] rules, ignoring any trailing bytes.
+     *
+     * @param bytes CBOR bytes starting with an encoded block or HFC block envelope.
+     * @param era Target Shelley through Dijkstra ledger era.
+     * @return Ordered list of decoded [CardanoTransaction] instances contained in the leading block.
+     * @throws CborException If [era] is [CardanoEra.BYRON], or if the leading block is malformed or violates [era] rules.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeFirstBlockTransactions(
@@ -1785,6 +2928,16 @@ public object CardanoTransactionReader {
     ): List<CardanoTransaction> =
         CardanoStreamDecoders.decodeBlockTransactionsForEra(bytes, era, era.readerDecoderConfig, requireFullInput = false)
 
+    /**
+     * Decodes all transactions from the first Shelley through Dijkstra block (or matching HFC-wrapped
+     * `[hfc_tag, block]` envelope) in [bytes] under [era] rules and custom [config], ignoring any trailing bytes.
+     *
+     * @param bytes CBOR bytes starting with an encoded block or HFC block envelope.
+     * @param era Target Shelley through Dijkstra ledger era.
+     * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+     * @return Ordered list of decoded [CardanoTransaction] instances contained in the leading block.
+     * @throws CborException If [era] is [CardanoEra.BYRON], or if the leading block is malformed or violates [era] rules.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeFirstBlockTransactions(
@@ -1794,11 +2947,28 @@ public object CardanoTransactionReader {
     ): List<CardanoTransaction> =
         CardanoStreamDecoders.decodeBlockTransactionsForEra(bytes, era, config, requireFullInput = false)
 
+    /**
+     * Decodes all transactions from the first Shelley through Dijkstra block (or HFC-wrapped `[hfc_tag, block]`
+     * envelope) in [buffer], advancing the buffer position past the consumed block while leaving trailing bytes unread.
+     *
+     * @param buffer Readable buffer starting with an encoded block or HFC block envelope.
+     * @return Ordered list of decoded [CardanoTransaction] instances contained in the leading block.
+     * @throws CborException If the leading block is malformed, represents a Byron block, or fails validation.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeFirstBlockTransactions(buffer: LongByteBuffer): List<CardanoTransaction> =
         CardanoStreamDecoders.decodeBlockTransactionsAuto(buffer, explicitConfig = null, requireFullInput = false)
 
+    /**
+     * Decodes all transactions from the first Shelley through Dijkstra block (or HFC-wrapped `[hfc_tag, block]`
+     * envelope) in [buffer] under explicit [config], advancing the buffer position past the consumed block.
+     *
+     * @param buffer Readable buffer starting with an encoded block or HFC block envelope.
+     * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+     * @return Ordered list of decoded [CardanoTransaction] instances contained in the leading block.
+     * @throws CborException If the leading block is malformed, represents a Byron block, or fails validation.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeFirstBlockTransactions(
@@ -1807,6 +2977,15 @@ public object CardanoTransactionReader {
     ): List<CardanoTransaction> =
         CardanoStreamDecoders.decodeBlockTransactionsAuto(buffer, explicitConfig = config, requireFullInput = false)
 
+    /**
+     * Decodes all transactions from the first Shelley through Dijkstra block (or matching HFC-wrapped
+     * `[hfc_tag, block]` envelope) in [buffer] under [era] rules, advancing the buffer position past the consumed block.
+     *
+     * @param buffer Readable buffer starting with an encoded block or HFC block envelope.
+     * @param era Target Shelley through Dijkstra ledger era.
+     * @return Ordered list of decoded [CardanoTransaction] instances contained in the leading block.
+     * @throws CborException If [era] is [CardanoEra.BYRON], or if the leading block is malformed or violates [era] rules.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeFirstBlockTransactions(
@@ -1815,6 +2994,17 @@ public object CardanoTransactionReader {
     ): List<CardanoTransaction> =
         CardanoStreamDecoders.decodeBlockTransactionsForEra(buffer, era, era.readerDecoderConfig, requireFullInput = false)
 
+    /**
+     * Decodes all transactions from the first Shelley through Dijkstra block (or matching HFC-wrapped
+     * `[hfc_tag, block]` envelope) in [buffer] under [era] rules and custom [config], advancing the buffer
+     * position past the consumed block.
+     *
+     * @param buffer Readable buffer starting with an encoded block or HFC block envelope.
+     * @param era Target Shelley through Dijkstra ledger era.
+     * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+     * @return Ordered list of decoded [CardanoTransaction] instances contained in the leading block.
+     * @throws CborException If [era] is [CardanoEra.BYRON], or if the leading block is malformed or violates [era] rules.
+     */
     @JvmStatic
     @Throws(CborException::class)
     public fun decodeFirstBlockTransactions(
@@ -1825,7 +3015,16 @@ public object CardanoTransactionReader {
         CardanoStreamDecoders.decodeBlockTransactionsForEra(buffer, era, config, requireFullInput = false)
 
     /**
-     * Decodes all transactions from a parsed Shelley..Dijkstra block [CborDataItem] or HFC `[hfc_tag, block]` envelope.
+     * Decodes all transactions from a parsed Shelley through Dijkstra block [CborDataItem] or HFC `[hfc_tag, block]` envelope.
+     *
+     * Automatically unwraps CBOR Tag 24 embedded blocks (`#6.24(block)`), HFC Tag 24 envelopes
+     * (`[hfc_tag, #6.24(block)]`), and BlockFetch wire frames (`[4, #6.24([hfc_tag, block])]`), while rejecting
+     * Byron blocks.
+     *
+     * @param item Parsed CBOR block, Tag 24 embedded block, HFC envelope, or BlockFetch frame.
+     * @return Ordered list of decoded [CardanoTransaction] instances contained in the block.
+     * @throws CborException If [item] represents a Byron block, uses an unsupported block arity or unknown HFC tag,
+     * or fails block or transaction validation.
      */
     @JvmStatic
     @Throws(CborException::class)
@@ -1875,8 +3074,17 @@ public object CardanoTransactionReader {
     }
 
     /**
-     * Decodes all transactions from a parsed Shelley..Dijkstra block [CborDataItem] (or matching HFC `[hfc_tag, block]` envelope)
-     * under [era] rules.
+     * Decodes all transactions from a parsed Shelley through Dijkstra block [CborDataItem] (or matching HFC
+     * `[hfc_tag, block]` envelope) under [era] rules.
+     *
+     * Unwraps `#6.24(block)`, `[hfc_tag, #6.24(block)]`, and BlockFetch `[4, #6.24([hfc_tag, block])]` wire
+     * wrappers, rejecting Byron blocks and HFC era mismatches.
+     *
+     * @param item Parsed CBOR block, Tag 24 embedded block, HFC envelope, or BlockFetch frame.
+     * @param era Target Shelley through Dijkstra ledger era.
+     * @return Ordered list of decoded [CardanoTransaction] instances contained in the block.
+     * @throws CborException If [era] is [CardanoEra.BYRON], if an HFC wrapper tag mismatches [era],
+     * or if [item] fails block or transaction validation.
      */
     @JvmStatic
     @Throws(CborException::class)

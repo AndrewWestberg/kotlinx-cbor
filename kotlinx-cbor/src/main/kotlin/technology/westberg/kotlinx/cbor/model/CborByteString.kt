@@ -23,7 +23,12 @@ private class ByteStringChunkState(
     var overflowParsedDepth: Int = 0,
 ) : ContainerAux()
 
-/** Byte strings compare by content, independently of chunk boundaries and buffer cursors. */
+/**
+ * Represents a CBOR byte string data item (major type 2), supporting definite-length and chunked indefinite-length encodings.
+ *
+ * Equality compares payload bytes independently of chunk boundaries, header encoding widths, and
+ * [LongByteBuffer] cursor positions.
+ */
 public class CborByteString
     private constructor(
         buffer: LongByteBuffer?,
@@ -37,6 +42,15 @@ public class CborByteString
         trustedSlice: Boolean,
         bufferEscaped: Boolean = false,
     ) : CborDataItem(CborMajorType.BYTE_STRING, tag, rawSlice) {
+        /**
+         * Creates a definite-length or chunked indefinite-length [CborByteString].
+         *
+         * @param buffer Optional payload [LongByteBuffer] for definite-length byte strings.
+         * @param tag Optional innermost semantic [CborTag] enclosing this byte string.
+         * @param chunked Whether to encode this byte string using CBOR indefinite-length chunked framing.
+         * @param chunkWriterFlow Optional streaming [Flow] of definite-length untagged [CborByteString] chunks.
+         * @param chunks Optional mutable list of definite-length untagged [CborByteString] chunks.
+         */
         @JvmOverloads
         public constructor(
             buffer: LongByteBuffer? = null,
@@ -57,6 +71,12 @@ public class CborByteString
             bufferEscaped = buffer != null || chunked || chunkWriterFlow != null || chunks != null,
         )
 
+        /**
+         * Creates a definite-length [CborByteString] wrapping a defensive copy of `bytes`.
+         *
+         * @param bytes Payload bytes to copy.
+         * @param tag Optional innermost semantic [CborTag] enclosing this byte string.
+         */
         @JvmOverloads
         public constructor(
             bytes: ByteArray,
@@ -182,6 +202,7 @@ public class CborByteString
             return wireLength - hdr
         }
 
+        /** Whether this byte string uses CBOR indefinite-length chunked encoding. */
         public val chunked: Boolean
             get() = (flags and FLAG_CHUNKED) != 0
 
@@ -279,6 +300,14 @@ public class CborByteString
                 buf.also { setCachedBuffer(it) }
             }
 
+        /**
+         * Lazily materialized [LongByteBuffer] backed by the payload bytes of a definite-length byte string.
+         *
+         * For chunked byte strings, use [chunks], [chunkItems], [toByteArray], or [toLongByteBuffer] instead.
+         *
+         * @throws IllegalArgumentException If [chunked] is `true` or neither a buffer nor a raw wire slice is present.
+         * @throws CborException If a retained wire header is malformed.
+         */
         @get:Throws(CborException::class)
         public val longByteBuffer: LongByteBuffer
             get() {
@@ -287,6 +316,12 @@ public class CborByteString
                 return buf
             }
 
+        /**
+         * Mutable list of definite-length chunks when this byte string was constructed or parsed with chunk storage, or `null` otherwise.
+         *
+         * Mutating this list invalidates any retained parsed wire slices on this byte string and its
+         * enclosing ancestors.
+         */
         public val chunks: MutableList<CborByteString>? =
             rawChunks?.let { list ->
                 InvalidatingMutableList(list) {
@@ -403,7 +438,12 @@ public class CborByteString
                 }
             }
 
-        /** Total byte length of this byte string across definite or chunked segments. */
+        /**
+         * Total byte length of this byte string across definite or chunked segments.
+         *
+         * @throws CborException If a retained wire header is malformed.
+         * @throws IllegalArgumentException If a chunk is tagged or chunked, or if a definite-length item lacks payload data.
+         */
         @get:Throws(CborException::class)
         public val byteLength: Long
             get() =
@@ -638,8 +678,14 @@ public class CborByteString
         }
 
         /**
-         * Returns an unmodifiable snapshot of the definite-length chunks when [chunked] is `true`
-         * (materializing any streaming `chunkWriterFlow` once), or an empty list when [chunked] is `false`.
+         * Returns a live unmodifiable view of the definite-length chunks when [chunked] is `true`, or an empty list when [chunked] is `false`.
+         *
+         * Materializes any streaming `chunkWriterFlow` once into the backing chunk list. Because the
+         * returned list is a live unmodifiable view rather than a detached snapshot, subsequent
+         * mutations through [chunks] are reflected in it.
+         *
+         * @return Live unmodifiable [List] of definite-length untagged [CborByteString] chunks, or an empty list if definite-length.
+         * @throws CborException If any chunk is itself chunked or tagged, or if chunk validation fails.
          */
         @Throws(CborException::class)
         public fun chunkItems(): List<CborByteString> {
@@ -661,8 +707,13 @@ public class CborByteString
         }
 
         /**
-         * Extracts the payload bytes of this byte string into a newly allocated [ByteArray],
-         * concatenating chunks if [chunked] is `true` without mutating buffer cursors.
+         * Extracts the payload bytes of this byte string into a newly allocated [ByteArray].
+         *
+         * Concatenates chunks when [chunked] is `true` without mutating any [LongByteBuffer] cursors.
+         *
+         * @return Newly allocated [ByteArray] containing the payload bytes.
+         * @throws CborException If the byte string exceeds [Int.MAX_VALUE] bytes or has a malformed header.
+         * @throws IllegalArgumentException If a chunk is tagged or chunked, or if a definite-length item lacks payload data.
          */
         @Throws(CborException::class)
         public fun toByteArray(): ByteArray {
@@ -719,8 +770,16 @@ public class CborByteString
         }
 
         /**
-         * Returns a fresh [LongByteBuffer] (`position = 0`, `limit = byteLength`) over the payload bytes
-         * of this byte string, handling both definite-length and chunked encodings without failing.
+         * Returns a [LongByteBuffer] (`position = 0`, `limit = byteLength`) over the payload bytes of this byte string.
+         *
+         * For definite-length byte strings, returns a fresh cursor wrapper sharing the underlying
+         * memory segment without copying payload bytes. For chunked byte strings, allocates a new
+         * contiguous buffer (heap-backed up to [Int.MAX_VALUE] bytes, or off-heap above it) and
+         * concatenates all chunks into it.
+         *
+         * @return A [LongByteBuffer] positioned at `0` with `limit = byteLength`.
+         * @throws CborException If a retained wire header is malformed.
+         * @throws IllegalArgumentException If a chunk is tagged or chunked, or if a definite-length item lacks payload data.
          */
         @Throws(CborException::class)
         public fun toLongByteBuffer(): LongByteBuffer {
@@ -770,6 +829,13 @@ public class CborByteString
             }
         }
 
+        /**
+         * Concatenates a chunked indefinite-length byte string into a single definite-length [CborByteString] preserving [tag].
+         *
+         * @return A definite-length [CborByteString] containing all concatenated chunk bytes and the same [tag].
+         * @throws IllegalArgumentException If [chunked] is `false`, or if any chunk is tagged or chunked.
+         * @throws CborException If reading any chunk fails.
+         */
         @Throws(CborException::class)
         public fun unchunked(): CborByteString {
             require(chunked) { "The byte string is already definite-length" }
@@ -779,6 +845,12 @@ public class CborByteString
             return fromOwnedBuffer(buffer.flip(), tag)
         }
 
+        /**
+         * Compares this byte string with [other] by [tag] chain and payload bytes independently of chunking and header widths.
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is a [CborByteString] with an equal [tag] chain and identical payload bytes.
+         */
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is CborByteString || !super.equals(other)) return false
@@ -809,6 +881,11 @@ public class CborByteString
             return true
         }
 
+        /**
+         * Computes a hash code from this byte string's [tag] chain and payload bytes independently of chunk boundaries.
+         *
+         * @return Hash code consistent with [equals].
+         */
         override fun hashCode(): Int {
             if (!chunked) return hashDefinitePayload(super.hashCode())
             var result = super.hashCode()

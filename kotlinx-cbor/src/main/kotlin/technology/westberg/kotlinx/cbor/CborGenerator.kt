@@ -15,9 +15,12 @@ import java.math.BigInteger
 import java.nio.charset.CharacterCodingException
 
 /**
- * Incremental CBOR generator that encodes streaming token events and [CborDataItem] trees
- * into bounded byte chunks flushed to a synchronous target (`ByteArray`, [OutputStream],
- * or [LongByteBuffer]) or an asynchronous [CborBytePipe], honoring [CborEncoderConfig].
+ * Incremental CBOR generator that encodes streaming token events and [CborDataItem] trees into bounded byte chunks.
+ *
+ * Flushes encoded chunks to a synchronous target (`ByteArray`, [OutputStream], or [LongByteBuffer]) or an
+ * asynchronous [CborBytePipe], honoring [CborEncoderConfig].
+ *
+ * @property config Encoder configuration governing canonicalization, float narrowing, definite lengths, and duplicate map keys.
  */
 public class CborGenerator private constructor(
     public val config: CborEncoderConfig,
@@ -34,6 +37,12 @@ public class CborGenerator private constructor(
 ) : Closeable {
     /**
      * Creates a streaming generator backed by an asynchronous [CborBytePipe].
+     *
+     * @param pipe Bounded asynchronous byte pipe receiving encoded chunks.
+     * @param config Encoder configuration applied to emitted CBOR items.
+     * @param chunkSize Internal staging buffer size in bytes before flushing to `pipe`.
+     * @param closePipeOnClose Whether closing this generator also closes `pipe`.
+     * @throws IllegalArgumentException If `chunkSize` is smaller than [MIN_CHUNK_SIZE].
      */
     @JvmOverloads
     public constructor(
@@ -52,7 +61,13 @@ public class CborGenerator private constructor(
 
     /**
      * Creates a single-threaded synchronous generator backed by an in-memory growable byte buffer.
+     *
      * Retrieve the encoded bytes via [toByteArray].
+     *
+     * @param config Encoder configuration applied to emitted CBOR items.
+     * @param initialCapacity Initial staging buffer capacity hint in bytes.
+     * @param chunkSize Maximum staging chunk size in bytes.
+     * @throws IllegalArgumentException If `chunkSize` is smaller than [MIN_CHUNK_SIZE].
      */
     @JvmOverloads
     public constructor(
@@ -86,7 +101,13 @@ public class CborGenerator private constructor(
     )
 
     /**
-     * Creates a synchronous generator that flushes bounded chunks directly to [output] without `runBlocking`.
+     * Creates a synchronous generator that flushes bounded chunks directly to `output` without `runBlocking`.
+     *
+     * @param output Destination stream receiving encoded CBOR bytes.
+     * @param config Encoder configuration applied to emitted CBOR items.
+     * @param chunkSize Internal staging buffer size in bytes before flushing to `output`.
+     * @param closeOutputOnClose Whether closing this generator also closes `output`.
+     * @throws IllegalArgumentException If `chunkSize` is smaller than [MIN_CHUNK_SIZE].
      */
     @JvmOverloads
     public constructor(
@@ -105,7 +126,12 @@ public class CborGenerator private constructor(
     )
 
     /**
-     * Creates a synchronous generator that flushes bounded chunks directly into [buffer] without `runBlocking`.
+     * Creates a synchronous generator that flushes bounded chunks directly into `buffer` without `runBlocking`.
+     *
+     * @param buffer Writable destination buffer receiving encoded CBOR bytes at its current `position`.
+     * @param config Encoder configuration applied to emitted CBOR items.
+     * @param chunkSize Internal staging buffer size in bytes before flushing to `buffer`.
+     * @throws IllegalArgumentException If `chunkSize` is smaller than [MIN_CHUNK_SIZE].
      */
     @JvmOverloads
     public constructor(
@@ -174,21 +200,27 @@ public class CborGenerator private constructor(
     private var primaryTreeCursorInUse = false
     private var activeNegZeroBypass: java.util.IdentityHashMap<CborDataItem, Boolean>? = null
 
+    /** Total number of encoded CBOR bytes flushed to the target sink so far. */
     public var bytesWritten: Long = 0L
         private set
 
+    /** Number of encoded bytes currently buffered in the staging chunk awaiting a flush. */
     public val bufferedBytes: Int
         get() = if (canonicalSpoolDepth > 0) savedTargetPos else pos
 
+    /** Current container nesting depth (`0` at the root outside any array, map, or indefinite string). */
     public val nestingDepth: Int
         get() = depth
 
+    /** Whether this generator has been closed via [close] or [closeSuspend]. */
     public val isClosed: Boolean
         get() = closed
 
+    /** Pooled [CborWriteContext] describing the innermost open container or root context. */
     public val writeContext: CborWriteContext
         get() = if (depth == 0) getOrCreateRootContext() else framePool!![depth - 1]
 
+    /** Active map key name in the innermost open map when writing a map value, or `null` otherwise. */
     public val currentName: String?
         get() = if (depth == 0) null else framePool!![depth - 1].currentName
 
@@ -295,7 +327,12 @@ public class CborGenerator private constructor(
 
     /**
      * Returns the encoded CBOR bytes accumulated by an in-memory byte-array generator.
+     *
      * Can be called either before or after [close] once all open containers, tags, and payloads are complete.
+     *
+     * @return Newly allocated [ByteArray] containing all encoded CBOR bytes written so far.
+     * @throws IllegalStateException If this generator is not backed by an in-memory byte array.
+     * @throws CborException If called before [close] while containers, tags, or raw payloads remain open.
      */
     @Throws(CborException::class)
     public fun toByteArray(): ByteArray {
@@ -308,25 +345,51 @@ public class CborGenerator private constructor(
         return target.toByteArray(buffer, pos)
     }
 
+    /**
+     * Kotlin-only suspending writer for a Major Type 0 unsigned 64-bit integer.
+     *
+     * Hidden from Java callers via `@JvmSynthetic`; Java callers should use [writeUnsignedLong] or [writeUnsignedLongBlocking].
+     *
+     * @param value Unsigned 64-bit integer value to encode.
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @JvmSynthetic
     @Throws(CborException::class)
     public suspend fun writeUnsignedInteger(value: ULong) {
         writeIntTokenSuspend(0, value.toLong())
     }
 
-    /** Writes an unsigned 64-bit integer from raw unsigned `long` bits (convenient for Java callers). */
+    /**
+     * Writes a Major Type 0 unsigned 64-bit integer from raw unsigned `long` bits (convenient for Java callers).
+     *
+     * @param unsignedBits Raw 64-bit unsigned integer bit pattern.
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @Throws(CborException::class)
     public suspend fun writeUnsignedLong(unsignedBits: Long) {
         writeIntTokenSuspend(0, unsignedBits)
     }
 
-    /** Writes a Major Type 1 negative integer with wire argument [unsignedArg] representing `-1 - unsignedArg`. */
+    /**
+     * Kotlin-only suspending writer for a Major Type 1 negative integer representing `-1 - unsignedArg`.
+     *
+     * Hidden from Java callers via `@JvmSynthetic`; Java callers should use [writeNegativeIntegerBlocking] or [writeLong].
+     *
+     * @param unsignedArg Unsigned 64-bit wire argument `n` encoding `-1 - n`.
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @JvmSynthetic
     @Throws(CborException::class)
     public suspend fun writeNegativeInteger(unsignedArg: ULong) {
         writeIntTokenSuspend(1, unsignedArg.toLong())
     }
 
+    /**
+     * Writes a signed 64-bit [Long] as Major Type 0 (for `>= 0`) or Major Type 1 (for `< 0`).
+     *
+     * @param value Signed 64-bit integer to encode.
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @Throws(CborException::class)
     public suspend fun writeLong(value: Long) {
         if (value >= 0L) {
@@ -336,9 +399,21 @@ public class CborGenerator private constructor(
         }
     }
 
+    /**
+     * Writes a signed 32-bit [Int] as Major Type 0 (for `>= 0`) or Major Type 1 (for `< 0`).
+     *
+     * @param value Signed 32-bit integer to encode.
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @Throws(CborException::class)
     public suspend fun writeInt(value: Int): Unit = writeLong(value.toLong())
 
+    /**
+     * Writes an arbitrary-precision [BigInteger] as a basic integer (within 64 bits) or a `Tag 2` / `Tag 3` bignum.
+     *
+     * @param value Arbitrary-precision integer to encode.
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @Throws(CborException::class)
     public suspend fun writeBigInteger(value: BigInteger) {
         if (value.bitLength() <= 64) {
@@ -353,8 +428,14 @@ public class CborGenerator private constructor(
     }
 
     /**
-     * Writes a CBOR map field name (`Major Type 3` text string), enforcing map key-value pairing
-     * and rejecting duplicate map keys.
+     * Writes a CBOR map field name (`Major Type 3` text string) while enforcing map key-value pairing.
+     *
+     * Rejects duplicate map keys immediately by default. Setting [CborEncoderConfig.allowDuplicateMapKeys] to `true`
+     * permits duplicate keys in non-canonical mode, while canonical encoding modes defer duplicate-key detection
+     * until [writeEndMap] after keys are sorted.
+     *
+     * @param name Textual map key to write.
+     * @throws CborException If not positioned at a map key, if a duplicate key is rejected, or if the generator is closed.
      */
     @Throws(CborException::class)
     public suspend fun writeFieldName(name: String) {
@@ -364,8 +445,14 @@ public class CborGenerator private constructor(
     }
 
     /**
-     * Writes an integer CBOR map field ID (`Major Type 0` or `Major Type 1`), enforcing map
-     * key-value pairing and rejecting duplicate map keys.
+     * Writes an integer CBOR map field ID (`Major Type 0` or `Major Type 1`) while enforcing map key-value pairing.
+     *
+     * Rejects duplicate map keys immediately by default. Setting [CborEncoderConfig.allowDuplicateMapKeys] to `true`
+     * permits duplicate keys in non-canonical mode, while canonical encoding modes defer duplicate-key detection
+     * until [writeEndMap] after keys are sorted.
+     *
+     * @param id Signed 64-bit integer map key to write.
+     * @throws CborException If not positioned at a map key, if a duplicate key is rejected, or if the generator is closed.
      */
     @Throws(CborException::class)
     public suspend fun writeFieldId(id: Long) {
@@ -377,6 +464,17 @@ public class CborGenerator private constructor(
         completeValueWriteSuspend()
     }
 
+    /**
+     * Writes a definite-length Major Type 2 byte string from a slice of [bytes].
+     *
+     * Encodes [length] bytes starting at [offset]. Normalizes `Tag 2` / `Tag 3` bignum payloads when [CborEncoderConfig.normalizeBignums] is enabled.
+     *
+     * @param bytes Source byte array.
+     * @param offset Inclusive starting index within [bytes].
+     * @param length Number of bytes to encode.
+     * @throws IllegalArgumentException If [offset] and [length] are out of bounds for [bytes].
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @JvmOverloads
     @Throws(CborException::class)
     public suspend fun writeByteString(
@@ -398,6 +496,10 @@ public class CborGenerator private constructor(
 
     /**
      * Begins a definite-length byte string of [length] bytes whose payload is streamed via [writeRawPayload].
+     *
+     * @param length Exact byte length of the forthcoming payload.
+     * @throws IllegalArgumentException If [length] is negative.
+     * @throws CborException If the generator is closed or in an invalid write state.
      */
     @Throws(CborException::class)
     public suspend fun writeByteStringHeader(length: Long) {
@@ -418,6 +520,14 @@ public class CborGenerator private constructor(
 
     /**
      * Streams payload bytes for an active [writeByteStringHeader] declaration.
+     *
+     * Writes [length] bytes from [bytes] starting at [offset].
+     *
+     * @param bytes Source byte array containing the payload chunk.
+     * @param offset Inclusive starting index within [bytes].
+     * @param length Number of payload bytes to write.
+     * @throws IllegalArgumentException If [offset] and [length] are out of bounds for [bytes].
+     * @throws CborException If no byte-string header is active or [length] exceeds the remaining declared bytes.
      */
     @JvmOverloads
     @Throws(CborException::class)
@@ -439,6 +549,11 @@ public class CborGenerator private constructor(
         }
     }
 
+    /**
+     * Begins an indefinite-length Major Type 2 byte string (`0x5f`), closed later with [writeEndIndefiniteByteString].
+     *
+     * @throws CborException If [CborEncoderConfig.definiteLengthsOnly] is enabled or the generator is in an invalid state.
+     */
     @Throws(CborException::class)
     public suspend fun writeStartIndefiniteByteString() {
         ensureIndefiniteAllowed("byte string")
@@ -452,6 +567,11 @@ public class CborGenerator private constructor(
         pushFrame(major = 2, indefinite = true, size = -1L, useCanonicalSpool = false)
     }
 
+    /**
+     * Closes the innermost open indefinite-length byte string by writing the break code (`0xff`).
+     *
+     * @throws CborException If not currently inside an indefinite-length byte string or a payload is unfinished.
+     */
     @Throws(CborException::class)
     public suspend fun writeEndIndefiniteByteString() {
         val top = validateAndPopIndefiniteStringFrame(2, "end of indefinite byte string", "writeEndIndefiniteByteString")
@@ -464,6 +584,12 @@ public class CborGenerator private constructor(
         completeValueWriteSuspend()
     }
 
+    /**
+     * Writes a definite-length Major Type 3 UTF-8 text string.
+     *
+     * @param text String to encode as UTF-8.
+     * @throws CborException If the generator is closed, in an invalid state, or rejects a duplicate map key.
+     */
     @Throws(CborException::class)
     public suspend fun writeTextString(text: String) {
         prepareStringValueWrite(text)
@@ -471,6 +597,11 @@ public class CborGenerator private constructor(
         completeValueWriteSuspend()
     }
 
+    /**
+     * Begins an indefinite-length Major Type 3 text string (`0x7f`), closed later with [writeEndIndefiniteTextString].
+     *
+     * @throws CborException If [CborEncoderConfig.definiteLengthsOnly] is enabled or the generator is in an invalid state.
+     */
     @Throws(CborException::class)
     public suspend fun writeStartIndefiniteTextString() {
         ensureIndefiniteAllowed("text string")
@@ -480,6 +611,11 @@ public class CborGenerator private constructor(
         pushFrame(major = 3, indefinite = true, size = -1L, useCanonicalSpool = false)
     }
 
+    /**
+     * Closes the innermost open indefinite-length text string by writing the break code (`0xff`).
+     *
+     * @throws CborException If not currently inside an indefinite-length text string.
+     */
     @Throws(CborException::class)
     public suspend fun writeEndIndefiniteTextString() {
         validateAndPopIndefiniteStringFrame(3, "end of indefinite text string", "writeEndIndefiniteTextString")
@@ -488,6 +624,13 @@ public class CborGenerator private constructor(
         completeValueWriteSuspend()
     }
 
+    /**
+     * Begins a definite-length Major Type 4 array of [size] elements, closed later with [writeEndArray].
+     *
+     * @param size Exact number of elements to be written in this array.
+     * @throws IllegalArgumentException If [size] is negative.
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @Throws(CborException::class)
     public suspend fun writeStartArray(size: Long) {
         require(size >= 0L) { "Array size must be non-negative, got $size" }
@@ -497,6 +640,11 @@ public class CborGenerator private constructor(
         pushFrame(major = 4, indefinite = false, size = size, useCanonicalSpool = false)
     }
 
+    /**
+     * Begins an indefinite-length Major Type 4 array (`0x9f`), closed later with [writeEndArray].
+     *
+     * @throws CborException If [CborEncoderConfig.definiteLengthsOnly] is enabled or the generator is in an invalid state.
+     */
     @Throws(CborException::class)
     public suspend fun writeStartIndefiniteArray() {
         ensureIndefiniteAllowed("array")
@@ -506,6 +654,11 @@ public class CborGenerator private constructor(
         pushFrame(major = 4, indefinite = true, size = -1L, useCanonicalSpool = false)
     }
 
+    /**
+     * Closes the innermost open array, verifying definite element count or writing the break code (`0xff`).
+     *
+     * @throws CborException If not currently inside an array or the written element count does not match its definite size.
+     */
     @Throws(CborException::class)
     public suspend fun writeEndArray() {
         val wasIndefinite = validateAndPopArrayFrame()
@@ -516,6 +669,15 @@ public class CborGenerator private constructor(
         completeValueWriteSuspend()
     }
 
+    /**
+     * Begins a definite-length Major Type 5 map of [size] key-value pairs, closed later with [writeEndMap].
+     *
+     * When [CborEncoderConfig.canonicalMode] is active, entries are spooled and canonically sorted on [writeEndMap].
+     *
+     * @param size Exact number of key-value pairs to be written in this map.
+     * @throws IllegalArgumentException If [size] is negative.
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @Throws(CborException::class)
     public suspend fun writeStartMap(size: Long) {
         require(size >= 0L) { "Map size must be non-negative, got $size" }
@@ -529,6 +691,11 @@ public class CborGenerator private constructor(
         }
     }
 
+    /**
+     * Begins an indefinite-length Major Type 5 map (`0xbf`), closed later with [writeEndMap].
+     *
+     * @throws CborException If [CborEncoderConfig.definiteLengthsOnly] is enabled or the generator is in an invalid state.
+     */
     @Throws(CborException::class)
     public suspend fun writeStartIndefiniteMap() {
         ensureIndefiniteAllowed("map")
@@ -544,6 +711,11 @@ public class CborGenerator private constructor(
         }
     }
 
+    /**
+     * Closes the innermost open map, sorting and checking canonical duplicates or writing the break code (`0xff`).
+     *
+     * @throws CborException If not inside a map, if a map key lacks a value, if definite pair count mismatches, or if canonical duplicate keys are detected.
+     */
     @Throws(CborException::class)
     public suspend fun writeEndMap() {
         val top = validateAndPopMapFrame()
@@ -557,33 +729,71 @@ public class CborGenerator private constructor(
         completeValueWriteSuspend()
     }
 
+    /**
+     * Kotlin-only suspending writer for a Major Type 6 semantic tag header.
+     *
+     * Hidden from Java callers via `@JvmSynthetic`; Java callers should use [writeTagLong] or [writeTagBlocking].
+     *
+     * @param tag Unsigned 64-bit semantic tag number.
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @JvmSynthetic
     @Throws(CborException::class)
     public suspend fun writeTag(tag: ULong) {
         writeTagBitsSuspend(tag.toLong())
     }
 
-    /** Writes a 64-bit unsigned tag from raw unsigned `long` bits (convenient for Java callers). */
+    /**
+     * Writes a 64-bit unsigned semantic tag from raw unsigned `long` bits (convenient for Java callers).
+     *
+     * @param unsignedBits Raw 64-bit unsigned tag bit pattern.
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @Throws(CborException::class)
     public suspend fun writeTagLong(unsignedBits: Long) {
         writeTagBitsSuspend(unsignedBits)
     }
 
+    /**
+     * Writes a CBOR boolean simple value (`false` = `0xf4`, `true` = `0xf5`).
+     *
+     * @param value Boolean value to encode.
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @Throws(CborException::class)
     public suspend fun writeBoolean(value: Boolean) {
         writeSingleByteMajor7Suspend(if (value) 0xf5 else 0xf4)
     }
 
+    /**
+     * Writes the CBOR `null` simple value (`0xf6`).
+     *
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @Throws(CborException::class)
     public suspend fun writeNull() {
         writeSingleByteMajor7Suspend(0xf6)
     }
 
+    /**
+     * Writes the CBOR `undefined` simple value (`0xf7`).
+     *
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @Throws(CborException::class)
     public suspend fun writeUndefined() {
         writeSingleByteMajor7Suspend(0xf7)
     }
 
+    /**
+     * Kotlin-only suspending writer for a Major Type 7 simple value (`0` to `23` or `32` to `255`).
+     *
+     * Hidden from Java callers via `@JvmSynthetic`; Java callers should use [writeSimpleByte] or [writeSimpleByteBlocking].
+     *
+     * @param value Unsigned 8-bit simple value code (values `24` through `31` are reserved by RFC 8949).
+     * @throws IllegalArgumentException If [value] is in the reserved range `24` to `31`.
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @JvmSynthetic
     @Throws(CborException::class)
     public suspend fun writeSimpleValue(value: UByte) {
@@ -595,9 +805,24 @@ public class CborGenerator private constructor(
         completeValueWriteSuspend()
     }
 
+    /**
+     * Writes a Major Type 7 simple value from raw unsigned `byte` bits (convenient for Java callers).
+     *
+     * @param value Raw 8-bit unsigned simple value code (unsigned values `24` through `31` are reserved).
+     * @throws IllegalArgumentException If the unsigned value is in the reserved range `24` to `31`.
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @Throws(CborException::class)
     public suspend fun writeSimpleByte(value: Byte): Unit = writeSimpleValue(value.toUByte())
 
+    /**
+     * Writes an IEEE 754 half-precision (`float16`, `0xf9`) floating-point value.
+     *
+     * Honors [CborEncoderConfig.narrowFloats], [CborEncoderConfig.canonicalizeNaN], and [CborEncoderConfig.canonicalizeNegativeZero].
+     *
+     * @param value Floating-point value to encode.
+     * @throws CborException If a non-canonical NaN is rejected or the generator is in an invalid state.
+     */
     @Throws(CborException::class)
     public suspend fun writeFloat16(value: Double) {
         val bits = prepareFloat16OrNarrow(value)
@@ -610,6 +835,12 @@ public class CborGenerator private constructor(
         completeValueWriteSuspend()
     }
 
+    /**
+     * Writes an IEEE 754 single-precision (`float32`, `0xfa`) floating-point value, narrowing if [CborEncoderConfig.narrowFloats] is enabled.
+     *
+     * @param value Single-precision floating-point value to encode.
+     * @throws CborException If a non-canonical NaN is rejected or the generator is in an invalid state.
+     */
     @Throws(CborException::class)
     public suspend fun writeFloat32(value: Float) {
         if (value.isNaN() && config.canonicalizeNaN) {
@@ -630,6 +861,12 @@ public class CborGenerator private constructor(
         completeValueWriteSuspend()
     }
 
+    /**
+     * Writes an IEEE 754 double-precision (`float64`, `0xfb`) floating-point value, narrowing if [CborEncoderConfig.narrowFloats] is enabled.
+     *
+     * @param value Double-precision floating-point value to encode.
+     * @throws CborException If a non-canonical NaN is rejected or the generator is in an invalid state.
+     */
     @Throws(CborException::class)
     public suspend fun writeFloat64(value: Double) {
         if (value.isNaN() && config.canonicalizeNaN) {
@@ -650,6 +887,12 @@ public class CborGenerator private constructor(
         completeValueWriteSuspend()
     }
 
+    /**
+     * Writes a floating-point value using shortest lossless IEEE 754 width when [CborEncoderConfig.narrowFloats] is enabled, or `float64` otherwise.
+     *
+     * @param value Floating-point value to encode.
+     * @throws CborException If a non-canonical NaN is rejected or the generator is in an invalid state.
+     */
     @Throws(CborException::class)
     public suspend fun writeFloat(value: Double) {
         if (config.narrowFloats) {
@@ -660,7 +903,15 @@ public class CborGenerator private constructor(
     }
 
     /**
-     * Copies [parser]'s current token (streaming large string payloads in bounded chunks).
+     * Copies [parser]'s current token while streaming large definite string payloads in bounded chunks.
+     *
+     * When [CborEncoderConfig.definiteLengthsOnly] is enabled and [parser] is positioned on an indefinite byte string,
+     * indefinite text string, indefinite array, or indefinite map (or when [CborEncoderConfig.canonicalMode] is active on
+     * an indefinite map), this method materializes and consumes the entire indefinite item from [parser] and writes its
+     * definite-length (or canonical) encoding.
+     *
+     * @param parser Source [CborParser] positioned on the token to copy.
+     * @throws CborException If [parser] has no current token, reading fails, or encoding violates [config].
      */
     @Throws(CborException::class)
     public suspend fun copyCurrentEvent(parser: CborParser) {
@@ -697,8 +948,15 @@ public class CborGenerator private constructor(
     }
 
     /**
-     * Copies [parser]'s current token and, if positioned on a tag or structure start, all nested
-     * tokens through the matching structure end in bounded chunks.
+     * Copies [parser]'s current token and, if positioned on a tag or structure start, all nested tokens through the matching structure end.
+     *
+     * Streams tokens in bounded chunks when neither canonicalization nor definite-length conversion applies. When
+     * [CborEncoderConfig.canonicalMode] is not [CanonicalMode.NONE], or when [CborEncoderConfig.definiteLengthsOnly]
+     * applies to an indefinite-length structure, materializes the full item via [CborParser.readCurrentDataItem] and
+     * encodes it via [writeDataItem].
+     *
+     * @param parser Source [CborParser] positioned on the token, tag chain, or structure start to copy.
+     * @throws CborException If [parser] has no current token, input is truncated, or encoding violates [config].
      */
     @Throws(CborException::class)
     public suspend fun copyCurrentStructure(parser: CborParser) {
@@ -726,8 +984,12 @@ public class CborGenerator private constructor(
     }
 
     /**
-     * Encodes [item] iteratively in bounded chunks according to [config] and flushes to the sink
-     * whenever the chunk buffer fills, without allocating an unbounded pre-sized output buffer.
+     * Encodes [item] iteratively in bounded chunks according to [config] and flushes whenever the chunk buffer fills.
+     *
+     * Avoids allocating an unbounded pre-sized output buffer.
+     *
+     * @param item CBOR data item tree to encode.
+     * @throws CborException If encoding [item] violates [config] or the generator is in an invalid state.
      */
     @Throws(CborException::class)
     public suspend fun writeDataItem(item: CborDataItem) {
@@ -982,7 +1244,11 @@ public class CborGenerator private constructor(
         }
     }
 
-    /** Flushes any buffered bytes in this generator to the underlying pipe/sink. */
+    /**
+     * Flushes any buffered bytes in this generator to the underlying pipe or synchronous sink.
+     *
+     * @throws CborException If this generator is closed or flushing to the target fails.
+     */
     @Throws(CborException::class)
     public suspend fun flush() {
         checkNotClosed()
@@ -994,8 +1260,12 @@ public class CborGenerator private constructor(
     }
 
     /**
-     * Flushes remaining buffered bytes, marks this generator closed, and closes any managed target
-     * (`closePipeOnClose` / `closeOutputOnClose`) in `finally` before propagating unclosed-scope errors.
+     * Flushes remaining buffered bytes, marks this generator closed, and closes any managed target.
+     *
+     * Closes managed targets (`closePipeOnClose` / `closeOutputOnClose`) in `finally` before propagating
+     * unclosed-scope errors.
+     *
+     * @throws CborException If open containers, tags, or raw payloads remain unclosed, or flushing fails.
      */
     @Throws(CborException::class)
     public suspend fun closeSuspend() {
@@ -1023,6 +1293,14 @@ public class CborGenerator private constructor(
         }
     }
 
+    /**
+     * Synchronously flushes remaining buffered bytes, marks this generator closed, and closes any managed target.
+     *
+     * Closes managed targets (`closePipeOnClose` / `closeOutputOnClose`) in `finally` before propagating
+     * unclosed-scope errors.
+     *
+     * @throws CborException If open containers, tags, or raw payloads remain unclosed, or flushing fails.
+     */
     @Throws(CborException::class)
     override fun close() {
         if (closed) return
@@ -1064,6 +1342,12 @@ public class CborGenerator private constructor(
 
     // --- Synchronous / Blocking writers (zero coroutine stack frames on synchronous targets) ---
 
+    /**
+     * Blocking convenience wrapper around [writeUnsignedLong] for synchronous Java and Kotlin callers.
+     *
+     * @param unsignedBits Raw 64-bit unsigned integer bit pattern.
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @Throws(CborException::class)
     public fun writeUnsignedLongBlocking(unsignedBits: Long) {
         prepareIntValueWrite(0, unsignedBits)
@@ -1072,6 +1356,14 @@ public class CborGenerator private constructor(
         completeValueWriteSync()
     }
 
+    /**
+     * Blocking convenience wrapper around `writeNegativeInteger` for synchronous Java and Kotlin callers.
+     *
+     * Encodes a Major Type 1 negative integer representing `-1 - unsignedBits` (interpreting [unsignedBits] as unsigned 64-bit).
+     *
+     * @param unsignedBits Raw 64-bit unsigned wire argument `n` encoding `-1 - n`.
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @Throws(CborException::class)
     public fun writeNegativeIntegerBlocking(unsignedBits: Long) {
         prepareIntValueWrite(1, unsignedBits)
@@ -1080,6 +1372,12 @@ public class CborGenerator private constructor(
         completeValueWriteSync()
     }
 
+    /**
+     * Blocking convenience wrapper around [writeLong] for synchronous Java and Kotlin callers.
+     *
+     * @param value Signed 64-bit integer to encode.
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @Throws(CborException::class)
     public fun writeLongBlocking(value: Long) {
         val major = if (value >= 0L) 0 else 1
@@ -1090,9 +1388,21 @@ public class CborGenerator private constructor(
         completeValueWriteSync()
     }
 
+    /**
+     * Blocking convenience wrapper around [writeInt] for synchronous Java and Kotlin callers.
+     *
+     * @param value Signed 32-bit integer to encode.
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @Throws(CborException::class)
     public fun writeIntBlocking(value: Int): Unit = writeLongBlocking(value.toLong())
 
+    /**
+     * Blocking convenience wrapper around [writeBigInteger] for synchronous Java and Kotlin callers.
+     *
+     * @param value Arbitrary-precision integer to encode.
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @Throws(CborException::class)
     public fun writeBigIntegerBlocking(value: BigInteger) {
         if (value.bitLength() <= 64) {
@@ -1107,6 +1417,15 @@ public class CborGenerator private constructor(
         writeLargeBigIntegerSync(value)
     }
 
+    /**
+     * Blocking convenience wrapper around [writeFieldName] for synchronous Java and Kotlin callers.
+     *
+     * Permits duplicate keys when [CborEncoderConfig.allowDuplicateMapKeys] is `true`, and defers canonical
+     * duplicate-key checks until [writeEndMapBlocking].
+     *
+     * @param name Textual map key to write.
+     * @throws CborException If not positioned at a map key, if a duplicate key is rejected, or if the generator is closed.
+     */
     @Throws(CborException::class)
     public fun writeFieldNameBlocking(name: String) {
         prepareExplicitFieldName(name)
@@ -1114,6 +1433,15 @@ public class CborGenerator private constructor(
         completeValueWriteSync()
     }
 
+    /**
+     * Blocking convenience wrapper around [writeFieldId] for synchronous Java and Kotlin callers.
+     *
+     * Permits duplicate keys when [CborEncoderConfig.allowDuplicateMapKeys] is `true`, and defers canonical
+     * duplicate-key checks until [writeEndMapBlocking].
+     *
+     * @param id Signed 64-bit integer map key to write.
+     * @throws CborException If not positioned at a map key, if a duplicate key is rejected, or if the generator is closed.
+     */
     @Throws(CborException::class)
     public fun writeFieldIdBlocking(id: Long) {
         val major = if (id >= 0L) 0 else 1
@@ -1124,6 +1452,15 @@ public class CborGenerator private constructor(
         completeValueWriteSync()
     }
 
+    /**
+     * Blocking convenience wrapper around [writeByteString] for synchronous Java and Kotlin callers.
+     *
+     * @param bytes Source byte array.
+     * @param offset Inclusive starting index within [bytes].
+     * @param length Number of bytes to encode.
+     * @throws IllegalArgumentException If [offset] and [length] are out of bounds for [bytes].
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @JvmOverloads
     @Throws(CborException::class)
     public fun writeByteStringBlocking(
@@ -1143,6 +1480,13 @@ public class CborGenerator private constructor(
         completeValueWriteSync()
     }
 
+    /**
+     * Blocking convenience wrapper around [writeByteStringHeader] for synchronous Java and Kotlin callers.
+     *
+     * @param length Exact byte length of the forthcoming payload streamed via [writeRawPayloadBlocking].
+     * @throws IllegalArgumentException If [length] is negative.
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @Throws(CborException::class)
     public fun writeByteStringHeaderBlocking(length: Long) {
         require(length >= 0L) { "Byte string length must be non-negative, got $length" }
@@ -1160,6 +1504,15 @@ public class CborGenerator private constructor(
         }
     }
 
+    /**
+     * Blocking convenience wrapper around [writeRawPayload] for synchronous Java and Kotlin callers.
+     *
+     * @param bytes Source byte array containing the payload chunk.
+     * @param offset Inclusive starting index within [bytes].
+     * @param length Number of payload bytes to write.
+     * @throws IllegalArgumentException If [offset] and [length] are out of bounds for [bytes].
+     * @throws CborException If no byte-string header is active or [length] exceeds remaining declared bytes.
+     */
     @JvmOverloads
     @Throws(CborException::class)
     public fun writeRawPayloadBlocking(
@@ -1180,6 +1533,11 @@ public class CborGenerator private constructor(
         }
     }
 
+    /**
+     * Blocking convenience wrapper around [writeStartIndefiniteByteString] for synchronous Java and Kotlin callers.
+     *
+     * @throws CborException If [CborEncoderConfig.definiteLengthsOnly] is enabled or the generator is in an invalid state.
+     */
     @Throws(CborException::class)
     public fun writeStartIndefiniteByteStringBlocking() {
         ensureIndefiniteAllowed("byte string")
@@ -1193,6 +1551,11 @@ public class CborGenerator private constructor(
         pushFrame(major = 2, indefinite = true, size = -1L, useCanonicalSpool = false)
     }
 
+    /**
+     * Blocking convenience wrapper around [writeEndIndefiniteByteString] for synchronous Java and Kotlin callers.
+     *
+     * @throws CborException If not currently inside an indefinite-length byte string or a payload is unfinished.
+     */
     @Throws(CborException::class)
     public fun writeEndIndefiniteByteStringBlocking() {
         val top = validateAndPopIndefiniteStringFrame(2, "end of indefinite byte string", "writeEndIndefiniteByteString")
@@ -1205,6 +1568,12 @@ public class CborGenerator private constructor(
         completeValueWriteSync()
     }
 
+    /**
+     * Blocking convenience wrapper around [writeTextString] for synchronous Java and Kotlin callers.
+     *
+     * @param text String to encode as UTF-8.
+     * @throws CborException If the generator is closed, in an invalid state, or rejects a duplicate map key.
+     */
     @Throws(CborException::class)
     public fun writeTextStringBlocking(text: String) {
         prepareStringValueWrite(text)
@@ -1212,6 +1581,11 @@ public class CborGenerator private constructor(
         completeValueWriteSync()
     }
 
+    /**
+     * Blocking convenience wrapper around [writeStartIndefiniteTextString] for synchronous Java and Kotlin callers.
+     *
+     * @throws CborException If [CborEncoderConfig.definiteLengthsOnly] is enabled or the generator is in an invalid state.
+     */
     @Throws(CborException::class)
     public fun writeStartIndefiniteTextStringBlocking() {
         ensureIndefiniteAllowed("text string")
@@ -1221,6 +1595,11 @@ public class CborGenerator private constructor(
         pushFrame(major = 3, indefinite = true, size = -1L, useCanonicalSpool = false)
     }
 
+    /**
+     * Blocking convenience wrapper around [writeEndIndefiniteTextString] for synchronous Java and Kotlin callers.
+     *
+     * @throws CborException If not currently inside an indefinite-length text string.
+     */
     @Throws(CborException::class)
     public fun writeEndIndefiniteTextStringBlocking() {
         validateAndPopIndefiniteStringFrame(3, "end of indefinite text string", "writeEndIndefiniteTextString")
@@ -1229,6 +1608,13 @@ public class CborGenerator private constructor(
         completeValueWriteSync()
     }
 
+    /**
+     * Blocking convenience wrapper around [writeStartArray] for synchronous Java and Kotlin callers.
+     *
+     * @param size Exact number of elements to be written in this array.
+     * @throws IllegalArgumentException If [size] is negative.
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @Throws(CborException::class)
     public fun writeStartArrayBlocking(size: Long) {
         require(size >= 0L) { "Array size must be non-negative, got $size" }
@@ -1238,6 +1624,11 @@ public class CborGenerator private constructor(
         pushFrame(major = 4, indefinite = false, size = size, useCanonicalSpool = false)
     }
 
+    /**
+     * Blocking convenience wrapper around [writeStartIndefiniteArray] for synchronous Java and Kotlin callers.
+     *
+     * @throws CborException If [CborEncoderConfig.definiteLengthsOnly] is enabled or the generator is in an invalid state.
+     */
     @Throws(CborException::class)
     public fun writeStartIndefiniteArrayBlocking() {
         ensureIndefiniteAllowed("array")
@@ -1247,6 +1638,11 @@ public class CborGenerator private constructor(
         pushFrame(major = 4, indefinite = true, size = -1L, useCanonicalSpool = false)
     }
 
+    /**
+     * Blocking convenience wrapper around [writeEndArray] for synchronous Java and Kotlin callers.
+     *
+     * @throws CborException If not currently inside an array or the written element count mismatches its definite size.
+     */
     @Throws(CborException::class)
     public fun writeEndArrayBlocking() {
         val wasIndefinite = validateAndPopArrayFrame()
@@ -1257,6 +1653,13 @@ public class CborGenerator private constructor(
         completeValueWriteSync()
     }
 
+    /**
+     * Blocking convenience wrapper around [writeStartMap] for synchronous Java and Kotlin callers.
+     *
+     * @param size Exact number of key-value pairs to be written in this map.
+     * @throws IllegalArgumentException If [size] is negative.
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @Throws(CborException::class)
     public fun writeStartMapBlocking(size: Long) {
         require(size >= 0L) { "Map size must be non-negative, got $size" }
@@ -1270,6 +1673,11 @@ public class CborGenerator private constructor(
         }
     }
 
+    /**
+     * Blocking convenience wrapper around [writeStartIndefiniteMap] for synchronous Java and Kotlin callers.
+     *
+     * @throws CborException If [CborEncoderConfig.definiteLengthsOnly] is enabled or the generator is in an invalid state.
+     */
     @Throws(CborException::class)
     public fun writeStartIndefiniteMapBlocking() {
         ensureIndefiniteAllowed("map")
@@ -1285,6 +1693,11 @@ public class CborGenerator private constructor(
         }
     }
 
+    /**
+     * Blocking convenience wrapper around [writeEndMap] for synchronous Java and Kotlin callers.
+     *
+     * @throws CborException If not inside a map, if a key lacks a value, if definite pair count mismatches, or if canonical duplicate keys are detected.
+     */
     @Throws(CborException::class)
     public fun writeEndMapBlocking() {
         val top = validateAndPopMapFrame()
@@ -1298,6 +1711,12 @@ public class CborGenerator private constructor(
         completeValueWriteSync()
     }
 
+    /**
+     * Blocking convenience wrapper around [writeTagLong] for synchronous Java and Kotlin callers.
+     *
+     * @param unsignedBits Raw 64-bit unsigned semantic tag bit pattern.
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @Throws(CborException::class)
     public fun writeTagBlocking(unsignedBits: Long) {
         prepareTagWrite()
@@ -1315,6 +1734,12 @@ public class CborGenerator private constructor(
         pendingTagCount++
     }
 
+    /**
+     * Blocking convenience wrapper around [writeBoolean] for synchronous Java and Kotlin callers.
+     *
+     * @param value Boolean value to encode.
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @Throws(CborException::class)
     public fun writeBooleanBlocking(value: Boolean) {
         prepareSimpleValueWrite(7, indefinite = false)
@@ -1323,6 +1748,11 @@ public class CborGenerator private constructor(
         completeValueWriteSync()
     }
 
+    /**
+     * Blocking convenience wrapper around [writeNull] for synchronous Java and Kotlin callers.
+     *
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @Throws(CborException::class)
     public fun writeNullBlocking() {
         prepareSimpleValueWrite(7, indefinite = false)
@@ -1331,6 +1761,11 @@ public class CborGenerator private constructor(
         completeValueWriteSync()
     }
 
+    /**
+     * Blocking convenience wrapper around [writeUndefined] for synchronous Java and Kotlin callers.
+     *
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @Throws(CborException::class)
     public fun writeUndefinedBlocking() {
         prepareSimpleValueWrite(7, indefinite = false)
@@ -1339,6 +1774,13 @@ public class CborGenerator private constructor(
         completeValueWriteSync()
     }
 
+    /**
+     * Blocking convenience wrapper around [writeSimpleByte] for synchronous Java and Kotlin callers.
+     *
+     * @param value Raw 8-bit unsigned simple value code (unsigned values `24` through `31` are reserved).
+     * @throws IllegalArgumentException If the unsigned value is in the reserved range `24` to `31`.
+     * @throws CborException If the generator is closed or in an invalid write state.
+     */
     @Throws(CborException::class)
     public fun writeSimpleByteBlocking(value: Byte) {
         val u = value.toInt() and 0xff
@@ -1349,6 +1791,12 @@ public class CborGenerator private constructor(
         completeValueWriteSync()
     }
 
+    /**
+     * Blocking convenience wrapper around [writeFloat16] for synchronous Java and Kotlin callers.
+     *
+     * @param value Floating-point value to encode.
+     * @throws CborException If a non-canonical NaN is rejected or the generator is in an invalid state.
+     */
     @Throws(CborException::class)
     public fun writeFloat16Blocking(value: Double) {
         val bits = prepareFloat16OrNarrow(value)
@@ -1361,6 +1809,12 @@ public class CborGenerator private constructor(
         completeValueWriteSync()
     }
 
+    /**
+     * Blocking convenience wrapper around [writeFloat32] for synchronous Java and Kotlin callers.
+     *
+     * @param value Single-precision floating-point value to encode.
+     * @throws CborException If a non-canonical NaN is rejected or the generator is in an invalid state.
+     */
     @Throws(CborException::class)
     public fun writeFloat32Blocking(value: Float) {
         if (value.isNaN() && config.canonicalizeNaN) {
@@ -1381,6 +1835,12 @@ public class CborGenerator private constructor(
         completeValueWriteSync()
     }
 
+    /**
+     * Blocking convenience wrapper around [writeFloat64] for synchronous Java and Kotlin callers.
+     *
+     * @param value Double-precision floating-point value to encode.
+     * @throws CborException If a non-canonical NaN is rejected or the generator is in an invalid state.
+     */
     @Throws(CborException::class)
     public fun writeFloat64Blocking(value: Double) {
         if (value.isNaN() && config.canonicalizeNaN) {
@@ -1401,6 +1861,12 @@ public class CborGenerator private constructor(
         completeValueWriteSync()
     }
 
+    /**
+     * Blocking convenience wrapper around [writeFloat] for synchronous Java and Kotlin callers.
+     *
+     * @param value Floating-point value to encode.
+     * @throws CborException If a non-canonical NaN is rejected or the generator is in an invalid state.
+     */
     @Throws(CborException::class)
     public fun writeFloatBlocking(value: Double) {
         if (config.narrowFloats) {
@@ -1410,6 +1876,15 @@ public class CborGenerator private constructor(
         }
     }
 
+    /**
+     * Blocking convenience wrapper around [copyCurrentEvent] for synchronous Java and Kotlin callers.
+     *
+     * Materializes full indefinite items when [CborEncoderConfig.definiteLengthsOnly] applies or when
+     * [CborEncoderConfig.canonicalMode] applies to an indefinite map.
+     *
+     * @param parser Source [CborParser] positioned on the token to copy.
+     * @throws CborException If [parser] has no current token, reading fails, or encoding violates [config].
+     */
     @Throws(CborException::class)
     public fun copyCurrentEventBlocking(parser: CborParser) {
         if (hasSyncTarget && parser.isInMemorySlice) {
@@ -1419,6 +1894,15 @@ public class CborGenerator private constructor(
         }
     }
 
+    /**
+     * Blocking convenience wrapper around [copyCurrentStructure] for synchronous Java and Kotlin callers.
+     *
+     * Materializes the full structure when [CborEncoderConfig.canonicalMode] is active or when
+     * [CborEncoderConfig.definiteLengthsOnly] applies to an indefinite-length structure.
+     *
+     * @param parser Source [CborParser] positioned on the token, tag chain, or structure start to copy.
+     * @throws CborException If [parser] has no current token, input is truncated, or encoding violates [config].
+     */
     @Throws(CborException::class)
     public fun copyCurrentStructureBlocking(parser: CborParser) {
         if (hasSyncTarget && parser.isInMemorySlice) {
@@ -1428,6 +1912,12 @@ public class CborGenerator private constructor(
         }
     }
 
+    /**
+     * Blocking convenience wrapper around [writeDataItem] for synchronous Java and Kotlin callers.
+     *
+     * @param item CBOR data item tree to encode.
+     * @throws CborException If encoding [item] violates [config] or the generator is in an invalid state.
+     */
     @Throws(CborException::class)
     public fun writeDataItemBlocking(item: CborDataItem) {
         if (!hasSyncTarget) {
@@ -1449,6 +1939,11 @@ public class CborGenerator private constructor(
         runBlocking { writeDataItem(item) }
     }
 
+    /**
+     * Blocking convenience wrapper around [flush] for synchronous Java and Kotlin callers.
+     *
+     * @throws CborException If this generator is closed or flushing to the target fails.
+     */
     @Throws(CborException::class)
     public fun flushBlocking() {
         checkNotClosed()
@@ -6676,8 +7171,12 @@ public class CborGenerator private constructor(
         }
     }
 
+    /** Default constants and synchronous factory methods for [CborGenerator]. */
     public companion object {
+        /** Minimum supported internal staging chunk size in bytes (`16`). */
         public const val MIN_CHUNK_SIZE: Int = 16
+
+        /** Default initial byte-array capacity hint in bytes (`256`) for in-memory generators. */
         public const val DEFAULT_INITIAL_CAPACITY: Int = 256
 
         private val EMPTY_BYTES = ByteArray(0)
@@ -6737,7 +7236,14 @@ public class CborGenerator private constructor(
 
         /**
          * Creates a single-threaded synchronous [CborGenerator] backed by a growable in-memory byte array.
+         *
          * Retrieve the encoded CBOR bytes via [CborGenerator.toByteArray].
+         *
+         * @param config Encoder configuration applied to emitted CBOR items.
+         * @param initialCapacity Initial staging buffer capacity hint in bytes.
+         * @param chunkSize Maximum staging chunk size in bytes.
+         * @return A synchronous in-memory [CborGenerator].
+         * @throws IllegalArgumentException If [chunkSize] is smaller than [MIN_CHUNK_SIZE].
          */
         @JvmStatic
         @JvmOverloads
@@ -6749,6 +7255,12 @@ public class CborGenerator private constructor(
 
         /**
          * Alias for [forByteArray] creating a synchronous growable byte-array [CborGenerator].
+         *
+         * @param config Encoder configuration applied to emitted CBOR items.
+         * @param initialCapacity Initial staging buffer capacity hint in bytes.
+         * @param chunkSize Maximum staging chunk size in bytes.
+         * @return A synchronous in-memory [CborGenerator].
+         * @throws IllegalArgumentException If [chunkSize] is smaller than [MIN_CHUNK_SIZE].
          */
         @JvmStatic
         @JvmOverloads
@@ -6760,6 +7272,18 @@ public class CborGenerator private constructor(
 
         /**
          * Encodes CBOR events emitted inside [block] into a newly allocated [ByteArray] without `CborBytePipe` or `runBlocking`.
+         *
+         * Because [block] is non-suspending, invoke synchronous `*Blocking` writer methods (such as
+         * [CborGenerator.writeStartArrayBlocking], [CborGenerator.writeLongBlocking], and
+         * [CborGenerator.writeEndArrayBlocking]) inside [block].
+         *
+         * @param config Encoder configuration applied to emitted CBOR items.
+         * @param initialCapacity Initial staging buffer capacity hint in bytes.
+         * @param chunkSize Maximum staging chunk size in bytes.
+         * @param block Non-suspending builder lambda writing CBOR events via `*Blocking` methods on the receiver.
+         * @return Newly allocated [ByteArray] containing the encoded CBOR output.
+         * @throws IllegalArgumentException If [chunkSize] is smaller than [MIN_CHUNK_SIZE].
+         * @throws CborException If encoding fails or open scopes remain when [block] completes.
          */
         @JvmStatic
         @JvmOverloads
@@ -6777,6 +7301,13 @@ public class CborGenerator private constructor(
 
         /**
          * Creates a synchronous [CborGenerator] that flushes directly to [output] without `runBlocking`.
+         *
+         * @param output Destination output stream receiving encoded CBOR bytes.
+         * @param config Encoder configuration applied to emitted CBOR items.
+         * @param chunkSize Internal staging buffer size in bytes before flushing to [output].
+         * @param closeOutputOnClose Whether closing the generator also closes [output].
+         * @return A synchronous [CborGenerator] targeting [output].
+         * @throws IllegalArgumentException If [chunkSize] is smaller than [MIN_CHUNK_SIZE].
          */
         @JvmStatic
         @JvmOverloads
@@ -6795,6 +7326,12 @@ public class CborGenerator private constructor(
 
         /**
          * Creates a synchronous [CborGenerator] that flushes directly into [buffer] without `runBlocking`.
+         *
+         * @param buffer Writable destination buffer receiving encoded CBOR bytes at its current `position`.
+         * @param config Encoder configuration applied to emitted CBOR items.
+         * @param chunkSize Internal staging buffer size in bytes before flushing to [buffer].
+         * @return A synchronous [CborGenerator] targeting [buffer].
+         * @throws IllegalArgumentException If [chunkSize] is smaller than [MIN_CHUNK_SIZE].
          */
         @JvmStatic
         @JvmOverloads

@@ -26,6 +26,12 @@ import kotlin.coroutines.resumeWithException
  * consumers without waiting for missing [asByteBufferFlow] subscribers or filling unconsumed parser
  * storage during byte-only collection. Calling [close] delivers remaining buffered chunks and
  * completes all active item, token, and byte-stream collectors deterministically.
+ *
+ * @constructor Creates a new [CborChannel] with the specified buffer capacity and codec configurations.
+ * @property bufferSize Maximum capacity in bytes of the backing [CborBytePipe].
+ * @property decoderConfig Decoder configuration applied to [parser], [read], [readFull], [asTokenFlow], and [asCborDataItemFlow].
+ * @property encoderConfig Encoder configuration applied to [generator] and `write(CborDataItem, LongByteBuffer?)`.
+ * @throws IllegalArgumentException If [bufferSize] is not positive.
  */
 public class CborChannel
     @JvmOverloads
@@ -44,6 +50,9 @@ public class CborChannel
         @Volatile
         private var lazyParser: CborParser? = null
 
+        /**
+         * Lazily allocated bounded [CborBytePipe] backing raw-byte and parser operations on this channel.
+         */
         public val bytePipe: CborBytePipe
             get() = getOrCreateBytePipe()
 
@@ -88,6 +97,8 @@ public class CborChannel
 
         /**
          * Returns the incremental [CborParser] bound to this channel's [bytePipe].
+         *
+         * @return The channel's lazily initialized [CborParser] configured with [decoderConfig].
          */
         public fun parser(): CborParser {
             explicitParserAccessed.set(true)
@@ -95,8 +106,11 @@ public class CborChannel
         }
 
         /**
-         * Creates an incremental [CborGenerator] that flushes bounded CBOR chunks directly to active
-         * consumers of this channel.
+         * Creates an incremental [CborGenerator] that flushes bounded CBOR chunks directly to active consumers of this channel.
+         *
+         * @param chunkSize Internal staging buffer size in bytes before flushing chunks to this channel.
+         * @return A new [CborGenerator] configured with [encoderConfig].
+         * @throws IllegalArgumentException If [chunkSize] is smaller than [CborGenerator.MIN_CHUNK_SIZE].
          */
         @JvmOverloads
         public fun generator(
@@ -111,6 +125,8 @@ public class CborChannel
 
         /**
          * Streams sequential [CborTokenType] events decoded from this channel until [close] and EOF.
+         *
+         * @return A [Flow] emitting each decoded [CborTokenType] until clean stream completion.
          */
         public fun asTokenFlow(): Flow<CborTokenType> =
             flow {
@@ -130,7 +146,11 @@ public class CborChannel
             }
 
         /**
-         * Streams decoded root [CborDataItem]s from this channel until [close] and EOF.
+         * Returns a [Flow] that streams decoded root [CborDataItem]s from this channel until [close] and EOF.
+         *
+         * Declared `suspend` for coroutine API consistency; collection itself drives incremental reading from the channel.
+         *
+         * @return A [Flow] emitting each decoded root [CborDataItem] until clean stream completion.
          */
         public suspend fun asCborDataItemFlow(): Flow<CborDataItem> =
             flow {
@@ -153,8 +173,14 @@ public class CborChannel
             }
 
         /**
-         * Streams bounded [LongByteBuffer] chunks written to this channel and completes once [close]
-         * is called and all buffered chunks have been delivered.
+         * Subscribes to bounded [LongByteBuffer] chunks published to this channel after collection starts.
+         *
+         * Uses hot-subscription semantics: bytes written before a collector subscribes are not replayed.
+         * Completes cleanly once [close] is called and all queued post-subscription chunks are delivered.
+         * If the channel was already aborted before subscription begins (or is aborted during collection),
+         * immediately rethrows the abort cause.
+         *
+         * @return A [Flow] emitting post-subscription [LongByteBuffer] chunks until channel closure.
          */
         public fun asByteBufferFlow(): Flow<LongByteBuffer> =
             flow {
@@ -197,8 +223,13 @@ public class CborChannel
             }
 
         /**
-         * Reads the next root [CborDataItem] from this channel, suspending until bytes arrive or
-         * throwing [CborException] at EOF or malformed/truncated input.
+         * Reads the next root [CborDataItem] from this channel, suspending until bytes arrive.
+         *
+         * Throws [CborException] at EOF or on malformed or truncated input.
+         *
+         * @param tag Optional enclosing [CborTag] chain to attach to the decoded root item.
+         * @return The decoded root [CborDataItem].
+         * @throws CborException If EOF is reached before an item starts or if decoding fails under [decoderConfig].
          */
         @Throws(CborException::class)
         public suspend fun read(tag: CborTag? = null): CborDataItem {
@@ -226,9 +257,14 @@ public class CborChannel
         }
 
         /**
-         * Reads a single root [CborDataItem] from this channel and verifies clean stream exhaustion,
-         * aborting [bytePipe] to wake blocked writers and throwing [CborException] on EOF, parse errors,
-         * or trailing bytes after the root item.
+         * Reads a single root [CborDataItem] from this channel and verifies clean stream exhaustion.
+         *
+         * Aborts [bytePipe] and active byte subscribers on failure to wake blocked writers and throws
+         * [CborException] on EOF, parse errors, or trailing bytes after the root item.
+         *
+         * @param tag Optional enclosing [CborTag] chain to attach to the decoded root item.
+         * @return The decoded root [CborDataItem].
+         * @throws CborException If EOF is reached, decoding fails under [decoderConfig], or trailing bytes remain.
          */
         @Throws(CborException::class)
         public suspend fun readFull(tag: CborTag? = null): CborDataItem {
@@ -252,8 +288,13 @@ public class CborChannel
         }
 
         /**
-         * Skips up to [maxBytes] bytes from this channel's stream cursor under [readerMutex],
-         * suspending across chunk refills until [maxBytes] bytes are skipped or EOF is reached.
+         * Skips up to [maxBytes] bytes from this channel's stream cursor, suspending across chunk refills until satisfied or EOF.
+         *
+         * Serializes with other read operations using the channel's internal reader synchronization.
+         *
+         * @param maxBytes Maximum number of bytes to skip.
+         * @return Exact number of bytes skipped before reaching [maxBytes] or EOF.
+         * @throws IllegalArgumentException If [maxBytes] is negative.
          */
         public suspend fun skipBytes(maxBytes: Long): Long {
             require(maxBytes >= 0L) { "maxBytes must be non-negative, got $maxBytes" }
@@ -272,8 +313,10 @@ public class CborChannel
         }
 
         /**
-         * Discards all unread bytes currently buffered in this channel and clears any partial
-         * parser framing state under [readerMutex] while preserving zero-copy slice guards.
+         * Discards all unread bytes currently buffered in this channel and clears partial parser framing state.
+         *
+         * Coordinates with active writers and readers using the channel's internal writer and reader synchronization
+         * while preserving zero-copy slice guards for previously materialized items.
          */
         public suspend fun clear() {
             writerMutex.withLock {
@@ -298,8 +341,9 @@ public class CborChannel
         }
 
         /**
-         * Clears buffered bytes, resets parser framing and stream offsets to zero, and reopens
-         * this channel under [readerMutex] if previously closed.
+         * Clears buffered bytes, resets parser framing and stream offsets to zero, and reopens this channel if previously closed.
+         *
+         * Coordinates with active writers and readers using the channel's internal writer and reader synchronization.
          */
         public suspend fun reset() {
             writerMutex.withLock {
@@ -375,8 +419,13 @@ public class CborChannel
         }
 
         /**
-         * Writes all remaining bytes of [cbor] into this channel in bounded chunks, advancing
-         * `cbor.position()` by the exact byte count transferred and suspending while the pipe is full.
+         * Writes all remaining bytes of [cbor] into this channel in bounded chunks.
+         *
+         * Advances `cbor.position()` by the exact byte count transferred and suspends while the pipe is full.
+         *
+         * @param cbor Buffer supplying raw CBOR wire bytes.
+         * @throws CborException If this channel was aborted with a [CborException] cause.
+         * @throws IllegalStateException If this channel is closed.
          */
         public suspend fun write(cbor: LongByteBuffer) {
             ensureOpen()
@@ -422,8 +471,13 @@ public class CborChannel
         }
 
         /**
-         * Writes all remaining bytes of [cbor] into this channel in bounded chunks, advancing
-         * `cbor.position()` by the exact byte count transferred and suspending while the pipe is full.
+         * Writes all remaining bytes of [cbor] into this channel in bounded chunks.
+         *
+         * Advances `cbor.position()` by the exact byte count transferred and suspends while the pipe is full.
+         *
+         * @param cbor Buffer supplying raw CBOR wire bytes.
+         * @throws CborException If this channel was aborted with a [CborException] cause.
+         * @throws IllegalStateException If this channel is closed.
          */
         public suspend fun write(cbor: ByteBuffer) {
             ensureOpen()
@@ -463,12 +517,17 @@ public class CborChannel
         }
 
         /**
-         * Incrementally encodes [dataItem] in bounded chunks and flushes directly to active consumers
-         * without waiting for missing [asByteBufferFlow] subscribers or filling unconsumed parser
-         * storage during byte-only collection.
+         * Incrementally encodes [dataItem] in bounded chunks and flushes directly to active consumers.
          *
-         * When [buffer] is non-null, writable, and has `capacity() >= CborGenerator.MIN_CHUNK_SIZE`,
-         * encoded bytes are staged inside [buffer] rather than allocating an internal staging array.
+         * Avoids waiting for missing [asByteBufferFlow] subscribers or filling unconsumed parser storage during
+         * byte-only collection. When [buffer] is non-null, it is reused as internal staging scratch space without
+         * updating its cursor (`position`, `limit`, or `mark`) only if it is a full, un-sliced, heap-backed writable
+         * [LongByteBuffer] with `capacity() >= CborGenerator.MIN_CHUNK_SIZE`; otherwise an internal staging array is used.
+         *
+         * @param dataItem CBOR data item to encode according to [encoderConfig].
+         * @param buffer Optional full, un-sliced, heap-backed writable scratch [LongByteBuffer] (`capacity >= CborGenerator.MIN_CHUNK_SIZE`).
+         * @throws CborException If encoding [dataItem] fails or this channel was aborted with a [CborException] cause.
+         * @throws IllegalStateException If this channel is closed.
          */
         @Throws(CborException::class)
         public suspend fun write(
@@ -1006,7 +1065,9 @@ public class CborChannel
             }
         }
 
+        /** Default constants for [CborChannel]. */
         public companion object {
+            /** Default backing [CborBytePipe] capacity in bytes (`16_384`). */
             public const val DEFAULT_BUFFER_SIZE: Long = CborBytePipe.DEFAULT_CAPACITY
             private const val BYTE_SUBSCRIBER_QUEUE_CAPACITY: Int = 4
             private val EMPTY_SUBSCRIBERS: Array<ByteSubscriber> = emptyArray()

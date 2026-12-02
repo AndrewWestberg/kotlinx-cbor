@@ -53,9 +53,17 @@ public class CborParser private constructor(
     private val closePipeOnClose: Boolean,
     initialSlice: SliceParserSpec?,
 ) : Closeable {
+    /** Active decoder configuration enforced by this parser. */
     public var config: CborDecoderConfig = initialConfig
         private set
 
+    /**
+     * Creates a streaming [CborParser] that reads incrementally from `pipe`.
+     *
+     * @param pipe Bounded asynchronous byte pipe supplying CBOR wire bytes.
+     * @param config Decoder configuration controlling validation and resource bounds.
+     * @param closePipeOnClose Whether closing this parser via [close] also closes `pipe`.
+     */
     @JvmOverloads
     public constructor(
         pipe: CborBytePipe,
@@ -129,8 +137,12 @@ public class CborParser private constructor(
     private var cachedMaterializedString: CborDataItem? = null
 
     // Current token state (zero heap allocation per scalar/container token)
+
+    /** Most recently emitted [CborTokenType], or `null` before the first token, after EOF, or when closed. */
     public var currentToken: CborTokenType? = null
         private set
+
+    /** Monotonic byte offset from stream or slice byte zero where [currentToken] starts. */
     public var currentOffset: Long = 0L
         private set
     private var currentItemStartOffset: Long = 0L
@@ -139,16 +151,28 @@ public class CborParser private constructor(
     private var currentHeaderLen: Int = 0
 
     private var rawArgument: ULong = 0uL
+
+    /**
+     * Declared definite byte length or element/pair count of [currentToken], or `-1L` for indefinite-length or non-sized tokens.
+     */
     public var currentLength: Long = -1L
         private set
+
+    /** Whether [currentToken] is an indefinite-length container or indefinite-length string marker. */
     public var isCurrentIndefinite: Boolean = false
         private set
+
+    /** Decoded IEEE 754 floating-point value when [currentToken] is [CborTokenType.FLOAT]. */
     public var floatValue: Double = 0.0
         private set
+
+    /** Encoded IEEE 754 wire width in bytes (`2`, `4`, or `8`) when [currentToken] is [CborTokenType.FLOAT], or `0` otherwise. */
     public var floatWidthBytes: Int = 0
         private set
 
     // Definite string payload streaming state
+
+    /** Remaining unread payload bytes for the current definite [CborTokenType.BYTE_STRING] or [CborTokenType.TEXT_STRING] token. */
     public var remainingPayloadBytes: Long = 0L
         private set
     private var payloadBytesReadSoFar: Long = 0L
@@ -192,6 +216,7 @@ public class CborParser private constructor(
     private var mutableChildrenCount: Int = 0
     private var lastMaterializedRootBodyStart: Long = 0L
 
+    /** Whether this parser has been closed via [close]. */
     public val isClosed: Boolean
         get() = closed
 
@@ -202,18 +227,26 @@ public class CborParser private constructor(
     private val sourceCapacity: Long
         get() = pipeOrNull?.capacity ?: initialSliceCapacity
 
+    /** Current monotonic byte cursor offset from stream or slice byte zero. */
     public val streamOffset: Long
         get() {
             syncWindowWithPipe()
             return windowBaseOffset + windowPos
         }
 
+    /** Current container nesting depth (`0` at the root outside any array, map, or indefinite string). */
     public val nestingDepth: Int
         get() = depth
 
+    /** Pooled [CborReadContext] describing the innermost open container or root context. */
     public val readContext: CborReadContext
         get() = if (depth == 0) rootContext else frameAt(depth - 1).context
 
+    /**
+     * Textual name of the active map key for the current token, or `null` when not positioned inside a map entry.
+     *
+     * @throws CborException If resolving a deferred UTF-8 map key slice encounters invalid UTF-8.
+     */
     @get:Throws(CborException::class)
     public val currentName: String?
         get() =
@@ -223,6 +256,7 @@ public class CborParser private constructor(
                 if (depth == 0) null else resolveFrameCurrentNameByIndex(depth - 1)
             }
 
+    /** Declared definite element or entry count of the innermost open definite array or map, or `-1L` otherwise. */
     public val expectedLength: Long
         get() {
             if (depth == 0) return -1L
@@ -230,6 +264,7 @@ public class CborParser private constructor(
             return if (stackMajor[top].toInt() in 4..5 && !stackIndefinite[top]) stackDeclaredLen[top] else -1L
         }
 
+    /** Remaining element or entry count of the innermost open definite array or map, or `-1L` otherwise. */
     public val remainingExpectedLength: Long
         get() {
             if (depth == 0) return -1L
@@ -237,9 +272,18 @@ public class CborParser private constructor(
             return if (stackMajor[top].toInt() in 4..5 && !stackIndefinite[top]) stackRemaining[top] else -1L
         }
 
+    /** Whether one or more CBOR semantic tags are active on [currentToken]. */
     public val hasCurrentTag: Boolean
         get() = activeTagCount > 0
 
+    /**
+     * Raw unsigned 64-bit CBOR argument of [currentToken] for integer, tag, or simple-value tokens.
+     *
+     * For [CborTokenType.NEGATIVE_INTEGER], this is the raw CBOR argument `n` representing `-1 - n`.
+     * Exposed to Java as `getUlongValue()` returning the raw 64-bit bit pattern as a `long`.
+     *
+     * @throws IllegalStateException If [currentToken] is not `UNSIGNED_INTEGER`, `NEGATIVE_INTEGER`, `TAG`, or `SIMPLE_VALUE`.
+     */
     @get:JvmName("getUlongValue")
     public val ulongValue: ULong
         get() {
@@ -253,6 +297,12 @@ public class CborParser private constructor(
             return rawArgument
         }
 
+    /**
+     * Signed 64-bit integer value of [currentToken] when it fits in [Long].
+     *
+     * @throws IllegalStateException If [currentToken] is neither [CborTokenType.UNSIGNED_INTEGER] nor [CborTokenType.NEGATIVE_INTEGER].
+     * @throws CborException If the CBOR integer overflows signed [Long] (`< Long.MIN_VALUE` or `> Long.MAX_VALUE`).
+     */
     @get:Throws(CborException::class)
     public val longValue: Long
         get() =
@@ -280,6 +330,12 @@ public class CborParser private constructor(
                 else -> error("longValue requires UNSIGNED_INTEGER or NEGATIVE_INTEGER, got $currentToken")
             }
 
+    /**
+     * Signed 32-bit integer value of [currentToken] when it fits in [Int].
+     *
+     * @throws IllegalStateException If [currentToken] is neither [CborTokenType.UNSIGNED_INTEGER] nor [CborTokenType.NEGATIVE_INTEGER].
+     * @throws CborException If the CBOR integer overflows signed [Int].
+     */
     @get:Throws(CborException::class)
     public val intValue: Int
         get() {
@@ -294,6 +350,11 @@ public class CborParser private constructor(
             return lv.toInt()
         }
 
+    /**
+     * Exact [BigInteger] value of [currentToken], supporting the full CBOR major type 0 and 1 integer range without overflow.
+     *
+     * @throws IllegalStateException If [currentToken] is neither [CborTokenType.UNSIGNED_INTEGER] nor [CborTokenType.NEGATIVE_INTEGER].
+     */
     public val bigIntegerValue: BigInteger
         get() {
             val tok = currentToken
@@ -308,6 +369,13 @@ public class CborParser private constructor(
             return if (tok == CborTokenType.NEGATIVE_INTEGER) unsigned.not() else unsigned
         }
 
+    /**
+     * Innermost active unsigned 64-bit semantic tag number on the current [CborTokenType.TAG] or its enclosed value token.
+     *
+     * Java callers may prefer [tagLongValue], which exposes the same unsigned 64-bit bit pattern as a `long`.
+     *
+     * @throws IllegalStateException If [hasCurrentTag] is `false`.
+     */
     @get:JvmName("getTagValue")
     public val tagValue: ULong
         get() {
@@ -317,13 +385,18 @@ public class CborParser private constructor(
             return activeInnermostTag
         }
 
-    /** Returns the raw 64-bit unsigned tag bits as a Java-friendly `long` (interpret with `Long.toUnsignedString`). */
+    /**
+     * Innermost active 64-bit unsigned tag bits as a Java-friendly `long` (interpret unsigned with `Long.toUnsignedString`).
+     *
+     * @throws IllegalStateException If [hasCurrentTag] is `false`.
+     */
     public val tagLongValue: Long
         get() = tagValue.toLong()
 
     /**
-     * Returns the active tag chain (outermost to innermost) attached to the current [CborTokenType.TAG]
-     * or its enclosed value token, as raw 64-bit unsigned tag bits in Java-friendly `Long` form.
+     * Active tag chain (outermost to innermost) attached to the current [CborTokenType.TAG] or its enclosed value token.
+     *
+     * Returned as raw 64-bit unsigned tag bit patterns in Java-friendly [Long] form (empty when untagged).
      */
     public val currentTags: List<Long>
         get() {
@@ -335,7 +408,11 @@ public class CborParser private constructor(
             return out
         }
 
-    /** Returns the active tag chain (outermost to innermost) as unsigned [ULong] values. */
+    /**
+     * Kotlin-only active tag chain (outermost to innermost) as unsigned [ULong] values.
+     *
+     * Hidden from Java callers via `@get:JvmSynthetic`; Java callers should use [currentTags].
+     */
     @get:JvmSynthetic
     public val currentULongTags: List<ULong>
         get() {
@@ -347,6 +424,13 @@ public class CborParser private constructor(
             return out
         }
 
+    /**
+     * Unsigned 8-bit simple value code when [currentToken] is [CborTokenType.SIMPLE_VALUE].
+     *
+     * Java callers may prefer [simpleByteValue], which exposes the same 8-bit unsigned bit pattern as a `byte`.
+     *
+     * @throws IllegalStateException If [currentToken] is not [CborTokenType.SIMPLE_VALUE].
+     */
     @get:JvmName("getSimpleValue")
     public val simpleValue: UByte
         get() {
@@ -354,9 +438,20 @@ public class CborParser private constructor(
             return rawArgument.toUByte()
         }
 
+    /**
+     * Raw 8-bit unsigned simple value bits as a Java-friendly `byte` (mask with `0xff`).
+     *
+     * @throws IllegalStateException If [currentToken] is not [CborTokenType.SIMPLE_VALUE].
+     */
     public val simpleByteValue: Byte
         get() = simpleValue.toByte()
 
+    /**
+     * Boolean value when [currentToken] is [CborTokenType.SIMPLE_VALUE] with code `20` (`false`) or `21` (`true`).
+     *
+     * @throws IllegalStateException If [currentToken] is not [CborTokenType.SIMPLE_VALUE].
+     * @throws CborException If the simple value code is neither `20` nor `21`.
+     */
     @get:Throws(CborException::class)
     public val booleanValue: Boolean
         get() =
@@ -370,6 +465,11 @@ public class CborParser private constructor(
                 )
             }
 
+    /**
+     * Formats the bounded container path from the root (`"$"`) down to the current parser depth.
+     *
+     * @return A bounded path expression suitable for diagnostics and error reporting.
+     */
     public fun containerPath(): String = buildContainerPath(depth)
 
     @JvmSynthetic
@@ -468,7 +568,11 @@ public class CborParser private constructor(
     @JvmSynthetic
     internal fun hasCachedBytes(): Boolean = cachedBytes != null
 
-    /** Emits all remaining tokens from this parser as a cold [Flow]. */
+    /**
+     * Emits all remaining tokens from this parser as a cold [Flow].
+     *
+     * @return A cold [Flow] emitting each [CborTokenType] until clean EOF or parser closure.
+     */
     public fun asTokenFlow(): Flow<CborTokenType> =
         flow {
             while (true) {
@@ -480,9 +584,12 @@ public class CborParser private constructor(
     /**
      * Advances to the next CBOR token, or returns `null` at clean end-of-stream or when closed.
      *
-     * Uses a non-suspending fast path for tokens residing within the current input window
-     * and tail-calls [nextTokenSlow] only at chunk refills or end-of-stream, avoiding
-     * per-token coroutine state-machine allocations.
+     * Uses a non-suspending fast path for tokens residing within the current input window and falls back
+     * to a suspending slow-path refill only across chunk boundaries or at end-of-stream, avoiding per-token
+     * coroutine state-machine allocations.
+     *
+     * @return The next [CborTokenType], or `null` at clean EOF or when closed.
+     * @throws CborException If malformed CBOR, invalid UTF-8, or a [CborDecoderConfig] constraint violation is encountered.
      */
     @Throws(CborException::class)
     public suspend fun nextToken(): CborTokenType? {
@@ -494,9 +601,15 @@ public class CborParser private constructor(
     }
 
     /**
-     * Advances to the next map entry key when positioned inside a CBOR map at key position,
-     * returning its decoded field name (or decimal string for integer field IDs), or `null`
-     * when reaching [CborTokenType.END_MAP], non-scalar keys, or outside map-key position.
+     * Advances the parser by one token and returns the decoded map key name when positioned at map-key position.
+     *
+     * Returns the decoded text string (consuming all chunks for an indefinite text string) or decimal string
+     * representation of an integer key. When invoked outside map-key position (such as at root, inside an array,
+     * or at a map value), this method still advances the parser by one token before returning `null`. Also returns
+     * `null` on [CborTokenType.END_MAP], non-string/non-integer keys, clean EOF, or when closed.
+     *
+     * @return The decoded field name or integer key string, or `null` otherwise.
+     * @throws CborException If malformed CBOR, invalid UTF-8, or a [CborDecoderConfig] constraint violation is encountered.
      */
     @Throws(CborException::class)
     public suspend fun nextFieldName(): String? {
@@ -1717,9 +1830,18 @@ public class CborParser private constructor(
     }
 
     /**
-     * Reads up to [maxLength] bytes from the current definite [CborTokenType.BYTE_STRING] or
-     * [CborTokenType.TEXT_STRING] payload into `dst[offset .. offset + maxLength)`.
+     * Reads up to [maxLength] bytes from the current definite [CborTokenType.BYTE_STRING] or [CborTokenType.TEXT_STRING] payload into [dst].
+     *
+     * Writes into [dst] starting at [offset] and incrementally validates UTF-8 for text strings across chunk boundaries.
      * Returns `-1` when all payload bytes of the current string token have been read.
+     *
+     * @param dst Destination byte array.
+     * @param offset Inclusive starting index within [dst].
+     * @param maxLength Maximum number of payload bytes to read.
+     * @return Number of bytes read, `0` when [maxLength] is `0`, or `-1` when the string payload is exhausted.
+     * @throws IllegalArgumentException If [offset] and [maxLength] are out of bounds for [dst].
+     * @throws IllegalStateException If [currentToken] is neither [CborTokenType.BYTE_STRING] nor [CborTokenType.TEXT_STRING].
+     * @throws CborException If input is truncated or a text string contains invalid UTF-8.
      */
     @JvmOverloads
     @Throws(CborException::class)
@@ -1782,9 +1904,15 @@ public class CborParser private constructor(
     }
 
     /**
-     * Reads the complete byte payload of the current definite [CborTokenType.BYTE_STRING] or
-     * [CborTokenType.START_INDEFINITE_BYTE_STRING]. Repeated calls on the same token return
-     * the cached payload until [nextToken] advances.
+     * Reads the complete byte payload of the current definite [CborTokenType.BYTE_STRING] or [CborTokenType.START_INDEFINITE_BYTE_STRING].
+     *
+     * When called on [CborTokenType.START_INDEFINITE_BYTE_STRING], consumes all constituent byte-string chunks and
+     * advances [currentToken] to [CborTokenType.END_INDEFINITE_BYTE_STRING]. Repeated calls before [nextToken]
+     * advances return the cached payload.
+     *
+     * @return The complete byte string payload.
+     * @throws IllegalStateException If [currentToken] is neither [CborTokenType.BYTE_STRING] nor [CborTokenType.START_INDEFINITE_BYTE_STRING].
+     * @throws CborException If the payload exceeds JVM array limits, is truncated, or violates [config].
      */
     @Throws(CborException::class)
     public suspend fun readBytes(): ByteArray {
@@ -1921,9 +2049,15 @@ public class CborParser private constructor(
     }
 
     /**
-     * Reads and decodes the complete UTF-8 string of the current definite [CborTokenType.TEXT_STRING]
-     * or [CborTokenType.START_INDEFINITE_TEXT_STRING]. Repeated calls on the same token return
-     * the cached string until [nextToken] advances.
+     * Reads and decodes the complete UTF-8 string of the current definite [CborTokenType.TEXT_STRING] or [CborTokenType.START_INDEFINITE_TEXT_STRING].
+     *
+     * When called on [CborTokenType.START_INDEFINITE_TEXT_STRING], consumes all constituent text-string chunks and
+     * advances [currentToken] to [CborTokenType.END_INDEFINITE_TEXT_STRING]. Repeated calls before [nextToken]
+     * advances return the cached string.
+     *
+     * @return The complete decoded UTF-8 string.
+     * @throws IllegalStateException If [currentToken] is neither [CborTokenType.TEXT_STRING] nor [CborTokenType.START_INDEFINITE_TEXT_STRING].
+     * @throws CborException If the payload exceeds JVM array limits, is truncated, contains invalid UTF-8, or violates [config].
      */
     @Throws(CborException::class)
     public suspend fun readText(): String {
@@ -2069,10 +2203,14 @@ public class CborParser private constructor(
     }
 
     /**
-     * Skips all nested tokens of the currently open structure (`START_ARRAY`, `START_MAP`,
-     * `START_INDEFINITE_BYTE_STRING`, `START_INDEFINITE_TEXT_STRING`), definite string payload,
-     * or [CborTokenType.TAG] chain (and its enclosed scalar, string, or container item) while
-     * still validating CBOR framing, UTF-8, and configured decoder rules in constant memory.
+     * Skips all nested tokens of the currently open structure, definite string payload, or [CborTokenType.TAG] chain.
+     *
+     * Validates CBOR framing, UTF-8, and configured decoder rules across skipped items (`START_ARRAY`, `START_MAP`,
+     * `START_INDEFINITE_BYTE_STRING`, `START_INDEFINITE_TEXT_STRING`, definite strings, and tagged subtrees).
+     * Runs in constant memory under [MapKeyTracking.NONE] and [MapKeyTracking.BOUNDED], whereas [MapKeyTracking.FULL]
+     * tracks keys inside skipped maps (`O(mapSize)` memory per open map).
+     *
+     * @throws CborException If any skipped item is truncated, malformed, or violates [config].
      */
     @Throws(CborException::class)
     public suspend fun skipChildren() {
@@ -2176,7 +2314,11 @@ public class CborParser private constructor(
 
     /**
      * Materializes the next complete [CborDataItem] from the stream, or returns `null` at clean root EOF.
-     * Preserves raw wire slices across pipe refills so [Cbor.rawSliceOrNull] remains lossless.
+     *
+     * Preserves raw wire slices across pipe refills so [Cbor.rawSliceOrNull] and [Cbor.rawBytesOrNull] remain lossless.
+     *
+     * @return The next decoded [CborDataItem], or `null` at clean EOF or when closed.
+     * @throws CborException If the input is malformed, truncated, or violates [config].
      */
     @Throws(CborException::class)
     public suspend fun readDataItemOrNull(): CborDataItem? =
@@ -2188,7 +2330,11 @@ public class CborParser private constructor(
 
     /**
      * Materializes the next complete [CborDataItem] from the stream, throwing [CborException] at EOF.
-     * Preserves raw wire slices across pipe refills so [Cbor.rawSliceOrNull] remains lossless.
+     *
+     * Preserves raw wire slices across pipe refills so [Cbor.rawSliceOrNull] and [Cbor.rawBytesOrNull] remain lossless.
+     *
+     * @return The next decoded [CborDataItem].
+     * @throws CborException If EOF is reached or the input is malformed, truncated, or violates [config].
      */
     @Throws(CborException::class)
     public suspend fun readDataItem(): CborDataItem =
@@ -2201,8 +2347,13 @@ public class CborParser private constructor(
     /**
      * Materializes a single root [CborDataItem] and verifies clean end-of-stream with zero trailing bytes.
      *
-     * When backed by a [CborBytePipe], any malformed input, constraint failure, or trailing byte
-     * immediately aborts the pipe via [CborBytePipe.abort] so concurrent writers wake without deadlocking.
+     * Requires the parser to be at a root boundary (`nestingDepth == 0` with no pending tags or unfinished definite
+     * string payload); otherwise throws [CborException]. When backed by a [CborBytePipe], any precondition failure,
+     * malformed input, constraint violation, or trailing byte immediately aborts the pipe via [CborBytePipe.abort]
+     * so concurrent writers wake without deadlocking.
+     *
+     * @return The single decoded root [CborDataItem].
+     * @throws CborException If not at a root boundary, if EOF or parse errors occur, or if trailing bytes remain.
      */
     @Throws(CborException::class)
     public suspend fun readDataItemFull(): CborDataItem = readRootFullWithPendingTag(null)
@@ -2271,9 +2422,13 @@ public class CborParser private constructor(
     }
 
     /**
-     * Materializes the complete [CborDataItem] (including any enclosing tags) starting at [currentToken],
-     * detaching or pinning its wire bytes across pipe window refills so [Cbor.rawSliceOrNull] and
-     * `KeepRaw.fromDataItem` remain lossless.
+     * Materializes the complete [CborDataItem] (including any enclosing tags) starting at [currentToken].
+     *
+     * Retains the raw wire bytes across pipe window refills so callers can inspect the exact original encoding
+     * losslessly via [Cbor.rawSliceOrNull] or [Cbor.rawBytesOrNull].
+     *
+     * @return The materialized [CborDataItem] for the current token or subtree.
+     * @throws CborException If [currentToken] cannot start a data item or decoding fails under [config].
      */
     @Throws(CborException::class)
     public suspend fun readCurrentDataItem(): CborDataItem =
@@ -2284,9 +2439,14 @@ public class CborParser private constructor(
         }
 
     /**
-     * Materializes the complete [CborDataItem] (including any enclosing tags) starting at [currentToken]
-     * into a standalone subtree whose wire slice owns a compact [ByteArray] detached from the parser's
-     * backing input array or pipe window and holds no parent container links.
+     * Materializes the complete [CborDataItem] (including any enclosing tags) starting at [currentToken] into a standalone detached subtree.
+     *
+     * Copies retained wire slices up to `Int.MAX_VALUE - 8` bytes into a compact heap [ByteArray] and falls back to
+     * an off-heap `Arena.ofAuto()` segment for payloads larger than `Int.MAX_VALUE - 8` bytes, holding no reference to
+     * the parser's backing input array, pipe window, or parent containers.
+     *
+     * @return A detached [CborDataItem] subtree owning its own compact wire slice.
+     * @throws CborException If [currentToken] cannot start a data item or decoding fails under [config].
      */
     @Throws(CborException::class)
     public suspend fun readCurrentDetachedDataItem(): CborDataItem =
@@ -2296,6 +2456,15 @@ public class CborParser private constructor(
             readCurrentDataItemPipe(unmodifiableMaps = false, detach = true)
         }
 
+    /**
+     * Kotlin-only variant of [readCurrentDetachedDataItem] whose detached [CborMap] instances use unmodifiable storage.
+     *
+     * Hidden from Java callers via `@JvmSynthetic`. Copies retained wire slices up to `Int.MAX_VALUE - 8` bytes into a
+     * compact heap [ByteArray] and falls back to an off-heap `Arena.ofAuto()` segment for larger payloads.
+     *
+     * @return A detached [CborDataItem] subtree with unmodifiable map storage.
+     * @throws CborException If [currentToken] cannot start a data item or decoding fails under [config].
+     */
     @JvmSynthetic
     @Throws(CborException::class)
     public suspend fun readCurrentDetachedUnmodifiableDataItem(): CborDataItem =
@@ -6061,9 +6230,14 @@ public class CborParser private constructor(
     }
 
     /**
-     * Skips up to [maxBytes] raw bytes from this parser's underlying slice or [CborBytePipe],
-     * clearing any pending partial-token payload state and suspending across pipe refills until
-     * [maxBytes] bytes have been skipped or clean EOF is reached.
+     * Skips up to [maxBytes] raw bytes from this parser's underlying slice or [CborBytePipe].
+     *
+     * Clears any pending partial-token payload state and suspends across pipe refills until [maxBytes] bytes have
+     * been skipped or clean EOF is reached.
+     *
+     * @param maxBytes Maximum number of raw bytes to skip.
+     * @return Exact number of bytes skipped (`0L` if closed or [maxBytes] is `0L`).
+     * @throws IllegalArgumentException If [maxBytes] is negative.
      */
     public suspend fun skipBytes(maxBytes: Long): Long {
         require(maxBytes >= 0L) { "maxBytes must be non-negative, got $maxBytes" }
@@ -6073,7 +6247,13 @@ public class CborParser private constructor(
         return skipRemainingStreamBytes(maxBytes)
     }
 
-    /** Blocking convenience wrapper around [skipBytes] for synchronous Java/Kotlin callers. */
+    /**
+     * Blocking convenience wrapper around [skipBytes] for synchronous Java and Kotlin callers.
+     *
+     * @param maxBytes Maximum number of raw bytes to skip.
+     * @return Exact number of bytes skipped (`0L` if closed or [maxBytes] is `0L`).
+     * @throws IllegalArgumentException If [maxBytes] is negative.
+     */
     public fun skipBytesBlocking(maxBytes: Long): Long {
         require(maxBytes >= 0L) { "maxBytes must be non-negative, got $maxBytes" }
         if (closed || maxBytes == 0L) return 0L
@@ -6105,9 +6285,10 @@ public class CborParser private constructor(
     }
 
     /**
-     * Resets parser framing, pending tags/payloads, and token state back to root, reopening this
-     * parser if previously closed. Rewinds in-memory slice parsers to byte 0 and commits any
-     * already-consumed window bytes to a backing [CborBytePipe] before syncing with the pipe.
+     * Resets parser framing, pending tags, payload cursors, and token state back to root, reopening this parser if closed.
+     *
+     * For in-memory slice parsers, rewinds to offset `0` of the bound slice. For pipe-backed parsers, commits any
+     * already-consumed window bytes to the backing [CborBytePipe] before resynchronizing with the pipe cursor.
      */
     public fun reset() {
         val pipe = pipeOrNull
@@ -6139,8 +6320,16 @@ public class CborParser private constructor(
     }
 
     /**
-     * Rebinds an in-memory [CborParser] to `bytes[offset .. offset + length)` with [config] without
-     * allocating a new parser or frame pool, and reopens this parser if previously closed.
+     * Rebinds an in-memory [CborParser] to a slice of [bytes] with [config] without allocating a new parser or frame pool.
+     *
+     * Binds [length] bytes starting at [offset] and reopens this parser if previously closed.
+     *
+     * @param bytes New backing byte array.
+     * @param offset Inclusive starting index within [bytes].
+     * @param length Number of bytes exposed to this parser.
+     * @param config Replacement [CborDecoderConfig] (defaults to the current [config]).
+     * @throws IllegalStateException If this parser is backed by a [CborBytePipe].
+     * @throws IllegalArgumentException If [offset] and [length] are out of bounds for [bytes].
      */
     @JvmOverloads
     public fun reset(
@@ -6178,9 +6367,15 @@ public class CborParser private constructor(
     }
 
     /**
-     * Rebinds an in-memory [CborParser] to [buffer]'s remaining bytes (`position .. limit`) with [config]
-     * without allocating a new parser or frame pool, advancing `buffer.position` to `limit` and reopening
-     * this parser if previously closed.
+     * Rebinds an in-memory [CborParser] to the remaining bytes of [buffer] with [config] without allocating a new parser or frame pool.
+     *
+     * Snapshots [buffer]'s remaining slice (`position` to `limit`), immediately advances `buffer.position` to
+     * `buffer.limit`, and reopens this parser if previously closed.
+     *
+     * @param buffer New source buffer whose remaining bytes will be parsed.
+     * @param config Replacement [CborDecoderConfig] (defaults to the current [config]).
+     * @throws IllegalStateException If this parser is backed by a [CborBytePipe].
+     * @throws IllegalArgumentException If [buffer]'s `position` and `limit` are out of bounds for its `capacity`.
      */
     @JvmOverloads
     public fun reset(
@@ -6332,6 +6527,11 @@ public class CborParser private constructor(
         currentTokenCompletedItem = false
     }
 
+    /**
+     * Closes this parser, releases any pinned input window, and optionally closes the backing [CborBytePipe].
+     *
+     * Subsequent calls to [nextToken] or [nextTokenBlocking] return `null` until [reset] is invoked.
+     */
     override fun close() {
         if (closed) return
         closed = true
@@ -6383,7 +6583,12 @@ public class CborParser private constructor(
         }
     }
 
-    /** Blocking convenience wrapper around [nextToken] for synchronous Java/Kotlin callers. */
+    /**
+     * Blocking convenience wrapper around [nextToken] for synchronous Java and Kotlin callers.
+     *
+     * @return The next [CborTokenType], or `null` at clean EOF or when closed.
+     * @throws CborException If malformed CBOR, invalid UTF-8, or a [CborDecoderConfig] constraint violation is encountered.
+     */
     @Throws(CborException::class)
     public fun nextTokenBlocking(): CborTokenType? {
         if (closed) return null
@@ -6395,7 +6600,14 @@ public class CborParser private constructor(
         return runBlocking { nextTokenSlow() }
     }
 
-    /** Blocking convenience wrapper around [nextFieldName] for synchronous Java/Kotlin callers. */
+    /**
+     * Blocking convenience wrapper around [nextFieldName] for synchronous Java and Kotlin callers.
+     *
+     * Advances the parser by one token even when called outside map-key position before returning `null`.
+     *
+     * @return The decoded field name or integer key string, or `null` otherwise.
+     * @throws CborException If malformed CBOR, invalid UTF-8, or a [CborDecoderConfig] constraint violation is encountered.
+     */
     @Throws(CborException::class)
     public fun nextFieldNameBlocking(): String? {
         if (closed) return null
@@ -6422,7 +6634,17 @@ public class CborParser private constructor(
         }
     }
 
-    /** Blocking convenience wrapper around [readPayloadBytes] for synchronous Java/Kotlin callers. */
+    /**
+     * Blocking convenience wrapper around [readPayloadBytes] for synchronous Java and Kotlin callers.
+     *
+     * @param dst Destination byte array.
+     * @param offset Inclusive starting index within [dst].
+     * @param maxLength Maximum number of payload bytes to read.
+     * @return Number of bytes read, `0` when [maxLength] is `0`, or `-1` when the string payload is exhausted.
+     * @throws IllegalArgumentException If [offset] and [maxLength] are out of bounds for [dst].
+     * @throws IllegalStateException If [currentToken] is neither [CborTokenType.BYTE_STRING] nor [CborTokenType.TEXT_STRING].
+     * @throws CborException If input is truncated or a text string contains invalid UTF-8.
+     */
     @JvmOverloads
     @Throws(CborException::class)
     public fun readPayloadBytesBlocking(
@@ -6484,7 +6706,16 @@ public class CborParser private constructor(
         return runBlocking { readPayloadBytes(dst, offset, maxLength) }
     }
 
-    /** Blocking convenience wrapper around [readBytes] for synchronous Java/Kotlin callers. */
+    /**
+     * Blocking convenience wrapper around [readBytes] for synchronous Java and Kotlin callers.
+     *
+     * When called on [CborTokenType.START_INDEFINITE_BYTE_STRING], consumes all chunks and advances [currentToken]
+     * to [CborTokenType.END_INDEFINITE_BYTE_STRING].
+     *
+     * @return The complete byte string payload.
+     * @throws IllegalStateException If [currentToken] is neither [CborTokenType.BYTE_STRING] nor [CborTokenType.START_INDEFINITE_BYTE_STRING].
+     * @throws CborException If the payload exceeds JVM array limits, is truncated, or violates [config].
+     */
     @Throws(CborException::class)
     public fun readBytesBlocking(): ByteArray {
         cachedBytes?.let { return it }
@@ -6524,7 +6755,16 @@ public class CborParser private constructor(
         }
     }
 
-    /** Blocking convenience wrapper around [readText] for synchronous Java/Kotlin callers. */
+    /**
+     * Blocking convenience wrapper around [readText] for synchronous Java and Kotlin callers.
+     *
+     * When called on [CborTokenType.START_INDEFINITE_TEXT_STRING], consumes all chunks and advances [currentToken]
+     * to [CborTokenType.END_INDEFINITE_TEXT_STRING].
+     *
+     * @return The complete decoded UTF-8 string.
+     * @throws IllegalStateException If [currentToken] is neither [CborTokenType.TEXT_STRING] nor [CborTokenType.START_INDEFINITE_TEXT_STRING].
+     * @throws CborException If the payload exceeds JVM array limits, is truncated, contains invalid UTF-8, or violates [config].
+     */
     @Throws(CborException::class)
     public fun readTextBlocking(): String {
         cachedText?.let { return it }
@@ -6588,7 +6828,11 @@ public class CborParser private constructor(
         }
     }
 
-    /** Blocking convenience wrapper around [skipChildren] for synchronous Java/Kotlin callers. */
+    /**
+     * Blocking convenience wrapper around [skipChildren] for synchronous Java and Kotlin callers.
+     *
+     * @throws CborException If any skipped item is truncated, malformed, or violates [config].
+     */
     @Throws(CborException::class)
     public fun skipChildrenBlocking() {
         var tok = currentToken ?: return
@@ -6614,7 +6858,12 @@ public class CborParser private constructor(
         }
     }
 
-    /** Blocking convenience wrapper around [readDataItem] for synchronous Java/Kotlin callers. */
+    /**
+     * Blocking convenience wrapper around [readDataItem] for synchronous Java and Kotlin callers.
+     *
+     * @return The next decoded [CborDataItem].
+     * @throws CborException If EOF is reached or the input is malformed, truncated, or violates [config].
+     */
     @Throws(CborException::class)
     public fun readDataItemBlocking(): CborDataItem =
         if (isInMemorySlice) {
@@ -6623,7 +6872,12 @@ public class CborParser private constructor(
             runBlocking { readDataItem() }
         }
 
-    /** Blocking convenience wrapper around [readDataItemOrNull] for synchronous Java/Kotlin callers. */
+    /**
+     * Blocking convenience wrapper around [readDataItemOrNull] for synchronous Java and Kotlin callers.
+     *
+     * @return The next decoded [CborDataItem], or `null` at clean EOF or when closed.
+     * @throws CborException If the input is malformed, truncated, or violates [config].
+     */
     @Throws(CborException::class)
     public fun readDataItemOrNullBlocking(): CborDataItem? =
         if (isInMemorySlice) {
@@ -6632,7 +6886,14 @@ public class CborParser private constructor(
             runBlocking { readDataItemOrNull() }
         }
 
-    /** Blocking convenience wrapper around [readDataItemFull] for synchronous Java/Kotlin callers. */
+    /**
+     * Blocking convenience wrapper around [readDataItemFull] for synchronous Java and Kotlin callers.
+     *
+     * Requires the parser to be at a root boundary (`nestingDepth == 0` with no pending tags or unfinished string payload).
+     *
+     * @return The single decoded root [CborDataItem].
+     * @throws CborException If not at a root boundary, if EOF or parse errors occur, or if trailing bytes remain.
+     */
     @Throws(CborException::class)
     public fun readDataItemFullBlocking(): CborDataItem =
         if (isInMemorySlice) {
@@ -6641,7 +6902,12 @@ public class CborParser private constructor(
             runBlocking { readDataItemFull() }
         }
 
-    /** Blocking convenience wrapper around [readCurrentDataItem] for synchronous Java/Kotlin callers. */
+    /**
+     * Blocking convenience wrapper around [readCurrentDataItem] for synchronous Java and Kotlin callers.
+     *
+     * @return The materialized [CborDataItem] for the current token or subtree.
+     * @throws CborException If [currentToken] cannot start a data item or decoding fails under [config].
+     */
     @Throws(CborException::class)
     public fun readCurrentDataItemBlocking(): CborDataItem =
         if (isInMemorySlice) {
@@ -6650,7 +6916,12 @@ public class CborParser private constructor(
             runBlocking { readCurrentDataItem() }
         }
 
-    /** Blocking convenience wrapper around [readCurrentDetachedDataItem] for synchronous Java/Kotlin callers. */
+    /**
+     * Blocking convenience wrapper around [readCurrentDetachedDataItem] for synchronous Java and Kotlin callers.
+     *
+     * @return A detached [CborDataItem] subtree owning its own compact wire slice.
+     * @throws CborException If [currentToken] cannot start a data item or decoding fails under [config].
+     */
     @Throws(CborException::class)
     public fun readCurrentDetachedDataItemBlocking(): CborDataItem =
         if (isInMemorySlice) {
@@ -6659,6 +6930,14 @@ public class CborParser private constructor(
             runBlocking { readCurrentDataItemPipe(unmodifiableMaps = false, detach = true) }
         }
 
+    /**
+     * Kotlin-only blocking convenience wrapper around [readCurrentDetachedUnmodifiableDataItem].
+     *
+     * Hidden from Java callers via `@JvmSynthetic`.
+     *
+     * @return A detached [CborDataItem] subtree with unmodifiable map storage.
+     * @throws CborException If [currentToken] cannot start a data item or decoding fails under [config].
+     */
     @JvmSynthetic
     @Throws(CborException::class)
     public fun readCurrentDetachedUnmodifiableDataItemBlocking(): CborDataItem =
@@ -9553,6 +9832,7 @@ public class CborParser private constructor(
         }
     }
 
+    /** Zero-copy factory methods for creating [CborParser] instances over in-memory arrays and buffers. */
     public companion object {
         private val EMPTY_BYTES = ByteArray(0)
         private val EMPTY_SEGMENT: MemorySegment = MemorySegment.ofArray(EMPTY_BYTES)
@@ -9585,8 +9865,11 @@ public class CborParser private constructor(
             )
 
         /**
-         * Creates a zero-copy [CborParser] reading directly from [bytes] without allocating
-         * a [CborBytePipe] or entering `runBlocking`.
+         * Creates a zero-copy [CborParser] reading directly from [bytes] without allocating a [CborBytePipe].
+         *
+         * @param bytes Backing byte array containing CBOR wire bytes.
+         * @param config Decoder configuration controlling validation and resource bounds.
+         * @return A zero-copy [CborParser] bound to [bytes].
          */
         @JvmStatic
         @JvmOverloads
@@ -9596,8 +9879,16 @@ public class CborParser private constructor(
         ): CborParser = fromBytes(bytes, 0, bytes.size, config)
 
         /**
-         * Creates a zero-copy [CborParser] reading directly from `bytes[offset .. offset + length)`
-         * without copying the slice or allocating a [CborBytePipe].
+         * Creates a zero-copy [CborParser] reading directly from a slice of [bytes] without copying or allocating a [CborBytePipe].
+         *
+         * Exposes [length] bytes starting at [offset].
+         *
+         * @param bytes Backing byte array containing CBOR wire bytes.
+         * @param offset Inclusive starting index within [bytes].
+         * @param length Number of bytes exposed to the parser.
+         * @param config Decoder configuration controlling validation and resource bounds.
+         * @return A zero-copy [CborParser] bound to the slice.
+         * @throws IllegalArgumentException If [offset] and [length] are out of bounds for [bytes].
          */
         @JvmStatic
         @JvmOverloads
@@ -9615,8 +9906,13 @@ public class CborParser private constructor(
         }
 
         /**
-         * Creates a zero-copy [CborParser] over [buffer]'s remaining bytes (`position .. limit`),
-         * advancing `buffer.position` to `limit` without allocating a [CborBytePipe].
+         * Creates a zero-copy [CborParser] over the remaining bytes of [buffer] without allocating a [CborBytePipe].
+         *
+         * Snapshots [buffer]'s remaining slice (`position` to `limit`) and immediately advances `buffer.position` to `buffer.limit`.
+         *
+         * @param buffer Source buffer whose remaining bytes will be parsed.
+         * @param config Decoder configuration controlling validation and resource bounds.
+         * @return A zero-copy [CborParser] bound to the snapshotted slice.
          */
         @JvmStatic
         @JvmOverloads
@@ -9630,8 +9926,13 @@ public class CborParser private constructor(
         }
 
         /**
-         * Creates a zero-copy [CborParser] over [buffer]'s remaining bytes (`position .. limit`),
-         * advancing `buffer.position` to `limit` without allocating a [CborBytePipe].
+         * Creates a zero-copy [CborParser] over the remaining bytes of [buffer] without allocating a [CborBytePipe].
+         *
+         * Snapshots [buffer]'s remaining slice (`position` to `limit`) and immediately advances `buffer.position()` to `buffer.limit()`.
+         *
+         * @param buffer Source buffer whose remaining bytes will be parsed.
+         * @param config Decoder configuration controlling validation and resource bounds.
+         * @return A zero-copy [CborParser] bound to the snapshotted slice.
          */
         @JvmStatic
         @JvmOverloads

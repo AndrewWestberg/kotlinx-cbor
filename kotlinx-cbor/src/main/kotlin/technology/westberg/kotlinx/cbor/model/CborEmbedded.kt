@@ -9,15 +9,26 @@ import technology.westberg.kotlinx.cbor.CborSliceParsers
 import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer
 
 /**
- * RFC 8949 section 3.4.5.1 (`Tag 24` encoded CBOR data item) bidirectional helpers supporting
- * both definite-length and chunked [CborByteString] payloads as well as embedded CBOR sequences.
+ * Bidirectional helpers for RFC 8949 Section 3.4.5.1 (`Tag 24` encoded CBOR data items).
+ *
+ * Supports both definite-length and chunked [CborByteString] payloads as well as embedded RFC 8742
+ * CBOR sequences. Decoding propagates the enclosing byte string's parsed nesting depth plus its tag
+ * count (at least `1`) as the initial nesting depth so nested `Tag 24` wrappers cannot bypass
+ * [CborDecoderConfig.maxNestingDepth].
  */
 public object CborEmbedded {
+    /** CBOR Tag `24` for byte strings containing an encoded CBOR data item (RFC 8949 Section 3.4.5.1). */
     public const val TAG: Long = CborTag.ENCODED_CBOR
     private val TAG_ULONG: ULong = CborTag.ENCODED_CBOR.toULong()
 
     /**
      * Encodes [item] using [config] and wraps the encoded bytes in a `Tag 24` [CborByteString].
+     *
+     * @param item CBOR data item to serialize into the embedded payload.
+     * @param config Encoder configuration for the inner item.
+     * @param enclosingTag Optional outer tag enclosing `Tag 24`.
+     * @return A `Tag 24` [CborByteString] holding the encoded bytes of [item].
+     * @throws CborException If encoding [item] fails.
      */
     @JvmStatic
     @JvmOverloads
@@ -32,7 +43,14 @@ public object CborEmbedded {
     }
 
     /**
-     * Wraps pre-encoded [rawCborBytes] in a `Tag 24` [CborByteString] (making a defensive copy of [rawCborBytes]).
+     * Wraps pre-encoded [rawCborBytes] in a `Tag 24` [CborByteString] without validating CBOR well-formedness.
+     *
+     * Makes a defensive copy of [rawCborBytes] so subsequent caller mutations do not affect the
+     * returned byte string.
+     *
+     * @param rawCborBytes Pre-encoded byte payload to wrap.
+     * @param enclosingTag Optional outer tag enclosing `Tag 24`.
+     * @return A `Tag 24` [CborByteString] wrapping a copy of [rawCborBytes].
      */
     @JvmStatic
     @JvmOverloads
@@ -43,8 +61,13 @@ public object CborEmbedded {
         CborByteString.fromOwnedBuffer(LongByteBuffer.wrap(rawCborBytes.copyOf()), tag = CborTag(TAG_ULONG, enclosingTag))
 
     /**
-     * Encodes [items] as a concatenated CBOR sequence using [config] and wraps the resulting bytes
-     * in a `Tag 24` [CborByteString].
+     * Encodes [items] as a concatenated CBOR sequence using [config] and wraps the resulting bytes in a `Tag 24` [CborByteString].
+     *
+     * @param items Zero or more CBOR data items to serialize consecutively.
+     * @param config Encoder configuration for the inner items.
+     * @param enclosingTag Optional outer tag enclosing `Tag 24`.
+     * @return A `Tag 24` [CborByteString] holding the encoded sequence bytes.
+     * @throws CborException If encoding any item fails.
      */
     @JvmStatic
     @JvmOverloads
@@ -55,7 +78,14 @@ public object CborEmbedded {
         enclosingTag: CborTag? = null,
     ): CborByteString = CborDirectEncoder.encodeSequenceToByteString(items, config, enclosingTag)
 
-    /** Returns `true` if [item] is an unenclosed `Tag 24` [CborByteString]. */
+    /**
+     * Returns `true` if [item] is an unenclosed `Tag 24` [CborByteString].
+     *
+     * Does not inspect or validate the embedded bytes inside [item].
+     *
+     * @param item CBOR data item to test.
+     * @return `true` if [item] is a [CborByteString] with sole tag `24`.
+     */
     @JvmStatic
     public fun isEmbeddedCbor(item: CborDataItem): Boolean {
         val innerTag = item.tag ?: return false
@@ -63,8 +93,23 @@ public object CborEmbedded {
     }
 
     /**
-     * Unwraps a definite or chunked `Tag 24` [CborByteString] and decodes the single embedded CBOR item
-     * according to [config], failing with [CborException] if trailing bytes remain inside the byte string.
+     * Unwraps a definite or chunked `Tag 24` [CborByteString] and decodes the single embedded CBOR item according to [config].
+     *
+     * Tag validation follows the ([requireTag], [ignoreOuterTags]) matrix:
+     * - `requireTag = true, ignoreOuterTags = false`: requires an unenclosed `Tag 24` byte string.
+     * - `requireTag = true, ignoreOuterTags = true`: requires innermost `Tag 24` and ignores outer tags.
+     * - `requireTag = false, ignoreOuterTags = false`: accepts an untagged or unenclosed `Tag 24` byte string.
+     * - `requireTag = false, ignoreOuterTags = true`: accepts any [CborByteString] regardless of tags.
+     *
+     * The outer byte string's parsed nesting depth plus its tag depth (at least `1`) is carried forward
+     * as the initial nesting depth when enforcing [CborDecoderConfig.maxNestingDepth].
+     *
+     * @param item CBOR data item containing the embedded CBOR bytes.
+     * @param config Decoder configuration for the embedded item.
+     * @param requireTag Whether innermost `Tag 24` is required.
+     * @param ignoreOuterTags Whether outer tags (or arbitrary tags when [requireTag] is `false`) are ignored.
+     * @return The single decoded embedded [CborDataItem].
+     * @throws CborException On tag/type mismatch, malformed embedded CBOR, nesting depth overflow, or trailing bytes.
      */
     @JvmStatic
     @JvmOverloads
@@ -81,7 +126,14 @@ public object CborEmbedded {
     }
 
     /**
-     * Decodes outer CBOR wire [bytes] with [config] and then decodes the `Tag 24` embedded CBOR item.
+     * Decodes outer CBOR wire [bytes] with [config] and then decodes the embedded CBOR item via [decode].
+     *
+     * @param bytes Complete CBOR wire bytes of the outer byte string item.
+     * @param config Decoder configuration applied to both the outer and embedded items.
+     * @param requireTag Whether innermost `Tag 24` is required.
+     * @param ignoreOuterTags Whether outer tags (or arbitrary tags when [requireTag] is `false`) are ignored.
+     * @return The single decoded embedded [CborDataItem].
+     * @throws CborException If either the outer item or embedded item fails decoding or tag validation.
      */
     @JvmStatic
     @JvmOverloads
@@ -94,8 +146,17 @@ public object CborEmbedded {
     ): CborDataItem = decode(Cbor.decodeFull(bytes, config), config, requireTag, ignoreOuterTags)
 
     /**
-     * Unwraps a definite or chunked `Tag 24` [CborByteString] and decodes zero or more concatenated
-     * embedded CBOR items (an RFC 8742 CBOR Sequence) according to [config].
+     * Unwraps a definite or chunked `Tag 24` [CborByteString] and decodes zero or more concatenated embedded CBOR items (RFC 8742).
+     *
+     * Applies the same ([requireTag], [ignoreOuterTags]) tag validation matrix and initial nesting depth
+     * propagation as [decode].
+     *
+     * @param item CBOR data item containing the embedded CBOR sequence.
+     * @param config Decoder configuration for the embedded sequence.
+     * @param requireTag Whether innermost `Tag 24` is required.
+     * @param ignoreOuterTags Whether outer tags (or arbitrary tags when [requireTag] is `false`) are ignored.
+     * @return Decoded list of embedded [CborDataItem] values (empty if the payload is empty).
+     * @throws CborException On tag/type mismatch, malformed embedded CBOR, or constraint violations.
      */
     @JvmStatic
     @JvmOverloads
@@ -112,7 +173,14 @@ public object CborEmbedded {
     }
 
     /**
-     * Decodes outer CBOR wire [bytes] with [config] and then decodes the `Tag 24` embedded CBOR sequence.
+     * Decodes outer CBOR wire [bytes] with [config] and then decodes the embedded CBOR sequence via [decodeSequence].
+     *
+     * @param bytes Complete CBOR wire bytes of the outer byte string item.
+     * @param config Decoder configuration applied to both the outer item and embedded sequence.
+     * @param requireTag Whether innermost `Tag 24` is required.
+     * @param ignoreOuterTags Whether outer tags (or arbitrary tags when [requireTag] is `false`) are ignored.
+     * @return Decoded list of embedded [CborDataItem] values.
+     * @throws CborException If either the outer item or embedded sequence fails decoding or tag validation.
      */
     @JvmStatic
     @JvmOverloads
@@ -169,14 +237,29 @@ public object CborEmbedded {
     }
 }
 
-/** Encodes this [CborDataItem] as a `Tag 24` embedded CBOR [CborByteString] according to [config]. */
+/**
+ * Encodes this [CborDataItem] as a `Tag 24` embedded CBOR [CborByteString] according to [config].
+ *
+ * @param config Encoder configuration for this item.
+ * @param enclosingTag Optional outer tag enclosing `Tag 24`.
+ * @return A `Tag 24` [CborByteString] holding the encoded bytes.
+ * @throws CborException If encoding fails.
+ */
 @Throws(CborException::class)
 public fun CborDataItem.encodeEmbeddedCbor(
     config: CborEncoderConfig = CborEncoderConfig.DEFAULT,
     enclosingTag: CborTag? = null,
 ): CborByteString = CborEmbedded.encode(this, config, enclosingTag)
 
-/** Decodes a single embedded CBOR item from this definite or chunked `Tag 24` [CborDataItem]. */
+/**
+ * Decodes a single embedded CBOR item from this definite or chunked `Tag 24` [CborDataItem] via [CborEmbedded.decode].
+ *
+ * @param config Decoder configuration for the embedded item.
+ * @param requireTag Whether innermost `Tag 24` is required.
+ * @param ignoreOuterTags Whether outer tags (or arbitrary tags when [requireTag] is `false`) are ignored.
+ * @return The single decoded embedded [CborDataItem].
+ * @throws CborException On tag/type mismatch, malformed embedded CBOR, nesting depth overflow, or trailing bytes.
+ */
 @Throws(CborException::class)
 public fun CborDataItem.decodeEmbeddedCbor(
     config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
@@ -184,7 +267,15 @@ public fun CborDataItem.decodeEmbeddedCbor(
     ignoreOuterTags: Boolean = false,
 ): CborDataItem = CborEmbedded.decode(this, config, requireTag, ignoreOuterTags)
 
-/** Decodes an embedded CBOR sequence from this definite or chunked `Tag 24` [CborDataItem]. */
+/**
+ * Decodes an embedded CBOR sequence from this definite or chunked `Tag 24` [CborDataItem] via [CborEmbedded.decodeSequence].
+ *
+ * @param config Decoder configuration for the embedded sequence.
+ * @param requireTag Whether innermost `Tag 24` is required.
+ * @param ignoreOuterTags Whether outer tags (or arbitrary tags when [requireTag] is `false`) are ignored.
+ * @return Decoded list of embedded [CborDataItem] values.
+ * @throws CborException On tag/type mismatch, malformed embedded CBOR, or constraint violations.
+ */
 @Throws(CborException::class)
 public fun CborDataItem.decodeEmbeddedCborSequence(
     config: CborDecoderConfig = CborDecoderConfig.DEFAULT,

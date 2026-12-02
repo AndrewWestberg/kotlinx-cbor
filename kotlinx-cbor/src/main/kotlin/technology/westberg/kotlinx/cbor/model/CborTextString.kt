@@ -17,7 +17,11 @@ private class TextStringChunkState(
     val chunks: MutableList<CborTextString>,
 )
 
-/** UTF-8 text; chunk boundaries and encoding widths do not participate in equality. */
+/**
+ * Represents a CBOR UTF-8 text string data item (major type 3), supporting definite-length and chunked indefinite-length encodings.
+ *
+ * Equality compares decoded UTF-8 string contents independently of chunk boundaries and header encoding widths.
+ */
 public class CborTextString
     private constructor(
         value: String?,
@@ -30,6 +34,15 @@ public class CborTextString
         chunks: MutableList<CborTextString>?,
         trustedSlice: Boolean,
     ) : CborDataItem(CborMajorType.TEXT_STRING, tag, rawSlice) {
+        /**
+         * Creates a definite-length or chunked indefinite-length [CborTextString].
+         *
+         * @param value Optional UTF-8 string content for definite-length text strings.
+         * @param tag Optional innermost semantic [CborTag] enclosing this text string.
+         * @param chunked Whether to encode this text string using CBOR indefinite-length chunked framing.
+         * @param chunkWriterFlow Optional streaming [Flow] of definite-length untagged [CborTextString] chunks.
+         * @param chunks Optional mutable list of definite-length untagged [CborTextString] chunks.
+         */
         @JvmOverloads
         public constructor(
             value: String? = null,
@@ -157,6 +170,7 @@ public class CborTextString
             return wireLength - hdr
         }
 
+        /** Whether this text string uses CBOR indefinite-length chunked encoding. */
         public val chunked: Boolean
             get() = (flags and FLAG_CHUNKED) != 0
 
@@ -247,6 +261,12 @@ public class CborTextString
         @JvmSynthetic
         internal fun previewChunks(): List<CborTextString> = semanticChunks()
 
+        /**
+         * Lazily materialized [LongByteBuffer] containing the raw UTF-8 payload bytes of a definite-length text string.
+         *
+         * @throws IllegalArgumentException If [chunked] is `true` or neither a string value nor a raw wire slice is present.
+         * @throws CborException If UTF-8 encoding fails on invalid surrogate sequences or if a retained header is malformed.
+         */
         @get:Throws(CborException::class)
         public val longByteBuffer: LongByteBuffer
             get() =
@@ -302,6 +322,14 @@ public class CborTextString
             return s.chunks
         }
 
+        /**
+         * Decoded UTF-8 [String] content of this text string, concatenating chunks when [chunked] is `true`.
+         *
+         * For definite-length items and parsed chunked items, the decoded string is cached after first access.
+         *
+         * @throws CborException If UTF-8 decoding fails, a header is malformed, or the payload exceeds [Int.MAX_VALUE] bytes.
+         * @throws IllegalArgumentException If [chunked] is `true` and a chunk is tagged or chunked, or if a definite-length item lacks content.
+         */
         @get:Throws(CborException::class)
         public val value: String
             get() =
@@ -408,16 +436,34 @@ public class CborTextString
             }
         }
 
+        /**
+         * Materializes a chunked indefinite-length text string into a single definite-length [CborTextString] preserving [tag].
+         *
+         * @return A definite-length [CborTextString] containing the concatenated UTF-8 text and the same [tag].
+         * @throws IllegalArgumentException If [chunked] is `false`, or if any chunk is tagged or chunked.
+         * @throws CborException If UTF-8 decoding of any chunk fails.
+         */
         @Throws(CborException::class)
         public fun unchunked(): CborTextString {
             require(chunked) { "The text string is already definite-length" }
             return CborTextString(value, tag)
         }
 
+        /**
+         * Compares this text string with [other] by [tag] chain and decoded UTF-8 [value] independently of chunking and header widths.
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is a [CborTextString] with an equal [tag] chain and identical UTF-8 text.
+         */
         override fun equals(other: Any?): Boolean =
             this === other ||
                 (other is CborTextString && super.equals(other) && value == other.value)
 
+        /**
+         * Computes a hash code from this text string's [tag] chain and decoded UTF-8 [value].
+         *
+         * @return Hash code consistent with [equals].
+         */
         override fun hashCode(): Int = 31 * super.hashCode() + value.hashCode()
 
         internal companion object {

@@ -5,7 +5,14 @@ import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
 import java.nio.ByteBuffer
 
-/** A bounded ring. Callers serialize access; published slices survive subsequent writes. */
+/**
+ * A bounded, 64-bit indexed circular FIFO byte buffer with big-endian scalar and bulk operations.
+ *
+ * This class is not thread-safe; callers must serialize concurrent reads and writes externally.
+ * Large capacities lazily grow their backing storage up to [capacity] bytes on demand.
+ *
+ * @property capacity Maximum number of unread bytes that this circular buffer can hold.
+ */
 public class LongCircularByteBuffer private constructor(
     private var _readPos: Long,
     private var _writePos: Long,
@@ -15,9 +22,17 @@ public class LongCircularByteBuffer private constructor(
 ) {
     private var memorySegment: MemorySegment = rawSegment as MemorySegment
     private var backingSize: Long = memorySegment.byteSize()
+
+    /** Current circular read cursor offset within the backing ring storage. */
     public val readPos: Long get() = _readPos
+
+    /** Current circular write cursor offset within the backing ring storage. */
     public val writePos: Long get() = _writePos
+
+    /** Number of unread bytes currently stored in this buffer. */
     public val currentSize: Long get() = _currentSize
+
+    /** Remaining free capacity in bytes (`capacity - currentSize`). */
     public val availableSpace: Long get() = capacity - _currentSize
     private var exposedStart = backingSize
     private var exposedEnd = 0L
@@ -96,6 +111,12 @@ public class LongCircularByteBuffer private constructor(
         }
     }
 
+    /**
+     * Appends a single [byte] to the buffer, failing if the buffer is full.
+     *
+     * @param byte Byte value to write.
+     * @throws IllegalStateException If [availableSpace] is less than `1`.
+     */
     public fun putByte(byte: Byte) {
         prepareWrite(1)
         memorySegment.set(ValueLayout.JAVA_BYTE, _writePos, byte)
@@ -115,10 +136,28 @@ public class LongCircularByteBuffer private constructor(
         _currentSize += size
     }
 
+    /**
+     * Appends a 16-bit big-endian [short] to the buffer, failing if fewer than 2 bytes of space remain.
+     *
+     * @param short Short value to write in big-endian byte order.
+     * @throws IllegalStateException If [availableSpace] is less than `2`.
+     */
     public fun putShort(short: Short): Unit = putNumber(short.toLong(), 2)
 
+    /**
+     * Appends a 32-bit big-endian [int] to the buffer, failing if fewer than 4 bytes of space remain.
+     *
+     * @param int Int value to write in big-endian byte order.
+     * @throws IllegalStateException If [availableSpace] is less than `4`.
+     */
     public fun putInt(int: Int): Unit = putNumber(int.toLong(), 4)
 
+    /**
+     * Appends a 64-bit big-endian [long] to the buffer, failing if fewer than 8 bytes of space remain.
+     *
+     * @param long Long value to write in big-endian byte order.
+     * @throws IllegalStateException If [availableSpace] is less than `8`.
+     */
     public fun putLong(long: Long): Unit = putNumber(long, 8)
 
     private fun putSegment(
@@ -135,6 +174,14 @@ public class LongCircularByteBuffer private constructor(
         _currentSize += size
     }
 
+    /**
+     * Strictly appends all remaining bytes of [buffer] into this ring and advances `buffer.position()` to `buffer.limit()`.
+     *
+     * Unlike [putAvailable], throws [IllegalStateException] without consuming [buffer] if `buffer.remaining() > availableSpace`.
+     *
+     * @param buffer Source buffer whose remaining bytes must fit completely in [availableSpace].
+     * @throws IllegalStateException If `buffer.remaining()` exceeds [availableSpace].
+     */
     public fun put(buffer: ByteBuffer) {
         if (!buffer.hasRemaining()) return
         if (buffer.hasArray()) {
@@ -148,6 +195,14 @@ public class LongCircularByteBuffer private constructor(
         }
     }
 
+    /**
+     * Strictly appends all remaining bytes of [buffer] into this ring and advances `buffer.position` to `buffer.limit`.
+     *
+     * Unlike [putAvailable], throws [IllegalStateException] without consuming [buffer] if `buffer.remaining() > availableSpace`.
+     *
+     * @param buffer Source buffer whose remaining bytes must fit completely in [availableSpace].
+     * @throws IllegalStateException If `buffer.remaining()` exceeds [availableSpace].
+     */
     public fun put(buffer: LongByteBuffer) {
         val rem = buffer.remaining()
         if (rem == 0L) return
@@ -155,6 +210,14 @@ public class LongCircularByteBuffer private constructor(
         buffer.position(buffer.limit())
     }
 
+    /**
+     * Appends as many remaining bytes from [buffer] as fit into [availableSpace] without overflowing.
+     *
+     * Advances `buffer.position()` by the exact number of bytes copied and returns that count (`0` if [buffer] is empty or this ring is full).
+     *
+     * @param buffer Source buffer to read from.
+     * @return Exact number of bytes transferred into this ring.
+     */
     public fun putAvailable(buffer: ByteBuffer): Int {
         val rem = buffer.remaining()
         if (rem == 0 || _currentSize == capacity) return 0
@@ -170,6 +233,14 @@ public class LongCircularByteBuffer private constructor(
         return count
     }
 
+    /**
+     * Appends as many remaining bytes from [buffer] as fit into [availableSpace] without overflowing.
+     *
+     * Advances `buffer.position` by the exact number of bytes copied and returns that count (`0L` if [buffer] is empty or this ring is full).
+     *
+     * @param buffer Source buffer to read from.
+     * @return Exact number of bytes transferred into this ring.
+     */
     public fun putAvailable(buffer: LongByteBuffer): Long {
         val rem = buffer.remaining()
         if (rem == 0L || _currentSize == capacity) return 0L
@@ -179,6 +250,17 @@ public class LongCircularByteBuffer private constructor(
         return count
     }
 
+    /**
+     * Appends as many bytes from a slice of [source] as fit into [availableSpace] without overflowing.
+     *
+     * Copies up to [length] bytes starting at [offset] and returns the exact number of bytes written (`0` if [length] is `0` or this ring is full).
+     *
+     * @param source Source byte array.
+     * @param offset Inclusive starting index within [source].
+     * @param length Maximum number of bytes to write.
+     * @return Exact number of bytes transferred into this ring.
+     * @throws IllegalArgumentException If [offset] and [length] are out of bounds for [source].
+     */
     @JvmOverloads
     public fun putAvailable(
         source: ByteArray,
@@ -194,6 +276,17 @@ public class LongCircularByteBuffer private constructor(
         return count
     }
 
+    /**
+     * Reads up to [maxLength] currently buffered bytes into [dst] without throwing on underflow.
+     *
+     * Copies bytes into [dst] starting at [offset] and returns the exact number of bytes read (`0` if [maxLength] is `0` or this ring is empty).
+     *
+     * @param dst Destination byte array.
+     * @param offset Inclusive starting index within [dst].
+     * @param maxLength Maximum number of bytes to read.
+     * @return Exact number of bytes transferred out of this ring.
+     * @throws IllegalArgumentException If [offset] and [maxLength] are out of bounds for [dst].
+     */
     @JvmOverloads
     public fun readAvailable(
         dst: ByteArray,
@@ -216,6 +309,14 @@ public class LongCircularByteBuffer private constructor(
         return count.toInt()
     }
 
+    /**
+     * Reads as many buffered bytes as fit into [dst]'s remaining space without throwing on underflow.
+     *
+     * Advances `dst.position()` by the exact number of bytes copied and returns that count (`0` if [dst] has no remaining space or this ring is empty).
+     *
+     * @param dst Destination buffer.
+     * @return Exact number of bytes transferred out of this ring.
+     */
     public fun readAvailable(dst: ByteBuffer): Int {
         val rem = dst.remaining()
         if (rem == 0 || _currentSize == 0L) return 0
@@ -237,6 +338,14 @@ public class LongCircularByteBuffer private constructor(
         return count.toInt()
     }
 
+    /**
+     * Reads as many buffered bytes as fit into [dst]'s remaining space without throwing on underflow.
+     *
+     * Advances `dst.position` by the exact number of bytes copied and returns that count (`0L` if [dst] has no remaining space or this ring is empty).
+     *
+     * @param dst Destination buffer.
+     * @return Exact number of bytes transferred out of this ring.
+     */
     public fun readAvailable(dst: LongByteBuffer): Long {
         val rem = dst.remaining()
         if (rem == 0L || _currentSize == 0L) return 0L
@@ -298,6 +407,12 @@ public class LongCircularByteBuffer private constructor(
         return false
     }
 
+    /**
+     * Reads and removes the next byte from this buffer, failing if the buffer is empty.
+     *
+     * @return The next unread byte.
+     * @throws IllegalStateException If [currentSize] is `0`.
+     */
     public fun getByte(): Byte {
         check(_currentSize > 0) { "LongCircularByteBuffer is empty (needed 1 byte, unread=0, capacity=$capacity)" }
         val value = memorySegment.get(ValueLayout.JAVA_BYTE, _readPos)
@@ -319,10 +434,28 @@ public class LongCircularByteBuffer private constructor(
         return value
     }
 
+    /**
+     * Reads and removes a 16-bit big-endian [Short] from this buffer, failing on underflow.
+     *
+     * @return The big-endian [Short] value read.
+     * @throws IllegalStateException If [currentSize] is less than `2`.
+     */
     public fun getShort(): Short = getNumber(2).toShort()
 
+    /**
+     * Reads and removes a 32-bit big-endian [Int] from this buffer, failing on underflow.
+     *
+     * @return The big-endian [Int] value read.
+     * @throws IllegalStateException If [currentSize] is less than `4`.
+     */
     public fun getInt(): Int = getNumber(4).toInt()
 
+    /**
+     * Reads and removes a 64-bit big-endian [Long] from this buffer, failing on underflow.
+     *
+     * @return The big-endian [Long] value read.
+     * @throws IllegalStateException If [currentSize] is less than `8`.
+     */
     public fun getLong(): Long = getNumber(8)
 
     @JvmSynthetic
@@ -347,6 +480,14 @@ public class LongCircularByteBuffer private constructor(
         return result
     }
 
+    /**
+     * Advances [readPos] by [n] unread bytes without copying and returns the previous [readPos].
+     *
+     * @param n Number of buffered bytes to skip.
+     * @return The previous [readPos] value prior to advancing.
+     * @throws IllegalArgumentException If [n] is negative.
+     * @throws IllegalStateException If [n] exceeds [currentSize].
+     */
     public fun readSkip(n: Long): Long {
         require(n >= 0) { "LongCircularByteBuffer negative read length: $n" }
         check(n <= _currentSize) {
@@ -362,12 +503,16 @@ public class LongCircularByteBuffer private constructor(
         return previous
     }
 
+    /**
+     * Discards all unread bytes by resetting [readPos], [writePos], and [currentSize] to `0L`.
+     */
     public fun clear() {
         _readPos = 0
         _writePos = 0
         _currentSize = 0
     }
 
+    /** Factory methods for allocating [LongCircularByteBuffer] instances. */
     public companion object {
         private const val LAZY_BACKING_THRESHOLD: Long = 65_536L
         private val EMPTY_RING_SEGMENT: MemorySegment = MemorySegment.ofArray(ByteArray(0))
@@ -383,6 +528,16 @@ public class LongCircularByteBuffer private constructor(
             memorySegment: MemorySegment,
         ): LongCircularByteBuffer = LongCircularByteBuffer(readPos, writePos, currentSize, memorySegment.byteSize(), memorySegment)
 
+        /**
+         * Allocates a new [LongCircularByteBuffer] with the given maximum [capacity] in bytes.
+         *
+         * Capacities up to 64 KiB allocate their backing array immediately; larger capacities grow lazily up to
+         * [capacity] (using an auto-managed off-heap segment if growth exceeds [Int.MAX_VALUE]).
+         *
+         * @param capacity Maximum number of unread bytes that the buffer can hold.
+         * @return A newly allocated empty [LongCircularByteBuffer].
+         * @throws IllegalArgumentException If [capacity] is not positive.
+         */
         @JvmStatic
         public fun allocate(capacity: Long): LongCircularByteBuffer {
             require(capacity > 0) { "Capacity must be positive" }

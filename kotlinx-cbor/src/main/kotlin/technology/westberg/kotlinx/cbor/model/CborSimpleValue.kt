@@ -6,8 +6,15 @@ import technology.westberg.kotlinx.cbor.ktx.readByte
 import java.lang.foreign.MemorySegment
 
 /**
- * Represents a CBOR simple value. Simple values are used to represent the values true, false, null, and undefined, as
- * well as a range of unassigned values.
+ * Represents a CBOR simple value (major type 7, RFC 8949 Section 3.3).
+ *
+ * Simple values encode `false` (`20`), `true` (`21`), `null` (`22`), `undefined` (`23`), and
+ * unassigned codes (`0` through `19` and `32` through `255`). Codes `24` through `31` are reserved
+ * and not well-formed in CBOR; constructing a reserved value via [CborSimpleValueType.RESERVED] or
+ * referencing [RESERVED] is permitted only as a sentinel and throws [CborException] if encoded.
+ *
+ * @property value Raw signed 8-bit simple value whose unsigned bit pattern (`0` through `255`) is
+ * the CBOR simple value code; use [unsignedValue] or [intValue] for unsigned interpretation.
  */
 public class CborSimpleValue private constructor(
     public val value: Byte,
@@ -87,14 +94,26 @@ public class CborSimpleValue private constructor(
             startPos,
         )
 
+    /**
+     * Unsigned 8-bit CBOR simple value code from `0` through `255`.
+     *
+     * For Java callers, `getUnsignedValue()` returns the underlying signed `byte` whose bits
+     * represent the unsigned code (`value & 0xff`); prefer [intValue] in Java.
+     */
     @get:JvmName("getUnsignedValue")
     public val unsignedValue: UByte
         get() = value.toUByte()
 
-    /** Unsigned simple value in the range `0..255` for Java interoperability. */
+    /** Unsigned simple value code from `0` through `255` as an [Int] for Java interoperability. */
     public val intValue: Int
         get() = value.toInt() and 0xff
 
+    /**
+     * Creates a CBOR boolean simple value ([CborSimpleValueType.TRUE] or [CborSimpleValueType.FALSE]).
+     *
+     * @param value Boolean value to represent.
+     * @param tag Optional innermost semantic tag enclosing this simple value.
+     */
     @JvmOverloads
     public constructor(
         value: Boolean,
@@ -104,6 +123,16 @@ public class CborSimpleValue private constructor(
         tag = tag,
     )
 
+    /**
+     * Creates a CBOR simple value from a raw byte interpreted as an unsigned code from `0` through `255`.
+     *
+     * Codes `0` through `23` use 1-byte [CborOtherType.SIMPLE_VALUE] encoding, while codes `32`
+     * through `255` use 2-byte [CborOtherType.SIMPLE_VALUE_NEXT_BYTE] encoding.
+     *
+     * @param value Signed byte whose unsigned bit pattern (`value.toInt() and 0xff`) is the simple value code.
+     * @param tag Optional innermost semantic tag enclosing this simple value.
+     * @throws IllegalArgumentException If the unsigned code is in the reserved range `24` through `31`.
+     */
     @JvmOverloads
     public constructor(
         value: Byte,
@@ -118,6 +147,15 @@ public class CborSimpleValue private constructor(
         allowReserved = false,
     )
 
+    /**
+     * Creates a CBOR simple value from a [CborSimpleValueType].
+     *
+     * Passing [CborSimpleValueType.RESERVED] creates a sentinel with code `24` that throws
+     * [CborException] when encoded, because reserved codes `24` through `31` are not well-formed CBOR.
+     *
+     * @param cborSimpleValueType Simple value category to represent.
+     * @param tag Optional innermost semantic tag enclosing this simple value.
+     */
     @JvmOverloads
     public constructor(
         cborSimpleValueType: CborSimpleValueType,
@@ -132,6 +170,7 @@ public class CborSimpleValue private constructor(
         allowReserved = cborSimpleValueType == CborSimpleValueType.RESERVED,
     )
 
+    /** Classified [CborSimpleValueType] corresponding to [value]. */
     public val cborSimpleValueType: CborSimpleValueType
         get() = CborSimpleValueType.ofByte(value)
 
@@ -144,7 +183,11 @@ public class CborSimpleValue private constructor(
                 else -> null
             }
 
-    /** Returns the boolean value of this simple value, or throws [CborException] if not `false` (20) or `true` (21). */
+    /**
+     * Returns the boolean value of this simple value.
+     *
+     * @throws CborException If this simple value is neither `false` (`20`) nor `true` (`21`).
+     */
     @get:Throws(CborException::class)
     public val booleanValue: Boolean
         get() =
@@ -165,6 +208,12 @@ public class CborSimpleValue private constructor(
         )
     }
 
+    /**
+     * Compares this simple value with [other] by [tag] chain and simple value code [value].
+     *
+     * @param other Object to compare against.
+     * @return `true` if [other] is a [CborSimpleValue] with an equal [tag] chain and [value].
+     */
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (javaClass != other?.javaClass) return false
@@ -175,15 +224,40 @@ public class CborSimpleValue private constructor(
         return value == other.value
     }
 
+    /**
+     * Computes a hash code from this item's [tag] chain and [unsignedValue].
+     *
+     * @return Hash code consistent with [equals].
+     */
     override fun hashCode(): Int = 31 * super.hashCode() + unsignedValue.hashCode()
 
+    /** Factory methods and pre-allocated singleton instances for well-known CBOR simple values. */
     public companion object {
+        /**
+         * Creates a [CborSimpleValue] from an unsigned 8-bit [value].
+         *
+         * @param value Unsigned simple value code from `0` through `255`.
+         * @param tag Optional innermost semantic tag enclosing this simple value.
+         * @return A [CborSimpleValue] wrapping [value].
+         * @throws IllegalArgumentException If [value] is in the reserved range `24` through `31`.
+         */
         @JvmSynthetic
         public operator fun invoke(
             value: UByte,
             tag: CborTag? = null,
         ): CborSimpleValue = CborSimpleValue(value.toByte(), tag)
 
+        /**
+         * Creates a [CborSimpleValue] from an unsigned integer code in `0` through `255`.
+         *
+         * Unlike the [Byte] constructor and [UByte] `invoke` factory (which throw [IllegalArgumentException]),
+         * this factory throws [CborException] for out-of-range or reserved codes.
+         *
+         * @param value Unsigned simple value code from `0` through `255`.
+         * @param tag Optional innermost semantic tag enclosing this simple value.
+         * @return A [CborSimpleValue] wrapping [value].
+         * @throws CborException If [value] is outside `0` through `255` or lies in the reserved range `24` through `31`.
+         */
         @JvmStatic
         @JvmOverloads
         @Throws(CborException::class)
@@ -290,18 +364,28 @@ public class CborSimpleValue private constructor(
                 CborOtherType.SIMPLE_VALUE_NEXT_BYTE
             }
 
+        /** Untagged singleton instance representing CBOR boolean `false` (simple value `20`). */
         @JvmField
         public val FALSE: CborSimpleValue = CborSimpleValue(CborSimpleValueType.FALSE)
 
+        /** Untagged singleton instance representing CBOR boolean `true` (simple value `21`). */
         @JvmField
         public val TRUE: CborSimpleValue = CborSimpleValue(CborSimpleValueType.TRUE)
 
+        /** Untagged singleton instance representing CBOR `null` (simple value `22`). */
         @JvmField
         public val NULL: CborSimpleValue = CborSimpleValue(CborSimpleValueType.NULL)
 
+        /** Untagged singleton instance representing CBOR `undefined` (simple value `23`). */
         @JvmField
         public val UNDEFINED: CborSimpleValue = CborSimpleValue(CborSimpleValueType.UNDEFINED)
 
+        /**
+         * Untagged sentinel instance representing reserved simple value `24`.
+         *
+         * Encoding this sentinel fails with [CborException] because reserved simple values `24`
+         * through `31` are not well-formed in CBOR.
+         */
         @JvmField
         public val RESERVED: CborSimpleValue =
             CborSimpleValue(

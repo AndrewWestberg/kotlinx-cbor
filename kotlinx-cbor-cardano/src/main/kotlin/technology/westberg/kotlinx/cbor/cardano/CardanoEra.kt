@@ -6,8 +6,19 @@ import technology.westberg.kotlinx.cbor.CborStreamConstraints
 import technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy
 
 /**
- * Cardano ledger eras from Byron through Dijkstra with preconfigured CBOR decoder/encoder rules
+ * Cardano ledger eras from Byron through Dijkstra with preconfigured CBOR decoder and encoder rules
  * matching `cardano-ledger-binary`, `pallas-codec` (`amaru`), `bloxbean`, and `gouroboros` (`dingo`).
+ *
+ * @property eraId Ouroboros ChainSync header era identifier (`0` for [BYRON] through `7` for [DIJKSTRA]).
+ * @property decoderConfig Preconfigured [CborDecoderConfig] matching this era's ledger binary decoding rules.
+ * @property encoderConfig Preconfigured [CborEncoderConfig] matching this era's ledger binary encoding rules.
+ * @property requireSetTag258 Whether decoding a [CborSet] in this era requires CBOR Tag `258` (`#6.258`).
+ * @property encodeSetTag258 Whether encoding a [CborSet] in this era emits CBOR Tag `258` (`#6.258`) by default.
+ * @property rejectDuplicateSetElements Whether decoding a [CborSet] in this era rejects duplicate elements instead of deduplicating them.
+ * @property enforceStrictUnitInterval Whether [UnitInterval.of] and [UnitInterval.fromDataItem] enforce `numerator <= denominator` in this era.
+ * @property supportsPlutus Whether this era supports Plutus scripts and [PlutusData].
+ * @property maxPlutusVersion Highest Plutus language version supported in this era (`0` when unsupported, `1` in [ALONZO] through `4` in [DIJKSTRA]).
+ * @property allowSetTag258 Whether decoding a [CborSet] in this era permits CBOR Tag `258` (`#6.258`).
  */
 public enum class CardanoEra(
     public val eraId: Int,
@@ -21,6 +32,10 @@ public enum class CardanoEra(
     public val maxPlutusVersion: Int,
     public val allowSetTag258: Boolean = true,
 ) {
+    /**
+     * Byron era (era ID `0`) with [DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST], [CborEncoderConfig.DEFAULT],
+     * mandatory duplicate-free Tag `258` sets, lenient unit intervals, and no Plutus support.
+     */
     BYRON(
         eraId = 0,
         decoderConfig =
@@ -39,6 +54,11 @@ public enum class CardanoEra(
         maxPlutusVersion = 0,
         allowSetTag258 = true,
     ),
+
+    /**
+     * Shelley era (era ID `1`) with [DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST],
+     * [CborEncoderConfig.LENGTH_FIRST_CANONICAL], untagged sets only, lenient unit intervals, and no Plutus support.
+     */
     SHELLEY(
         eraId = 1,
         decoderConfig =
@@ -57,6 +77,10 @@ public enum class CardanoEra(
         maxPlutusVersion = 0,
         allowSetTag258 = false,
     ),
+
+    /**
+     * Allegra era (era ID `2`) sharing [SHELLEY] CBOR, set, and interval rules with no Plutus support.
+     */
     ALLEGRA(
         eraId = 2,
         decoderConfig = SHELLEY.decoderConfig,
@@ -69,6 +93,10 @@ public enum class CardanoEra(
         maxPlutusVersion = 0,
         allowSetTag258 = false,
     ),
+
+    /**
+     * Mary era (era ID `3`) sharing [SHELLEY] CBOR, set, and interval rules with no Plutus support.
+     */
     MARY(
         eraId = 3,
         decoderConfig = SHELLEY.decoderConfig,
@@ -81,6 +109,10 @@ public enum class CardanoEra(
         maxPlutusVersion = 0,
         allowSetTag258 = false,
     ),
+
+    /**
+     * Alonzo era (era ID `4`) sharing [SHELLEY] CBOR, set, and interval rules while introducing Plutus V1 support.
+     */
     ALONZO(
         eraId = 4,
         decoderConfig = SHELLEY.decoderConfig,
@@ -93,6 +125,10 @@ public enum class CardanoEra(
         maxPlutusVersion = 1,
         allowSetTag258 = false,
     ),
+
+    /**
+     * Babbage era (era ID `5`) sharing [SHELLEY] CBOR, set, and interval rules while supporting up to Plutus V2.
+     */
     BABBAGE(
         eraId = 5,
         decoderConfig = SHELLEY.decoderConfig,
@@ -105,6 +141,11 @@ public enum class CardanoEra(
         maxPlutusVersion = 2,
         allowSetTag258 = false,
     ),
+
+    /**
+     * Conway era (era ID `6`) with [DuplicateMapKeyPolicy.REJECT], [CborEncoderConfig.LENGTH_FIRST_CANONICAL],
+     * duplicate-free sets permitting and emitting Tag `258` by default, strict unit intervals, and up to Plutus V3.
+     */
     CONWAY(
         eraId = 6,
         decoderConfig =
@@ -123,6 +164,10 @@ public enum class CardanoEra(
         maxPlutusVersion = 3,
         allowSetTag258 = true,
     ),
+
+    /**
+     * Dijkstra era (era ID `7`) sharing [CONWAY] CBOR, set, and strict interval rules while supporting up to Plutus V4.
+     */
     DIJKSTRA(
         eraId = 7,
         decoderConfig = CONWAY.decoderConfig,
@@ -136,9 +181,18 @@ public enum class CardanoEra(
         allowSetTag258 = true,
     ), ;
 
+    /**
+     * Lookup helpers mapping Ouroboros era identifiers and HardForkCombinator block tags to [CardanoEra].
+     */
     public companion object {
         /**
-         * Maps Ouroboros ChainSync header era IDs (`0` = Byron through `7` = Dijkstra) to [CardanoEra].
+         * Maps an Ouroboros ChainSync header era identifier to its corresponding [CardanoEra].
+         *
+         * Era IDs `0` through `7` map to [BYRON] through [DIJKSTRA].
+         *
+         * @param eraId Ouroboros ChainSync era identifier (`0` through `7`).
+         * @return Matching [CardanoEra].
+         * @throws IllegalArgumentException If [eraId] does not correspond to a known Cardano era.
          */
         @JvmStatic
         public fun fromEraId(eraId: Int): CardanoEra =
@@ -146,8 +200,14 @@ public enum class CardanoEra(
                 ?: throw IllegalArgumentException("Unknown Cardano era ID: $eraId")
 
         /**
-         * Maps Ouroboros HardForkCombinator block wrapper tags (`[tag, block]`) to [CardanoEra]:
-         * `0` (Byron EBB) and `1` (Byron Main) map to [BYRON], and `2..8` map to [SHELLEY] through [DIJKSTRA].
+         * Maps an Ouroboros HardForkCombinator block wrapper tag (`[tag, block]`) to its corresponding [CardanoEra].
+         *
+         * Tags `0` (Byron EBB) and `1` (Byron Main) map to [BYRON], while tags `2` through `8` map to
+         * [SHELLEY] through [DIJKSTRA].
+         *
+         * @param tag HardForkCombinator block wrapper tag (`0` through `8`).
+         * @return Matching [CardanoEra].
+         * @throws IllegalArgumentException If [tag] does not correspond to a known Cardano era.
          */
         @JvmStatic
         public fun fromHfcBlockTag(tag: Int): CardanoEra =

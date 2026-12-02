@@ -15,11 +15,19 @@ import java.time.OffsetDateTime
 import java.time.ZoneOffset
 
 /**
- * RFC 8949 section 3.4.1 (`Tag 0` standard RFC 3339 date/time string) and section 3.4.2
- * (`Tag 1` epoch-based numerical date/time) bidirectional codec.
+ * Bidirectional codec for RFC 8949 Section 3.4.1 (`Tag 0` RFC 3339 date/time strings) and Section 3.4.2 (`Tag 1` epoch date/time numbers).
+ *
+ * `Tag 0` enforces strict RFC 3339 uppercase `'T'` and `'Z'` delimiters (years `0000` through `9999`),
+ * accepts leap-second `:60` at `23:59:60` UTC by clamping the decoded second field to `:59` while
+ * preserving fractional nanoseconds, and supports numeric offsets up to `±23:59` when decoding to
+ * [Instant] versus `±18:00` (`ZoneOffset` bounds) when decoding to [OffsetDateTime]. `Tag 1`
+ * floating-point timestamps round fractional seconds to nanoseconds with [RoundingMode.HALF_EVEN].
  */
 public object CborDateTime {
+    /** CBOR Tag `0` for RFC 3339 standard date/time text strings (RFC 8949 Section 3.4.1). */
     public const val STANDARD_TAG: Long = CborTag.STANDARD_DATE_TIME
+
+    /** CBOR Tag `1` for epoch-based numerical date/time values (RFC 8949 Section 3.4.2). */
     public const val EPOCH_TAG: Long = CborTag.EPOCH_DATE_TIME
 
     private val STANDARD_TAG_ULONG: ULong = CborTag.STANDARD_DATE_TIME.toULong()
@@ -35,7 +43,14 @@ public object CborDateTime {
         MAX_INSTANT_DECIMAL.toDouble().let { d -> if (BigDecimal(d) > MAX_INSTANT_DECIMAL) Math.nextDown(d) else d }
 
     /**
-     * Encodes [instant] as a `Tag 0` RFC 3339 UTC date/time [CborTextString] (`YYYY-MM-DDTHH:MM:SS[.frac]Z`).
+     * Encodes [instant] as a `Tag 0` RFC 3339 UTC date/time [CborTextString].
+     *
+     * Emits uppercase `'T'` and `'Z'` (`YYYY-MM-DDTHH:MM:SSZ` with trimmed fractional seconds when non-zero).
+     *
+     * @param instant Timestamp to format in UTC.
+     * @param enclosingTag Optional outer tag enclosing `Tag 0`.
+     * @return A `Tag 0` [CborTextString].
+     * @throws CborException If the UTC year is outside `0000` through `9999`.
      */
     @JvmStatic
     @JvmOverloads
@@ -47,6 +62,13 @@ public object CborDateTime {
 
     /**
      * Encodes [dateTime] as a `Tag 0` RFC 3339 date/time [CborTextString] preserving [OffsetDateTime.getOffset].
+     *
+     * Emits uppercase `'T'`, uppercase `'Z'` for UTC (`+00:00`), or `±HH:MM` for non-zero offsets.
+     *
+     * @param dateTime Offset date/time to format.
+     * @param enclosingTag Optional outer tag enclosing `Tag 0`.
+     * @return A `Tag 0` [CborTextString].
+     * @throws CborException If the year is outside `0000` through `9999` or the offset contains sub-minute seconds.
      */
     @JvmStatic
     @JvmOverloads
@@ -59,7 +81,15 @@ public object CborDateTime {
         return CborTextString(formatted, tag = CborTag(STANDARD_TAG_ULONG, enclosingTag))
     }
 
-    /** Encodes [instant] as `Tag 0` CBOR bytes according to [config]. */
+    /**
+     * Encodes [instant] as `Tag 0` CBOR wire bytes according to [config].
+     *
+     * @param instant Timestamp to format in UTC.
+     * @param config Encoder configuration.
+     * @param enclosingTag Optional outer tag enclosing `Tag 0`.
+     * @return Encoded CBOR wire bytes.
+     * @throws CborException If the UTC year is outside `0000` through `9999` or encoding fails.
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -69,7 +99,15 @@ public object CborDateTime {
         enclosingTag: CborTag? = null,
     ): ByteArray = Cbor.encodeToByteArray(encodeStandardDateTime(instant, enclosingTag), config)
 
-    /** Encodes [dateTime] as `Tag 0` CBOR bytes according to [config]. */
+    /**
+     * Encodes [dateTime] as `Tag 0` CBOR wire bytes according to [config].
+     *
+     * @param dateTime Offset date/time to format.
+     * @param config Encoder configuration.
+     * @param enclosingTag Optional outer tag enclosing `Tag 0`.
+     * @return Encoded CBOR wire bytes.
+     * @throws CborException If the year is outside `0000` through `9999`, the offset has sub-minute seconds, or encoding fails.
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -80,8 +118,15 @@ public object CborDateTime {
     ): ByteArray = Cbor.encodeToByteArray(encodeStandardDateTime(dateTime, enclosingTag), config)
 
     /**
-     * Encodes [instant] as a `Tag 1` epoch date/time item:
-     * emits [CborInteger] when `instant.nano == 0` and IEEE 754 binary64 [CborFloat] otherwise.
+     * Encodes [instant] as a `Tag 1` epoch date/time item.
+     *
+     * Emits a [CborInteger] when `instant.nano == 0`, and an IEEE 754 binary64 [CborFloat]
+     * (clamped to the representable [Instant] boundary if rounding would overflow) otherwise.
+     *
+     * @param instant Timestamp to encode.
+     * @param enclosingTag Optional outer tag enclosing `Tag 1`.
+     * @return A `Tag 1` [CborInteger] or [CborFloat].
+     * @throws CborException If [instant] cannot be represented as a finite IEEE 754 float.
      */
     @JvmStatic
     @JvmOverloads
@@ -105,7 +150,14 @@ public object CborDateTime {
         return CborFloat(clampedSeconds, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT, tag = epochTag)
     }
 
-    /** Encodes [dateTime] as a `Tag 1` epoch date/time item via [OffsetDateTime.toInstant]. */
+    /**
+     * Encodes [dateTime] as a `Tag 1` epoch date/time item via [OffsetDateTime.toInstant].
+     *
+     * @param dateTime Date/time to encode.
+     * @param enclosingTag Optional outer tag enclosing `Tag 1`.
+     * @return A `Tag 1` [CborInteger] or [CborFloat].
+     * @throws CborException If the timestamp cannot be represented as a finite IEEE 754 float.
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -114,7 +166,13 @@ public object CborDateTime {
         enclosingTag: CborTag? = null,
     ): CborDataItem = encodeEpochDateTime(dateTime.toInstant(), enclosingTag)
 
-    /** Encodes integral [epochSeconds] as a `Tag 1` [CborInteger]. */
+    /**
+     * Encodes integral [epochSeconds] as a `Tag 1` [CborInteger].
+     *
+     * @param epochSeconds Whole seconds since `1970-01-01T00:00:00Z`.
+     * @param enclosingTag Optional outer tag enclosing `Tag 1`.
+     * @return A `Tag 1` [CborInteger].
+     */
     @JvmStatic
     @JvmOverloads
     public fun encodeEpochDateTime(
@@ -123,8 +181,12 @@ public object CborDateTime {
     ): CborInteger = CborInteger(epochSeconds, tag = CborTag(EPOCH_TAG_ULONG, enclosingTag))
 
     /**
-     * Encodes floating-point [epochSeconds] as a `Tag 1` [CborFloat], rejecting `NaN` and `Infinity`
-     * with [CborException].
+     * Encodes floating-point [epochSeconds] as a `Tag 1` IEEE 754 binary64 [CborFloat].
+     *
+     * @param epochSeconds Finite seconds since `1970-01-01T00:00:00Z`.
+     * @param enclosingTag Optional outer tag enclosing `Tag 1`.
+     * @return A `Tag 1` [CborFloat].
+     * @throws CborException If [epochSeconds] is `NaN` or infinite.
      */
     @JvmStatic
     @JvmOverloads
@@ -143,7 +205,15 @@ public object CborDateTime {
         )
     }
 
-    /** Encodes [instant] as `Tag 1` CBOR bytes according to [config]. */
+    /**
+     * Encodes [instant] as `Tag 1` CBOR wire bytes according to [config].
+     *
+     * @param instant Timestamp to encode.
+     * @param config Encoder configuration.
+     * @param enclosingTag Optional outer tag enclosing `Tag 1`.
+     * @return Encoded CBOR wire bytes.
+     * @throws CborException If [instant] cannot be represented or encoding fails.
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -153,7 +223,15 @@ public object CborDateTime {
         enclosingTag: CborTag? = null,
     ): ByteArray = Cbor.encodeToByteArray(encodeEpochDateTime(instant, enclosingTag), config)
 
-    /** Encodes [dateTime] as `Tag 1` CBOR bytes according to [config]. */
+    /**
+     * Encodes [dateTime] as `Tag 1` CBOR wire bytes according to [config].
+     *
+     * @param dateTime Date/time to encode.
+     * @param config Encoder configuration.
+     * @param enclosingTag Optional outer tag enclosing `Tag 1`.
+     * @return Encoded CBOR wire bytes.
+     * @throws CborException If [dateTime] cannot be represented or encoding fails.
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -163,11 +241,28 @@ public object CborDateTime {
         enclosingTag: CborTag? = null,
     ): ByteArray = Cbor.encodeToByteArray(encodeEpochDateTime(dateTime, enclosingTag), config)
 
-    /** Returns `true` if [item] is an unenclosed `Tag 0` or `Tag 1` item representing a valid decodable [Instant]. */
+    /**
+     * Returns `true` if [item] is an unenclosed `Tag 0` or `Tag 1` item representing a valid decodable [Instant].
+     *
+     * @param item CBOR data item to test.
+     * @return `true` if [decodeInstantOrNull] succeeds on [item].
+     */
     @JvmStatic
     public fun isDateTime(item: CborDataItem): Boolean = decodeInstantOrNull(item) != null
 
-    /** Decodes a `Tag 0` RFC 3339 CBOR item into an [OffsetDateTime]. */
+    /**
+     * Decodes a `Tag 0` RFC 3339 CBOR text string into an [OffsetDateTime].
+     *
+     * Requires uppercase `'T'` and `'Z'` delimiters, clamps valid `23:59:60` UTC leap seconds to `:59`,
+     * and enforces `ZoneOffset` bounds (`±18:00`); numeric RFC 3339 offsets between `±18:01` and `±23:59`
+     * fail here with [CborException] (use [decodeStandardInstant] when offsets up to `±23:59` are needed).
+     *
+     * @param item CBOR data item to decode.
+     * @param ignoreOuterTags Whether to ignore outer tags enclosing `Tag 0`.
+     * @return Decoded [OffsetDateTime] preserving its UTC offset.
+     * @throws CborException If [item] lacks `Tag 0`, has unexpected outer tags, is not a text string,
+     * has invalid RFC 3339 syntax, or has an offset outside `±18:00`.
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -191,7 +286,15 @@ public object CborDateTime {
         }
     }
 
-    /** Decodes `Tag 0` CBOR wire [bytes] into an [OffsetDateTime]. */
+    /**
+     * Decodes `Tag 0` CBOR wire [bytes] into an [OffsetDateTime].
+     *
+     * @param bytes Complete CBOR wire bytes of a `Tag 0` date/time item.
+     * @param config Decoder configuration.
+     * @param ignoreOuterTags Whether to ignore outer tags enclosing `Tag 0`.
+     * @return Decoded [OffsetDateTime].
+     * @throws CborException If [bytes] are malformed CBOR or not a valid `Tag 0` [OffsetDateTime].
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -201,7 +304,18 @@ public object CborDateTime {
         ignoreOuterTags: Boolean = false,
     ): OffsetDateTime = decodeStandardOffsetDateTime(Cbor.decodeFull(bytes, config), ignoreOuterTags)
 
-    /** Decodes a `Tag 0` RFC 3339 CBOR item into an [Instant]. */
+    /**
+     * Decodes a `Tag 0` RFC 3339 CBOR text string into an [Instant].
+     *
+     * Requires uppercase `'T'` and `'Z'` delimiters, clamps valid `23:59:60` UTC leap seconds to `:59`,
+     * and accepts the full RFC 3339 numeric offset range (`±23:59`).
+     *
+     * @param item CBOR data item to decode.
+     * @param ignoreOuterTags Whether to ignore outer tags enclosing `Tag 0`.
+     * @return Decoded UTC [Instant].
+     * @throws CborException If [item] lacks `Tag 0`, has unexpected outer tags, is not a text string,
+     * or fails strict RFC 3339 validation.
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -224,7 +338,15 @@ public object CborDateTime {
         }
     }
 
-    /** Decodes `Tag 0` CBOR wire [bytes] into an [Instant]. */
+    /**
+     * Decodes `Tag 0` CBOR wire [bytes] into an [Instant].
+     *
+     * @param bytes Complete CBOR wire bytes of a `Tag 0` date/time item.
+     * @param config Decoder configuration.
+     * @param ignoreOuterTags Whether to ignore outer tags enclosing `Tag 0`.
+     * @return Decoded UTC [Instant].
+     * @throws CborException If [bytes] are malformed CBOR or not a valid `Tag 0` date/time.
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -234,7 +356,18 @@ public object CborDateTime {
         ignoreOuterTags: Boolean = false,
     ): Instant = decodeStandardInstant(Cbor.decodeFull(bytes, config), ignoreOuterTags)
 
-    /** Decodes a `Tag 1` epoch numerical CBOR item into an [Instant]. */
+    /**
+     * Decodes a `Tag 1` epoch numerical CBOR item into an [Instant].
+     *
+     * Accepts [CborInteger] and finite [CborFloat] payloads within the supported [Instant] range;
+     * floating-point fractional seconds are rounded to nanoseconds using [RoundingMode.HALF_EVEN].
+     *
+     * @param item CBOR data item to decode.
+     * @param ignoreOuterTags Whether to ignore outer tags enclosing `Tag 1`.
+     * @return Decoded [Instant].
+     * @throws CborException If [item] lacks `Tag 1`, has unexpected outer tags, has a non-numeric payload,
+     * is non-finite (`NaN`/`Infinity`), or falls outside the supported [Instant] range.
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -260,7 +393,15 @@ public object CborDateTime {
         }
     }
 
-    /** Decodes `Tag 1` CBOR wire [bytes] into an [Instant]. */
+    /**
+     * Decodes `Tag 1` CBOR wire [bytes] into an [Instant].
+     *
+     * @param bytes Complete CBOR wire bytes of a `Tag 1` date/time item.
+     * @param config Decoder configuration.
+     * @param ignoreOuterTags Whether to ignore outer tags enclosing `Tag 1`.
+     * @return Decoded [Instant].
+     * @throws CborException If [bytes] are malformed CBOR or not a valid `Tag 1` date/time.
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -271,7 +412,12 @@ public object CborDateTime {
     ): Instant = decodeEpochInstant(Cbor.decodeFull(bytes, config), ignoreOuterTags)
 
     /**
-     * Decodes either a `Tag 0` RFC 3339 text string or a `Tag 1` epoch integer/float into an [Instant].
+     * Decodes either a `Tag 0` RFC 3339 text string or a `Tag 1` epoch number into an [Instant].
+     *
+     * @param item CBOR data item to decode.
+     * @param ignoreOuterTags Whether to ignore outer tags enclosing `Tag 0` or `Tag 1`.
+     * @return Decoded [Instant].
+     * @throws CborException If [item] is not a valid `Tag 0` or `Tag 1` date/time.
      */
     @JvmStatic
     @JvmOverloads
@@ -289,7 +435,15 @@ public object CborDateTime {
         }
     }
 
-    /** Decodes either `Tag 0` or `Tag 1` CBOR wire [bytes] into an [Instant]. */
+    /**
+     * Decodes either `Tag 0` or `Tag 1` CBOR wire [bytes] into an [Instant].
+     *
+     * @param bytes Complete CBOR wire bytes of a `Tag 0` or `Tag 1` date/time item.
+     * @param config Decoder configuration.
+     * @param ignoreOuterTags Whether to ignore outer tags enclosing `Tag 0` or `Tag 1`.
+     * @return Decoded [Instant].
+     * @throws CborException If [bytes] are malformed CBOR or not a valid `Tag 0`/`Tag 1` date/time.
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -299,7 +453,13 @@ public object CborDateTime {
         ignoreOuterTags: Boolean = false,
     ): Instant = decodeInstant(Cbor.decodeFull(bytes, config), ignoreOuterTags)
 
-    /** Decodes [item] as an [Instant] if it is a valid `Tag 0` or `Tag 1` date-time, or returns `null`. */
+    /**
+     * Decodes [item] as an [Instant] if it is a valid `Tag 0` or `Tag 1` date/time, or returns `null`.
+     *
+     * @param item CBOR data item to decode.
+     * @param ignoreOuterTags Whether to ignore outer tags enclosing `Tag 0` or `Tag 1`.
+     * @return Decoded [Instant], or `null` if [item] is invalid.
+     */
     @JvmStatic
     @JvmOverloads
     public fun decodeInstantOrNull(
@@ -313,8 +473,15 @@ public object CborDateTime {
         }
 
     /**
-     * Decodes either a `Tag 0` RFC 3339 text string (preserving its UTC offset) or a `Tag 1` epoch
-     * integer/float (at [ZoneOffset.UTC]) into an [OffsetDateTime].
+     * Decodes either a `Tag 0` RFC 3339 text string or a `Tag 1` epoch number into an [OffsetDateTime].
+     *
+     * Preserves the UTC offset on `Tag 0` items (requiring `±18:00` `ZoneOffset` bounds) and assigns
+     * [ZoneOffset.UTC] to `Tag 1` items.
+     *
+     * @param item CBOR data item to decode.
+     * @param ignoreOuterTags Whether to ignore outer tags enclosing `Tag 0` or `Tag 1`.
+     * @return Decoded [OffsetDateTime].
+     * @throws CborException If [item] is not a valid `Tag 0`/`Tag 1` date/time or has an offset outside `±18:00`.
      */
     @JvmStatic
     @JvmOverloads
@@ -332,7 +499,15 @@ public object CborDateTime {
         }
     }
 
-    /** Decodes either `Tag 0` or `Tag 1` CBOR wire [bytes] into an [OffsetDateTime]. */
+    /**
+     * Decodes either `Tag 0` or `Tag 1` CBOR wire [bytes] into an [OffsetDateTime].
+     *
+     * @param bytes Complete CBOR wire bytes of a `Tag 0` or `Tag 1` date/time item.
+     * @param config Decoder configuration.
+     * @param ignoreOuterTags Whether to ignore outer tags enclosing `Tag 0` or `Tag 1`.
+     * @return Decoded [OffsetDateTime].
+     * @throws CborException If [bytes] are malformed CBOR or not a valid `Tag 0`/`Tag 1` [OffsetDateTime].
+     */
     @JvmStatic
     @JvmOverloads
     @Throws(CborException::class)
@@ -342,7 +517,13 @@ public object CborDateTime {
         ignoreOuterTags: Boolean = false,
     ): OffsetDateTime = decodeOffsetDateTime(Cbor.decodeFull(bytes, config), ignoreOuterTags)
 
-    /** Decodes [item] as an [OffsetDateTime] if it is a valid `Tag 0` or `Tag 1` date-time, or returns `null`. */
+    /**
+     * Decodes [item] as an [OffsetDateTime] if it is a valid `Tag 0` or `Tag 1` date/time, or returns `null`.
+     *
+     * @param item CBOR data item to decode.
+     * @param ignoreOuterTags Whether to ignore outer tags enclosing `Tag 0` or `Tag 1`.
+     * @return Decoded [OffsetDateTime], or `null` if [item] is invalid or its offset exceeds `±18:00`.
+     */
     @JvmStatic
     @JvmOverloads
     public fun decodeOffsetDateTimeOrNull(
@@ -573,40 +754,86 @@ public object CborDateTime {
     }
 }
 
-/** Encodes this [Instant] as a `Tag 0` RFC 3339 UTC [CborTextString]. */
+/**
+ * Encodes this [Instant] as a `Tag 0` RFC 3339 UTC [CborTextString].
+ *
+ * @param enclosingTag Optional outer tag enclosing `Tag 0`.
+ * @return A `Tag 0` [CborTextString].
+ * @throws CborException If the UTC year is outside `0000` through `9999`.
+ */
 @Throws(CborException::class)
 public fun Instant.toCborStandardDateTime(enclosingTag: CborTag? = null): CborTextString =
     CborDateTime.encodeStandardDateTime(this, enclosingTag)
 
-/** Encodes this [OffsetDateTime] as a `Tag 0` RFC 3339 [CborTextString] preserving its offset. */
+/**
+ * Encodes this [OffsetDateTime] as a `Tag 0` RFC 3339 [CborTextString] preserving its offset.
+ *
+ * @param enclosingTag Optional outer tag enclosing `Tag 0`.
+ * @return A `Tag 0` [CborTextString].
+ * @throws CborException If the year is outside `0000` through `9999` or the offset has sub-minute seconds.
+ */
 @Throws(CborException::class)
 public fun OffsetDateTime.toCborStandardDateTime(enclosingTag: CborTag? = null): CborTextString =
     CborDateTime.encodeStandardDateTime(this, enclosingTag)
 
-/** Encodes this [Instant] as a `Tag 1` epoch numerical [CborDataItem]. */
+/**
+ * Encodes this [Instant] as a `Tag 1` epoch numerical [CborDataItem].
+ *
+ * @param enclosingTag Optional outer tag enclosing `Tag 1`.
+ * @return A `Tag 1` [CborInteger] or [CborFloat].
+ * @throws CborException If this timestamp cannot be represented as a finite IEEE 754 float.
+ */
 @Throws(CborException::class)
 public fun Instant.toCborEpochDateTime(enclosingTag: CborTag? = null): CborDataItem =
     CborDateTime.encodeEpochDateTime(this, enclosingTag)
 
-/** Encodes this [OffsetDateTime] as a `Tag 1` epoch numerical [CborDataItem]. */
+/**
+ * Encodes this [OffsetDateTime] as a `Tag 1` epoch numerical [CborDataItem].
+ *
+ * @param enclosingTag Optional outer tag enclosing `Tag 1`.
+ * @return A `Tag 1` [CborInteger] or [CborFloat].
+ * @throws CborException If this timestamp cannot be represented as a finite IEEE 754 float.
+ */
 @Throws(CborException::class)
 public fun OffsetDateTime.toCborEpochDateTime(enclosingTag: CborTag? = null): CborDataItem =
     CborDateTime.encodeEpochDateTime(this, enclosingTag)
 
-/** Decodes this `Tag 0` or `Tag 1` [CborDataItem] into an [Instant]. */
+/**
+ * Decodes this `Tag 0` or `Tag 1` [CborDataItem] into an [Instant].
+ *
+ * @param ignoreOuterTags Whether to ignore outer tags enclosing `Tag 0` or `Tag 1`.
+ * @return Decoded [Instant].
+ * @throws CborException If this item is not a valid `Tag 0` or `Tag 1` date/time.
+ */
 @Throws(CborException::class)
 public fun CborDataItem.toInstant(ignoreOuterTags: Boolean = false): Instant =
     CborDateTime.decodeInstant(this, ignoreOuterTags)
 
-/** Decodes this `Tag 0` or `Tag 1` [CborDataItem] into an [Instant], or returns `null` if invalid. */
+/**
+ * Decodes this `Tag 0` or `Tag 1` [CborDataItem] into an [Instant], or returns `null` if invalid.
+ *
+ * @param ignoreOuterTags Whether to ignore outer tags enclosing `Tag 0` or `Tag 1`.
+ * @return Decoded [Instant], or `null` if invalid.
+ */
 public fun CborDataItem.toInstantOrNull(ignoreOuterTags: Boolean = false): Instant? =
     CborDateTime.decodeInstantOrNull(this, ignoreOuterTags)
 
-/** Decodes this `Tag 0` or `Tag 1` [CborDataItem] into an [OffsetDateTime]. */
+/**
+ * Decodes this `Tag 0` or `Tag 1` [CborDataItem] into an [OffsetDateTime].
+ *
+ * @param ignoreOuterTags Whether to ignore outer tags enclosing `Tag 0` or `Tag 1`.
+ * @return Decoded [OffsetDateTime].
+ * @throws CborException If this item is not a valid `Tag 0`/`Tag 1` date/time or has an offset outside `±18:00`.
+ */
 @Throws(CborException::class)
 public fun CborDataItem.toOffsetDateTime(ignoreOuterTags: Boolean = false): OffsetDateTime =
     CborDateTime.decodeOffsetDateTime(this, ignoreOuterTags)
 
-/** Decodes this `Tag 0` or `Tag 1` [CborDataItem] into an [OffsetDateTime], or returns `null` if invalid. */
+/**
+ * Decodes this `Tag 0` or `Tag 1` [CborDataItem] into an [OffsetDateTime], or returns `null` if invalid.
+ *
+ * @param ignoreOuterTags Whether to ignore outer tags enclosing `Tag 0` or `Tag 1`.
+ * @return Decoded [OffsetDateTime], or `null` if invalid.
+ */
 public fun CborDataItem.toOffsetDateTimeOrNull(ignoreOuterTags: Boolean = false): OffsetDateTime? =
     CborDateTime.decodeOffsetDateTimeOrNull(this, ignoreOuterTags)

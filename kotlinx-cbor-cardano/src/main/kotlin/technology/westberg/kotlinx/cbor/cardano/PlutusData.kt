@@ -24,46 +24,69 @@ import java.util.Arrays
 import java.util.Collections
 
 /**
- * Strongly typed Cardano Plutus Core `Data` AST (`PlutusCore.Data` / `plutus_data` CDDL) supporting:
- * - [Constr]: Compact constructor tags `121..127` (`0..6`), extended tags `1280..1400` (`7..127`),
- *   and general constructor tag `102` (`[discriminator, fields]`).
- * - [Map]: Ordered `(PlutusData, PlutusData)` association entries (preserving duplicate keys and wire order).
+ * Strongly typed Cardano Plutus Core `Data` AST matching `PlutusCore.Data` and the `plutus_data` CDDL.
+ *
+ * Represents the five Plutus `Data` constructors:
+ * - [Constr]: Compact constructor tags `121` through `127` (alternatives `0` through `6`), extended tags
+ *   `1280` through `1400` (alternatives `7` through `127`), and general constructor tag `102`
+ *   (`#6.102([discriminator, fields])`).
+ * - [Map]: Ordered `(PlutusData, PlutusData)` association entries preserving duplicate keys and wire order.
  * - [List]: Ordered `PlutusData` elements.
- * - [Int]: Arbitrary-precision integers using 64-bit CBOR integers for `-2^64..2^64-1` and `Tag 2`/`Tag 3`
- *   bignums with 64-byte chunking (`bounded_bytes`) for larger magnitudes.
- * - [Bytes]: Bounded byte strings enforcing <= 64-byte chunking (`bounded_bytes`) for payloads > 64 bytes.
+ * - [Int]: Arbitrary-precision integers using 64-bit CBOR integers for `-2^64` through `2^64 - 1` and
+ *   Tag `2` or Tag `3` bignums with 64-byte chunking (`bounded_bytes`) for larger magnitudes.
+ * - [Bytes]: Bounded byte strings enforcing at most 64-byte chunking (`bounded_bytes`) for payloads over 64 bytes.
  *
  * Freshly constructed instances default to canonical Plutus Core CBOR container rules (`0x80` for empty
- * lists/fields and `0x9f..0xff` for non-empty lists/fields), while instances decoded from CBOR retain their
- * exact container wire forms (array chunking, map indefiniteness, and Tag `102` wrapper/outer-pair forms)
- * unless re-encoded with explicit `indefiniteNonEmptyLists` or [toCanonical] / [encodeCanonicalToByteArray].
+ * lists and constructor fields, `0x9f` through `0xff` for non-empty lists and constructor fields), while
+ * instances decoded from CBOR retain their exact container wire forms (array chunking, map indefiniteness,
+ * and Tag `102` wrapper or outer-pair forms) unless re-encoded with explicit `indefiniteNonEmptyLists` or
+ * normalized via [toCanonical] or [encodeCanonicalToByteArray].
+ *
+ * **Equality and ordering:** [equals], [hashCode], and [compareTo] compare semantic Plutus values only and
+ * ignore decoded wire-encoding container flags (such as indefinite vs. definite framing or general Tag `102`
+ * vs. compact constructor tags).
  */
 public sealed class PlutusData : Comparable<PlutusData> {
     /**
      * Converts this [PlutusData] value into a [CborDataItem] iteratively, preserving decoded container
-     * wire forms (and using canonical Plutus Core `0x80` / `0x9f..0xff` array rules on newly built nodes).
+     * wire forms and using canonical Plutus Core array rules on newly constructed nodes.
+     *
+     * @return Equivalent [CborDataItem] tree.
+     * @throws CborException If converting any nested node to CBOR data items fails.
      */
     @Throws(CborException::class)
     public fun toDataItem(): CborDataItem = toDataItemIterative(this, WireMode.PRESERVE_WIRE)
 
     /**
-     * Converts this [PlutusData] value into a [CborDataItem] iteratively, explicitly forcing canonical
-     * Plutus Core container rules when [indefiniteNonEmptyLists] is `true` or definite-length containers
-     * when [indefiniteNonEmptyLists] is `false`.
+     * Converts this [PlutusData] value into a [CborDataItem] iteratively with explicit container framing control.
+     *
+     * Forces canonical Plutus Core container rules when [indefiniteNonEmptyLists] is `true`, or definite-length
+     * containers when [indefiniteNonEmptyLists] is `false`.
+     *
+     * @param indefiniteNonEmptyLists When `true`, encodes non-empty lists and constructor fields as indefinite-length arrays; when `false`, encodes all containers as definite-length.
+     * @return Equivalent [CborDataItem] tree.
+     * @throws CborException If converting any nested node to CBOR data items fails.
      */
     @Throws(CborException::class)
     public fun toDataItem(indefiniteNonEmptyLists: Boolean): CborDataItem =
         toDataItemIterative(this, if (indefiniteNonEmptyLists) WireMode.CANONICAL else WireMode.DEFINITE)
 
     /**
-     * Returns an equivalent [PlutusData] tree normalized to canonical Plutus Core wire container flags
-     * (`0x80` empty lists/fields, `0x9f..0xff` non-empty lists/fields, definite maps, and canonical Constr tags).
+     * Returns an equivalent [PlutusData] tree normalized to canonical Plutus Core wire container flags.
+     *
+     * Normalization uses `0x80` for empty lists and constructor fields, indefinite `0x9f` arrays for non-empty
+     * lists and constructor fields, definite maps, and compact or extended constructor tags where representable.
+     *
+     * @return Semantically equal [PlutusData] tree with canonical wire container flags.
      */
     public fun toCanonical(): PlutusData = plutusToCanonicalIterative(this)
 
     /**
      * Streams this [PlutusData] value directly as CBOR tokens into [generator], preserving decoded container
-     * wire forms (and emitting canonical Plutus Core `0x80` / `0x9f..0xff` lists on newly built nodes).
+     * wire forms and emitting canonical Plutus Core lists on newly constructed nodes.
+     *
+     * @param generator Destination streaming CBOR generator.
+     * @throws CborException If writing CBOR tokens fails.
      */
     @Throws(CborException::class)
     public suspend fun writeTo(generator: CborGenerator) {
@@ -71,8 +94,11 @@ public sealed class PlutusData : Comparable<PlutusData> {
     }
 
     /**
-     * Streams this [PlutusData] value directly as CBOR tokens into [generator], explicitly forcing canonical
-     * Plutus Core container rules (`indefiniteNonEmptyLists = true`) or definite containers (`false`).
+     * Streams this [PlutusData] value directly as CBOR tokens into [generator] with explicit container framing control.
+     *
+     * @param generator Destination streaming CBOR generator.
+     * @param indefiniteNonEmptyLists When `true`, forces canonical Plutus Core container rules; when `false`, forces definite-length containers.
+     * @throws CborException If writing CBOR tokens fails.
      */
     @Throws(CborException::class)
     public suspend fun writeTo(
@@ -84,7 +110,10 @@ public sealed class PlutusData : Comparable<PlutusData> {
 
     /**
      * Synchronously streams this [PlutusData] value directly as CBOR tokens into [generator], preserving
-     * decoded container wire forms (and emitting canonical `0x80` / `0x9f..0xff` lists on newly built nodes).
+     * decoded container wire forms and emitting canonical Plutus Core lists on newly constructed nodes.
+     *
+     * @param generator Destination streaming CBOR generator.
+     * @throws CborException If writing CBOR tokens fails.
      */
     @Throws(CborException::class)
     public fun writeToBlocking(generator: CborGenerator) {
@@ -92,8 +121,12 @@ public sealed class PlutusData : Comparable<PlutusData> {
     }
 
     /**
-     * Synchronously streams this [PlutusData] value directly as CBOR tokens into [generator], explicitly
-     * forcing canonical Plutus Core container rules (`indefiniteNonEmptyLists = true`) or definite containers (`false`).
+     * Synchronously streams this [PlutusData] value directly as CBOR tokens into [generator] with explicit
+     * container framing control.
+     *
+     * @param generator Destination streaming CBOR generator.
+     * @param indefiniteNonEmptyLists When `true`, forces canonical Plutus Core container rules; when `false`, forces definite-length containers.
+     * @throws CborException If writing CBOR tokens fails.
      */
     @Throws(CborException::class)
     public fun writeToBlocking(
@@ -105,8 +138,12 @@ public sealed class PlutusData : Comparable<PlutusData> {
 
     /**
      * Encodes this [PlutusData] directly to CBOR bytes via [CborGenerator], preserving decoded container wire
-     * forms (and emitting canonical Plutus Core `0x80` / `0x9f..0xff` lists on newly built nodes) as well as
-     * duplicate [Map] keys.
+     * forms and duplicate [Map] keys.
+     *
+     * Newly constructed nodes emit canonical Plutus Core `0x80` empty lists and `0x9f` indefinite non-empty lists.
+     *
+     * @return Encoded CBOR byte array.
+     * @throws CborException If CBOR serialization fails.
      */
     @Throws(CborException::class)
     public fun encodeToByteArray(): ByteArray =
@@ -115,8 +152,11 @@ public sealed class PlutusData : Comparable<PlutusData> {
         }
 
     /**
-     * Encodes this [PlutusData] directly to CBOR bytes via [CborGenerator], explicitly forcing canonical
-     * Plutus Core container rules (`indefiniteNonEmptyLists = true`) or definite containers (`false`).
+     * Encodes this [PlutusData] directly to CBOR bytes via [CborGenerator] with explicit container framing control.
+     *
+     * @param indefiniteNonEmptyLists When `true`, forces canonical Plutus Core container rules; when `false`, forces definite-length containers.
+     * @return Encoded CBOR byte array.
+     * @throws CborException If CBOR serialization fails.
      */
     @Throws(CborException::class)
     public fun encodeToByteArray(indefiniteNonEmptyLists: Boolean): ByteArray =
@@ -125,25 +165,41 @@ public sealed class PlutusData : Comparable<PlutusData> {
         }
 
     /**
-     * Encodes this [PlutusData] using canonical Plutus Core CBOR rules (`0x80` empty lists/fields,
-     * `0x9f..0xff` non-empty lists/fields, definite maps, and canonical constructor tags), ignoring
-     * any non-canonical container flags retained from decoding.
+     * Encodes this [PlutusData] using canonical Plutus Core CBOR rules, ignoring any non-canonical container
+     * flags retained from decoding.
+     *
+     * Uses `0x80` for empty lists and constructor fields, indefinite `0x9f` arrays for non-empty lists and
+     * constructor fields, definite maps, and canonical constructor tags.
+     *
+     * @return Canonically encoded CBOR byte array.
+     * @throws CborException If CBOR serialization fails.
      */
     @Throws(CborException::class)
     public fun encodeCanonicalToByteArray(): ByteArray = encodeToByteArray(indefiniteNonEmptyLists = true)
 
     /**
-     * Encodes this [PlutusData] into [buffer] (or allocates a new readable [LongByteBuffer] when `null`),
-     * preserving decoded container wire forms and emitting canonical `0x80` / `0x9f..0xff` lists on newly built nodes.
+     * Encodes this [PlutusData] into [buffer] without flipping its cursor, preserving decoded container wire forms.
+     *
+     * If [buffer] is `null`, allocates and returns a new readable [LongByteBuffer] containing the encoded bytes.
+     * Newly constructed nodes emit canonical Plutus Core list framing.
+     *
+     * @param buffer Optional destination buffer to append to, or `null` to allocate a new readable buffer.
+     * @return Destination [buffer] (with advanced position) or newly allocated readable [LongByteBuffer].
+     * @throws CborException If CBOR serialization fails.
      */
     @JvmOverloads
     @Throws(CborException::class)
     public fun encode(buffer: LongByteBuffer? = null): LongByteBuffer = encodeWithMode(buffer, WireMode.PRESERVE_WIRE)
 
     /**
-     * Encodes this [PlutusData] into [buffer] (or allocates a new readable [LongByteBuffer] when `null`),
-     * explicitly forcing canonical Plutus Core container rules (`indefiniteNonEmptyLists = true`) or
-     * definite containers (`false`).
+     * Encodes this [PlutusData] into [buffer] without flipping its cursor with explicit container framing control.
+     *
+     * If [buffer] is `null`, allocates and returns a new readable [LongByteBuffer] containing the encoded bytes.
+     *
+     * @param buffer Optional destination buffer to append to, or `null` to allocate a new readable buffer.
+     * @param indefiniteNonEmptyLists When `true`, forces canonical Plutus Core container rules; when `false`, forces definite-length containers.
+     * @return Destination [buffer] (with advanced position) or newly allocated readable [LongByteBuffer].
+     * @throws CborException If CBOR serialization fails.
      */
     @Throws(CborException::class)
     public fun encode(
@@ -169,21 +225,33 @@ public sealed class PlutusData : Comparable<PlutusData> {
     }
 
     /**
-     * Formats this [PlutusData] iteratively in Cardano detailed-schema JSON (`{"constructor":...,"fields":[...]}`,
-     * `{"map":[{"k":...,"v":...}]}`, `{"list":[...]}`, `{"int":...}`, `{"bytes":"..."}`).
+     * Formats this [PlutusData] iteratively in the Cardano `cardano-api` detailed-schema Plutus JSON format.
+     *
+     * Produces strictly the Cardano detailed-schema Plutus JSON representation
+     * (`{"constructor":<u64>,"fields":[...]}`, `{"map":[{"k":...,"v":...}]}`, `{"list":[...]}`,
+     * `{"int":<integer>}`, and `{"bytes":"<hex>"}`); this helper is specific to [PlutusData] and is not
+     * a general-purpose CBOR-to-JSON encoder.
+     *
+     * @param pretty When `true`, formats output with multi-line indentation; when `false`, emits compact JSON.
+     * @return Detailed-schema Plutus JSON string.
      */
     @JvmOverloads
     public fun toJson(pretty: Boolean = false): String = plutusToJsonIterative(this, pretty)
 
     /**
-     * Canonical Plutus Core `Ord` ordering: `Constr < Map < List < Int < Bytes`, comparing constructor
-     * alternatives as unsigned 64-bit integers, sequences and maps lexicographically, integers numerically,
-     * and byte strings unsigned lexicographically while ignoring wire-encoding container flags.
+     * Compares this value to [other] using canonical Plutus Core `Ord` ordering while ignoring wire container flags.
+     *
+     * Orders constructors as `Constr < Map < List < Int < Bytes`, comparing constructor alternatives as
+     * unsigned 64-bit integers, lists and map entry sequences lexicographically, integers numerically, and
+     * byte strings unsigned lexicographically.
+     *
+     * @param other [PlutusData] value to compare against.
+     * @return Negative, zero, or positive integer according to Plutus Core `Ord` ordering.
      */
     override fun compareTo(other: PlutusData): kotlin.Int = plutusCompareIterative(this, other)
 
     /**
-     * Plutus sum-type constructor (`Constr alternative [fields]`).
+     * Plutus sum-type constructor (`Constr alternative `fields``).
      */
     public class Constr private constructor(
         @get:JvmSynthetic
@@ -200,6 +268,9 @@ public sealed class PlutusData : Comparable<PlutusData> {
         copyFields: Boolean = true,
         alreadyImmutable: Boolean = false,
     ) : PlutusData() {
+        /**
+         * Immutable ordered list of constructor field arguments.
+         */
         public val fields: kotlin.collections.List<PlutusData> =
             when {
                 alreadyImmutable -> fields
@@ -226,17 +297,40 @@ public sealed class PlutusData : Comparable<PlutusData> {
             return h
         }
 
-        /** Signed view of the unsigned 64-bit constructor alternative (`0..Long.MAX_VALUE` for standard indices). */
+        /**
+         * Signed 64-bit view of the unsigned 64-bit constructor alternative.
+         *
+         * Standard indices (`0` through `Long.MAX_VALUE`) are non-negative; unsigned 64-bit alternatives
+         * `>= 2^63` appear negative in signed two's-complement form (use `ulongAlternative` in Kotlin or
+         * [alternativeDecimal] in Java for the unsigned value).
+         */
         public val alternative: Long
             get() = rawAlternativeBits
 
+        /**
+         * Unsigned 64-bit constructor alternative index (`0` through `2^64 - 1`).
+         */
         @get:JvmSynthetic
         public val ulongAlternative: ULong
             get() = rawAlternativeBits.toULong()
 
-        /** Unsigned decimal representation of the 64-bit constructor alternative. */
+        /**
+         * Returns the unsigned decimal string representation of the 64-bit constructor alternative.
+         *
+         * @return Unsigned decimal string for this constructor's alternative index.
+         */
         public fun alternativeDecimal(): String = rawAlternativeBits.toULong().toString()
 
+        /**
+         * Creates a [Constr] node with a non-negative `alternative` and a defensive copy of `fields`.
+         *
+         * Defaults to compact/extended CBOR constructor tags for alternatives `0` through `127`, general
+         * Tag `102` above `127`, and canonical Plutus Core array framing for `fields`.
+         *
+         * @param alternative Non-negative constructor alternative index (`>= 0`).
+         * @param fields Ordered constructor field arguments (defaults to an empty list).
+         * @throws IllegalArgumentException If `alternative` is negative.
+         */
         @JvmOverloads
         public constructor(
             alternative: Long,
@@ -255,6 +349,12 @@ public sealed class PlutusData : Comparable<PlutusData> {
             unsignedMarker = true,
         )
 
+        /**
+         * Compares this constructor to [other] by `alternative` and `fields`, ignoring wire container flags.
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is a [Constr] with the same alternative and semantically equal fields, or `false` otherwise.
+         */
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is Constr) return false
@@ -263,12 +363,22 @@ public sealed class PlutusData : Comparable<PlutusData> {
             return plutusEqualsIterative(this, other)
         }
 
+        /**
+         * Computes a container-flag-insensitive hash code over `alternative` and `fields`.
+         *
+         * @return Cached semantic hash code consistent with [equals].
+         */
         override fun hashCode(): kotlin.Int {
             val h = cachedHash
             if (h != 0 || hashIsZero) return h
             return plutusHashCodeIterative(this)
         }
 
+        /**
+         * Returns a human-readable string representation of this constructor node.
+         *
+         * @return String representation of this [Constr] value.
+         */
         override fun toString(): String = plutusToStringIterative(this)
 
         internal companion object {
@@ -309,7 +419,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
     }
 
     /**
-     * Plutus association map (`Map [(PlutusData, PlutusData)]`).
+     * Plutus association map (`Map [(PlutusData, PlutusData)]`) preserving duplicate keys and entry order.
      */
     public class Map private constructor(
         entries: kotlin.collections.List<Pair<PlutusData, PlutusData>>,
@@ -320,6 +430,9 @@ public sealed class PlutusData : Comparable<PlutusData> {
         copyEntries: Boolean = true,
         alreadyImmutable: Boolean = false,
     ) : PlutusData() {
+        /**
+         * Immutable ordered list of `(key, value)` association entries, preserving duplicates and wire order.
+         */
         public val entries: kotlin.collections.List<Pair<PlutusData, PlutusData>> =
             when {
                 alreadyImmutable -> entries
@@ -346,20 +459,46 @@ public sealed class PlutusData : Comparable<PlutusData> {
             return h
         }
 
+        /**
+         * Creates a [Map] node from an ordered list of `(key, value)` pairs, preserving duplicate keys and order.
+         *
+         * @param entries Ordered association entries (defensively copied).
+         */
         public constructor(entries: kotlin.collections.List<Pair<PlutusData, PlutusData>>) : this(
             entries = entries,
             chunked = false,
             wireMarker = true,
         )
 
+        /**
+         * Creates a [Map] node from a Kotlin or Java map in its iteration order.
+         *
+         * @param map Source map whose entries are copied in iteration order.
+         */
         public constructor(map: kotlin.collections.Map<PlutusData, PlutusData>) : this(map.entries.map { it.key to it.value })
 
+        /**
+         * Converts [entries] into a `LinkedHashMap` using last-wins semantics for duplicate keys.
+         *
+         * When [entries] contains multiple pairs with equal keys, later entries overwrite earlier ones while
+         * retaining the key's first-encountered insertion position.
+         *
+         * @return Map view of [entries] with duplicate keys collapsed using last-wins semantics.
+         */
         public fun toMap(): kotlin.collections.Map<PlutusData, PlutusData> {
             val map = LinkedHashMap<PlutusData, PlutusData>(entries.size)
             for ((k, v) in entries) map[k] = v
             return map
         }
 
+        /**
+         * Compares this map to [other] by exact ordered [entries] sequence while ignoring wire container flags.
+         *
+         * Indefinite-length and definite-length CBOR maps with identical ordered [entries] compare equal.
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is a [Map] with identical ordered `(key, value)` entries, or `false` otherwise.
+         */
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is Map) return false
@@ -368,12 +507,22 @@ public sealed class PlutusData : Comparable<PlutusData> {
             return plutusEqualsIterative(this, other)
         }
 
+        /**
+         * Computes a container-flag-insensitive hash code over the ordered [entries] sequence.
+         *
+         * @return Cached semantic hash code consistent with [equals].
+         */
         override fun hashCode(): kotlin.Int {
             val h = cachedHash
             if (h != 0 || hashIsZero) return h
             return plutusHashCodeIterative(this)
         }
 
+        /**
+         * Returns a human-readable string representation of this Plutus map.
+         *
+         * @return String representation of this [Map] value.
+         */
         override fun toString(): String = plutusToStringIterative(this)
 
         internal companion object {
@@ -398,6 +547,9 @@ public sealed class PlutusData : Comparable<PlutusData> {
         copyItems: Boolean = true,
         alreadyImmutable: Boolean = false,
     ) : PlutusData() {
+        /**
+         * Immutable ordered list of element values.
+         */
         public val items: kotlin.collections.List<PlutusData> =
             when {
                 alreadyImmutable -> items
@@ -424,12 +576,27 @@ public sealed class PlutusData : Comparable<PlutusData> {
             return h
         }
 
+        /**
+         * Creates a [List] node containing a defensive copy of `items` with canonical Plutus Core array framing.
+         *
+         * Empty lists default to definite-length `0x80`; non-empty lists default to indefinite-length `0x9f`.
+         *
+         * @param items Ordered list elements (defensively copied).
+         */
         public constructor(items: kotlin.collections.List<PlutusData>) : this(
             items = items,
             chunked = items.isNotEmpty(),
             wireMarker = true,
         )
 
+        /**
+         * Compares this list to [other] by element sequence while ignoring wire container flags.
+         *
+         * Indefinite-length and definite-length CBOR arrays with identical `items` compare equal.
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is a [List] with semantically equal `items` in the same order, or `false` otherwise.
+         */
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is List) return false
@@ -438,12 +605,22 @@ public sealed class PlutusData : Comparable<PlutusData> {
             return plutusEqualsIterative(this, other)
         }
 
+        /**
+         * Computes a container-flag-insensitive hash code over `items`.
+         *
+         * @return Cached semantic hash code consistent with [equals].
+         */
         override fun hashCode(): kotlin.Int {
             val h = cachedHash
             if (h != 0 || hashIsZero) return h
             return plutusHashCodeIterative(this)
         }
 
+        /**
+         * Returns a human-readable string representation of this Plutus list.
+         *
+         * @return String representation of this [List] value.
+         */
         override fun toString(): String = plutusToStringIterative(this)
 
         internal companion object {
@@ -459,8 +636,8 @@ public sealed class PlutusData : Comparable<PlutusData> {
     /**
      * Plutus arbitrary-precision integer (`I Integer`) with 64-byte bignum chunking.
      *
-     * Values in the basic CBOR 64-bit range (`-2^64 .. 2^64 - 1`) are stored as unboxed 64-bit primitives
-     * and materialize [value] lazily only if accessed.
+     * Values in the basic CBOR 64-bit range (`-2^64` through `2^64 - 1`) are stored as unboxed 64-bit
+     * primitives and materialize [value] lazily only if accessed.
      */
     public class Int private constructor(
         @get:JvmSynthetic
@@ -471,15 +648,28 @@ public sealed class PlutusData : Comparable<PlutusData> {
     ) : PlutusData() {
         private var cachedValue: BigInteger? = initialBigInt
 
+        /**
+         * Arbitrary-precision integer value as a [BigInteger], materialized lazily for unboxed 64-bit values.
+         */
         public val value: BigInteger
             get() = cachedValue ?: materializeBigInteger().also { cachedValue = it }
 
+        /**
+         * Creates an [Int] node backed by an unboxed signed 64-bit integer.
+         *
+         * @param value Signed 64-bit integer value.
+         */
         public constructor(value: Long) : this(
             rawKind = if (value >= 0L) KIND_UNSIGNED else KIND_NEGATIVE,
             rawUnsignedBits = if (value >= 0L) value else value.inv(),
             initialBigInt = null,
         )
 
+        /**
+         * Creates an [Int] node from an arbitrary-precision [BigInteger].
+         *
+         * @param value Arbitrary-precision integer value.
+         */
         public constructor(value: BigInteger) : this(
             rawKind =
                 when {
@@ -537,6 +727,12 @@ public sealed class PlutusData : Comparable<PlutusData> {
             }
         }
 
+        /**
+         * Compares this integer node to [other] by exact numerical value.
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is an [Int] representing the same integer value, or `false` otherwise.
+         */
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is Int) return false
@@ -548,6 +744,11 @@ public sealed class PlutusData : Comparable<PlutusData> {
             }
         }
 
+        /**
+         * Computes a hash code matching `BigInteger.hashCode` for this integer's numerical value.
+         *
+         * @return Hash code consistent with [equals].
+         */
         override fun hashCode(): kotlin.Int =
             when (rawKind) {
                 KIND_UNSIGNED -> {
@@ -574,6 +775,11 @@ public sealed class PlutusData : Comparable<PlutusData> {
                 else -> value.hashCode()
             }
 
+        /**
+         * Returns a human-readable string representation of this Plutus integer.
+         *
+         * @return String representation in `PlutusData.Int(value=...)` form.
+         */
         override fun toString(): String =
             buildString(32) {
                 append("PlutusData.Int(value=")
@@ -606,18 +812,42 @@ public sealed class PlutusData : Comparable<PlutusData> {
         private var cachedHash: kotlin.Int = 0
         private var hashIsZero: Boolean = false
 
+        /**
+         * Creates a [Bytes] node holding a defensive copy of `bytes`.
+         *
+         * @param bytes Raw byte payload (defensively copied).
+         */
         public constructor(bytes: ByteArray) : this(bytes.copyOf(), true)
 
+        /**
+         * Length of this byte string in bytes.
+         */
         public val size: kotlin.Int
             get() = rawBytes.size
 
+        /**
+         * Returns a defensive copy of the underlying byte payload.
+         *
+         * @return Newly allocated byte array copy.
+         */
         public fun toByteArray(): ByteArray = rawBytes.copyOf()
 
+        /**
+         * Returns the lowercase hexadecimal string encoding of this byte string.
+         *
+         * @return Lowercase hex string.
+         */
         public fun toHex(): String = rawBytes.toHexString()
 
         @JvmSynthetic
         internal fun hasCachedHash(): Boolean = cachedHash != 0 || hashIsZero
 
+        /**
+         * Compares this byte string to [other] by exact byte content.
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is a [Bytes] with identical byte content, or `false` otherwise.
+         */
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is Bytes) return false
@@ -626,6 +856,11 @@ public sealed class PlutusData : Comparable<PlutusData> {
             return rawBytes.contentEquals(other.rawBytes)
         }
 
+        /**
+         * Computes a content-based hash code over the underlying bytes.
+         *
+         * @return Cached content hash code consistent with [equals].
+         */
         override fun hashCode(): kotlin.Int {
             val h = cachedHash
             if (h != 0 || hashIsZero) return h
@@ -638,6 +873,11 @@ public sealed class PlutusData : Comparable<PlutusData> {
             return computed
         }
 
+        /**
+         * Returns a human-readable string representation of this Plutus byte string in hexadecimal form.
+         *
+         * @return String representation in `PlutusData.Bytes(hex=...)` form.
+         */
         override fun toString(): String = "PlutusData.Bytes(hex=${rawBytes.toHexString()})"
 
         internal companion object {
@@ -652,8 +892,20 @@ public sealed class PlutusData : Comparable<PlutusData> {
         DEFINITE,
     }
 
+    /**
+     * Constants, factory builders, detailed-schema JSON codecs, and CBOR decoders for [PlutusData].
+     */
     public companion object {
+        /**
+         * Maximum CBOR byte-string chunk size (`64` bytes) mandated by Cardano `bounded_bytes` for
+         * Plutus byte strings and bignums.
+         */
         public const val MAX_CHUNK_BYTES: kotlin.Int = 64
+
+        /**
+         * General CBOR constructor tag (`102`, `#6.102([discriminator, fields])`) used for Plutus
+         * constructor alternatives greater than `127`.
+         */
         public const val GENERAL_CONSTR_TAG: Long = 102L
 
         private val COMPACT_CONSTR_FIRST: ULong = 121uL
@@ -673,6 +925,14 @@ public sealed class PlutusData : Comparable<PlutusData> {
                 allowDuplicateMapKeys = true,
             )
 
+        /**
+         * Creates a [Constr] node with a non-negative constructor [alternative] and optional [fields].
+         *
+         * @param alternative Non-negative constructor alternative index (`>= 0`).
+         * @param fields Ordered constructor field arguments (defaults to an empty list).
+         * @return New [Constr] node.
+         * @throws IllegalArgumentException If [alternative] is negative.
+         */
         @JvmStatic
         @JvmOverloads
         public fun constr(
@@ -680,59 +940,156 @@ public sealed class PlutusData : Comparable<PlutusData> {
             fields: kotlin.collections.List<PlutusData> = emptyList(),
         ): Constr = Constr(alternative, fields)
 
+        /**
+         * Creates a [Constr] node from an unsigned 64-bit decimal [alternativeDecimal] string.
+         *
+         * Supports the full unsigned 64-bit range (`0` through `18446744073709551615`), including values
+         * above `Long.MAX_VALUE`.
+         *
+         * @param alternativeDecimal Unsigned 64-bit decimal constructor alternative string.
+         * @param fields Ordered constructor field arguments.
+         * @return New [Constr] node.
+         * @throws NumberFormatException If [alternativeDecimal] is not a valid unsigned 64-bit decimal integer.
+         */
         @JvmStatic
         public fun constrUnsigned(
             alternativeDecimal: String,
             fields: kotlin.collections.List<PlutusData>,
         ): Constr = Constr.fromULong(alternativeDecimal.toULong(), fields)
 
+        /**
+         * Creates a [Constr] node with a non-negative [alternative] and vararg [fields].
+         *
+         * @param alternative Non-negative constructor alternative index (`>= 0`).
+         * @param fields Ordered constructor field arguments.
+         * @return New [Constr] node.
+         * @throws IllegalArgumentException If [alternative] is negative.
+         */
         @JvmStatic
         public fun constrOf(
             alternative: Long,
             vararg fields: PlutusData,
         ): Constr = Constr(alternative, fields.toList())
 
+        /**
+         * Creates a [Map] node from a Kotlin or Java map in its iteration order.
+         *
+         * @param entries Source map whose entries are copied in iteration order.
+         * @return New [Map] node.
+         */
         @JvmStatic
         public fun map(entries: kotlin.collections.Map<PlutusData, PlutusData>): Map = Map(entries)
 
+        /**
+         * Creates a [Map] node from ordered `(key, value)` pairs, preserving duplicate keys and entry order.
+         *
+         * @param entries Ordered `(key, value)` association pairs.
+         * @return New [Map] node.
+         */
         @JvmStatic
         @SafeVarargs
         public fun mapOf(vararg entries: Pair<PlutusData, PlutusData>): Map = Map(entries.toList())
 
+        /**
+         * Creates a [List] node containing a defensive copy of [items].
+         *
+         * @param items Ordered list elements.
+         * @return New [List] node.
+         */
         @JvmStatic
         public fun list(items: kotlin.collections.List<PlutusData>): List = List(items)
 
+        /**
+         * Creates a [List] node from vararg [items].
+         *
+         * @param items Ordered list elements.
+         * @return New [List] node.
+         */
         @JvmStatic
         public fun listOf(vararg items: PlutusData): List = List(items.toList())
 
+        /**
+         * Creates an [Int] node from a signed 64-bit integer.
+         *
+         * @param value Signed 64-bit integer value.
+         * @return New [Int] node.
+         */
         @JvmStatic
         public fun intOf(value: Long): Int = Int(value)
 
+        /**
+         * Creates an [Int] node from an arbitrary-precision [BigInteger].
+         *
+         * @param value Arbitrary-precision integer value.
+         * @return New [Int] node.
+         */
         @JvmStatic
         public fun intOf(value: BigInteger): Int = Int(value)
 
+        /**
+         * Shorthand Plutus Core `I` factory creating an [Int] node from a signed 64-bit integer.
+         *
+         * @param value Signed 64-bit integer value.
+         * @return New [Int] node.
+         */
         @JvmStatic
         @Suppress("FunctionName", "ktlint:standard:function-naming")
         public fun I(value: Long): Int = Int(value)
 
+        /**
+         * Shorthand Plutus Core `I` factory creating an [Int] node from an arbitrary-precision [BigInteger].
+         *
+         * @param value Arbitrary-precision integer value.
+         * @return New [Int] node.
+         */
         @JvmStatic
         @Suppress("FunctionName", "ktlint:standard:function-naming")
         public fun I(value: BigInteger): Int = Int(value)
 
+        /**
+         * Creates a [Bytes] node holding a defensive copy of [bytes].
+         *
+         * @param bytes Raw byte payload.
+         * @return New [Bytes] node.
+         */
         @JvmStatic
         public fun bytesOf(bytes: ByteArray): Bytes = Bytes(bytes)
 
+        /**
+         * Creates a [Bytes] node by decoding an even-length hexadecimal string [hex].
+         *
+         * An empty string produces an empty [Bytes] node.
+         *
+         * @param hex Even-length hexadecimal string (case-insensitive).
+         * @return New [Bytes] node containing the decoded bytes.
+         * @throws IllegalArgumentException If [hex] has odd length or contains non-hexadecimal characters.
+         */
         @JvmStatic
         public fun bytesFromHex(hex: String): Bytes = Bytes(if (hex.isEmpty()) ByteArray(0) else hex.hexToByteArray())
 
+        /**
+         * Shorthand Plutus Core `B` factory creating a [Bytes] node holding a defensive copy of [bytes].
+         *
+         * @param bytes Raw byte payload.
+         * @return New [Bytes] node.
+         */
         @JvmStatic
         @Suppress("FunctionName", "ktlint:standard:function-naming")
         public fun B(bytes: ByteArray): Bytes = Bytes(bytes)
 
         /**
-         * Parses Cardano detailed-schema JSON (`{"constructor":<u64>,"fields":[...]}`,
-         * `{"map":[{"k":...,"v":...}]}`, `{"list":[...]}`, `{"int":<integer>}`, `{"bytes":"<even-hex>"}`)
-         * iteratively without recursion or external JSON dependencies.
+         * Parses Cardano `cardano-api` detailed-schema Plutus JSON iteratively without recursion or external
+         * JSON dependencies.
+         *
+         * Accepts strictly the Cardano detailed-schema Plutus JSON representation
+         * (`{"constructor":<u64>,"fields":[...]}`, `{"map":[{"k":...,"v":...}]}`, `{"list":[...]}`,
+         * `{"int":<integer>}`, and `{"bytes":"<even-hex>"}`); this helper is specific to [PlutusData]
+         * and is not a general-purpose JSON-to-CBOR parser.
+         *
+         * @param json Detailed-schema Plutus JSON string.
+         * @param maxNestingDepth Maximum permitted [PlutusData] container nesting depth (must be `>= 0`).
+         * @return Parsed [PlutusData] AST with canonical default container flags.
+         * @throws CborException If [maxNestingDepth] is negative, nesting depth is exceeded, or [json] does not conform to the detailed-schema Plutus JSON grammar.
          */
         @JvmStatic
         @JvmOverloads
@@ -744,8 +1101,16 @@ public sealed class PlutusData : Comparable<PlutusData> {
 
         /**
          * Decodes a complete [PlutusData] payload directly from [bytes] via [CborParser] without
-         * allocating intermediate [CborMap] trees, preserving duplicate [Map] keys, wire order, and
-         * container wire forms.
+         * allocating intermediate [CborMap] trees.
+         *
+         * Preserves duplicate [Map] keys, wire order, and container wire forms. [era] supplies the default
+         * [CborDecoderConfig] and maximum message size only (duplicate map keys and non-minimal bignums are
+         * always permitted for Plutus data).
+         *
+         * @param bytes Complete CBOR-encoded [PlutusData] payload.
+         * @param era Cardano era supplying default decoder configuration and size constraints.
+         * @return Decoded [PlutusData] AST retaining wire container forms.
+         * @throws CborException If [bytes] is malformed, has trailing bytes, exceeds limits, or violates Plutus CBOR constraints.
          */
         @JvmStatic
         @JvmOverloads
@@ -757,6 +1122,17 @@ public sealed class PlutusData : Comparable<PlutusData> {
 
         /**
          * Decodes a complete [PlutusData] payload directly from [bytes] under custom [config] and [maxMessageBytes].
+         *
+         * Preserves duplicate [Map] keys, wire order, and container wire forms. When an explicit [config] is
+         * supplied, [era] is retained for API symmetry and is unused during decoding.
+         *
+         * @param bytes Complete CBOR-encoded [PlutusData] payload.
+         * @param config Custom CBOR decoder configuration (adjusted internally for Plutus duplicate-key and bignum rules).
+         * @param era Unused when [config] is explicitly supplied; retained for API symmetry.
+         * @param maxMessageBytes Maximum permitted payload length in bytes (must be `>= 0`).
+         * @return Decoded [PlutusData] AST retaining wire container forms.
+         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
+         * @throws CborException If [bytes] exceeds [maxMessageBytes], is malformed, has trailing bytes, or violates Plutus CBOR constraints.
          */
         @JvmStatic
         @JvmOverloads
@@ -785,7 +1161,15 @@ public sealed class PlutusData : Comparable<PlutusData> {
         }
 
         /**
-         * Decodes a complete [PlutusData] payload from [buffer] under [era] rules, advancing `buffer.position` to `buffer.limit`.
+         * Decodes a complete [PlutusData] payload from [buffer], advancing `buffer.position()` to `buffer.limit()`.
+         *
+         * Restores `buffer.position()` and `buffer.limit()` to their pre-call values if decoding fails.
+         * [era] supplies the default [CborDecoderConfig] and maximum message size only.
+         *
+         * @param buffer Readable buffer containing a complete CBOR-encoded [PlutusData] payload.
+         * @param era Cardano era supplying default decoder configuration and size constraints.
+         * @return Decoded [PlutusData] AST retaining wire container forms.
+         * @throws CborException If [buffer] is malformed, has trailing bytes, exceeds limits, or violates Plutus CBOR constraints.
          */
         @JvmStatic
         @JvmOverloads
@@ -797,7 +1181,18 @@ public sealed class PlutusData : Comparable<PlutusData> {
 
         /**
          * Decodes a complete [PlutusData] payload from [buffer] under custom [config] and [maxMessageBytes],
-         * advancing `buffer.position` to `buffer.limit`.
+         * advancing `buffer.position()` to `buffer.limit()`.
+         *
+         * Restores `buffer.position()` and `buffer.limit()` to their pre-call values if decoding fails.
+         * When an explicit [config] is supplied, [era] is retained for API symmetry and is unused during decoding.
+         *
+         * @param buffer Readable buffer containing a complete CBOR-encoded [PlutusData] payload.
+         * @param config Custom CBOR decoder configuration (adjusted internally for Plutus duplicate-key and bignum rules).
+         * @param era Unused when [config] is explicitly supplied; retained for API symmetry.
+         * @param maxMessageBytes Maximum permitted payload length in bytes (must be `>= 0`).
+         * @return Decoded [PlutusData] AST retaining wire container forms.
+         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
+         * @throws CborException If [buffer] exceeds [maxMessageBytes], is malformed, has trailing bytes, or violates Plutus CBOR constraints.
          */
         @JvmStatic
         @JvmOverloads
@@ -835,7 +1230,14 @@ public sealed class PlutusData : Comparable<PlutusData> {
         }
 
         /**
-         * Decodes the first [PlutusData] item from [bytes] under [era] rules, ignoring trailing bytes.
+         * Decodes the first [PlutusData] item from [bytes], ignoring trailing bytes.
+         *
+         * [era] supplies the default [CborDecoderConfig] and maximum message size only.
+         *
+         * @param bytes CBOR bytes starting with a [PlutusData] item.
+         * @param era Cardano era supplying default decoder configuration and size constraints.
+         * @return Decoded [PlutusData] AST retaining wire container forms.
+         * @throws CborException If the leading item is malformed, exceeds limits, or violates Plutus CBOR constraints.
          */
         @JvmStatic
         @JvmOverloads
@@ -848,6 +1250,16 @@ public sealed class PlutusData : Comparable<PlutusData> {
         /**
          * Decodes the first [PlutusData] item from [bytes] under custom [config] and [maxMessageBytes],
          * ignoring trailing bytes.
+         *
+         * When an explicit [config] is supplied, [era] is retained for API symmetry and is unused during decoding.
+         *
+         * @param bytes CBOR bytes starting with a [PlutusData] item.
+         * @param config Custom CBOR decoder configuration (adjusted internally for Plutus duplicate-key and bignum rules).
+         * @param era Unused when [config] is explicitly supplied; retained for API symmetry.
+         * @param maxMessageBytes Maximum permitted item byte length (must be `>= 0`).
+         * @return Decoded [PlutusData] AST retaining wire container forms.
+         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
+         * @throws CborException If the leading item is malformed, exceeds [maxMessageBytes], or violates Plutus CBOR constraints.
          */
         @JvmStatic
         @JvmOverloads
@@ -870,8 +1282,15 @@ public sealed class PlutusData : Comparable<PlutusData> {
         }
 
         /**
-         * Decodes the first [PlutusData] item from [buffer] under [era] rules, advancing `buffer.position`
-         * past the consumed item.
+         * Decodes the first [PlutusData] item from [buffer], advancing `buffer.position()` past the consumed item.
+         *
+         * Restores `buffer.position()` and `buffer.limit()` to their pre-call values if decoding fails.
+         * [era] supplies the default [CborDecoderConfig] and maximum message size only.
+         *
+         * @param buffer Readable buffer starting with a [PlutusData] item.
+         * @param era Cardano era supplying default decoder configuration and size constraints.
+         * @return Decoded [PlutusData] AST retaining wire container forms.
+         * @throws CborException If the leading item is malformed, exceeds limits, or violates Plutus CBOR constraints.
          */
         @JvmStatic
         @JvmOverloads
@@ -883,7 +1302,18 @@ public sealed class PlutusData : Comparable<PlutusData> {
 
         /**
          * Decodes the first [PlutusData] item from [buffer] under custom [config] and [maxMessageBytes],
-         * advancing `buffer.position` past the consumed item.
+         * advancing `buffer.position()` past the consumed item.
+         *
+         * Restores `buffer.position()` and `buffer.limit()` to their pre-call values if decoding fails.
+         * When an explicit [config] is supplied, [era] is retained for API symmetry and is unused during decoding.
+         *
+         * @param buffer Readable buffer starting with a [PlutusData] item.
+         * @param config Custom CBOR decoder configuration (adjusted internally for Plutus duplicate-key and bignum rules).
+         * @param era Unused when [config] is explicitly supplied; retained for API symmetry.
+         * @param maxMessageBytes Maximum permitted item byte length (must be `>= 0`).
+         * @return Decoded [PlutusData] AST retaining wire container forms.
+         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
+         * @throws CborException If the leading item is malformed, exceeds [maxMessageBytes], or violates Plutus CBOR constraints.
          */
         @JvmStatic
         @JvmOverloads
@@ -918,6 +1348,13 @@ public sealed class PlutusData : Comparable<PlutusData> {
         /**
          * Reads the next [PlutusData] item from [parser] as a streaming token sequence without building
          * intermediate [CborDataItem] or [CborMap] trees.
+         *
+         * [era] is retained for API symmetry and is currently unused during streaming token reads.
+         *
+         * @param parser Streaming CBOR token parser positioned at the start of a [PlutusData] item.
+         * @param era Unused during streaming token reads; retained for API symmetry.
+         * @return Decoded [PlutusData] AST retaining wire container forms.
+         * @throws CborException If the token stream is empty, truncated, malformed, or violates Plutus CBOR constraints.
          */
         @Throws(CborException::class)
         public suspend fun readFrom(
@@ -928,6 +1365,13 @@ public sealed class PlutusData : Comparable<PlutusData> {
         /**
          * Synchronously reads the next [PlutusData] item from [parser] as a streaming token sequence without
          * building intermediate [CborDataItem] or [CborMap] trees.
+         *
+         * [era] is retained for API symmetry and is currently unused during streaming token reads.
+         *
+         * @param parser Streaming CBOR token parser positioned at the start of a [PlutusData] item.
+         * @param era Unused during streaming token reads; retained for API symmetry.
+         * @return Decoded [PlutusData] AST retaining wire container forms.
+         * @throws CborException If the token stream is empty, truncated, malformed, or violates Plutus CBOR constraints.
          */
         @JvmStatic
         @JvmOverloads
@@ -947,6 +1391,13 @@ public sealed class PlutusData : Comparable<PlutusData> {
          * Converts a [CborDataItem] into a [PlutusData] AST iteratively, reading [CborMap.entryPairs] so
          * maps decoded with [DuplicateMapKeyPolicy.KEEP_ALL] or constructed via [CborMap.fromEntries]
          * retain duplicate keys, exact entry order, and container wire forms.
+         *
+         * [era] is retained for API symmetry and is unused during [CborDataItem] conversion.
+         *
+         * @param item Parsed CBOR data item representing a Plutus `Data` value.
+         * @param era Unused during conversion; retained for API symmetry.
+         * @return Converted [PlutusData] AST retaining container wire forms.
+         * @throws CborException If [item] contains unsupported CBOR types, invalid constructor tags, nested tags, or byte chunks exceeding [MAX_CHUNK_BYTES].
          */
         @JvmStatic
         @JvmOverloads
