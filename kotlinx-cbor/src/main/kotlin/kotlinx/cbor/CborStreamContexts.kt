@@ -779,45 +779,35 @@ public class CborReadContext private constructor(
     public val parent: CborReadContext?,
     public val nestingDepth: Int,
 ) {
-    @get:JvmSynthetic
-    @set:JvmSynthetic
-    internal var major: Int = ROOT_MAJOR
+    private var rootStartOffset: Long = 0L
 
     @get:JvmSynthetic
-    @set:JvmSynthetic
-    internal var startOffset: Long = 0L
+    internal val major: Int
+        get() = if (nestingDepth == 0) ROOT_MAJOR else owner.stackMajorAt(nestingDepth - 1)
 
     @get:JvmSynthetic
-    @set:JvmSynthetic
-    internal var indefinite: Boolean = false
+    internal val startOffset: Long
+        get() = if (nestingDepth == 0) rootStartOffset else owner.stackStartOffsetAt(nestingDepth - 1)
 
     @get:JvmSynthetic
-    @set:JvmSynthetic
-    internal var declaredLength: Long = -1L
+    internal val indefinite: Boolean
+        get() = if (nestingDepth == 0) false else owner.stackIndefiniteAt(nestingDepth - 1)
 
     @get:JvmSynthetic
-    @set:JvmSynthetic
-    internal var remaining: Long = -1L
+    internal val declaredLength: Long
+        get() = if (nestingDepth == 0) -1L else owner.stackDeclaredLenAt(nestingDepth - 1)
 
     @get:JvmSynthetic
-    @set:JvmSynthetic
-    internal var index: Long = 0L
+    internal val remaining: Long
+        get() = if (nestingDepth == 0) -1L else owner.stackRemainingAt(nestingDepth - 1)
 
     @get:JvmSynthetic
-    @set:JvmSynthetic
-    internal var inValue: Boolean = false
+    internal val index: Long
+        get() = if (nestingDepth == 0) 0L else owner.stackIndexAt(nestingDepth - 1)
 
     @get:JvmSynthetic
-    @set:JvmSynthetic
-    internal var cachedCurrentName: String? = null
-
-    @get:JvmSynthetic
-    @set:JvmSynthetic
-    internal var hasFieldId: Boolean = false
-
-    @get:JvmSynthetic
-    @set:JvmSynthetic
-    internal var fieldIdValue: Long = 0L
+    internal val inValue: Boolean
+        get() = if (nestingDepth == 0) false else owner.stackInValueAt(nestingDepth - 1)
 
     public val inRoot: Boolean
         get() = major == ROOT_MAJOR
@@ -852,13 +842,7 @@ public class CborReadContext private constructor(
     @get:Throws(CborException::class)
     public val currentName: String?
         get() {
-            if (major != 5) return null
-            cachedCurrentName?.let { return it }
-            if (hasFieldId) {
-                val s = fieldIdValue.toString()
-                cachedCurrentName = s
-                return s
-            }
+            if (nestingDepth == 0 || major != 5) return null
             return owner.resolveFrameCurrentName(this)
         }
 
@@ -867,10 +851,10 @@ public class CborReadContext private constructor(
         get() = currentName != null
 
     public val hasCurrentFieldId: Boolean
-        get() = major == 5 && hasFieldId
+        get() = nestingDepth > 0 && major == 5 && owner.frameHasFieldIdAt(nestingDepth - 1)
 
     public val currentFieldId: Long?
-        get() = if (hasCurrentFieldId) fieldIdValue else null
+        get() = if (hasCurrentFieldId) owner.frameFieldIdValueAt(nestingDepth - 1) else null
 
     public val expectingFieldName: Boolean
         get() = major == 5 && !inValue
@@ -892,29 +876,8 @@ public class CborReadContext private constructor(
     override fun toString(): String = pathAsString()
 
     @JvmSynthetic
-    internal fun resetContext(
-        major: Int,
-        startOffset: Long,
-        indefinite: Boolean,
-        remaining: Long,
-    ) {
-        this.major = major
-        this.startOffset = startOffset
-        this.indefinite = indefinite
-        this.declaredLength = if (indefinite) -1L else remaining
-        this.remaining = if (indefinite) -1L else remaining
-        this.index = 0L
-        this.inValue = false
-        this.cachedCurrentName = null
-        this.hasFieldId = false
-        this.fieldIdValue = 0L
-    }
-
-    @JvmSynthetic
-    internal fun clearEntryKeyName() {
-        cachedCurrentName = null
-        hasFieldId = false
-        fieldIdValue = 0L
+    internal fun resetRoot(startOffset: Long) {
+        this.rootStartOffset = startOffset
     }
 
     internal companion object {
