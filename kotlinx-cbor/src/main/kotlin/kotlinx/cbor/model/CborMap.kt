@@ -2,6 +2,7 @@ package kotlinx.cbor.model
 
 import kotlinx.cbor.CborException
 import kotlinx.cbor.buffer.LongByteBuffer
+import kotlinx.cbor.canonical.CanonicalMap
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
@@ -211,8 +212,11 @@ public class CborMap
                     validateContainerSlice(initialSlice, CborMajorType.MAP, chunked, "CborMap")
                 }
             }
-            if (!unmodifiable && hasRawWire && !skipRegisterCachedSubtree) {
-                registerCachedSubtree()
+            if (!unmodifiable) {
+                (rawStorage as? CanonicalMap)?.addEnclosingWrapper(this)
+                if (hasRawWire && !skipRegisterCachedSubtree) {
+                    registerCachedSubtree()
+                }
             }
         }
 
@@ -334,6 +338,7 @@ public class CborMap
             if (!updatingRawPairs) {
                 setRawEntryPairs(null)
             }
+            (rawStorage as? CanonicalMap)?.onWrapperMutated()
             invalidateCbor()
         }
 
