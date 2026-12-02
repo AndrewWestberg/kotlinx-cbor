@@ -402,6 +402,9 @@ public class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
     }
 
     @JvmSynthetic
+    internal fun rawEntries(): MutableSet<MutableMap.MutableEntry<CborDataItem, CborDataItem>> = super.entries
+
+    @JvmSynthetic
     internal fun loadPreSortedNormalized(
         keys: Array<CborDataItem?>,
         values: Array<CborDataItem?>,
@@ -1054,7 +1057,8 @@ internal class CanonicalMapStager(
         var batchKeys = arrayOfNulls<CborDataItem>(expected)
         var batchVals = arrayOfNulls<CborDataItem>(expected)
         var batchCount = 0
-        for ((k, v) in map) {
+        val sourceEntries = if (map is CanonicalMap) map.rawEntries() else map.entries
+        for ((k, v) in sourceEntries) {
             if (batchCount == batchKeys.size) {
                 val nextCap = maxOf(batchKeys.size shl 1, 4)
                 batchKeys = batchKeys.copyOf(nextCap)
@@ -1783,7 +1787,8 @@ private fun normalizeCanonicalItemIterative(
                             continue
                         }
                     } else {
-                        val iter = backing.entries.iterator()
+                        val rawEntrySet = if (backing is CanonicalMap) backing.rawEntries() else backing.entries
+                        val iter = rawEntrySet.iterator()
                         if (!iter.hasNext()) {
                             completed = CborMap(items = CanonicalMap(sortOrder), tag = normTag, chunked = false)
                         } else {
