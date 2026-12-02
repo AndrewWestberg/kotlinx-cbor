@@ -4,8 +4,8 @@ A high-performance, RFC 8949-compliant CBOR streaming and buffer codec for Kotli
 
 ## Modules
 
-- **`kotlinx-cbor`** (`technology.westberg.kotlinx.cbor:kotlinx-cbor`): General-purpose RFC 8949 and RFC 8742 CBOR codec, pull parser, push generator, bounded async streaming (`CborBytePipe`, `CborChannel`), >2 GiB `LongByteBuffer` abstractions, canonical deterministic maps, and two-way Extended Diagnostic Notation (EDN). Contains zero Cardano-specific types.
-- **`kotlinx-cbor-cardano`** (`technology.westberg.kotlinx.cbor:kotlinx-cbor-cardano`): Opt-in Cardano extension (`api` dependency on `:kotlinx-cbor`) providing era presets (`BYRON` through `DIJKSTRA`), `KeepRaw<T>`, `PlutusData`, Tag 258 `CborSet`, `CborOrderedMap`, Tag 30 intervals, and multi-era / Dijkstra / Leios / Peras ledger models.
+- **`kotlinx-cbor`** (`technology.westberg:kotlinx-cbor`): General-purpose RFC 8949 and RFC 8742 CBOR codec, pull parser, push generator, bounded async streaming (`CborBytePipe`, `CborChannel`), >2 GiB `LongByteBuffer` abstractions, canonical deterministic maps, and two-way Extended Diagnostic Notation (EDN). Contains zero Cardano-specific types.
+- **`kotlinx-cbor-cardano`** (`technology.westberg:kotlinx-cbor-cardano`): Opt-in Cardano extension (`api` dependency on `:kotlinx-cbor`) providing era presets (`BYRON` through `DIJKSTRA`), `KeepRaw<T>`, `PlutusData`, Tag 258 `CborSet`, `CborOrderedMap`, Tag 30 intervals, and multi-era / Dijkstra / Leios / Peras ledger models.
 
 ## Scope Boundaries
 

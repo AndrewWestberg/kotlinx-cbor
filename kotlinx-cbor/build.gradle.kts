@@ -69,7 +69,7 @@ tasks.test {
 }
 
 mavenPublishing {
-    coordinates("technology.westberg.kotlinx.cbor", "kotlinx-cbor", version.toString())
+    coordinates("technology.westberg", "kotlinx-cbor", version.toString())
     pom {
         name.set("KotlinX Cbor")
         description.set("Kotlin Cbor implementation")

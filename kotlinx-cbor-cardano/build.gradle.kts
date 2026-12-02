@@ -128,7 +128,7 @@ tasks.register<Test>("ledgerTest") {
 }
 
 mavenPublishing {
-    coordinates("technology.westberg.kotlinx.cbor", "kotlinx-cbor-cardano", version.toString())
+    coordinates("technology.westberg", "kotlinx-cbor-cardano", version.toString())
     pom {
         name.set("KotlinX Cbor Cardano")
         description.set("Cardano CDDL, ledger, and Plutus Data CBOR extensions for KotlinX Cbor")

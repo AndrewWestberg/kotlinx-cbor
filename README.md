@@ -16,8 +16,8 @@ A high-performance, RFC 8949-compliant CBOR streaming and buffer codec for Kotli
 
 | Module | Maven Coordinates | Root Package | Dependencies |
 | --- | --- | --- | --- |
-| **`:kotlinx-cbor`** | `technology.westberg.kotlinx.cbor:kotlinx-cbor` | `technology.westberg.kotlinx.cbor` | `kotlinx-coroutines-core`, `kotlin-stdlib` |
-| **`:kotlinx-cbor-cardano`** | `technology.westberg.kotlinx.cbor:kotlinx-cbor-cardano` | `technology.westberg.kotlinx.cbor.cardano` | `:kotlinx-cbor`, `kotlin-stdlib` |
+| **`:kotlinx-cbor`** | `technology.westberg:kotlinx-cbor` | `technology.westberg.kotlinx.cbor` | `kotlinx-coroutines-core`, `kotlin-stdlib` |
+| **`:kotlinx-cbor-cardano`** | `technology.westberg:kotlinx-cbor-cardano` | `technology.westberg.kotlinx.cbor.cardano` | `:kotlinx-cbor`, `kotlin-stdlib` |
 
 `:kotlinx-cbor` contains zero Cardano-specific domain types. `:kotlinx-cbor-cardano` exposes `:kotlinx-cbor` as an `api` dependency.
 
@@ -30,10 +30,10 @@ Requires **Java 21+** (`jvmTarget = 21`).
 ```kotlin
 dependencies {
     // Core RFC 8949 CBOR codec
-    implementation("technology.westberg.kotlinx.cbor:kotlinx-cbor:<version>")
+    implementation("technology.westberg:kotlinx-cbor:<version>")
 
     // Optional: Cardano ledger, CDDL primitives, and Plutus Data (brings in kotlinx-cbor transitively)
-    implementation("technology.westberg.kotlinx.cbor:kotlinx-cbor-cardano:<version>")
+    implementation("technology.westberg:kotlinx-cbor-cardano:<version>")
 }
 ```
 
@@ -41,14 +41,14 @@ dependencies {
 
 ```xml
 <dependency>
-  <groupId>technology.westberg.kotlinx.cbor</groupId>
+  <groupId>technology.westberg</groupId>
   <artifactId>kotlinx-cbor</artifactId>
   <version>${kotlinx-cbor.version}</version>
 </dependency>
 
 <!-- Optional Cardano module -->
 <dependency>
-  <groupId>technology.westberg.kotlinx.cbor</groupId>
+  <groupId>technology.westberg</groupId>
   <artifactId>kotlinx-cbor-cardano</artifactId>
   <version>${kotlinx-cbor.version}</version>
 </dependency>

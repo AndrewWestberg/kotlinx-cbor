@@ -72,7 +72,7 @@ val stagedTargetsFile: File? =
         }
 
 allprojects {
-    group = "technology.westberg.kotlinx.cbor"
+    group = "technology.westberg"
     version = Versions.PROJECT
 
     val internalKtlintGitFilter = providers.gradleProperty("internalKtlintGitFilter")
