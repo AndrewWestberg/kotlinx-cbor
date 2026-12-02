@@ -77,10 +77,17 @@ public class CborParser private constructor(
     private var lastObservedClearEpoch: Long = pipeOrNull?.clearEpoch ?: 0L
     private val failIncompleteHook: (() -> Nothing)? = initialSlice?.failIncompleteHook
     private var effectiveMaxDepth: Long = minOf(config.maxNestingDepth, config.streamConstraints.maxNestingDepth).toLong()
+    private var maxDocBytes: Long = config.streamConstraints.maxDocumentBytes
+    private var maxColLen: Long = config.streamConstraints.maxCollectionLength
+    private var maxStrBytes: Long = config.streamConstraints.maxStringBytes
+    private var maxChunksCfg: Long = config.streamConstraints.maxChunks
+    private var reqPreferredCfg: Boolean = config.requirePreferredSerialization
+    private var allowIndefCfg: Boolean = config.allowIndefiniteLength
 
     private var window: MemorySegment = initialSliceSegment
-    private var windowHeapArray: ByteArray? = extractHeapArray(initialSliceSegment)
-    private var windowHeapBaseOffset: Int = extractHeapBaseOffset(initialSliceSegment, windowHeapArray)
+    private var windowHeapArray: ByteArray? = if (pipeOrNull == null) extractHeapArray(initialSliceSegment) else null
+    private var windowHeapBaseOffset: Int =
+        if (windowHeapArray != null) extractHeapBaseOffset(initialSliceSegment, windowHeapArray) else 0
     private var windowPos: Long = 0L
     private var windowLen: Long = initialSliceCapacity
     private var windowCommittedPos: Long = 0L
@@ -90,7 +97,19 @@ public class CborParser private constructor(
     private var closed: Boolean = false
 
     private val rootContext = CborReadContext.create(owner = this, parent = null, nestingDepth = 0)
-    private val framePool = ArrayList<ParserFrame>(8)
+    private var stackMajor: ByteArray = ByteArray(16)
+    private var stackIndefinite: BooleanArray = BooleanArray(16)
+    private var stackDeclaredLen: LongArray = LongArray(16)
+    private var stackRemaining: LongArray = LongArray(16)
+    private var stackIndex: LongArray = LongArray(16)
+    private var stackInValue: BooleanArray = BooleanArray(16)
+    private var stackStartOffset: LongArray = LongArray(16)
+    private var stackTagCount: IntArray = IntArray(16)
+    private var stackSemanticMark: IntArray = IntArray(16)
+    private var frameSlots: Array<ParserFrame?> = arrayOfNulls(16)
+
+    @Suppress("unused")
+    private var framePool: List<ParserFrame?> = frameSlots.asList()
     private var depth: Int = 0
     private var enclosingTagDepth: Int = 0
     private var syntheticPendingTagDepth: Int = 0
@@ -193,22 +212,30 @@ public class CborParser private constructor(
         get() = depth
 
     public val readContext: CborReadContext
-        get() = if (depth == 0) rootContext else framePool[depth - 1].context
+        get() = if (depth == 0) rootContext else frameAt(depth - 1).context
 
     @get:Throws(CborException::class)
     public val currentName: String?
         get() =
             if (currentToken?.isStructureStart == true) {
-                readContext.parent?.currentName
+                if (depth <= 1) null else resolveFrameCurrentNameByIndex(depth - 2)
             } else {
-                readContext.currentName
+                if (depth == 0) null else resolveFrameCurrentNameByIndex(depth - 1)
             }
 
     public val expectedLength: Long
-        get() = readContext.expectedLength
+        get() {
+            if (depth == 0) return -1L
+            val top = depth - 1
+            return if (stackMajor[top].toInt() in 4..5 && !stackIndefinite[top]) stackDeclaredLen[top] else -1L
+        }
 
     public val remainingExpectedLength: Long
-        get() = readContext.remainingExpectedLength
+        get() {
+            if (depth == 0) return -1L
+            val top = depth - 1
+            return if (stackMajor[top].toInt() in 4..5 && !stackIndefinite[top]) stackRemaining[top] else -1L
+        }
 
     public val hasCurrentTag: Boolean
         get() = activeTagCount > 0
@@ -353,9 +380,86 @@ public class CborParser private constructor(
         val limit = frameCount.coerceIn(0, depth)
         var sum = 0
         for (i in 0 until limit) {
-            sum += framePool[i].tagCount
+            sum += stackTagCount[i]
         }
         return sum
+    }
+
+    @JvmSynthetic
+    internal fun stackMajorAt(idx: Int): Int = stackMajor[idx].toInt()
+
+    @JvmSynthetic
+    internal fun stackStartOffsetAt(idx: Int): Long = stackStartOffset[idx]
+
+    @JvmSynthetic
+    internal fun stackIndefiniteAt(idx: Int): Boolean = stackIndefinite[idx]
+
+    @JvmSynthetic
+    internal fun stackDeclaredLenAt(idx: Int): Long = stackDeclaredLen[idx]
+
+    @JvmSynthetic
+    internal fun stackRemainingAt(idx: Int): Long = stackRemaining[idx]
+
+    @JvmSynthetic
+    internal fun stackIndexAt(idx: Int): Long = stackIndex[idx]
+
+    @JvmSynthetic
+    internal fun stackInValueAt(idx: Int): Boolean = stackInValue[idx]
+
+    @JvmSynthetic
+    internal fun frameHasFieldIdAt(idx: Int): Boolean =
+        idx in 0 until depth && frameSlots[idx]?.hasFieldId == true
+
+    @JvmSynthetic
+    internal fun frameFieldIdValueAt(idx: Int): Long =
+        frameSlots[idx]?.fieldIdValue ?: 0L
+
+    private fun ensureStackCapacity(requiredIdx: Int) {
+        if (requiredIdx < stackMajor.size) return
+        var newCap = stackMajor.size * 2
+        while (newCap <= requiredIdx) {
+            newCap *= 2
+        }
+        stackMajor = stackMajor.copyOf(newCap)
+        stackIndefinite = stackIndefinite.copyOf(newCap)
+        stackDeclaredLen = stackDeclaredLen.copyOf(newCap)
+        stackRemaining = stackRemaining.copyOf(newCap)
+        stackIndex = stackIndex.copyOf(newCap)
+        stackInValue = stackInValue.copyOf(newCap)
+        stackStartOffset = stackStartOffset.copyOf(newCap)
+        stackTagCount = stackTagCount.copyOf(newCap)
+        stackSemanticMark = stackSemanticMark.copyOf(newCap)
+        frameSlots = frameSlots.copyOf(newCap)
+        framePool = frameSlots.asList()
+    }
+
+    private fun frameAt(idx: Int): ParserFrame {
+        if (idx >= frameSlots.size) ensureStackCapacity(idx)
+        return frameSlots[idx] ?: ParserFrame(owner = this, frameIndex = idx).also { frameSlots[idx] = it }
+    }
+
+    private fun trimFrameStacks() {
+        stackMajor = ByteArray(16)
+        stackIndefinite = BooleanArray(16)
+        stackDeclaredLen = LongArray(16)
+        stackRemaining = LongArray(16)
+        stackIndex = LongArray(16)
+        stackInValue = BooleanArray(16)
+        stackStartOffset = LongArray(16)
+        stackTagCount = IntArray(16)
+        stackSemanticMark = IntArray(16)
+        frameSlots = arrayOfNulls(16)
+        framePool = frameSlots.asList()
+    }
+
+    private fun syncCachedConfigFields(cfg: CborDecoderConfig) {
+        effectiveMaxDepth = minOf(cfg.maxNestingDepth, cfg.streamConstraints.maxNestingDepth).toLong()
+        maxDocBytes = cfg.streamConstraints.maxDocumentBytes
+        maxColLen = cfg.streamConstraints.maxCollectionLength
+        maxStrBytes = cfg.streamConstraints.maxStringBytes
+        maxChunksCfg = cfg.streamConstraints.maxChunks
+        reqPreferredCfg = cfg.requirePreferredSerialization
+        allowIndefCfg = cfg.allowIndefiniteLength
     }
 
     @JvmSynthetic
@@ -401,18 +505,19 @@ public class CborParser private constructor(
             nextToken()
             return null
         }
-        val top = framePool[depth - 1]
-        if (top.major != 5 || top.inValue) {
+        val topIdx = depth - 1
+        if (stackMajor[topIdx].toInt() != 5 || stackInValue[topIdx]) {
             nextToken()
             return null
         }
+        val top = frameAt(topIdx)
         val tok = nextToken() ?: return null
         if (tok == CborTokenType.END_MAP) return null
         return when (tok) {
             CborTokenType.TEXT_STRING, CborTokenType.START_INDEFINITE_TEXT_STRING -> readText()
             CborTokenType.UNSIGNED_INTEGER, CborTokenType.NEGATIVE_INTEGER -> {
-                val formatted = if (top.context.hasFieldId) top.context.fieldIdValue.toString() else bigIntegerValue.toString()
-                top.context.cachedCurrentName = formatted
+                val formatted = if (top.hasFieldId) top.fieldIdValue.toString() else bigIntegerValue.toString()
+                top.cachedCurrentName = formatted
                 formatted
             }
             else -> null
@@ -420,10 +525,12 @@ public class CborParser private constructor(
     }
 
     private fun prepareNextTokenTransition() {
-        syncWindowWithPipe()
-        cachedText = null
-        cachedBytes = null
-        cachedMaterializedString = null
+        if (pipeOrNull != null) {
+            syncWindowWithPipe()
+        }
+        if (cachedText != null) cachedText = null
+        if (cachedBytes != null) cachedBytes = null
+        if (cachedMaterializedString != null) cachedMaterializedString = null
         if (pendingTagDepth == 0) {
             activeTagCount = 0
             activeInnermostTag = 0uL
@@ -471,18 +578,22 @@ public class CborParser private constructor(
         }
 
         if (pendingTagDepth == 0 && depth > 0) {
-            val top = framePool[depth - 1]
-            if (!top.indefinite && top.remaining == 0L) {
-                depth--
-                enclosingTagDepth -= top.tagCount
-                onFramePopped(top)
-                currentOffset = streamOffset
-                currentItemStartOffset = currentOffset
+            val topIdx = depth - 1
+            if (!stackIndefinite[topIdx] && stackRemaining[topIdx] == 0L) {
+                val topMajor = stackMajor[topIdx].toInt()
+                depth = topIdx
+                enclosingTagDepth -= stackTagCount[topIdx]
+                if (topMajor == 5) {
+                    frameSlots[topIdx]?.let(::onFramePopped)
+                }
+                val endOffset = windowBaseOffset + windowPos
+                currentOffset = endOffset
+                currentItemStartOffset = endOffset
                 currentItemWindowStart = -1L
                 currentHeaderLen = 0
                 currentLength = -1L
                 isCurrentIndefinite = false
-                val endTok = if (top.major == 4) CborTokenType.END_ARRAY else CborTokenType.END_MAP
+                val endTok = if (topMajor == 4) CborTokenType.END_ARRAY else CborTokenType.END_MAP
                 currentToken = endTok
                 if (activeSemanticHashers > 0) {
                     notifySemanticEndContainer()
@@ -497,8 +608,15 @@ public class CborParser private constructor(
         }
 
         val avail = windowLen - windowPos
-        val initial = window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
-        val parent = if (depth > 0) framePool[depth - 1] else null
+        val heapArr = windowHeapArray
+        val initial =
+            if (heapArr != null) {
+                heapArr[windowHeapBaseOffset + windowPos.toInt()].toInt() and 0xff
+            } else {
+                window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
+            }
+        val parentIdx = depth - 1
+        val parentMajor = if (parentIdx >= 0) stackMajor[parentIdx].toInt() else -1
 
         if (initial != 0xff) {
             val major = initial ushr 5
@@ -515,33 +633,36 @@ public class CborParser private constructor(
             if (major == 2 && info != 31) {
                 val checkBignum =
                     (
-                        config.requirePreferredSerialization &&
+                        reqPreferredCfg &&
                             pendingTagDepth > 0 &&
                             (innermostPendingTag == 2uL || innermostPendingTag == 3uL)
                     ) ||
-                        (parent != null && parent.major == 2 && parent.bignumTag != 0uL && !parent.bignumSawFirstByte)
+                        (parentMajor == 2 && frameSlots[parentIdx]?.let { it.bignumTag != 0uL && !it.bignumSawFirstByte } == true)
                 if (checkBignum && avail < headerNeeded + 1L) {
                     return null
                 }
             }
         }
 
-        return decodeInWindowToken(initial, parent)
+        return decodeInWindowToken(initial, parentIdx, parentMajor)
     }
 
     private fun decodeInWindowToken(
         initial: Int,
-        parent: ParserFrame?,
+        parentIdx: Int,
+        parentMajor: Int,
     ): CborTokenType {
         val tokenStartOffset = windowBaseOffset + windowPos
         if (pendingTagDepth == 0) {
-            if (initial != 0xff && parent != null) {
-                validateParentIndefiniteCapacityBeforeChild(parent, tokenStartOffset, initial)
+            if (initial != 0xff && parentIdx >= 0 && stackIndefinite[parentIdx]) {
+                validateParentIndefiniteCapacityBeforeChild(parentIdx, parentMajor, tokenStartOffset, initial)
             }
             currentItemStartOffset = tokenStartOffset
             currentItemWindowStart = windowPos
-            pendingTagRawSpool.reset()
-            if (initial != 0xff) {
+            if (pendingTagRawSpool.size != 0) {
+                pendingTagRawSpool.reset()
+            }
+            if (initial != 0xff && parentMajor == 5) {
                 onItemStartingInParent(tokenStartOffset, initial)
             }
         }
@@ -562,12 +683,12 @@ public class CborParser private constructor(
 
             if (initial == 0xff) {
                 enforceDocumentBytesAfterHeader(tokenStartOffset, initial)
-                return finishBreakToken(tokenStartOffset, initial, parent)
+                return finishBreakToken(tokenStartOffset, initial, parentIdx, parentMajor)
             }
 
-            if (parent != null && parent.major in 2..3 && (major != parent.major || info == 31)) {
+            if (parentMajor in 2..3 && (major != parentMajor || info == 31)) {
                 fail(
-                    "Indefinite ${containerKind(parent.major)} chunks must be untagged definite strings of the same type",
+                    "Indefinite ${containerKind(parentMajor)} chunks must be untagged definite strings of the same type",
                     tokenStartOffset,
                     initial,
                 )
@@ -575,7 +696,7 @@ public class CborParser private constructor(
             if (info == 31 && major !in 2..5) {
                 fail("Indefinite length is invalid for major type $major", tokenStartOffset, initial)
             }
-            if (info == 31 && !config.allowIndefiniteLength) {
+            if (info == 31 && !allowIndefCfg) {
                 fail("Indefinite-length encoding is disabled for ${containerKind(major)}", tokenStartOffset, initial)
             }
 
@@ -594,7 +715,8 @@ public class CborParser private constructor(
                 major = major,
                 info = info,
                 arg = arg,
-                parent = parent,
+                parentIdx = parentIdx,
+                parentMajor = parentMajor,
                 inWindowBignumPeek = true,
             )
         } catch (e: CborException) {
@@ -617,18 +739,21 @@ public class CborParser private constructor(
         }
 
         if (pendingTagDepth == 0 && depth > 0) {
-            val top = framePool[depth - 1]
-            if (!top.indefinite && top.remaining == 0L) {
-                depth--
-                enclosingTagDepth -= top.tagCount
-                onFramePopped(top)
+            val topIdx = depth - 1
+            if (!stackIndefinite[topIdx] && stackRemaining[topIdx] == 0L) {
+                val topMajor = stackMajor[topIdx].toInt()
+                depth = topIdx
+                enclosingTagDepth -= stackTagCount[topIdx]
+                if (topMajor == 5) {
+                    frameSlots[topIdx]?.let(::onFramePopped)
+                }
                 currentOffset = streamOffset
                 currentItemStartOffset = currentOffset
                 currentItemWindowStart = -1L
                 currentHeaderLen = 0
                 currentLength = -1L
                 isCurrentIndefinite = false
-                val endTok = if (top.major == 4) CborTokenType.END_ARRAY else CborTokenType.END_MAP
+                val endTok = if (topMajor == 4) CborTokenType.END_ARRAY else CborTokenType.END_MAP
                 currentToken = endTok
                 if (activeSemanticHashers > 0) {
                     notifySemanticEndContainer()
@@ -646,17 +771,18 @@ public class CborParser private constructor(
             return null
         }
 
-        val parent = if (depth > 0) framePool[depth - 1] else null
+        val parentIdx = depth - 1
+        val parentMajor = if (parentIdx >= 0) stackMajor[parentIdx].toInt() else -1
         val tokenStartOffset = streamOffset
         val initial = window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
         if (pendingTagDepth == 0) {
-            if (initial != 0xff && parent != null) {
-                validateParentIndefiniteCapacityBeforeChild(parent, tokenStartOffset, initial)
+            if (initial != 0xff && parentIdx >= 0 && stackIndefinite[parentIdx]) {
+                validateParentIndefiniteCapacityBeforeChild(parentIdx, parentMajor, tokenStartOffset, initial)
             }
             currentItemStartOffset = tokenStartOffset
             currentItemWindowStart = windowPos
             pendingTagRawSpool.reset()
-            if (initial != 0xff) {
+            if (initial != 0xff && parentMajor == 5) {
                 onItemStartingInParent(tokenStartOffset, initial)
             }
         }
@@ -672,12 +798,12 @@ public class CborParser private constructor(
 
             if (initial == 0xff) {
                 enforceDocumentBytesAfterHeader(tokenStartOffset, initial)
-                return finishBreakToken(tokenStartOffset, initial, parent)
+                return finishBreakToken(tokenStartOffset, initial, parentIdx, parentMajor)
             }
 
-            if (parent != null && parent.major in 2..3 && (major != parent.major || info == 31)) {
+            if (parentMajor in 2..3 && (major != parentMajor || info == 31)) {
                 fail(
-                    "Indefinite ${containerKind(parent.major)} chunks must be untagged definite strings of the same type",
+                    "Indefinite ${containerKind(parentMajor)} chunks must be untagged definite strings of the same type",
                     tokenStartOffset,
                     initial,
                 )
@@ -717,14 +843,17 @@ public class CborParser private constructor(
                         fail("Non-preferred leading zero byte in bignum tag $innerTag", streamOffset, 0)
                     }
                 }
-                if (parent != null && parent.major == 2 && parent.bignumTag != 0uL && !parent.bignumSawFirstByte) {
-                    if (!tryEnsureWindowReadable()) {
-                        failIncompleteOrTruncated(tokenStartOffset, unreadCount = currentHeaderLen.toLong())
-                    }
-                    val firstPayloadByte = window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
-                    parent.bignumSawFirstByte = true
-                    if (firstPayloadByte == 0) {
-                        parent.bignumLeadingZero = true
+                if (parentMajor == 2) {
+                    val parent = frameAt(parentIdx)
+                    if (parent.bignumTag != 0uL && !parent.bignumSawFirstByte) {
+                        if (!tryEnsureWindowReadable()) {
+                            failIncompleteOrTruncated(tokenStartOffset, unreadCount = currentHeaderLen.toLong())
+                        }
+                        val firstPayloadByte = window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
+                        parent.bignumSawFirstByte = true
+                        if (firstPayloadByte == 0) {
+                            parent.bignumLeadingZero = true
+                        }
                     }
                 }
             }
@@ -735,7 +864,8 @@ public class CborParser private constructor(
                 major = major,
                 info = info,
                 arg = arg,
-                parent = parent,
+                parentIdx = parentIdx,
+                parentMajor = parentMajor,
                 inWindowBignumPeek = false,
             )
         } catch (e: CborException) {
@@ -758,18 +888,21 @@ public class CborParser private constructor(
         }
 
         if (pendingTagDepth == 0 && depth > 0) {
-            val top = framePool[depth - 1]
-            if (!top.indefinite && top.remaining == 0L) {
-                depth--
-                enclosingTagDepth -= top.tagCount
-                onFramePopped(top)
+            val topIdx = depth - 1
+            if (!stackIndefinite[topIdx] && stackRemaining[topIdx] == 0L) {
+                val topMajor = stackMajor[topIdx].toInt()
+                depth = topIdx
+                enclosingTagDepth -= stackTagCount[topIdx]
+                if (topMajor == 5) {
+                    frameSlots[topIdx]?.let(::onFramePopped)
+                }
                 currentOffset = streamOffset
                 currentItemStartOffset = currentOffset
                 currentItemWindowStart = -1L
                 currentHeaderLen = 0
                 currentLength = -1L
                 isCurrentIndefinite = false
-                val endTok = if (top.major == 4) CborTokenType.END_ARRAY else CborTokenType.END_MAP
+                val endTok = if (topMajor == 4) CborTokenType.END_ARRAY else CborTokenType.END_MAP
                 currentToken = endTok
                 if (activeSemanticHashers > 0) {
                     notifySemanticEndContainer()
@@ -787,17 +920,18 @@ public class CborParser private constructor(
             return null
         }
 
-        val parent = if (depth > 0) framePool[depth - 1] else null
+        val parentIdx = depth - 1
+        val parentMajor = if (parentIdx >= 0) stackMajor[parentIdx].toInt() else -1
         val tokenStartOffset = streamOffset
         val initialPeek = window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
         if (pendingTagDepth == 0) {
-            if (initialPeek != 0xff && parent != null) {
-                validateParentIndefiniteCapacityBeforeChild(parent, tokenStartOffset, initialPeek)
+            if (initialPeek != 0xff && parentIdx >= 0 && stackIndefinite[parentIdx]) {
+                validateParentIndefiniteCapacityBeforeChild(parentIdx, parentMajor, tokenStartOffset, initialPeek)
             }
             currentItemStartOffset = tokenStartOffset
             currentItemWindowStart = windowPos
             pendingTagRawSpool.reset()
-            if (initialPeek != 0xff) {
+            if (initialPeek != 0xff && parentMajor == 5) {
                 onItemStartingInParent(tokenStartOffset, initialPeek)
             }
         }
@@ -813,12 +947,12 @@ public class CborParser private constructor(
 
             if (initial == 0xff) {
                 enforceDocumentBytesAfterHeader(tokenStartOffset, initial)
-                return finishBreakToken(tokenStartOffset, initial, parent)
+                return finishBreakToken(tokenStartOffset, initial, parentIdx, parentMajor)
             }
 
-            if (parent != null && parent.major in 2..3 && (major != parent.major || info == 31)) {
+            if (parentMajor in 2..3 && (major != parentMajor || info == 31)) {
                 fail(
-                    "Indefinite ${containerKind(parent.major)} chunks must be untagged definite strings of the same type",
+                    "Indefinite ${containerKind(parentMajor)} chunks must be untagged definite strings of the same type",
                     tokenStartOffset,
                     initial,
                 )
@@ -855,11 +989,14 @@ public class CborParser private constructor(
                         fail("Non-preferred leading zero byte in bignum tag $innerTag", streamOffset, 0)
                     }
                 }
-                if (parent != null && parent.major == 2 && parent.bignumTag != 0uL && !parent.bignumSawFirstByte) {
-                    val firstPayloadByte = peekNextByteOrFailTruncated(tokenStartOffset)
-                    parent.bignumSawFirstByte = true
-                    if (firstPayloadByte == 0) {
-                        parent.bignumLeadingZero = true
+                if (parentMajor == 2) {
+                    val parent = frameAt(parentIdx)
+                    if (parent.bignumTag != 0uL && !parent.bignumSawFirstByte) {
+                        val firstPayloadByte = peekNextByteOrFailTruncated(tokenStartOffset)
+                        parent.bignumSawFirstByte = true
+                        if (firstPayloadByte == 0) {
+                            parent.bignumLeadingZero = true
+                        }
                     }
                 }
             }
@@ -870,7 +1007,8 @@ public class CborParser private constructor(
                 major = major,
                 info = info,
                 arg = arg,
-                parent = parent,
+                parentIdx = parentIdx,
+                parentMajor = parentMajor,
                 inWindowBignumPeek = false,
             )
         } catch (e: CborException) {
@@ -888,25 +1026,26 @@ public class CborParser private constructor(
     }
 
     private fun validateParentIndefiniteCapacityBeforeChild(
-        parent: ParserFrame,
+        parentIdx: Int,
+        parentMajor: Int,
         tokenStartOffset: Long,
         initial: Int,
     ) {
-        if (!parent.indefinite) return
-        when (parent.major) {
+        if (!stackIndefinite[parentIdx]) return
+        when (parentMajor) {
             2, 3 -> {
-                val maxChunks = config.streamConstraints.maxChunks
-                if (parent.index >= maxChunks) {
+                val maxChunks = maxChunksCfg
+                if (stackIndex[parentIdx] >= maxChunks) {
                     fail(
-                        "Indefinite CBOR ${containerKind(parent.major)} chunk count exceeds maxChunks ($maxChunks)",
+                        "Indefinite CBOR ${containerKind(parentMajor)} chunk count exceeds maxChunks ($maxChunks)",
                         tokenStartOffset,
                         initial,
                     )
                 }
             }
             4 -> {
-                val maxLen = config.streamConstraints.maxCollectionLength
-                if (parent.index >= maxLen) {
+                val maxLen = maxColLen
+                if (stackIndex[parentIdx] >= maxLen) {
                     fail(
                         "Indefinite CBOR array length exceeds maxCollectionLength ($maxLen)",
                         tokenStartOffset,
@@ -915,9 +1054,9 @@ public class CborParser private constructor(
                 }
             }
             5 -> {
-                if (!parent.inValue) {
-                    val maxLen = config.streamConstraints.maxCollectionLength
-                    if (parent.index >= maxLen) {
+                if (!stackInValue[parentIdx]) {
+                    val maxLen = maxColLen
+                    if (stackIndex[parentIdx] >= maxLen) {
                         fail(
                             "Indefinite CBOR map length exceeds maxCollectionLength ($maxLen)",
                             tokenStartOffset,
@@ -933,8 +1072,8 @@ public class CborParser private constructor(
         tokenStartOffset: Long,
         initial: Int,
     ) {
-        val maxDocBytes = config.streamConstraints.maxDocumentBytes
-        if (streamOffset - documentStartOffset > maxDocBytes) {
+        val currentOffsetAfterHdr = if (pipeOrNull == null) windowBaseOffset + windowPos else streamOffset
+        if (currentOffsetAfterHdr - documentStartOffset > maxDocBytes) {
             fail(
                 "CBOR document size exceeds maxDocumentBytes ($maxDocBytes)",
                 tokenStartOffset,
@@ -946,40 +1085,46 @@ public class CborParser private constructor(
     private fun finishBreakToken(
         tokenStartOffset: Long,
         initial: Int,
-        parent: ParserFrame?,
+        parentIdx: Int,
+        parentMajor: Int,
     ): CborTokenType {
         if (pendingTagDepth > 0) {
             fail("Unexpected break after tag $innermostPendingTag", tokenStartOffset, initial)
         }
-        if (parent == null) {
+        if (parentIdx < 0) {
             fail("Unexpected break at root", tokenStartOffset, initial)
         }
-        if (parent.major == 5 && parent.inValue) {
+        if (parentMajor == 5 && stackInValue[parentIdx]) {
             fail("Unexpected break in map value", tokenStartOffset, initial)
         }
-        if (!parent.indefinite) {
-            fail("Unexpected break in definite-length ${containerKind(parent.major)}", tokenStartOffset, initial)
+        if (!stackIndefinite[parentIdx]) {
+            fail("Unexpected break in definite-length ${containerKind(parentMajor)}", tokenStartOffset, initial)
         }
-        depth--
-        enclosingTagDepth -= parent.tagCount
-        onFramePopped(parent)
-        if (parent.major == 2 && parent.bignumTag != 0uL) {
-            if (parent.bignumLeadingZero) {
-                fail("Non-preferred leading zero byte in bignum tag ${parent.bignumTag}", parent.startOffset, initial)
-            }
-            if (parent.bignumTotalLen <= 8L) {
-                fail(
-                    "Non-preferred bignum tag ${parent.bignumTag}: payload (${parent.bignumTotalLen} bytes) fits in 64-bit integer",
-                    parent.startOffset,
-                    initial,
-                )
+        depth = parentIdx
+        enclosingTagDepth -= stackTagCount[parentIdx]
+        if (parentMajor == 5) {
+            frameSlots[parentIdx]?.let(::onFramePopped)
+        }
+        if (parentMajor == 2) {
+            val parent = frameSlots[parentIdx]
+            if (parent != null && parent.bignumTag != 0uL) {
+                if (parent.bignumLeadingZero) {
+                    fail("Non-preferred leading zero byte in bignum tag ${parent.bignumTag}", stackStartOffset[parentIdx], initial)
+                }
+                if (parent.bignumTotalLen <= 8L) {
+                    fail(
+                        "Non-preferred bignum tag ${parent.bignumTag}: payload (${parent.bignumTotalLen} bytes) fits in 64-bit integer",
+                        stackStartOffset[parentIdx],
+                        initial,
+                    )
+                }
             }
         }
         currentItemWindowStart = -1L
         currentLength = -1L
         isCurrentIndefinite = true
         val endTok =
-            when (parent.major) {
+            when (parentMajor) {
                 2 -> CborTokenType.END_INDEFINITE_BYTE_STRING
                 3 -> CborTokenType.END_INDEFINITE_TEXT_STRING
                 4 -> CborTokenType.END_ARRAY
@@ -987,7 +1132,7 @@ public class CborParser private constructor(
             }
         currentToken = endTok
         if (activeSemanticHashers > 0) {
-            if (parent.major in 2..3) {
+            if (parentMajor in 2..3) {
                 notifySemanticEndIndefiniteString()
             } else {
                 notifySemanticEndContainer()
@@ -1003,7 +1148,8 @@ public class CborParser private constructor(
         major: Int,
         info: Int,
         arg: Long,
-        parent: ParserFrame?,
+        parentIdx: Int,
+        parentMajor: Int,
         inWindowBignumPeek: Boolean,
     ): CborTokenType {
         if (major == 6) {
@@ -1058,12 +1204,13 @@ public class CborParser private constructor(
                 currentLength = -1L
                 isCurrentIndefinite = false
                 currentToken = CborTokenType.UNSIGNED_INTEGER
-                if (!hadTags && parent != null && parent.major == 5 && !parent.inValue &&
-                    (!suppressMapKeyStateForTreeBuild || depth - 1 < activeTreeBuildBaseDepth)
+                if (!hadTags && parentMajor == 5 && !stackInValue[parentIdx] &&
+                    (!suppressMapKeyStateForTreeBuild || parentIdx < activeTreeBuildBaseDepth)
                 ) {
+                    val parent = frameAt(parentIdx)
                     if (uArg <= Long.MAX_VALUE.toULong()) {
-                        parent.context.hasFieldId = true
-                        parent.context.fieldIdValue = uArg.toLong()
+                        parent.hasFieldId = true
+                        parent.fieldIdValue = uArg.toLong()
                     }
                     parent.setScalarKey(KEY_UINT, uArg.toLong(), uArg.toLong())
                 }
@@ -1079,12 +1226,13 @@ public class CborParser private constructor(
                 currentLength = -1L
                 isCurrentIndefinite = false
                 currentToken = CborTokenType.NEGATIVE_INTEGER
-                if (!hadTags && parent != null && parent.major == 5 && !parent.inValue &&
-                    (!suppressMapKeyStateForTreeBuild || depth - 1 < activeTreeBuildBaseDepth)
+                if (!hadTags && parentMajor == 5 && !stackInValue[parentIdx] &&
+                    (!suppressMapKeyStateForTreeBuild || parentIdx < activeTreeBuildBaseDepth)
                 ) {
+                    val parent = frameAt(parentIdx)
                     if (uArg <= Long.MAX_VALUE.toULong()) {
-                        parent.context.hasFieldId = true
-                        parent.context.fieldIdValue = uArg.toLong().inv()
+                        parent.hasFieldId = true
+                        parent.fieldIdValue = uArg.toLong().inv()
                     }
                     parent.setScalarKey(KEY_NINT, uArg.toLong(), uArg.toLong())
                 }
@@ -1105,13 +1253,13 @@ public class CborParser private constructor(
                     }
                     if (major == 2 &&
                         hadTags &&
-                        config.requirePreferredSerialization &&
+                        reqPreferredCfg &&
                         (innerTag == 2uL || innerTag == 3uL)
                     ) {
                         fail("Non-preferred indefinite-length byte string in bignum tag $innerTag", tokenStartOffset, initial)
                     }
                     val bignumTag = 0uL
-                    val semMark = parserSemanticHasher.currentStackDepth()
+                    val semMark = if (activeSemanticHashers > 0) parserSemanticHasher.currentStackDepth() else 0
                     if (activeSemanticHashers > 0) {
                         notifySemanticStartIndefiniteString(major)
                     }
@@ -1144,7 +1292,7 @@ public class CborParser private constructor(
                         initial,
                     )
                 }
-                val maxStringBytes = config.streamConstraints.maxStringBytes
+                val maxStringBytes = maxStrBytes
                 if (arg > maxStringBytes) {
                     fail(
                         "CBOR ${containerKind(major)} length ($arg bytes) exceeds maxStringBytes ($maxStringBytes)",
@@ -1152,18 +1300,20 @@ public class CborParser private constructor(
                         initial,
                     )
                 }
-                val remainingDocBudget = config.streamConstraints.maxDocumentBytes - (streamOffset - documentStartOffset)
+                val currentOffAfterHdr = if (pipeOrNull == null) windowBaseOffset + windowPos else streamOffset
+                val remainingDocBudget = maxDocBytes - (currentOffAfterHdr - documentStartOffset)
                 if (arg > remainingDocBudget) {
                     fail(
-                        "CBOR document size exceeds maxDocumentBytes (${config.streamConstraints.maxDocumentBytes})",
+                        "CBOR document size exceeds maxDocumentBytes ($maxDocBytes)",
                         tokenStartOffset,
                         initial,
                     )
                 }
-                if (parent != null && parent.major in 2..3) {
+                if (parentMajor in 2..3) {
+                    val parent = frameAt(parentIdx)
                     if (arg > maxStringBytes - parent.indefStringTotalBytes) {
                         fail(
-                            "Indefinite CBOR ${containerKind(parent.major)} total length exceeds maxStringBytes ($maxStringBytes)",
+                            "Indefinite CBOR ${containerKind(parentMajor)} total length exceeds maxStringBytes ($maxStringBytes)",
                             tokenStartOffset,
                             initial,
                         )
@@ -1173,7 +1323,7 @@ public class CborParser private constructor(
 
                 if (major == 2) {
                     if (hadTags &&
-                        config.requirePreferredSerialization &&
+                        reqPreferredCfg &&
                         (innerTag == 2uL || innerTag == 3uL)
                     ) {
                         if (inWindowBignumPeek && arg > 0L) {
@@ -1192,22 +1342,25 @@ public class CborParser private constructor(
                             )
                         }
                     }
-                    if (parent != null && parent.major == 2 && parent.bignumTag != 0uL && arg > 0L) {
-                        if (inWindowBignumPeek && !parent.bignumSawFirstByte) {
-                            val firstPayloadByte = window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
-                            parent.bignumSawFirstByte = true
-                            if (firstPayloadByte == 0) {
-                                parent.bignumLeadingZero = true
+                    if (parentMajor == 2 && arg > 0L) {
+                        val parent = frameAt(parentIdx)
+                        if (parent.bignumTag != 0uL) {
+                            if (inWindowBignumPeek && !parent.bignumSawFirstByte) {
+                                val firstPayloadByte = window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
+                                parent.bignumSawFirstByte = true
+                                if (firstPayloadByte == 0) {
+                                    parent.bignumLeadingZero = true
+                                }
                             }
+                            parent.bignumTotalLen += arg
                         }
-                        parent.bignumTotalLen += arg
                     }
                 }
 
-                if (!hadTags && parent != null && parent.major == 5 && !parent.inValue &&
-                    (!suppressMapKeyStateForTreeBuild || depth - 1 < activeTreeBuildBaseDepth)
+                if (!hadTags && parentMajor == 5 && !stackInValue[parentIdx] &&
+                    (!suppressMapKeyStateForTreeBuild || parentIdx < activeTreeBuildBaseDepth)
                 ) {
-                    parent.setDefiniteStringKeyDeclaredLen(arg)
+                    frameAt(parentIdx).setDefiniteStringKeyDeclaredLen(arg)
                 }
                 if (activeSemanticHashers > 0) {
                     notifySemanticStartDefiniteString(major)
@@ -1225,9 +1378,9 @@ public class CborParser private constructor(
                         initial,
                     )
                 }
-                if (info != 31 && arg > config.streamConstraints.maxCollectionLength) {
+                if (info != 31 && arg > maxColLen) {
                     fail(
-                        "CBOR ${containerKind(major)} length ($arg) exceeds maxCollectionLength (${config.streamConstraints.maxCollectionLength})",
+                        "CBOR ${containerKind(major)} length ($arg) exceeds maxCollectionLength ($maxColLen)",
                         tokenStartOffset,
                         initial,
                     )
@@ -1239,7 +1392,7 @@ public class CborParser private constructor(
                         initial,
                     )
                 }
-                val semMark = parserSemanticHasher.currentStackDepth()
+                val semMark = if (activeSemanticHashers > 0) parserSemanticHasher.currentStackDepth() else 0
                 if (activeSemanticHashers > 0) {
                     if (major == 4) {
                         notifySemanticStartArray()
@@ -1247,14 +1400,27 @@ public class CborParser private constructor(
                         notifySemanticStartMap()
                     }
                 }
+                if (major == 4) {
+                    pushArrayFrame(
+                        startOffset = tokenStartOffset,
+                        indefinite = info == 31,
+                        remaining = arg,
+                        tagCount = itemTagCount,
+                        semanticStackMark = semMark,
+                    )
+                    currentLength = arg
+                    isCurrentIndefinite = info == 31
+                    currentToken = CborTokenType.START_ARRAY
+                    return CborTokenType.START_ARRAY
+                }
                 val tracking =
-                    if (major == 5 && (info == 31 || arg > 1L)) {
+                    if (info == 31 || arg > 1L) {
                         effectiveMapKeyTracking()
                     } else {
                         MapKeyTracking.NONE
                     }
                 pushFrame(
-                    major = major,
+                    major = 5,
                     startOffset = tokenStartOffset,
                     indefinite = info == 31,
                     remaining = arg,
@@ -1265,9 +1431,8 @@ public class CborParser private constructor(
                 )
                 currentLength = arg
                 isCurrentIndefinite = info == 31
-                val tok = if (major == 4) CborTokenType.START_ARRAY else CborTokenType.START_MAP
-                currentToken = tok
-                return tok
+                currentToken = CborTokenType.START_MAP
+                return CborTokenType.START_MAP
             }
             else -> {
                 when (info) {
@@ -1277,10 +1442,10 @@ public class CborParser private constructor(
                         currentLength = -1L
                         isCurrentIndefinite = false
                         currentToken = CborTokenType.SIMPLE_VALUE
-                        if (!hadTags && parent != null && parent.major == 5 && !parent.inValue &&
-                            (!suppressMapKeyStateForTreeBuild || depth - 1 < activeTreeBuildBaseDepth)
+                        if (!hadTags && parentMajor == 5 && !stackInValue[parentIdx] &&
+                            (!suppressMapKeyStateForTreeBuild || parentIdx < activeTreeBuildBaseDepth)
                         ) {
-                            parent.setScalarKey(KEY_SIMPLE, uArg.toLong(), (uArg and 0xffuL).toLong())
+                            frameAt(parentIdx).setScalarKey(KEY_SIMPLE, uArg.toLong(), (uArg and 0xffuL).toLong())
                         }
                         if (activeSemanticHashers > 0) {
                             notifySemanticScalar(6, uArg)
@@ -1301,10 +1466,10 @@ public class CborParser private constructor(
                         currentLength = -1L
                         isCurrentIndefinite = false
                         currentToken = CborTokenType.SIMPLE_VALUE
-                        if (!hadTags && parent != null && parent.major == 5 && !parent.inValue &&
-                            (!suppressMapKeyStateForTreeBuild || depth - 1 < activeTreeBuildBaseDepth)
+                        if (!hadTags && parentMajor == 5 && !stackInValue[parentIdx] &&
+                            (!suppressMapKeyStateForTreeBuild || parentIdx < activeTreeBuildBaseDepth)
                         ) {
-                            parent.setScalarKey(KEY_SIMPLE, uArg.toLong(), (uArg and 0xffuL).toLong())
+                            frameAt(parentIdx).setScalarKey(KEY_SIMPLE, uArg.toLong(), (uArg and 0xffuL).toLong())
                         }
                         if (activeSemanticHashers > 0) {
                             notifySemanticScalar(6, uArg)
@@ -1328,11 +1493,11 @@ public class CborParser private constructor(
                         currentLength = -1L
                         isCurrentIndefinite = false
                         currentToken = CborTokenType.FLOAT
-                        if (!hadTags && parent != null && parent.major == 5 && !parent.inValue &&
-                            (!suppressMapKeyStateForTreeBuild || depth - 1 < activeTreeBuildBaseDepth)
+                        if (!hadTags && parentMajor == 5 && !stackInValue[parentIdx] &&
+                            (!suppressMapKeyStateForTreeBuild || parentIdx < activeTreeBuildBaseDepth)
                         ) {
                             val raw = v.toRawBits()
-                            parent.setScalarKey(KEY_FLOAT, raw, if (v == 0.0) 0L else raw)
+                            frameAt(parentIdx).setScalarKey(KEY_FLOAT, raw, if (v == 0.0) 0L else raw)
                         }
                         if (activeSemanticHashers > 0) {
                             notifySemanticFloat(v)
@@ -1350,7 +1515,7 @@ public class CborParser private constructor(
                             )
                         }
                         validateDecodedFloatInMapKey(v, tokenStartOffset, initial)
-                        if (config.requirePreferredSerialization && shortestFloatByteWidth(v) < 4) {
+                        if (reqPreferredCfg && shortestFloatByteWidth(v) < 4) {
                             fail("Non-preferred float32 encoding for $v", tokenStartOffset, initial)
                         }
                         floatValue = v
@@ -1358,11 +1523,11 @@ public class CborParser private constructor(
                         currentLength = -1L
                         isCurrentIndefinite = false
                         currentToken = CborTokenType.FLOAT
-                        if (!hadTags && parent != null && parent.major == 5 && !parent.inValue &&
-                            (!suppressMapKeyStateForTreeBuild || depth - 1 < activeTreeBuildBaseDepth)
+                        if (!hadTags && parentMajor == 5 && !stackInValue[parentIdx] &&
+                            (!suppressMapKeyStateForTreeBuild || parentIdx < activeTreeBuildBaseDepth)
                         ) {
                             val raw = v.toRawBits()
-                            parent.setScalarKey(KEY_FLOAT, raw, if (v == 0.0) 0L else raw)
+                            frameAt(parentIdx).setScalarKey(KEY_FLOAT, raw, if (v == 0.0) 0L else raw)
                         }
                         if (activeSemanticHashers > 0) {
                             notifySemanticFloat(v)
@@ -1380,7 +1545,7 @@ public class CborParser private constructor(
                             )
                         }
                         validateDecodedFloatInMapKey(v, tokenStartOffset, initial)
-                        if (config.requirePreferredSerialization && shortestFloatByteWidth(v) < 8) {
+                        if (reqPreferredCfg && shortestFloatByteWidth(v) < 8) {
                             fail("Non-preferred float64 encoding for $v", tokenStartOffset, initial)
                         }
                         floatValue = v
@@ -1388,11 +1553,11 @@ public class CborParser private constructor(
                         currentLength = -1L
                         isCurrentIndefinite = false
                         currentToken = CborTokenType.FLOAT
-                        if (!hadTags && parent != null && parent.major == 5 && !parent.inValue &&
-                            (!suppressMapKeyStateForTreeBuild || depth - 1 < activeTreeBuildBaseDepth)
+                        if (!hadTags && parentMajor == 5 && !stackInValue[parentIdx] &&
+                            (!suppressMapKeyStateForTreeBuild || parentIdx < activeTreeBuildBaseDepth)
                         ) {
                             val raw = v.toRawBits()
-                            parent.setScalarKey(KEY_FLOAT, raw, if (v == 0.0) 0L else raw)
+                            frameAt(parentIdx).setScalarKey(KEY_FLOAT, raw, if (v == 0.0) 0L else raw)
                         }
                         if (activeSemanticHashers > 0) {
                             notifySemanticFloat(v)
@@ -1412,7 +1577,7 @@ public class CborParser private constructor(
         initial: Int,
     ) {
         if (v.toRawBits() == Long.MIN_VALUE &&
-            config.requirePreferredSerialization &&
+            reqPreferredCfg &&
             config.mapOrderValidation != null &&
             isInsideMapKey()
         ) {
@@ -1426,10 +1591,35 @@ public class CborParser private constructor(
 
     private fun isInsideMapKey(): Boolean {
         for (i in 0 until depth) {
-            val f = framePool[i]
-            if (f.major == 5 && !f.inValue) return true
+            if (stackMajor[i].toInt() == 5 && !stackInValue[i]) return true
         }
         return false
+    }
+
+    private fun pushArrayFrame(
+        startOffset: Long,
+        indefinite: Boolean,
+        remaining: Long,
+        tagCount: Int,
+        semanticStackMark: Int,
+    ) {
+        val idx = depth
+        if (idx >= stackMajor.size) {
+            ensureStackCapacity(idx)
+        }
+        stackMajor[idx] = 4
+        stackStartOffset[idx] = startOffset
+        stackIndefinite[idx] = indefinite
+        val decl = if (indefinite) -1L else remaining
+        stackDeclaredLen[idx] = decl
+        stackRemaining[idx] = decl
+        stackIndex[idx] = 0L
+        stackInValue[idx] = false
+        stackTagCount[idx] = tagCount
+        stackSemanticMark[idx] = semanticStackMark
+        frameSlots[idx]?.resetForArray()
+        depth = idx + 1
+        enclosingTagDepth += tagCount
     }
 
     private fun pushFrame(
@@ -1443,23 +1633,23 @@ public class CborParser private constructor(
         semanticStackMark: Int,
     ) {
         val idx = depth
-        val frame =
-            if (idx < framePool.size) {
-                framePool[idx]
-            } else {
-                val parentCtx = if (idx == 0) rootContext else framePool[idx - 1].context
-                ParserFrame(owner = this, context = CborReadContext.create(owner = this, parent = parentCtx, nestingDepth = idx + 1)).also {
-                    framePool.add(it)
-                }
-            }
-        frame.semanticStackMark = semanticStackMark
-        frame.reset(
+        if (idx >= stackMajor.size) {
+            ensureStackCapacity(idx)
+        }
+        stackMajor[idx] = major.toByte()
+        stackStartOffset[idx] = startOffset
+        stackIndefinite[idx] = indefinite
+        val decl = if (indefinite) -1L else remaining
+        stackDeclaredLen[idx] = decl
+        stackRemaining[idx] = decl
+        stackIndex[idx] = 0L
+        stackInValue[idx] = false
+        stackTagCount[idx] = tagCount
+        stackSemanticMark[idx] = semanticStackMark
+        val frame = frameAt(idx)
+        frame.resetNonArray(
             major = major,
-            startOffset = startOffset,
-            indefinite = indefinite,
-            remaining = remaining,
             bignumTag = bignumTag,
-            tagCount = tagCount,
             mapKeyTracking = mapKeyTracking,
             maxTrackedMapKeys = config.maxTrackedMapKeys,
             skipMapState = suppressMapKeyStateForTreeBuild && idx >= activeTreeBuildBaseDepth,
@@ -1741,10 +1931,8 @@ public class CborParser private constructor(
         (cachedMaterializedString as? CborTextString)?.let { item ->
             checkArrayStringCapacity(currentLength, "Text string")
             val decoded = item.value
-            if (depth > 0 && activeTagCount == 0) {
-                framePool[depth - 1].takeIf { it.major == 5 && !it.inValue }?.let {
-                    it.context.cachedCurrentName = decoded
-                }
+            if (depth > 0 && activeTagCount == 0 && stackMajor[depth - 1].toInt() == 5 && !stackInValue[depth - 1]) {
+                frameAt(depth - 1).cachedCurrentName = decoded
             }
             cachedText = decoded
             return decoded
@@ -1753,8 +1941,8 @@ public class CborParser private constructor(
             CborTokenType.TEXT_STRING -> {
                 readTextDefiniteInWindowOrNull()?.let { return it }
                 val mapKeyFrame =
-                    if (depth > 0 && activeTagCount == 0) {
-                        framePool[depth - 1].takeIf { it.major == 5 && !it.inValue }
+                    if (depth > 0 && activeTagCount == 0 && stackMajor[depth - 1].toInt() == 5 && !stackInValue[depth - 1]) {
+                        frameAt(depth - 1)
                     } else {
                         null
                     }
@@ -1763,7 +1951,7 @@ public class CborParser private constructor(
                 completeDefiniteStringPayload()
                 val decoded = out.decodeToString()
                 if (mapKeyFrame != null) {
-                    mapKeyFrame.context.cachedCurrentName = decoded
+                    mapKeyFrame.cachedCurrentName = decoded
                 }
                 cachedText = decoded
                 decoded
@@ -1772,8 +1960,8 @@ public class CborParser private constructor(
                 val savedTagCount = activeTagCount
                 val savedInnermost = activeInnermostTag
                 val mapKeyFrame =
-                    if (depth > 1 && savedTagCount == 0) {
-                        framePool[depth - 2].takeIf { it.major == 5 && !it.inValue }
+                    if (depth > 1 && savedTagCount == 0 && stackMajor[depth - 2].toInt() == 5 && !stackInValue[depth - 2]) {
+                        frameAt(depth - 2)
                     } else {
                         null
                     }
@@ -1786,7 +1974,7 @@ public class CborParser private constructor(
                 }
                 val decoded = sb.toString()
                 if (mapKeyFrame != null) {
-                    mapKeyFrame.context.cachedCurrentName = decoded
+                    mapKeyFrame.cachedCurrentName = decoded
                 }
                 cachedText = decoded
                 activeTagCount = savedTagCount
@@ -1799,8 +1987,8 @@ public class CborParser private constructor(
 
     private fun readTextDefiniteInWindowOrNull(): String? {
         val mapKeyFrame =
-            if (depth > 0 && activeTagCount == 0) {
-                framePool[depth - 1].takeIf { it.major == 5 && !it.inValue }
+            if (depth > 0 && activeTagCount == 0 && stackMajor[depth - 1].toInt() == 5 && !stackInValue[depth - 1]) {
+                frameAt(depth - 1)
             } else {
                 null
             }
@@ -1812,7 +2000,7 @@ public class CborParser private constructor(
             val completedLen = checkArrayStringCapacity(currentLength, "Text string")
             if (completedLen == 0) {
                 if (mapKeyFrame != null) {
-                    mapKeyFrame.context.cachedCurrentName = ""
+                    mapKeyFrame.cachedCurrentName = ""
                 }
                 cachedText = ""
                 return ""
@@ -1822,7 +2010,7 @@ public class CborParser private constructor(
                 MemorySegment.copy(window, ValueLayout.JAVA_BYTE, windowPos - completedLen, bytes, 0, completedLen)
                 val decoded = bytes.decodeToString()
                 if (mapKeyFrame != null) {
-                    mapKeyFrame.context.cachedCurrentName = decoded
+                    mapKeyFrame.cachedCurrentName = decoded
                 }
                 cachedText = decoded
                 return decoded
@@ -1832,7 +2020,7 @@ public class CborParser private constructor(
         if (total == 0) {
             completeDefiniteStringPayload()
             if (mapKeyFrame != null) {
-                mapKeyFrame.context.cachedCurrentName = ""
+                mapKeyFrame.cachedCurrentName = ""
             }
             cachedText = ""
             return ""
@@ -1872,7 +2060,7 @@ public class CborParser private constructor(
             completeDefiniteStringPayload()
             val decoded = bytes.decodeToString()
             if (mapKeyFrame != null) {
-                mapKeyFrame.context.cachedCurrentName = decoded
+                mapKeyFrame.cachedCurrentName = decoded
             }
             cachedText = decoded
             return decoded
@@ -2139,28 +2327,31 @@ public class CborParser private constructor(
         val poppedAnyFrame = depth > savedBaseDepth
         var lowestSemanticMark = -1
         while (depth > savedBaseDepth) {
-            val popped = framePool[--depth]
-            enclosingTagDepth -= popped.tagCount
-            lowestSemanticMark = popped.semanticStackMark
-            onFramePopped(popped)
-            if (popped.capturingKey) {
-                popped.capturingKey = false
-                activeFrameKeyCaptures = (activeFrameKeyCaptures - 1).coerceAtLeast(0)
-                activeKeyCaptures = (activeKeyCaptures - 1).coerceAtLeast(0)
+            val popIdx = --depth
+            enclosingTagDepth -= stackTagCount[popIdx]
+            lowestSemanticMark = stackSemanticMark[popIdx]
+            val popped = frameSlots[popIdx]
+            if (popped != null) {
+                onFramePopped(popped)
+                if (popped.capturingKey) {
+                    popped.capturingKey = false
+                    activeFrameKeyCaptures = (activeFrameKeyCaptures - 1).coerceAtLeast(0)
+                    activeKeyCaptures = (activeKeyCaptures - 1).coerceAtLeast(0)
+                }
+                if (popped.capturingComplexSpool) {
+                    popped.capturingComplexSpool = false
+                    activeComplexSpoolCaptures = (activeComplexSpoolCaptures - 1).coerceAtLeast(0)
+                    activeKeyCaptures = (activeKeyCaptures - 1).coerceAtLeast(0)
+                }
+                if (popped.capturingSemanticKey) {
+                    popped.capturingSemanticKey = false
+                    activeSemanticHashers = (activeSemanticHashers - 1).coerceAtLeast(0)
+                }
+                if (activeStringKeyFrame === popped) {
+                    activeStringKeyFrame = null
+                }
+                popped.clearPendingKeyPreview()
             }
-            if (popped.capturingComplexSpool) {
-                popped.capturingComplexSpool = false
-                activeComplexSpoolCaptures = (activeComplexSpoolCaptures - 1).coerceAtLeast(0)
-                activeKeyCaptures = (activeKeyCaptures - 1).coerceAtLeast(0)
-            }
-            if (popped.capturingSemanticKey) {
-                popped.capturingSemanticKey = false
-                activeSemanticHashers = (activeSemanticHashers - 1).coerceAtLeast(0)
-            }
-            if (activeStringKeyFrame === popped) {
-                activeStringKeyFrame = null
-            }
-            popped.clearPendingKeyPreview()
         }
         if (activeSemanticHashers == 0) {
             parserSemanticHasher.reset()
@@ -2200,13 +2391,15 @@ public class CborParser private constructor(
         val firstByte = window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
         val startOffset = streamOffset
         if (firstByte != 0xff) {
-            if (depth > 0) {
-                validateParentIndefiniteCapacityBeforeChild(framePool[depth - 1], startOffset, firstByte)
+            if (depth > 0 && stackIndefinite[depth - 1]) {
+                validateParentIndefiniteCapacityBeforeChild(depth - 1, stackMajor[depth - 1].toInt(), startOffset, firstByte)
             }
             currentItemStartOffset = startOffset
             currentItemWindowStart = windowPos
             pendingTagRawSpool.reset()
-            onItemStartingInParent(startOffset, firstByte)
+            if (depth > 0 && stackMajor[depth - 1].toInt() == 5) {
+                onItemStartingInParent(startOffset, firstByte)
+            }
         }
         if ((config.validateBignumTags || config.requirePreferredSerialization) && CborBignum.hasBignumTag(initialTag.tag)) {
             fail("Bignum tag 2 or 3 requires a byte string, got major type 6", startOffset, firstByte)
@@ -2404,19 +2597,19 @@ public class CborParser private constructor(
                 val preTags = parseSliceTagHeaders(itemWinStart, windowPos, outerTag = null)
                 return materializeSliceLoop(initialOuterTag = preTags, hasInitialOpenFrame = false)
             }
-            // tok.isStructureStart: framePool[depth - 1] is already open!
-            val openParserFrame = framePool[depth - 1]
-            openParserFrame.disableDuplicateKeyTrackingForTreeBuild()
+            // tok.isStructureStart: top frame at depth - 1 is already open!
+            val openIdx = depth - 1
+            frameSlots[openIdx]?.disableDuplicateKeyTrackingForTreeBuild()
             val bodyStart = windowPos - currentHeaderLen
             val tagChain = parseSliceTagHeaders(itemWinStart, bodyStart, outerTag = null)
             pushPooledTreeFrame(
-                major = openParserFrame.major,
-                indefinite = openParserFrame.indefinite,
-                declaredRemaining = openParserFrame.remaining,
+                major = stackMajor[openIdx].toInt(),
+                indefinite = stackIndefinite[openIdx],
+                declaredRemaining = stackRemaining[openIdx],
                 bodyStart = bodyStart,
                 tag = tagChain,
-                containerParsedDepth = initialDepth + (depth - 1) + (enclosingTagDepth - openParserFrame.tagCount),
-                parserFrameDepth = depth - 1,
+                containerParsedDepth = initialDepth + openIdx + (enclosingTagDepth - stackTagCount[openIdx]),
+                parserFrameDepth = openIdx,
                 maxPreallocBytes = config.streamConstraints.maxPreallocationBytes,
                 keepAllDuplicates = config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.KEEP_ALL,
             )
@@ -2509,18 +2702,18 @@ public class CborParser private constructor(
                     )
                 rootBodyStart = lastMaterializedRootBodyStart
             } else {
-                val openParserFrame = framePool[depth - 1]
-                openParserFrame.disableDuplicateKeyTrackingForTreeBuild()
+                val openIdx = depth - 1
+                frameSlots[openIdx]?.disableDuplicateKeyTrackingForTreeBuild()
                 val bodyStart = windowPos - currentHeaderLen
                 val tagChain = parseSliceTagHeaders(itemWinStart, bodyStart, outerTag = null)
                 pushPooledTreeFrame(
-                    major = openParserFrame.major,
-                    indefinite = openParserFrame.indefinite,
-                    declaredRemaining = openParserFrame.remaining,
+                    major = stackMajor[openIdx].toInt(),
+                    indefinite = stackIndefinite[openIdx],
+                    declaredRemaining = stackRemaining[openIdx],
                     bodyStart = bodyStart,
                     tag = tagChain,
-                    containerParsedDepth = initialDepth + (depth - 1) + (enclosingTagDepth - openParserFrame.tagCount),
-                    parserFrameDepth = depth - 1,
+                    containerParsedDepth = initialDepth + openIdx + (enclosingTagDepth - stackTagCount[openIdx]),
+                    parserFrameDepth = openIdx,
                     maxPreallocBytes = config.streamConstraints.maxPreallocationBytes,
                     keepAllDuplicates = config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.KEEP_ALL,
                     knownRemainingBytes = windowLen - windowPos,
@@ -3065,16 +3258,16 @@ public class CborParser private constructor(
             }
 
             if (tok.isStructureStart) {
-                val openedParserFrame = framePool[depth - 1]
-                val containerParsedDepth = initialDepth + (depth - 1) + (enclosingTagDepth - openedParserFrame.tagCount)
+                val openIdx = depth - 1
+                val containerParsedDepth = initialDepth + openIdx + (enclosingTagDepth - stackTagCount[openIdx])
                 pushPooledTreeFrame(
-                    major = openedParserFrame.major,
-                    indefinite = openedParserFrame.indefinite,
-                    declaredRemaining = openedParserFrame.remaining,
+                    major = stackMajor[openIdx].toInt(),
+                    indefinite = stackIndefinite[openIdx],
+                    declaredRemaining = stackRemaining[openIdx],
                     bodyStart = bodyStart,
                     tag = itemTag,
                     containerParsedDepth = containerParsedDepth,
-                    parserFrameDepth = depth - 1,
+                    parserFrameDepth = openIdx,
                     maxPreallocBytes = config.streamConstraints.maxPreallocationBytes,
                     keepAllDuplicates = keepAllDuplicates,
                     knownRemainingBytes = windowLen - windowPos,
@@ -3868,17 +4061,17 @@ public class CborParser private constructor(
                     )
                 rootRelStart = lastMaterializedRootBodyStart
             } else {
-                val openParserFrame = framePool[depth - 1]
-                openParserFrame.disableDuplicateKeyTrackingForTreeBuild()
+                val openIdx = depth - 1
+                frameSlots[openIdx]?.disableDuplicateKeyTrackingForTreeBuild()
                 val bodyRelStart = pendingTagRawSpool.size.toLong()
                 pushPooledTreeFrame(
-                    major = openParserFrame.major,
-                    indefinite = openParserFrame.indefinite,
-                    declaredRemaining = openParserFrame.remaining,
+                    major = stackMajor[openIdx].toInt(),
+                    indefinite = stackIndefinite[openIdx],
+                    declaredRemaining = stackRemaining[openIdx],
                     bodyStart = bodyRelStart,
                     tag = preTags,
-                    containerParsedDepth = initialDepth + (depth - 1) + (enclosingTagDepth - openParserFrame.tagCount),
-                    parserFrameDepth = depth - 1,
+                    containerParsedDepth = initialDepth + openIdx + (enclosingTagDepth - stackTagCount[openIdx]),
+                    parserFrameDepth = openIdx,
                     maxPreallocBytes = config.streamConstraints.maxPreallocationBytes,
                     keepAllDuplicates = config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.KEEP_ALL,
                 )
@@ -4097,16 +4290,16 @@ public class CborParser private constructor(
             }
 
             if (tok.isStructureStart) {
-                val openedParserFrame = framePool[depth - 1]
-                val containerParsedDepth = initialDepth + (depth - 1) + (enclosingTagDepth - openedParserFrame.tagCount)
+                val openIdx = depth - 1
+                val containerParsedDepth = initialDepth + openIdx + (enclosingTagDepth - stackTagCount[openIdx])
                 pushPooledTreeFrame(
-                    major = openedParserFrame.major,
-                    indefinite = openedParserFrame.indefinite,
-                    declaredRemaining = openedParserFrame.remaining,
+                    major = stackMajor[openIdx].toInt(),
+                    indefinite = stackIndefinite[openIdx],
+                    declaredRemaining = stackRemaining[openIdx],
                     bodyStart = bodyRelStart,
                     tag = itemTag,
                     containerParsedDepth = containerParsedDepth,
-                    parserFrameDepth = depth - 1,
+                    parserFrameDepth = openIdx,
                     maxPreallocBytes = config.streamConstraints.maxPreallocationBytes,
                     keepAllDuplicates = keepAllDuplicates,
                 )
@@ -4539,11 +4732,14 @@ public class CborParser private constructor(
 
     private fun popCompletedDefiniteFrames() {
         while (pendingTagDepth == 0 && depth > 0) {
-            val top = framePool[depth - 1]
-            if (!top.indefinite && top.remaining == 0L && !(top.major == 5 && top.inValue)) {
-                depth--
-                enclosingTagDepth -= top.tagCount
-                onFramePopped(top)
+            val topIdx = depth - 1
+            val topMajor = stackMajor[topIdx].toInt()
+            if (!stackIndefinite[topIdx] && stackRemaining[topIdx] == 0L && !(topMajor == 5 && stackInValue[topIdx])) {
+                depth = topIdx
+                enclosingTagDepth -= stackTagCount[topIdx]
+                if (topMajor == 5) {
+                    frameSlots[topIdx]?.let(::onFramePopped)
+                }
                 if (activeSemanticHashers > 0) {
                     notifySemanticEndContainer()
                 }
@@ -4571,9 +4767,10 @@ public class CborParser private constructor(
     ) {
         if (depth == 0) return
         val parentIndex = depth - 1
+        if (stackMajor[parentIndex].toInt() != 5 || stackInValue[parentIndex]) return
         if (suppressMapKeyStateForTreeBuild && parentIndex >= activeTreeBuildBaseDepth) return
-        val parent = framePool[parentIndex]
-        if (parent.major == 5 && !parent.inValue && !parent.keyActive) {
+        val parent = frameAt(parentIndex)
+        if (!parent.keyActive) {
             parent.clearPendingKeyPreview()
             parent.keyActive = true
             parent.keyStartOffset = itemStartOffset
@@ -4651,7 +4848,7 @@ public class CborParser private constructor(
         }
         if (activeFrameKeyCaptures > 0) {
             for (i in 0 until depth) {
-                val frame = framePool[i]
+                val frame = frameSlots[i] ?: continue
                 if (frame.capturingKey && frame.appendKeySliceAndCheckDisarm(window, startInWin, len)) {
                     frame.capturingKey = false
                     activeFrameKeyCaptures--
@@ -4717,25 +4914,24 @@ public class CborParser private constructor(
         currentTokenCompletedItem = true
         val parentIndex = depth - 1
         if (parentIndex < 0) return
-        val parent = framePool[parentIndex]
-        when (parent.major) {
-            2, 3 -> parent.index++
+        when (stackMajor[parentIndex].toInt()) {
             4 -> {
-                parent.index++
-                if (!parent.indefinite) parent.remaining--
+                stackIndex[parentIndex]++
+                if (!stackIndefinite[parentIndex]) stackRemaining[parentIndex]--
             }
+            2, 3 -> stackIndex[parentIndex]++
             5 -> {
                 if (suppressMapKeyStateForTreeBuild && parentIndex >= activeTreeBuildBaseDepth) {
-                    if (!parent.inValue) {
-                        parent.inValue = true
+                    if (!stackInValue[parentIndex]) {
+                        stackInValue[parentIndex] = true
                     } else {
-                        parent.inValue = false
-                        parent.index++
-                        if (!parent.indefinite) parent.remaining--
+                        stackInValue[parentIndex] = false
+                        stackIndex[parentIndex]++
+                        if (!stackIndefinite[parentIndex]) stackRemaining[parentIndex]--
                     }
                     return
                 }
-                onMapChildCompletedSlow(parent, parentIndex, suppressValidationError = false)
+                onMapChildCompletedSlow(frameAt(parentIndex), parentIndex, suppressValidationError = false)
             }
         }
     }
@@ -4744,25 +4940,24 @@ public class CborParser private constructor(
         currentTokenCompletedItem = true
         val parentIndex = depth - 1
         if (parentIndex < 0) return
-        val parent = framePool[parentIndex]
-        when (parent.major) {
-            2, 3 -> parent.index++
+        when (stackMajor[parentIndex].toInt()) {
             4 -> {
-                parent.index++
-                if (!parent.indefinite) parent.remaining--
+                stackIndex[parentIndex]++
+                if (!stackIndefinite[parentIndex]) stackRemaining[parentIndex]--
             }
+            2, 3 -> stackIndex[parentIndex]++
             5 -> {
                 if (suppressMapKeyStateForTreeBuild && parentIndex >= activeTreeBuildBaseDepth) {
-                    if (!parent.inValue) {
-                        parent.inValue = true
+                    if (!stackInValue[parentIndex]) {
+                        stackInValue[parentIndex] = true
                     } else {
-                        parent.inValue = false
-                        parent.index++
-                        if (!parent.indefinite) parent.remaining--
+                        stackInValue[parentIndex] = false
+                        stackIndex[parentIndex]++
+                        if (!stackIndefinite[parentIndex]) stackRemaining[parentIndex]--
                     }
                     return
                 }
-                onMapChildCompletedSlow(parent, parentIndex, suppressValidationError)
+                onMapChildCompletedSlow(frameAt(parentIndex), parentIndex, suppressValidationError)
             }
         }
     }
@@ -5425,16 +5620,16 @@ public class CborParser private constructor(
                 val bodyStart = windowPos - currentHeaderLen
 
                 if (tok.isStructureStart) {
-                    val openedParserFrame = framePool[depth - 1]
-                    val containerParsedDepth = initialDepth + (depth - 1) + (enclosingTagDepth - openedParserFrame.tagCount)
+                    val openIdx = depth - 1
+                    val containerParsedDepth = initialDepth + openIdx + (enclosingTagDepth - stackTagCount[openIdx])
                     pushPooledTreeFrame(
-                        major = openedParserFrame.major,
-                        indefinite = openedParserFrame.indefinite,
-                        declaredRemaining = openedParserFrame.remaining,
+                        major = stackMajor[openIdx].toInt(),
+                        indefinite = stackIndefinite[openIdx],
+                        declaredRemaining = stackRemaining[openIdx],
                         bodyStart = bodyStart,
                         tag = itemTag,
                         containerParsedDepth = containerParsedDepth,
-                        parserFrameDepth = depth - 1,
+                        parserFrameDepth = openIdx,
                         maxPreallocBytes = config.streamConstraints.maxPreallocationBytes,
                         keepAllDuplicates = keepAllDuplicates,
                         knownRemainingBytes = windowLen - windowPos,
@@ -5497,18 +5692,17 @@ public class CborParser private constructor(
     private fun rollbackDirectPipeWindowAttempt(savedWindowPos: Long) {
         clearTreeBuildStacks()
         while (depth > 0) {
-            val f = framePool[--depth]
-            f.reset(
-                major = 0,
-                startOffset = 0L,
-                indefinite = false,
-                remaining = 0L,
-                bignumTag = 0uL,
-                tagCount = 0,
-                mapKeyTracking = MapKeyTracking.NONE,
-                maxTrackedMapKeys = 0,
-                skipMapState = true,
-            )
+            val idx = --depth
+            stackMajor[idx] = 0
+            stackIndefinite[idx] = false
+            stackDeclaredLen[idx] = 0L
+            stackRemaining[idx] = 0L
+            stackIndex[idx] = 0L
+            stackInValue[idx] = false
+            stackStartOffset[idx] = 0L
+            stackTagCount[idx] = 0
+            stackSemanticMark[idx] = 0
+            frameSlots[idx]?.resetForArray()
         }
         enclosingTagDepth = 0
         pendingTagDepth = 0
@@ -5678,20 +5872,20 @@ public class CborParser private constructor(
         val sb = StringBuilder("$")
         if (count <= MAX_CONTAINER_PATH_DEPTH) {
             for (i in 0 until count) {
-                appendFrameSegment(sb, framePool[i], i)
+                appendFrameSegment(sb, i)
                 if (sb.length >= MAX_CONTAINER_PATH_CHARS) break
             }
         } else {
             val head = MAX_CONTAINER_PATH_DEPTH / 2
             val tail = MAX_CONTAINER_PATH_DEPTH - head
             for (i in 0 until head) {
-                appendFrameSegment(sb, framePool[i], i)
+                appendFrameSegment(sb, i)
                 if (sb.length >= MAX_CONTAINER_PATH_CHARS) break
             }
             if (sb.length < MAX_CONTAINER_PATH_CHARS) sb.append("...")
             for (i in count - tail until count) {
                 if (sb.length >= MAX_CONTAINER_PATH_CHARS) break
-                appendFrameSegment(sb, framePool[i], i)
+                appendFrameSegment(sb, i)
             }
         }
         if (sb.length > MAX_CONTAINER_PATH_CHARS) {
@@ -5703,14 +5897,13 @@ public class CborParser private constructor(
 
     private fun appendFrameSegment(
         sb: StringBuilder,
-        frame: ParserFrame,
         frameIndex: Int,
     ) {
-        when (frame.major) {
-            2, 3 -> sb.append("[chunk ").append(frame.index).append(']')
-            4 -> sb.append('[').append(frame.index).append(']')
+        when (stackMajor[frameIndex].toInt()) {
+            2, 3 -> sb.append("[chunk ").append(stackIndex[frameIndex]).append(']')
+            4 -> sb.append('[').append(stackIndex[frameIndex]).append(']')
             else -> {
-                if (frame.inValue) {
+                if (stackInValue[frameIndex]) {
                     if (suppressMapKeyStateForTreeBuild && frameIndex >= activeTreeBuildBaseDepth) {
                         val key = findActiveTreePendingKey(frameIndex)
                         if (key != null) {
@@ -5723,9 +5916,14 @@ public class CborParser private constructor(
                             return
                         }
                     }
-                    frame.appendMapValuePathSegment(sb, window)
+                    val frame = frameSlots[frameIndex]
+                    if (frame != null) {
+                        frame.appendMapValuePathSegment(sb, window)
+                    } else {
+                        sb.append("[key@0(0B)]")
+                    }
                 } else {
-                    sb.append("[key ").append(frame.index).append(']')
+                    sb.append("[key ").append(stackIndex[frameIndex]).append(']')
                 }
             }
         }
@@ -5796,17 +5994,36 @@ public class CborParser private constructor(
         if (ctx.major != 5) return null
         val frameIdx = ctx.nestingDepth - 1
         if (frameIdx !in 0 until depth) return null
-        val frame = framePool[frameIdx]
-        if (frame.context !== ctx) return null
+        val frame = frameSlots[frameIdx] ?: return null
+        if (!frame.matchesContext(ctx)) return null
+        return resolveFrameCurrentNameInternal(frame, frameIdx)
+    }
 
-        if (!frame.inValue && frameIdx == depth - 1 && activeTagCount == 0) {
+    private fun resolveFrameCurrentNameByIndex(frameIdx: Int): String? {
+        if (frameIdx !in 0 until depth) return null
+        if (stackMajor[frameIdx].toInt() != 5) return null
+        val frame = frameSlots[frameIdx] ?: return null
+        return resolveFrameCurrentNameInternal(frame, frameIdx)
+    }
+
+    private fun resolveFrameCurrentNameInternal(
+        frame: ParserFrame,
+        frameIdx: Int,
+    ): String? {
+        frame.cachedCurrentName?.let { return it }
+        if (frame.hasFieldId) {
+            val s = frame.fieldIdValue.toString()
+            frame.cachedCurrentName = s
+            return s
+        }
+        if (!stackInValue[frameIdx] && frameIdx == depth - 1 && activeTagCount == 0) {
             if (currentToken == CborTokenType.TEXT_STRING && (pendingStringCompletion || cachedText != null)) {
                 cachedText?.let {
-                    ctx.cachedCurrentName = it
+                    frame.cachedCurrentName = it
                     return it
                 }
                 peekDefiniteTextInWindowOrNull()?.let {
-                    ctx.cachedCurrentName = it
+                    frame.cachedCurrentName = it
                     return it
                 }
                 if (pendingStringCompletion) {
@@ -5818,7 +6035,7 @@ public class CborParser private constructor(
         }
 
         val resolved = frame.resolveCompletedKeyNameOrNull(window) ?: return null
-        ctx.cachedCurrentName = resolved
+        frame.cachedCurrentName = resolved
         return resolved
     }
 
@@ -5900,6 +6117,8 @@ public class CborParser private constructor(
             }
             closed = false
             window = EMPTY_SEGMENT
+            windowHeapArray = null
+            windowHeapBaseOffset = 0
             windowPos = 0L
             windowLen = 0L
             windowCommittedPos = 0L
@@ -5909,6 +6128,8 @@ public class CborParser private constructor(
             closed = false
             val seg = initialSliceSegment
             window = seg
+            windowHeapArray = extractHeapArray(seg)
+            windowHeapBaseOffset = extractHeapBaseOffset(seg, windowHeapArray)
             windowPos = 0L
             windowLen = seg.byteSize()
             windowCommittedPos = 0L
@@ -5944,9 +6165,50 @@ public class CborParser private constructor(
         if (length == 0 && bytes.isEmpty()) {
             cachedPreviewParser?.releaseSliceReferences()
             cachedOrderKeyParser?.releaseSliceReferences()
-            if (framePool.size > MAX_RETAINED_FRAME_POOL_DEPTH) {
-                framePool.subList(MAX_RETAINED_FRAME_POOL_DEPTH, framePool.size).clear()
-                framePool.trimToSize()
+            if (stackMajor.size > MAX_RETAINED_FRAME_POOL_DEPTH) {
+                trimFrameStacks()
+            }
+            if (treeFramePool.size > MAX_RETAINED_FRAME_POOL_DEPTH) {
+                treeFramePool = arrayOfNulls(16)
+            }
+            if (mutableChildrenStack.size > 1024) {
+                mutableChildrenStack = arrayOfNulls(16)
+            }
+        }
+    }
+
+    /**
+     * Rebinds an in-memory [CborParser] to [buffer]'s remaining bytes (`position .. limit`) with [config]
+     * without allocating a new parser or frame pool, advancing `buffer.position` to `limit` and reopening
+     * this parser if previously closed.
+     */
+    @JvmOverloads
+    public fun reset(
+        buffer: LongByteBuffer,
+        config: CborDecoderConfig = this.config,
+    ) {
+        check(pipeOrNull == null) { "Cannot rebind a pipe-backed CborParser to a LongByteBuffer" }
+        val pos = buffer.position()
+        val lim = buffer.limit()
+        val cap = buffer.capacity()
+        val rem = lim - pos
+        require(pos >= 0L && rem >= 0L && lim <= cap) {
+            "Slice (position=$pos, limit=$lim) out of bounds for buffer of capacity $cap"
+        }
+        val seg = if (rem == 0L) EMPTY_SEGMENT else buffer.asSlice()
+        buffer.position(lim)
+        rebindForSegmentSlice(seg, baseOffset = 0L, newInitialDepth = 0, newConfig = config)
+        if (rem == 0L) {
+            cachedPreviewParser?.releaseSliceReferences()
+            cachedOrderKeyParser?.releaseSliceReferences()
+            if (stackMajor.size > MAX_RETAINED_FRAME_POOL_DEPTH) {
+                trimFrameStacks()
+            }
+            if (treeFramePool.size > MAX_RETAINED_FRAME_POOL_DEPTH) {
+                treeFramePool = arrayOfNulls(16)
+            }
+            if (mutableChildrenStack.size > 1024) {
+                mutableChildrenStack = arrayOfNulls(16)
             }
         }
     }
@@ -5959,7 +6221,7 @@ public class CborParser private constructor(
 
     private fun clearPendingTokenStateForRecovery() {
         for (i in 0 until depth) {
-            val frame = framePool[i]
+            val frame = frameSlots[i] ?: continue
             frame.keyActive = false
             if (frame.capturingKey) {
                 frame.capturingKey = false
@@ -6003,9 +6265,9 @@ public class CborParser private constructor(
     }
 
     private fun resetFrameAndTokenState(startOffset: Long) {
-        val dirtyLimit = minOf(maxMapFrameDepth, framePool.size)
+        val dirtyLimit = minOf(maxMapFrameDepth, frameSlots.size)
         for (i in 0 until dirtyLimit) {
-            val frame = framePool[i]
+            val frame = frameSlots[i] ?: continue
             frame.countedInFullMapFrames = false
             frame.registeredLazyWindow = false
             frame.resetPooledStateOnParserReset()
@@ -6025,12 +6287,7 @@ public class CborParser private constructor(
         documentStartOffset = startOffset
         lastObservedClearedBytes = pipeOrNull?.clearedBytesTotal ?: 0L
         lastObservedClearEpoch = pipeOrNull?.clearEpoch ?: 0L
-        rootContext.resetContext(
-            major = CborReadContext.ROOT_MAJOR,
-            startOffset = startOffset,
-            indefinite = false,
-            remaining = -1L,
-        )
+        rootContext.resetRoot(startOffset)
         pendingTagDepth = 0
         innermostPendingTag = 0uL
         activeTagCount = 0
@@ -6087,6 +6344,8 @@ public class CborParser private constructor(
             }
             lazyWindowFrameCount = 0
             window = EMPTY_SEGMENT
+            windowHeapArray = null
+            windowHeapBaseOffset = 0
             windowPos = 0L
             windowLen = 0L
             windowCommittedPos = 0L
@@ -6144,18 +6403,19 @@ public class CborParser private constructor(
             nextTokenBlocking()
             return null
         }
-        val top = framePool[depth - 1]
-        if (top.major != 5 || top.inValue) {
+        val topIdx = depth - 1
+        if (stackMajor[topIdx].toInt() != 5 || stackInValue[topIdx]) {
             nextTokenBlocking()
             return null
         }
+        val top = frameAt(topIdx)
         val tok = nextTokenBlocking() ?: return null
         if (tok == CborTokenType.END_MAP) return null
         return when (tok) {
             CborTokenType.TEXT_STRING, CborTokenType.START_INDEFINITE_TEXT_STRING -> readTextBlocking()
             CborTokenType.UNSIGNED_INTEGER, CborTokenType.NEGATIVE_INTEGER -> {
-                val formatted = if (top.context.hasFieldId) top.context.fieldIdValue.toString() else bigIntegerValue.toString()
-                top.context.cachedCurrentName = formatted
+                val formatted = if (top.hasFieldId) top.fieldIdValue.toString() else bigIntegerValue.toString()
+                top.cachedCurrentName = formatted
                 formatted
             }
             else -> null
@@ -6272,8 +6532,9 @@ public class CborParser private constructor(
             checkArrayStringCapacity(currentLength, "Text string")
             val decoded = item.value
             if (depth > 0 && activeTagCount == 0) {
-                framePool[depth - 1].takeIf { it.major == 5 && !it.inValue }?.let {
-                    it.context.cachedCurrentName = decoded
+                val topIdx = depth - 1
+                if (stackMajor[topIdx].toInt() == 5 && !stackInValue[topIdx]) {
+                    frameAt(topIdx).cachedCurrentName = decoded
                 }
             }
             cachedText = decoded
@@ -6283,8 +6544,8 @@ public class CborParser private constructor(
             CborTokenType.TEXT_STRING -> {
                 readTextDefiniteInWindowOrNull()?.let { return it }
                 val mapKeyFrame =
-                    if (depth > 0 && activeTagCount == 0) {
-                        framePool[depth - 1].takeIf { it.major == 5 && !it.inValue }
+                    if (depth > 0 && activeTagCount == 0 && stackMajor[depth - 1].toInt() == 5 && !stackInValue[depth - 1]) {
+                        frameAt(depth - 1)
                     } else {
                         null
                     }
@@ -6293,7 +6554,7 @@ public class CborParser private constructor(
                 completeDefiniteStringPayload()
                 val decoded = out.decodeToString()
                 if (mapKeyFrame != null) {
-                    mapKeyFrame.context.cachedCurrentName = decoded
+                    mapKeyFrame.cachedCurrentName = decoded
                 }
                 cachedText = decoded
                 decoded
@@ -6302,8 +6563,8 @@ public class CborParser private constructor(
                 val savedTagCount = activeTagCount
                 val savedInnermost = activeInnermostTag
                 val mapKeyFrame =
-                    if (depth > 1 && savedTagCount == 0) {
-                        framePool[depth - 2].takeIf { it.major == 5 && !it.inValue }
+                    if (depth > 1 && savedTagCount == 0 && stackMajor[depth - 2].toInt() == 5 && !stackInValue[depth - 2]) {
+                        frameAt(depth - 2)
                     } else {
                         null
                     }
@@ -6316,7 +6577,7 @@ public class CborParser private constructor(
                 }
                 val decoded = sb.toString()
                 if (mapKeyFrame != null) {
-                    mapKeyFrame.context.cachedCurrentName = decoded
+                    mapKeyFrame.cachedCurrentName = decoded
                 }
                 cachedText = decoded
                 activeTagCount = savedTagCount
@@ -6503,7 +6764,7 @@ public class CborParser private constructor(
         check(pipeOrNull == null) { "rebindForSegmentSlice requires an in-memory slice parser" }
         if (config !== newConfig) {
             config = newConfig
-            effectiveMaxDepth = minOf(newConfig.maxNestingDepth, newConfig.streamConstraints.maxNestingDepth).toLong()
+            syncCachedConfigFields(newConfig)
             cachedPreviewConfig = null
             cachedPreviewParser = null
             cachedOrderKeyParser = null
@@ -6542,9 +6803,8 @@ public class CborParser private constructor(
         cachedPreviewParser?.releaseSliceReferences()
         cachedOrderKeyParser?.releaseSliceReferences()
         resetFrameAndTokenState(startOffset = 0L)
-        if (framePool.size > MAX_RETAINED_FRAME_POOL_DEPTH) {
-            framePool.subList(MAX_RETAINED_FRAME_POOL_DEPTH, framePool.size).clear()
-            framePool.trimToSize()
+        if (stackMajor.size > MAX_RETAINED_FRAME_POOL_DEPTH) {
+            trimFrameStacks()
         }
         clearTreeBuildStacks()
         if (treeFramePool.size > MAX_RETAINED_FRAME_POOL_DEPTH) {
@@ -6557,51 +6817,64 @@ public class CborParser private constructor(
 
     private class ParserFrame(
         val owner: CborParser,
-        val context: CborReadContext,
+        val frameIndex: Int,
     ) {
+        private var lazyContext: CborReadContext? = null
+
+        val context: CborReadContext
+            get() =
+                lazyContext ?: CborReadContext.create(
+                    owner = owner,
+                    parent = if (frameIndex == 0) owner.rootContext else owner.frameAt(frameIndex - 1).context,
+                    nestingDepth = frameIndex + 1,
+                ).also { lazyContext = it }
+
+        fun matchesContext(ctx: CborReadContext): Boolean = lazyContext === ctx
+
         inline var major: Int
-            get() = context.major
+            get() = owner.stackMajor[frameIndex].toInt()
             set(value) {
-                context.major = value
+                owner.stackMajor[frameIndex] = value.toByte()
             }
 
         inline var startOffset: Long
-            get() = context.startOffset
+            get() = owner.stackStartOffset[frameIndex]
             set(value) {
-                context.startOffset = value
+                owner.stackStartOffset[frameIndex] = value
             }
 
         inline var indefinite: Boolean
-            get() = context.indefinite
+            get() = owner.stackIndefinite[frameIndex]
             set(value) {
-                context.indefinite = value
+                owner.stackIndefinite[frameIndex] = value
             }
 
         inline var remaining: Long
-            get() = context.remaining
+            get() = owner.stackRemaining[frameIndex]
             set(value) {
-                context.remaining = value
+                owner.stackRemaining[frameIndex] = value
             }
 
         inline var index: Long
-            get() = context.index
+            get() = owner.stackIndex[frameIndex]
             set(value) {
-                context.index = value
+                owner.stackIndex[frameIndex] = value
             }
 
         inline var inValue: Boolean
-            get() = context.inValue
+            get() = owner.stackInValue[frameIndex]
             set(value) {
-                context.inValue = value
+                owner.stackInValue[frameIndex] = value
             }
 
+        var cachedCurrentName: String? = null
+        var hasFieldId: Boolean = false
+        var fieldIdValue: Long = 0L
         var bignumTag: ULong = 0uL
-        var tagCount: Int = 0
         var indefStringTotalBytes: Long = 0L
         var bignumTotalLen: Long = 0L
         var bignumSawFirstByte: Boolean = false
         var bignumLeadingZero: Boolean = false
-        var semanticStackMark: Int = 0
         var countedInFullMapFrames: Boolean = false
         var registeredLazyWindow: Boolean = false
 
@@ -6612,7 +6885,7 @@ public class CborParser private constructor(
         private var mapState: MapFrameState? = null
 
         private fun requireMapState(): MapFrameState =
-            mapState ?: MapFrameState(this, owner, context).also { mapState = it }
+            mapState ?: MapFrameState(this, owner).also { mapState = it }
 
         val mapKeyTracking: MapKeyTracking
             get() = mapState?.mapKeyTracking ?: MapKeyTracking.NONE
@@ -6673,25 +6946,30 @@ public class CborParser private constructor(
             mapState?.disableDuplicateKeyTrackingForTreeBuild()
         }
 
-        fun reset(
+        fun resetForArray() {
+            this.cachedCurrentName = null
+            this.hasFieldId = false
+            this.fieldIdValue = 0L
+            this.bignumTag = 0uL
+            this.indefStringTotalBytes = 0L
+            this.bignumTotalLen = 0L
+            this.bignumSawFirstByte = false
+            this.bignumLeadingZero = false
+            this.countedInFullMapFrames = false
+            mapState?.resetUnused()
+        }
+
+        fun resetNonArray(
             major: Int,
-            startOffset: Long,
-            indefinite: Boolean,
-            remaining: Long,
             bignumTag: ULong,
-            tagCount: Int,
             mapKeyTracking: MapKeyTracking,
             maxTrackedMapKeys: Int,
             skipMapState: Boolean = false,
         ) {
-            context.resetContext(
-                major = major,
-                startOffset = startOffset,
-                indefinite = indefinite,
-                remaining = remaining,
-            )
+            this.cachedCurrentName = null
+            this.hasFieldId = false
+            this.fieldIdValue = 0L
             this.bignumTag = bignumTag
-            this.tagCount = tagCount
             this.indefStringTotalBytes = 0L
             this.bignumTotalLen = 0L
             this.bignumSawFirstByte = false
@@ -6706,12 +6984,16 @@ public class CborParser private constructor(
         }
 
         fun resetPooledStateOnParserReset() {
-            context.clearEntryKeyName()
+            this.cachedCurrentName = null
+            this.hasFieldId = false
+            this.fieldIdValue = 0L
             mapState?.resetPooledStateOnParserReset()
         }
 
         fun clearPendingKeyPreview() {
-            context.clearEntryKeyName()
+            this.cachedCurrentName = null
+            this.hasFieldId = false
+            this.fieldIdValue = 0L
             mapState?.clearPendingKeyPreview()
         }
 
@@ -6822,13 +7104,12 @@ public class CborParser private constructor(
     private class MapFrameState(
         val frame: ParserFrame,
         val owner: CborParser,
-        val context: CborReadContext,
     ) {
         var mapKeyTracking: MapKeyTracking = MapKeyTracking.NONE
         var maxTrackedMapKeys: Int = 4096
 
         inline val inValue: Boolean
-            get() = context.inValue
+            get() = frame.inValue
 
         // Active map key state (lazily allocated and pooled per nesting depth)
         var keyActive: Boolean = false
@@ -7354,7 +7635,7 @@ public class CborParser private constructor(
             order: CanonicalSortOrder,
         ): Boolean {
             if (!owner.canCompareRawKeyBytesDirectly()) {
-                val keyDepth = owner.initialDepth + context.nestingDepth
+                val keyDepth = owner.initialDepth + frame.frameIndex + 1
                 val curCanonical =
                     if (isInMemorySlice) {
                         val curStart = lazyKeyStart
@@ -7590,7 +7871,7 @@ public class CborParser private constructor(
             if (decodedArr != null) {
                 decodedArr[slot]?.let { return it }
             }
-            val keyDepth = owner.initialDepth + context.nestingDepth
+            val keyDepth = owner.initialDepth + frame.frameIndex + 1
             val decoded =
                 try {
                     if (encodedOff >= 0L) {
@@ -7797,7 +8078,8 @@ public class CborParser private constructor(
         private fun tryDecodeComplexItem(window: MemorySegment): CborDataItem? {
             cachedKeyItem?.let { return it }
             if (curKeyKind != KEY_COMPLEX) return null
-            val keyDepth = owner.initialDepth + context.nestingDepth + owner.enclosingTagDepthUpTo(context.nestingDepth)
+            val frameDepth = frame.frameIndex + 1
+            val keyDepth = owner.initialDepth + frameDepth + owner.enclosingTagDepthUpTo(frameDepth)
             val lSeg = lazyKeySeg
             if (lSeg != null && lazyKeyStart >= 0L && lazyKeyEnd > lazyKeyStart) {
                 val len = lazyKeyEnd - lazyKeyStart
@@ -7871,7 +8153,7 @@ public class CborParser private constructor(
             when (curKeyKind) {
                 KEY_UINT, KEY_NINT, KEY_SIMPLE, KEY_FLOAT -> formatScalarKey(curKeyKind, curScalarRawBits)
                 KEY_TEXT -> {
-                    context.cachedCurrentName?.let { return it }
+                    frame.cachedCurrentName?.let { return it }
                     extractExactStringBytesOrNull(window)?.decodeToString()
                 }
                 KEY_BYTES -> {
@@ -7976,7 +8258,7 @@ public class CborParser private constructor(
         }
 
         private fun resolveSimpleTextIdentOrNull(window: MemorySegment): String? {
-            context.cachedCurrentName?.let { cached ->
+            frame.cachedCurrentName?.let { cached ->
                 return if (isSimpleAsciiIdent(cached)) cached else null
             }
             val total = curStrTotalBytes
@@ -8017,7 +8299,7 @@ public class CborParser private constructor(
             window: MemorySegment,
             maxChars: Int,
         ): String {
-            context.cachedCurrentName?.let { cached ->
+            frame.cachedCurrentName?.let { cached ->
                 return formatStringSamplePreview(
                     text = if (cached.length <= MAX_KEY_PREVIEW_STRING_CHARS) cached else cached.substring(0, MAX_KEY_PREVIEW_STRING_CHARS),
                     truncated = cached.length > MAX_KEY_PREVIEW_STRING_CHARS,

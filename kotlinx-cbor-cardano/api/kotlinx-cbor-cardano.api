@@ -1178,8 +1178,22 @@ public final class kotlinx/cbor/cardano/ledger/CardanoTransaction {
 	public fun <init> (Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/cardano/KeepRaw;Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;Lkotlinx/cbor/cardano/KeepRaw;)V
 	public fun <init> (Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/cardano/KeepRaw;Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;Lkotlinx/cbor/cardano/KeepRaw;Z)V
 	public synthetic fun <init> (Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/cardano/KeepRaw;Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;Lkotlinx/cbor/cardano/KeepRaw;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public static final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
 	public static final fun decode ([B)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decode ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
 	public static final fun decode ([BLkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decode ([BLkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirst ([B)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirst ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirst ([BLkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirst ([BLkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
 	public fun equals (Ljava/lang/Object;)Z
 	public static final fun fromDataItem (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/cardano/ledger/CardanoTransaction;
 	public static final fun fromDataItem (Lkotlinx/cbor/model/CborDataItem;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/ledger/CardanoTransaction;
@@ -1193,23 +1207,79 @@ public final class kotlinx/cbor/cardano/ledger/CardanoTransaction {
 }
 
 public final class kotlinx/cbor/cardano/ledger/CardanoTransaction$Companion {
+	public final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
 	public final fun decode ([B)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decode ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
 	public final fun decode ([BLkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decode ([BLkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirst ([B)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirst ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirst ([BLkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirst ([BLkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
 	public final fun fromDataItem (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/cardano/ledger/CardanoTransaction;
 	public final fun fromDataItem (Lkotlinx/cbor/model/CborDataItem;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/ledger/CardanoTransaction;
 }
 
 public final class kotlinx/cbor/cardano/ledger/CardanoTransactionReader {
 	public static final field INSTANCE Lkotlinx/cbor/cardano/ledger/CardanoTransactionReader;
+	public static final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
 	public static final fun decode ([B)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decode ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
 	public static final fun decode ([BLkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
 	public static final fun decode ([BLkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeBlockTransactions (Lkotlinx/cbor/buffer/LongByteBuffer;)Ljava/util/List;
+	public static final fun decodeBlockTransactions (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Ljava/util/List;
+	public static final fun decodeBlockTransactions (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;)Ljava/util/List;
+	public static final fun decodeBlockTransactions (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Ljava/util/List;
 	public static final fun decodeBlockTransactions ([B)Ljava/util/List;
 	public static final fun decodeBlockTransactions ([BLkotlinx/cbor/CborDecoderConfig;)Ljava/util/List;
 	public static final fun decodeBlockTransactions ([BLkotlinx/cbor/cardano/CardanoEra;)Ljava/util/List;
 	public static final fun decodeBlockTransactions ([BLkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Ljava/util/List;
+	public static final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirst ([B)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirst ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirst ([BLkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirst ([BLkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstBlockTransactions (Lkotlinx/cbor/buffer/LongByteBuffer;)Ljava/util/List;
+	public static final fun decodeFirstBlockTransactions (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Ljava/util/List;
+	public static final fun decodeFirstBlockTransactions (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;)Ljava/util/List;
+	public static final fun decodeFirstBlockTransactions (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Ljava/util/List;
+	public static final fun decodeFirstBlockTransactions ([B)Ljava/util/List;
+	public static final fun decodeFirstBlockTransactions ([BLkotlinx/cbor/CborDecoderConfig;)Ljava/util/List;
+	public static final fun decodeFirstBlockTransactions ([BLkotlinx/cbor/cardano/CardanoEra;)Ljava/util/List;
+	public static final fun decodeFirstBlockTransactions ([BLkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Ljava/util/List;
+	public static final fun decodeFirstMempool (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstMempool (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstMempool (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstMempool (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstMempool ([B)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstMempool ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstMempool ([BLkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstMempool ([BLkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeFirstMempool$default (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeFirstMempool$default ([BLkotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeMempool (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeMempool (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeMempool (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeMempool (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
 	public static final fun decodeMempool ([B)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeMempool ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
 	public static final fun decodeMempool ([BLkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeMempool ([BLkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeMempool$default (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Lkotlinx/cbor/cardano/KeepRaw;
 	public static synthetic fun decodeMempool$default ([BLkotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Lkotlinx/cbor/cardano/KeepRaw;
 	public static final fun fromBlockDataItem (Lkotlinx/cbor/model/CborDataItem;)Ljava/util/List;
 	public static final fun fromBlockDataItem (Lkotlinx/cbor/model/CborDataItem;Lkotlinx/cbor/cardano/CardanoEra;)Ljava/util/List;
@@ -1240,11 +1310,30 @@ public final class kotlinx/cbor/cardano/ledger/CardanoTxBody {
 	public fun <init> (Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/cardano/CborSet;Ljava/util/List;JLjava/lang/Long;Ljava/lang/Long;[BLkotlinx/cbor/cardano/CborSet;Lkotlinx/cbor/cardano/CborSet;Lkotlinx/cbor/cardano/CborSet;Ljava/lang/Long;Ljava/lang/Long;Lkotlinx/cbor/cardano/UnitInterval;Lkotlinx/cbor/cardano/CborSet;Lkotlinx/cbor/cardano/CborSet;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;)V
 	public fun <init> (Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/cardano/CborSet;Ljava/util/List;JLjava/lang/Long;Ljava/lang/Long;[BLkotlinx/cbor/cardano/CborSet;Lkotlinx/cbor/cardano/CborSet;Lkotlinx/cbor/cardano/CborSet;Ljava/lang/Long;Ljava/lang/Long;Lkotlinx/cbor/cardano/UnitInterval;Lkotlinx/cbor/cardano/CborSet;Lkotlinx/cbor/cardano/CborSet;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;)V
 	public synthetic fun <init> (Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/cardano/CborSet;Ljava/util/List;JLjava/lang/Long;Ljava/lang/Long;[BLkotlinx/cbor/cardano/CborSet;Lkotlinx/cbor/cardano/CborSet;Lkotlinx/cbor/cardano/CborSet;Ljava/lang/Long;Ljava/lang/Long;Lkotlinx/cbor/cardano/UnitInterval;Lkotlinx/cbor/cardano/CborSet;Lkotlinx/cbor/cardano/CborSet;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public static final fun decodeFirstKeepRaw (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;J)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw ([B)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw ([BLkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw ([BLkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;J)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw ([BLkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw ([BLkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;J)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
 	public static final fun decodeKeepRaw ([B)Lkotlinx/cbor/cardano/KeepRaw;
 	public static final fun decodeKeepRaw ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
 	public static final fun decodeKeepRaw ([BLkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
 	public static final fun decodeKeepRaw ([BLkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;J)Lkotlinx/cbor/cardano/KeepRaw;
 	public static final fun decodeKeepRaw ([BLkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw ([BLkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
 	public fun equals (Ljava/lang/Object;)Z
 	public static final fun fromDataItem (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/cardano/ledger/CardanoTxBody;
 	public static final fun fromDataItem (Lkotlinx/cbor/model/CborDataItem;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/ledger/CardanoTxBody;
@@ -1277,11 +1366,36 @@ public final class kotlinx/cbor/cardano/ledger/CardanoTxBody {
 }
 
 public final class kotlinx/cbor/cardano/ledger/CardanoTxBody$Companion {
+	public final fun decodeFirstKeepRaw (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;J)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw ([B)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw ([BLkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw ([BLkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;J)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw ([BLkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw ([BLkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeFirstKeepRaw$default (Lkotlinx/cbor/cardano/ledger/CardanoTxBody$Companion;Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;JILjava/lang/Object;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeFirstKeepRaw$default (Lkotlinx/cbor/cardano/ledger/CardanoTxBody$Companion;Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeFirstKeepRaw$default (Lkotlinx/cbor/cardano/ledger/CardanoTxBody$Companion;[BLkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;JILjava/lang/Object;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeFirstKeepRaw$default (Lkotlinx/cbor/cardano/ledger/CardanoTxBody$Companion;[BLkotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;J)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
 	public final fun decodeKeepRaw ([B)Lkotlinx/cbor/cardano/KeepRaw;
 	public final fun decodeKeepRaw ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
 	public final fun decodeKeepRaw ([BLkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
 	public final fun decodeKeepRaw ([BLkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;J)Lkotlinx/cbor/cardano/KeepRaw;
 	public final fun decodeKeepRaw ([BLkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw ([BLkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeKeepRaw$default (Lkotlinx/cbor/cardano/ledger/CardanoTxBody$Companion;Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;JILjava/lang/Object;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeKeepRaw$default (Lkotlinx/cbor/cardano/ledger/CardanoTxBody$Companion;Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Lkotlinx/cbor/cardano/KeepRaw;
 	public static synthetic fun decodeKeepRaw$default (Lkotlinx/cbor/cardano/ledger/CardanoTxBody$Companion;[BLkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;JILjava/lang/Object;)Lkotlinx/cbor/cardano/KeepRaw;
 	public static synthetic fun decodeKeepRaw$default (Lkotlinx/cbor/cardano/ledger/CardanoTxBody$Companion;[BLkotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Lkotlinx/cbor/cardano/KeepRaw;
 	public final fun fromDataItem (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/cardano/ledger/CardanoTxBody;
@@ -1345,8 +1459,30 @@ public final class kotlinx/cbor/cardano/ledger/CardanoWitnessSet {
 	public fun <init> (Lkotlinx/cbor/cardano/CardanoEra;ILkotlinx/cbor/cardano/CborSet;ILkotlinx/cbor/cardano/CborSet;Lkotlinx/cbor/cardano/CborSet;Ljava/util/List;Lkotlinx/cbor/cardano/CborSet;Lkotlinx/cbor/cardano/CborSet;)V
 	public fun <init> (Lkotlinx/cbor/cardano/CardanoEra;ILkotlinx/cbor/cardano/CborSet;ILkotlinx/cbor/cardano/CborSet;Lkotlinx/cbor/cardano/CborSet;Ljava/util/List;Lkotlinx/cbor/cardano/CborSet;Lkotlinx/cbor/cardano/CborSet;Lkotlinx/cbor/cardano/CborSet;)V
 	public synthetic fun <init> (Lkotlinx/cbor/cardano/CardanoEra;ILkotlinx/cbor/cardano/CborSet;ILkotlinx/cbor/cardano/CborSet;Lkotlinx/cbor/cardano/CborSet;Ljava/util/List;Lkotlinx/cbor/cardano/CborSet;Lkotlinx/cbor/cardano/CborSet;Lkotlinx/cbor/cardano/CborSet;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public static final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;J)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
 	public static final fun decode ([B)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static final fun decode ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static final fun decode ([BLkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static final fun decode ([BLkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;J)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
 	public static final fun decode ([BLkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static final fun decode ([BLkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;J)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static final fun decodeFirst ([B)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static final fun decodeFirst ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static final fun decodeFirst ([BLkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static final fun decodeFirst ([BLkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;J)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static final fun decodeFirst ([BLkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static final fun decodeFirst ([BLkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
 	public fun equals (Ljava/lang/Object;)Z
 	public static final fun fromDataItem (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
 	public static final fun fromDataItem (Lkotlinx/cbor/model/CborDataItem;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
@@ -1364,9 +1500,38 @@ public final class kotlinx/cbor/cardano/ledger/CardanoWitnessSet {
 }
 
 public final class kotlinx/cbor/cardano/ledger/CardanoWitnessSet$Companion {
+	public final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;J)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
 	public final fun decode ([B)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public final fun decode ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public final fun decode ([BLkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public final fun decode ([BLkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;J)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
 	public final fun decode ([BLkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public final fun decode ([BLkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static synthetic fun decode$default (Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet$Companion;Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;JILjava/lang/Object;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static synthetic fun decode$default (Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet$Companion;Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static synthetic fun decode$default (Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet$Companion;[BLkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;JILjava/lang/Object;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
 	public static synthetic fun decode$default (Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet$Companion;[BLkotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;J)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public final fun decodeFirst ([B)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public final fun decodeFirst ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public final fun decodeFirst ([BLkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public final fun decodeFirst ([BLkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;J)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public final fun decodeFirst ([BLkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public final fun decodeFirst ([BLkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static synthetic fun decodeFirst$default (Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet$Companion;Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;JILjava/lang/Object;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static synthetic fun decodeFirst$default (Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet$Companion;Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static synthetic fun decodeFirst$default (Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet$Companion;[BLkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/cardano/CardanoEra;JILjava/lang/Object;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
+	public static synthetic fun decodeFirst$default (Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet$Companion;[BLkotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
 	public final fun fromDataItem (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
 	public final fun fromDataItem (Lkotlinx/cbor/model/CborDataItem;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
 	public static synthetic fun fromDataItem$default (Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet$Companion;Lkotlinx/cbor/model/CborDataItem;Lkotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;
@@ -1402,9 +1567,18 @@ public final class kotlinx/cbor/cardano/ledger/DijkstraBlock {
 	public static final field Companion Lkotlinx/cbor/cardano/ledger/DijkstraBlock$Companion;
 	public static final field HFC_BLOCK_TAG I
 	public fun <init> (Lkotlinx/cbor/cardano/KeepRaw;Lkotlinx/cbor/cardano/ledger/DijkstraBlockBody;)V
+	public static final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/KeepRaw;
 	public static final fun decode ([B)Lkotlinx/cbor/cardano/KeepRaw;
 	public static final fun decode ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
 	public static final fun decode ([BLkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirst ([B)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirst ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirst ([BLkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/KeepRaw;
 	public fun equals (Ljava/lang/Object;)Z
 	public static final fun fromDataItem (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/cardano/ledger/DijkstraBlock;
 	public final fun getBlockBody ()Lkotlinx/cbor/cardano/ledger/DijkstraBlockBody;
@@ -1413,10 +1587,22 @@ public final class kotlinx/cbor/cardano/ledger/DijkstraBlock {
 }
 
 public final class kotlinx/cbor/cardano/ledger/DijkstraBlock$Companion {
+	public final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/KeepRaw;
 	public final fun decode ([B)Lkotlinx/cbor/cardano/KeepRaw;
 	public final fun decode ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
 	public final fun decode ([BLkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decode$default (Lkotlinx/cbor/cardano/ledger/DijkstraBlock$Companion;Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;JILjava/lang/Object;)Lkotlinx/cbor/cardano/KeepRaw;
 	public static synthetic fun decode$default (Lkotlinx/cbor/cardano/ledger/DijkstraBlock$Companion;[BLkotlinx/cbor/CborDecoderConfig;JILjava/lang/Object;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirst ([B)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirst ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirst ([BLkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeFirst$default (Lkotlinx/cbor/cardano/ledger/DijkstraBlock$Companion;Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;JILjava/lang/Object;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeFirst$default (Lkotlinx/cbor/cardano/ledger/DijkstraBlock$Companion;[BLkotlinx/cbor/CborDecoderConfig;JILjava/lang/Object;)Lkotlinx/cbor/cardano/KeepRaw;
 	public final fun fromDataItem (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/cardano/ledger/DijkstraBlock;
 }
 
@@ -1498,8 +1684,30 @@ public final class kotlinx/cbor/cardano/ledger/DijkstraSubTxBody$Companion {
 public final class kotlinx/cbor/cardano/ledger/DijkstraTransaction {
 	public static final field Companion Lkotlinx/cbor/cardano/ledger/DijkstraTransaction$Companion;
 	public fun <init> (Lkotlinx/cbor/cardano/KeepRaw;Lkotlinx/cbor/cardano/ledger/CardanoWitnessSet;Lkotlinx/cbor/cardano/KeepRaw;Z)V
+	public static final fun decodeBlockTransaction (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeBlockTransaction (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeBlockTransaction (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/KeepRaw;
 	public static final fun decodeBlockTransaction ([B)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeBlockTransaction ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeBlockTransaction ([BLkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstBlockTransaction (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstBlockTransaction (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstBlockTransaction (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstBlockTransaction ([B)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstBlockTransaction ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstBlockTransaction ([BLkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstMempoolTransaction (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstMempoolTransaction (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstMempoolTransaction (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstMempoolTransaction ([B)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstMempoolTransaction ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstMempoolTransaction ([BLkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeMempoolTransaction (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeMempoolTransaction (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeMempoolTransaction (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/KeepRaw;
 	public static final fun decodeMempoolTransaction ([B)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeMempoolTransaction ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeMempoolTransaction ([BLkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/KeepRaw;
 	public fun equals (Ljava/lang/Object;)Z
 	public static final fun fromBlockDataItem (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/cardano/ledger/DijkstraTransaction;
 	public static final fun fromMempoolDataItem (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/cardano/ledger/DijkstraTransaction;
@@ -1512,8 +1720,38 @@ public final class kotlinx/cbor/cardano/ledger/DijkstraTransaction {
 }
 
 public final class kotlinx/cbor/cardano/ledger/DijkstraTransaction$Companion {
+	public final fun decodeBlockTransaction (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeBlockTransaction (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeBlockTransaction (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/KeepRaw;
 	public final fun decodeBlockTransaction ([B)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeBlockTransaction ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeBlockTransaction ([BLkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeBlockTransaction$default (Lkotlinx/cbor/cardano/ledger/DijkstraTransaction$Companion;Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;JILjava/lang/Object;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeBlockTransaction$default (Lkotlinx/cbor/cardano/ledger/DijkstraTransaction$Companion;[BLkotlinx/cbor/CborDecoderConfig;JILjava/lang/Object;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstBlockTransaction (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstBlockTransaction (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstBlockTransaction (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstBlockTransaction ([B)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstBlockTransaction ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstBlockTransaction ([BLkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeFirstBlockTransaction$default (Lkotlinx/cbor/cardano/ledger/DijkstraTransaction$Companion;Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;JILjava/lang/Object;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeFirstBlockTransaction$default (Lkotlinx/cbor/cardano/ledger/DijkstraTransaction$Companion;[BLkotlinx/cbor/CborDecoderConfig;JILjava/lang/Object;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstMempoolTransaction (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstMempoolTransaction (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstMempoolTransaction (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstMempoolTransaction ([B)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstMempoolTransaction ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstMempoolTransaction ([BLkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeFirstMempoolTransaction$default (Lkotlinx/cbor/cardano/ledger/DijkstraTransaction$Companion;Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;JILjava/lang/Object;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeFirstMempoolTransaction$default (Lkotlinx/cbor/cardano/ledger/DijkstraTransaction$Companion;[BLkotlinx/cbor/CborDecoderConfig;JILjava/lang/Object;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeMempoolTransaction (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeMempoolTransaction (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeMempoolTransaction (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/KeepRaw;
 	public final fun decodeMempoolTransaction ([B)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeMempoolTransaction ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeMempoolTransaction ([BLkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeMempoolTransaction$default (Lkotlinx/cbor/cardano/ledger/DijkstraTransaction$Companion;Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;JILjava/lang/Object;)Lkotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeMempoolTransaction$default (Lkotlinx/cbor/cardano/ledger/DijkstraTransaction$Companion;[BLkotlinx/cbor/CborDecoderConfig;JILjava/lang/Object;)Lkotlinx/cbor/cardano/KeepRaw;
 	public final fun fromBlockDataItem (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/cardano/ledger/DijkstraTransaction;
 	public final fun fromMempoolDataItem (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/cardano/ledger/DijkstraTransaction;
 }
@@ -1521,8 +1759,26 @@ public final class kotlinx/cbor/cardano/ledger/DijkstraTransaction$Companion {
 public final class kotlinx/cbor/cardano/ledger/EbReferencesAnnouncement {
 	public static final field Companion Lkotlinx/cbor/cardano/ledger/EbReferencesAnnouncement$Companion;
 	public fun <init> ([BJ)V
+	public static final fun decodeEbReferences (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public static final fun decodeEbReferences (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public static final fun decodeEbReferences (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public static final fun decodeEbReferences (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public static final fun decodeEbReferences (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/CborOrderedMap;
 	public static final fun decodeEbReferences ([B)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public static final fun decodeEbReferences ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public static final fun decodeEbReferences ([BLkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/CborOrderedMap;
 	public static final fun decodeEbReferences ([BLkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public static final fun decodeEbReferences ([BLkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public static final fun decodeFirstEbReferences (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public static final fun decodeFirstEbReferences (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public static final fun decodeFirstEbReferences (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public static final fun decodeFirstEbReferences (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public static final fun decodeFirstEbReferences (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public static final fun decodeFirstEbReferences ([B)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public static final fun decodeFirstEbReferences ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public static final fun decodeFirstEbReferences ([BLkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public static final fun decodeFirstEbReferences ([BLkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public static final fun decodeFirstEbReferences ([BLkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/CborOrderedMap;
 	public final fun ebHash ()[B
 	public final fun ebHashHex ()Ljava/lang/String;
 	public static final fun encodeEbReferences (Lkotlinx/cbor/cardano/CborOrderedMap;)[B
@@ -1535,9 +1791,34 @@ public final class kotlinx/cbor/cardano/ledger/EbReferencesAnnouncement {
 }
 
 public final class kotlinx/cbor/cardano/ledger/EbReferencesAnnouncement$Companion {
+	public final fun decodeEbReferences (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public final fun decodeEbReferences (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public final fun decodeEbReferences (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public final fun decodeEbReferences (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public final fun decodeEbReferences (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/CborOrderedMap;
 	public final fun decodeEbReferences ([B)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public final fun decodeEbReferences ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public final fun decodeEbReferences ([BLkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/CborOrderedMap;
 	public final fun decodeEbReferences ([BLkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public final fun decodeEbReferences ([BLkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public static synthetic fun decodeEbReferences$default (Lkotlinx/cbor/cardano/ledger/EbReferencesAnnouncement$Companion;Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;JILjava/lang/Object;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public static synthetic fun decodeEbReferences$default (Lkotlinx/cbor/cardano/ledger/EbReferencesAnnouncement$Companion;Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public static synthetic fun decodeEbReferences$default (Lkotlinx/cbor/cardano/ledger/EbReferencesAnnouncement$Companion;[BLkotlinx/cbor/CborDecoderConfig;JILjava/lang/Object;)Lkotlinx/cbor/cardano/CborOrderedMap;
 	public static synthetic fun decodeEbReferences$default (Lkotlinx/cbor/cardano/ledger/EbReferencesAnnouncement$Companion;[BLkotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public final fun decodeFirstEbReferences (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public final fun decodeFirstEbReferences (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public final fun decodeFirstEbReferences (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public final fun decodeFirstEbReferences (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public final fun decodeFirstEbReferences (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public final fun decodeFirstEbReferences ([B)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public final fun decodeFirstEbReferences ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public final fun decodeFirstEbReferences ([BLkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public final fun decodeFirstEbReferences ([BLkotlinx/cbor/cardano/CardanoEra;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public final fun decodeFirstEbReferences ([BLkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public static synthetic fun decodeFirstEbReferences$default (Lkotlinx/cbor/cardano/ledger/EbReferencesAnnouncement$Companion;Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;JILjava/lang/Object;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public static synthetic fun decodeFirstEbReferences$default (Lkotlinx/cbor/cardano/ledger/EbReferencesAnnouncement$Companion;Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public static synthetic fun decodeFirstEbReferences$default (Lkotlinx/cbor/cardano/ledger/EbReferencesAnnouncement$Companion;[BLkotlinx/cbor/CborDecoderConfig;JILjava/lang/Object;)Lkotlinx/cbor/cardano/CborOrderedMap;
+	public static synthetic fun decodeFirstEbReferences$default (Lkotlinx/cbor/cardano/ledger/EbReferencesAnnouncement$Companion;[BLkotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Lkotlinx/cbor/cardano/CborOrderedMap;
 	public final fun encodeEbReferences (Lkotlinx/cbor/cardano/CborOrderedMap;)[B
 	public final fun fromDataItem (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/cardano/ledger/EbReferencesAnnouncement;
 }
@@ -1582,9 +1863,18 @@ public final class kotlinx/cbor/cardano/ledger/LeiosCertificate$Companion {
 public final class kotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope {
 	public static final field Companion Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope$Companion;
 	public fun <init> (Lkotlinx/cbor/cardano/CardanoEra;Lkotlinx/cbor/cardano/KeepRaw;)V
+	public static final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
+	public static final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
+	public static final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
 	public static final fun decode ([B)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
 	public static final fun decode ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
 	public static final fun decode ([BLkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
+	public static final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
+	public static final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
+	public static final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
+	public static final fun decodeFirst ([B)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
+	public static final fun decodeFirst ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
+	public static final fun decodeFirst ([BLkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
 	public fun equals (Ljava/lang/Object;)Z
 	public static final fun fromDataItem (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
 	public final fun getEra ()Lkotlinx/cbor/cardano/CardanoEra;
@@ -1593,10 +1883,22 @@ public final class kotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope {
 }
 
 public final class kotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope$Companion {
+	public final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
+	public final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
+	public final fun decode (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
 	public final fun decode ([B)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
 	public final fun decode ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
 	public final fun decode ([BLkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
+	public static synthetic fun decode$default (Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope$Companion;Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;JILjava/lang/Object;)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
 	public static synthetic fun decode$default (Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope$Companion;[BLkotlinx/cbor/CborDecoderConfig;JILjava/lang/Object;)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
+	public final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
+	public final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
+	public final fun decodeFirst (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
+	public final fun decodeFirst ([B)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
+	public final fun decodeFirst ([BLkotlinx/cbor/CborDecoderConfig;)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
+	public final fun decodeFirst ([BLkotlinx/cbor/CborDecoderConfig;J)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
+	public static synthetic fun decodeFirst$default (Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope$Companion;Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlinx/cbor/CborDecoderConfig;JILjava/lang/Object;)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
+	public static synthetic fun decodeFirst$default (Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope$Companion;[BLkotlinx/cbor/CborDecoderConfig;JILjava/lang/Object;)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
 	public final fun fromDataItem (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/cardano/ledger/MultiEraHeaderEnvelope;
 }
 
