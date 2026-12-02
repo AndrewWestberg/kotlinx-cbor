@@ -35,6 +35,7 @@ public class CborByteString
         chunkWriterFlow: Flow<CborByteString>?,
         rawChunks: MutableList<CborByteString>?,
         trustedSlice: Boolean,
+        bufferEscaped: Boolean = false,
     ) : CborDataItem(CborMajorType.BYTE_STRING, tag, rawSlice) {
         @JvmOverloads
         public constructor(
@@ -43,13 +44,35 @@ public class CborByteString
             chunked: Boolean = false,
             chunkWriterFlow: Flow<CborByteString>? = null,
             chunks: MutableList<CborByteString>? = null,
-        ) : this(buffer, tag, null, 0, -1, chunked, chunkWriterFlow, chunks, trustedSlice = false)
+        ) : this(
+            buffer = buffer,
+            tag = tag,
+            rawSlice = null,
+            rawWireOffset = 0,
+            rawWireLength = -1,
+            chunked = chunked,
+            chunkWriterFlow = chunkWriterFlow,
+            rawChunks = chunks,
+            trustedSlice = false,
+            bufferEscaped = buffer != null || chunked || chunkWriterFlow != null || chunks != null,
+        )
 
         @JvmOverloads
         public constructor(
             bytes: ByteArray,
             tag: CborTag? = null,
-        ) : this(LongByteBuffer.wrap(bytes.copyOf()), tag, null, 0, -1, false, null, null, trustedSlice = false)
+        ) : this(
+            buffer = LongByteBuffer.wrap(bytes.copyOf()),
+            tag = tag,
+            rawSlice = null,
+            rawWireOffset = 0,
+            rawWireLength = -1,
+            chunked = false,
+            chunkWriterFlow = null,
+            rawChunks = null,
+            trustedSlice = false,
+            bufferEscaped = false,
+        )
 
         private var rawWire: Any? = sanitizeRawWire(rawSlice)
         private var wireOffset: Int = rawWireOffset
@@ -186,6 +209,13 @@ public class CborByteString
         // Either null, LongByteBuffer (definite cached buffer), or ByteStringChunkState (chunked/flow/chunks).
         private var payloadState: Any? = null
 
+        @Volatile
+        private var bufferEscaped: Boolean = bufferEscaped
+
+        @get:JvmSynthetic
+        internal val hasUnescapedBuffer: Boolean
+            get() = !bufferEscaped
+
         @get:JvmSynthetic
         internal val rawChunks: MutableList<CborByteString>?
             get() = (payloadState as? ByteStringChunkState)?.rawChunks
@@ -227,34 +257,41 @@ public class CborByteString
             return created
         }
 
+        @Throws(CborException::class)
+        private fun internalLongByteBuffer(): LongByteBuffer =
+            cachedBufferOrNull() ?: run {
+                require(!chunked) { "Use chunks for an indefinite-length byte string" }
+                val wire = rawWire
+                val buf =
+                    if (wire is ByteArray) {
+                        val hdr = definiteHeaderLengthFromFirstByte(wire[wireOffset], "Invalid byte string header").toInt()
+                        MemorySegment.ofArray(wire)
+                            .asSlice((wireOffset + hdr).toLong(), (wireLength - hdr).toLong())
+                            .asLongByteBuffer()
+                    } else {
+                        val encoded = requireNotNull(cbor) { "buffer or cbor must be non-null" }
+                        val offset =
+                            AdditionalInfo.ofByte(encoded.readByte(0))
+                                .definiteHeaderSize("Invalid byte string header")
+                                .toLong()
+                        encoded.asSlice(offset).asLongByteBuffer()
+                    }
+                buf.also { setCachedBuffer(it) }
+            }
+
         @get:Throws(CborException::class)
         public val longByteBuffer: LongByteBuffer
-            get() =
-                cachedBufferOrNull() ?: run {
-                    require(!chunked) { "Use chunks for an indefinite-length byte string" }
-                    val wire = rawWire
-                    val buf =
-                        if (wire is ByteArray) {
-                            val hdr = definiteHeaderLengthFromFirstByte(wire[wireOffset], "Invalid byte string header").toInt()
-                            MemorySegment.ofArray(wire)
-                                .asSlice((wireOffset + hdr).toLong(), (wireLength - hdr).toLong())
-                                .asLongByteBuffer()
-                        } else {
-                            val encoded = requireNotNull(cbor) { "buffer or cbor must be non-null" }
-                            val offset =
-                                AdditionalInfo.ofByte(encoded.readByte(0))
-                                    .definiteHeaderSize("Invalid byte string header")
-                                    .toLong()
-                            encoded.asSlice(offset).asLongByteBuffer()
-                        }
-                    buf.also { setCachedBuffer(it) }
-                }
+            get() {
+                val buf = internalLongByteBuffer()
+                bufferEscaped = true
+                return buf
+            }
 
         public val chunks: MutableList<CborByteString>? =
             rawChunks?.let { list ->
                 InvalidatingMutableList(list) {
                     if (!this.chunked && cachedBufferOrNull() == null && hasRawWire) {
-                        longByteBuffer
+                        internalLongByteBuffer()
                     }
                 }.also { it.owner = this }
             }
@@ -316,23 +353,23 @@ public class CborByteString
         @JvmSynthetic
         internal fun previewSegments(): Sequence<MemorySegment> =
             if (chunked) {
-                semanticChunks().asSequence().map { it.longByteBuffer.contentSlice() }
+                semanticChunks().asSequence().map { it.internalLongByteBuffer().contentSlice() }
             } else {
-                sequenceOf(longByteBuffer.contentSlice())
+                sequenceOf(internalLongByteBuffer().contentSlice())
             }
 
         private fun segments(): List<MemorySegment> =
             if (chunked) {
                 semanticChunks().map {
                     require(!it.chunked && it.tag == null) { "Byte string chunks must be untagged and definite" }
-                    it.longByteBuffer.contentSlice()
+                    it.internalLongByteBuffer().contentSlice()
                 }
             } else {
-                listOf(longByteBuffer.contentSlice())
+                listOf(internalLongByteBuffer().contentSlice())
             }
 
         override val additionalInfo: AdditionalInfo
-            get() = if (chunked) AdditionalInfo.INDEFINITE else AdditionalInfo.ofLength(longByteBuffer.limit.toULong())
+            get() = if (chunked) AdditionalInfo.INDEFINITE else AdditionalInfo.ofLength(internalLongByteBuffer().limit.toULong())
 
         @JvmSynthetic
         override fun encodedSize(): ULong =
@@ -340,7 +377,7 @@ public class CborByteString
                 if (chunked) {
                     2uL + semanticChunks().sumOf { it.encodedSize() }
                 } else {
-                    additionalInfo.headerSize() + longByteBuffer.limit.toULong()
+                    additionalInfo.headerSize() + internalLongByteBuffer().limit.toULong()
                 }
             }
 
@@ -362,7 +399,7 @@ public class CborByteString
                         }
                     }
                 } else {
-                    writeDefiniteBytes(buf, longByteBuffer)
+                    writeDefiniteBytes(buf, internalLongByteBuffer())
                 }
             }
 
@@ -373,7 +410,7 @@ public class CborByteString
                 if (chunked) {
                     segments().sumOf { it.byteSize() }
                 } else {
-                    cachedBufferOrNull()?.limit ?: rawPayloadLengthOrNull() ?: longByteBuffer.limit
+                    cachedBufferOrNull()?.limit ?: rawPayloadLengthOrNull() ?: internalLongByteBuffer().limit
                 }
 
         @JvmSynthetic
@@ -434,7 +471,7 @@ public class CborByteString
                     }
                     result
                 }
-                else -> longByteBuffer.contentHashCode(seed)
+                else -> internalLongByteBuffer().contentHashCode(seed)
             }
         }
 
@@ -489,7 +526,7 @@ public class CborByteString
                         lenA = totalLen - hdr
                     }
                     else -> {
-                        val bufA = longByteBuffer
+                        val bufA = internalLongByteBuffer()
                         segA = bufA.internalSegment()
                         offA = 0L
                         lenA = bufA.limit
@@ -520,7 +557,7 @@ public class CborByteString
                         lenB = totalLen - hdr
                     }
                     else -> {
-                        val bufB = other.longByteBuffer
+                        val bufB = other.internalLongByteBuffer()
                         segB = bufB.internalSegment()
                         offB = 0L
                         lenB = bufB.limit
@@ -688,7 +725,7 @@ public class CborByteString
         @Throws(CborException::class)
         public fun toLongByteBuffer(): LongByteBuffer {
             if (!chunked) {
-                return longByteBuffer.contentSlice().asLongByteBuffer()
+                return internalLongByteBuffer().contentSlice().asLongByteBuffer()
             }
             val segs = segments()
             val totalLong = segs.sumOf { it.byteSize() }
@@ -721,6 +758,7 @@ public class CborByteString
                 chunkWriterFlow = chunkState?.chunkWriterFlow,
                 rawChunks = chunkState?.rawChunks,
                 trustedSlice = slice != null,
+                bufferEscaped = bufferEscaped || chunked || chunkState != null,
             ).also { copy ->
                 copy.parsedDepth = parsedDepth
                 if (chunkState != null) {
@@ -738,7 +776,7 @@ public class CborByteString
             val segments = segments()
             val buffer = LongByteBuffer.allocate(segments.sumOf { it.byteSize() })
             for (segment in segments) buffer.put(segment.asLongByteBuffer())
-            return CborByteString(buffer.flip(), tag)
+            return fromOwnedBuffer(buffer.flip(), tag)
         }
 
         override fun equals(other: Any?): Boolean {
@@ -790,7 +828,37 @@ public class CborByteString
                 chunked: Boolean = false,
                 chunkWriterFlow: Flow<CborByteString>? = null,
                 chunks: MutableList<CborByteString>? = null,
-            ): CborByteString = CborByteString(buffer, tag, cbor, 0, -1, chunked, chunkWriterFlow, chunks, trustedSlice = false)
+            ): CborByteString =
+                CborByteString(
+                    buffer = buffer,
+                    tag = tag,
+                    rawSlice = cbor,
+                    rawWireOffset = 0,
+                    rawWireLength = -1,
+                    chunked = chunked,
+                    chunkWriterFlow = chunkWriterFlow,
+                    rawChunks = chunks,
+                    trustedSlice = false,
+                    bufferEscaped = buffer != null || chunked || chunkWriterFlow != null || chunks != null,
+                )
+
+            @JvmSynthetic
+            internal fun fromOwnedBuffer(
+                buffer: LongByteBuffer,
+                tag: CborTag? = null,
+            ): CborByteString =
+                CborByteString(
+                    buffer = buffer,
+                    tag = tag,
+                    rawSlice = null,
+                    rawWireOffset = 0,
+                    rawWireLength = -1,
+                    chunked = false,
+                    chunkWriterFlow = null,
+                    rawChunks = null,
+                    trustedSlice = false,
+                    bufferEscaped = false,
+                )
 
             @JvmSynthetic
             internal fun trusted(
@@ -798,7 +866,19 @@ public class CborByteString
                 cbor: Any,
                 chunked: Boolean = false,
                 chunks: MutableList<CborByteString>? = null,
-            ): CborByteString = CborByteString(null, tag, cbor, 0, -1, chunked, null, chunks, trustedSlice = true)
+            ): CborByteString =
+                CborByteString(
+                    buffer = null,
+                    tag = tag,
+                    rawSlice = cbor,
+                    rawWireOffset = 0,
+                    rawWireLength = -1,
+                    chunked = chunked,
+                    chunkWriterFlow = null,
+                    rawChunks = chunks,
+                    trustedSlice = true,
+                    bufferEscaped = chunked || chunks != null,
+                )
 
             @JvmSynthetic
             internal fun trustedSlice(
@@ -808,7 +888,19 @@ public class CborByteString
                 length: Int,
                 chunked: Boolean = false,
                 chunks: MutableList<CborByteString>? = null,
-            ): CborByteString = CborByteString(null, tag, wire, offset, length, chunked, null, chunks, trustedSlice = true)
+            ): CborByteString =
+                CborByteString(
+                    buffer = null,
+                    tag = tag,
+                    rawSlice = wire,
+                    rawWireOffset = offset,
+                    rawWireLength = length,
+                    chunked = chunked,
+                    chunkWriterFlow = null,
+                    rawChunks = chunks,
+                    trustedSlice = true,
+                    bufferEscaped = chunked || chunks != null,
+                )
         }
     }
 

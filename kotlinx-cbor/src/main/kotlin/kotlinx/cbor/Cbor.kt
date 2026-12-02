@@ -1146,7 +1146,7 @@ private fun <T : CborDataItem> detachDataItemTree(
                     if (w != null) {
                         CborByteString.trustedSlice(newTag, w, detachedWireOff, detachedWireLen)
                     } else {
-                        CborByteString(LongByteBuffer.wrap(item.toByteArray()), tag = newTag)
+                        CborByteString.fromOwnedBuffer(LongByteBuffer.wrap(item.toByteArray()), tag = newTag)
                     }
                 }
                 is CborTextString -> {
@@ -1563,16 +1563,29 @@ internal fun validatePlainMapPairUniqueKeys(
     pairs: List<Pair<CborDataItem, CborDataItem>>,
     normalizeBignums: Boolean,
     canonicalizeNaN: Boolean = false,
+    seenScratch: HashSet<CborDataItem>? = null,
 ) {
-    if (pairs.size <= 1) return
-    val seen = HashSet<CborDataItem>(pairs.size * 2)
-    for ((k, _) in pairs) {
-        val effectiveKey = normalizePlainKeyForDuplicateCheck(k, normalizeBignums, canonicalizeNaN)
-        if (!seen.add(effectiveKey)) {
-            throw CborException(
-                "Duplicate map key ${previewCborItem(effectiveKey)} during CBOR encoding (enable allowDuplicateMapKeys to permit duplicate keys)",
-            )
+    if (pairs.size <= 1) {
+        if (normalizeBignums && pairs.size == 1) {
+            val k = pairs[0].first
+            if (!k.isRawSliceLocked && k.tag != null) {
+                CborBignum.validateNormalizableTagChain(k)
+            }
         }
+        return
+    }
+    val seen = seenScratch?.also { it.clear() } ?: HashSet(pairs.size * 2)
+    try {
+        for ((k, _) in pairs) {
+            val effectiveKey = normalizePlainKeyForDuplicateCheck(k, normalizeBignums, canonicalizeNaN)
+            if (!seen.add(effectiveKey)) {
+                throw CborException(
+                    "Duplicate map key ${previewCborItem(effectiveKey)} during CBOR encoding (enable allowDuplicateMapKeys to permit duplicate keys)",
+                )
+            }
+        }
+    } finally {
+        seenScratch?.clear()
     }
 }
 
@@ -1582,74 +1595,119 @@ internal fun validatePlainCborMapUniqueKeysFlat(
     kvs: Array<CborDataItem>,
     normalizeBignums: Boolean,
     canonicalizeNaN: Boolean = false,
+    seenScratch: HashSet<CborDataItem>? = null,
 ) {
+    if (map.hasVerifiedPlainKeys(normalizeBignums, canonicalizeNaN)) return
     val count = kvs.size ushr 1
-    if (!canonicalizeNaN && !normalizeBignums && map.exclusiveRawItems && map.verifiedImmutablePlainKeys) return
-    if (count <= 1) {
-        if (!canonicalizeNaN && !normalizeBignums && map.exclusiveRawItems && count == 0) map.verifiedImmutablePlainKeys = true
+    if (count == 0) {
+        map.markPlainKeysVerified(PLAIN_KEYS_BASIC or PLAIN_KEYS_NORMALIZED)
         return
     }
-    var needsFullCheck = false
+    if (count == 1) {
+        val k = kvs[0]
+        if (normalizeBignums && !k.isRawSliceLocked && k.tag != null) {
+            CborBignum.validateNormalizableTagChain(k)
+        }
+        return
+    }
+    var needsHashSet = false
     var allStrictlyImmutable = true
+    var hasIntegerKey = false
+    var bignumByteStringCount = 0
+    var nanFloatCount = 0
+    var hasTaggedKey = false
     var i = 0
     while (i < kvs.size) {
         val k = kvs[i]
-        when (k) {
-            is CborInteger, is CborSimpleValue -> {
-                if (normalizeBignums && k.tag != null) {
-                    needsFullCheck = true
-                    break
-                }
+        val kTag = k.tag
+        if (kTag != null) {
+            hasTaggedKey = true
+            if (normalizeBignums && !k.isRawSliceLocked) {
+                CborBignum.validateNormalizableTagChain(k)
             }
+        }
+        when (k) {
+            is CborInteger -> {
+                hasIntegerKey = true
+            }
+            is CborSimpleValue -> {}
             is CborFloat -> {
-                if ((canonicalizeNaN && k.value.isNaN()) || (normalizeBignums && k.tag != null)) {
-                    needsFullCheck = true
-                    break
+                if (canonicalizeNaN && k.value.isNaN()) {
+                    nanFloatCount++
+                    if (nanFloatCount > 1) {
+                        needsHashSet = true
+                        break
+                    }
                 }
             }
             is CborTextString -> {
-                if (k.chunked || (normalizeBignums && k.tag != null)) {
-                    needsFullCheck = true
+                if (k.chunked) {
+                    needsHashSet = true
                     break
                 }
             }
             is CborByteString -> {
-                if (k.chunked || k.rawChunks != null || (normalizeBignums && k.tag != null)) {
-                    needsFullCheck = true
+                if (k.chunked || k.rawChunks != null || !k.hasUnescapedBuffer) {
+                    needsHashSet = true
                     break
+                }
+                if (normalizeBignums && kTag != null && (kTag.ulongValue == 2uL || kTag.ulongValue == 3uL)) {
+                    bignumByteStringCount++
+                    if (bignumByteStringCount > 1 || hasIntegerKey) {
+                        needsHashSet = true
+                        break
+                    }
                 }
             }
             is CborArray -> {
-                if (!k.hasRawWire || (normalizeBignums && k.tag != null)) {
-                    needsFullCheck = true
+                if (!k.hasRawWire) {
+                    needsHashSet = true
                     break
                 }
                 allStrictlyImmutable = false
             }
             is CborMap -> {
-                if (k.isUnmodifiable || !k.hasRawWire || (normalizeBignums && k.tag != null)) {
-                    needsFullCheck = true
+                if (k.isUnmodifiable || !k.hasRawWire) {
+                    needsHashSet = true
                     break
                 }
                 allStrictlyImmutable = false
             }
         }
+        if (bignumByteStringCount > 0 && hasIntegerKey) {
+            needsHashSet = true
+            break
+        }
         i += 2
     }
-    if (!needsFullCheck) {
-        if (!canonicalizeNaN && !normalizeBignums && map.exclusiveRawItems && (allStrictlyImmutable || map.hasRawWire)) {
-            map.verifiedImmutablePlainKeys = true
+    if (!needsHashSet) {
+        if (allStrictlyImmutable || map.hasRawWire) {
+            val mask =
+                if (bignumByteStringCount == 0 && nanFloatCount == 0 && (!hasTaggedKey || normalizeBignums)) {
+                    PLAIN_KEYS_BASIC or PLAIN_KEYS_NORMALIZED
+                } else if (!normalizeBignums && !canonicalizeNaN) {
+                    PLAIN_KEYS_BASIC
+                } else {
+                    0
+                }
+            if (mask != 0) {
+                map.markPlainKeysVerified(mask)
+            }
         }
         return
     }
-    val seen = HashSet<CborDataItem>(count * 2)
-    var j = 0
-    while (j < kvs.size) {
-        val effectiveKey = normalizePlainKeyForDuplicateCheck(kvs[j], normalizeBignums, canonicalizeNaN)
-        if (!seen.add(effectiveKey)) {
-            throw CborException("Duplicate map key ${previewCborItem(effectiveKey)}")
+    val seen = seenScratch?.also { it.clear() } ?: HashSet(count * 2)
+    try {
+        var j = 0
+        while (j < kvs.size) {
+            val effectiveKey = normalizePlainKeyForDuplicateCheck(kvs[j], normalizeBignums, canonicalizeNaN)
+            if (!seen.add(effectiveKey)) {
+                throw CborException("Duplicate map key ${previewCborItem(effectiveKey)}")
+            }
+            j += 2
         }
-        j += 2
+    } finally {
+        seenScratch?.clear()
     }
 }
 
@@ -1659,8 +1717,9 @@ internal fun validatePlainCborMapUniqueKeys(
     entries: Map<CborDataItem, CborDataItem>,
     normalizeBignums: Boolean,
     canonicalizeNaN: Boolean = false,
+    seenScratch: HashSet<CborDataItem>? = null,
 ) {
-    if (!canonicalizeNaN && !normalizeBignums && map.exclusiveRawItems && map.verifiedImmutablePlainKeys) return
+    if (map.hasVerifiedPlainKeys(normalizeBignums, canonicalizeNaN)) return
     val backing =
         if (entries is CborMap) {
             entries.ensureMaterializedForRead()
@@ -1668,64 +1727,108 @@ internal fun validatePlainCborMapUniqueKeys(
         } else {
             entries
         }
-    if (backing.size <= 1 || (backing is CanonicalMap && backing.isCleanForPlainUniqueKeys(canonicalizeNaN))) {
-        if (!canonicalizeNaN && !normalizeBignums && map.exclusiveRawItems && backing.isEmpty()) map.verifiedImmutablePlainKeys = true
+    if (backing is CanonicalMap && backing.isCleanForPlainUniqueKeys(canonicalizeNaN)) return
+    val size = backing.size
+    if (size == 0) {
+        map.markPlainKeysVerified(PLAIN_KEYS_BASIC or PLAIN_KEYS_NORMALIZED)
+        return
+    }
+    if (size == 1) {
+        if (normalizeBignums) {
+            val k = backing.keys.first()
+            if (!k.isRawSliceLocked && k.tag != null) {
+                CborBignum.validateNormalizableTagChain(k)
+            }
+        }
         return
     }
     if (backing is java.util.HashMap<*, *>) {
-        var needsFullCheck = false
+        var needsHashSet = false
         var allStrictlyImmutable = true
+        var hasIntegerKey = false
+        var bignumByteStringCount = 0
+        var nanFloatCount = 0
+        var hasTaggedKey = false
         for (entry in backing.entries) {
             val k = entry.key
-            when (k) {
-                is CborInteger, is CborSimpleValue -> {
-                    if (normalizeBignums && k.tag != null) {
-                        needsFullCheck = true
-                        break
-                    }
+            val kTag = k.tag
+            if (kTag != null) {
+                hasTaggedKey = true
+                if (normalizeBignums && !k.isRawSliceLocked) {
+                    CborBignum.validateNormalizableTagChain(k)
                 }
+            }
+            when (k) {
+                is CborInteger -> {
+                    hasIntegerKey = true
+                }
+                is CborSimpleValue -> {}
                 is CborFloat -> {
-                    if ((canonicalizeNaN && k.value.isNaN()) || (normalizeBignums && k.tag != null)) {
-                        needsFullCheck = true
-                        break
+                    if (canonicalizeNaN && k.value.isNaN()) {
+                        nanFloatCount++
+                        if (nanFloatCount > 1) {
+                            needsHashSet = true
+                            break
+                        }
                     }
                 }
                 is CborTextString -> {
-                    if (k.chunked || (normalizeBignums && k.tag != null)) {
-                        needsFullCheck = true
+                    if (k.chunked) {
+                        needsHashSet = true
                         break
                     }
                 }
                 is CborByteString -> {
-                    if (k.chunked || k.rawChunks != null || (normalizeBignums && k.tag != null)) {
-                        needsFullCheck = true
+                    if (k.chunked || k.rawChunks != null || !k.hasUnescapedBuffer) {
+                        needsHashSet = true
                         break
+                    }
+                    if (normalizeBignums && kTag != null && (kTag.ulongValue == 2uL || kTag.ulongValue == 3uL)) {
+                        bignumByteStringCount++
+                        if (bignumByteStringCount > 1 || hasIntegerKey) {
+                            needsHashSet = true
+                            break
+                        }
                     }
                 }
                 is CborArray -> {
-                    if (!k.hasRawWire || (normalizeBignums && k.tag != null)) {
-                        needsFullCheck = true
+                    if (!k.hasRawWire) {
+                        needsHashSet = true
                         break
                     }
                     allStrictlyImmutable = false
                 }
                 is CborMap -> {
-                    if (k.isUnmodifiable || !k.hasRawWire || (normalizeBignums && k.tag != null)) {
-                        needsFullCheck = true
+                    if (k.isUnmodifiable || !k.hasRawWire) {
+                        needsHashSet = true
                         break
                     }
                     allStrictlyImmutable = false
                 }
             }
+            if (bignumByteStringCount > 0 && hasIntegerKey) {
+                needsHashSet = true
+                break
+            }
         }
-        if (!needsFullCheck) {
-            if (!canonicalizeNaN && !normalizeBignums && map.exclusiveRawItems && (allStrictlyImmutable || map.hasRawWire)) {
-                map.verifiedImmutablePlainKeys = true
+        if (!needsHashSet) {
+            if (allStrictlyImmutable || map.hasRawWire) {
+                val mask =
+                    if (bignumByteStringCount == 0 && nanFloatCount == 0 && (!hasTaggedKey || normalizeBignums)) {
+                        PLAIN_KEYS_BASIC or PLAIN_KEYS_NORMALIZED
+                    } else if (!normalizeBignums && !canonicalizeNaN) {
+                        PLAIN_KEYS_BASIC
+                    } else {
+                        0
+                    }
+                if (mask != 0) {
+                    map.markPlainKeysVerified(mask)
+                }
             }
             return
         }
     }
-    validatePlainMapUniqueKeysSlow(backing, normalizeBignums, canonicalizeNaN)
+    validatePlainMapUniqueKeysSlow(backing, normalizeBignums, canonicalizeNaN, seenScratch)
 }
 
 @JvmSynthetic
@@ -1733,6 +1836,7 @@ internal fun validatePlainMapUniqueKeys(
     entries: Map<CborDataItem, CborDataItem>,
     normalizeBignums: Boolean,
     canonicalizeNaN: Boolean = false,
+    seenScratch: HashSet<CborDataItem>? = null,
 ) {
     val backing =
         if (entries is CborMap) {
@@ -1741,67 +1845,101 @@ internal fun validatePlainMapUniqueKeys(
         } else {
             entries
         }
-    if (backing.size <= 1 || (backing is CanonicalMap && backing.isCleanForPlainUniqueKeys(canonicalizeNaN))) return
+    if (backing is CanonicalMap && backing.isCleanForPlainUniqueKeys(canonicalizeNaN)) return
+    val size = backing.size
+    if (size <= 1) {
+        if (normalizeBignums && size == 1) {
+            val k = backing.keys.first()
+            if (!k.isRawSliceLocked && k.tag != null) {
+                CborBignum.validateNormalizableTagChain(k)
+            }
+        }
+        return
+    }
     val cls = backing.javaClass
     if (cls === LinkedHashMap::class.java || cls === HashMap::class.java) {
-        var needsFullCheck = false
+        var needsHashSet = false
+        var hasIntegerKey = false
+        var bignumByteStringCount = 0
+        var nanFloatCount = 0
         for (entry in backing.entries) {
             val k = entry.key
+            val kTag = k.tag
+            if (kTag != null && normalizeBignums && !k.isRawSliceLocked) {
+                CborBignum.validateNormalizableTagChain(k)
+            }
             when (k) {
-                is CborInteger, is CborSimpleValue -> {
-                    if (normalizeBignums && k.tag != null) {
-                        needsFullCheck = true
-                        break
-                    }
+                is CborInteger -> {
+                    hasIntegerKey = true
                 }
+                is CborSimpleValue -> {}
                 is CborFloat -> {
-                    if ((canonicalizeNaN && k.value.isNaN()) || (normalizeBignums && k.tag != null)) {
-                        needsFullCheck = true
-                        break
+                    if (canonicalizeNaN && k.value.isNaN()) {
+                        nanFloatCount++
+                        if (nanFloatCount > 1) {
+                            needsHashSet = true
+                            break
+                        }
                     }
                 }
                 is CborTextString -> {
-                    if (k.chunked || (normalizeBignums && k.tag != null)) {
-                        needsFullCheck = true
+                    if (k.chunked) {
+                        needsHashSet = true
                         break
                     }
                 }
                 is CborByteString -> {
-                    if (k.chunked || k.rawChunks != null || (normalizeBignums && k.tag != null)) {
-                        needsFullCheck = true
+                    if (k.chunked || k.rawChunks != null || !k.hasUnescapedBuffer) {
+                        needsHashSet = true
                         break
+                    }
+                    if (normalizeBignums && kTag != null && (kTag.ulongValue == 2uL || kTag.ulongValue == 3uL)) {
+                        bignumByteStringCount++
+                        if (bignumByteStringCount > 1 || hasIntegerKey) {
+                            needsHashSet = true
+                            break
+                        }
                     }
                 }
                 is CborArray -> {
-                    if (!k.hasRawWire || (normalizeBignums && k.tag != null)) {
-                        needsFullCheck = true
+                    if (!k.hasRawWire) {
+                        needsHashSet = true
                         break
                     }
                 }
                 is CborMap -> {
-                    if (k.isUnmodifiable || !k.hasRawWire || (normalizeBignums && k.tag != null)) {
-                        needsFullCheck = true
+                    if (k.isUnmodifiable || !k.hasRawWire) {
+                        needsHashSet = true
                         break
                     }
                 }
             }
+            if (bignumByteStringCount > 0 && hasIntegerKey) {
+                needsHashSet = true
+                break
+            }
         }
-        if (!needsFullCheck) return
+        if (!needsHashSet) return
     }
-    validatePlainMapUniqueKeysSlow(backing, normalizeBignums, canonicalizeNaN)
+    validatePlainMapUniqueKeysSlow(backing, normalizeBignums, canonicalizeNaN, seenScratch)
 }
 
 private fun validatePlainMapUniqueKeysSlow(
     entries: Map<CborDataItem, CborDataItem>,
     normalizeBignums: Boolean,
     canonicalizeNaN: Boolean,
+    seenScratch: HashSet<CborDataItem>? = null,
 ) {
-    val seen = HashSet<CborDataItem>(entries.size * 2)
-    for (k in entries.keys) {
-        val effectiveKey = normalizePlainKeyForDuplicateCheck(k, normalizeBignums, canonicalizeNaN)
-        if (!seen.add(effectiveKey)) {
-            throw CborException("Duplicate map key ${previewCborItem(effectiveKey)}")
+    val seen = seenScratch?.also { it.clear() } ?: HashSet(entries.size * 2)
+    try {
+        for (k in entries.keys) {
+            val effectiveKey = normalizePlainKeyForDuplicateCheck(k, normalizeBignums, canonicalizeNaN)
+            if (!seen.add(effectiveKey)) {
+                throw CborException("Duplicate map key ${previewCborItem(effectiveKey)}")
+            }
         }
+    } finally {
+        seenScratch?.clear()
     }
 }
 
@@ -1870,11 +2008,11 @@ private fun normalizeBignumDataItemForPlainCheck(item: CborByteString): CborData
         if (minLen > Int.MAX_VALUE.toLong()) {
             val trimmed = java.lang.foreign.Arena.ofAuto().allocate(minLen)
             MemorySegment.copy(seg, baseOffset + skip, trimmed, 0L, minLen)
-            return CborByteString(trimmed.asLongByteBuffer(), tag = CborTag(innerTag.ulongValue, innerTag.tag))
+            return CborByteString.fromOwnedBuffer(trimmed.asLongByteBuffer(), tag = CborTag(innerTag.ulongValue, innerTag.tag))
         }
         val trimmed = ByteArray(minLen.toInt())
         MemorySegment.copy(seg, ValueLayout.JAVA_BYTE, baseOffset + skip, trimmed, 0, trimmed.size)
-        return CborByteString(LongByteBuffer.wrap(trimmed), tag = CborTag(innerTag.ulongValue, innerTag.tag))
+        return CborByteString.fromOwnedBuffer(LongByteBuffer.wrap(trimmed), tag = CborTag(innerTag.ulongValue, innerTag.tag))
     }
     val rawMag = CborBignum.extractByteStringBytes(item)
     var firstNonZero = 0
@@ -2016,15 +2154,16 @@ internal inline fun <R> selectShortestFloat(
     }
 
     val raw = value.toRawBits()
-    val half = doubleToHalfBits(value)
-    if (halfBitsToDouble(half).toRawBits() == raw) {
-        return onHalf(half)
-    }
     val single = value.toFloat()
-    if (single.toDouble().toRawBits() == raw) {
-        return onSingle(single.toRawBits())
+    if (single.toDouble().toRawBits() != raw) {
+        return onDouble(raw)
     }
-    return onDouble(raw)
+    val sBits = single.toRawBits()
+    val half = java.lang.Float.floatToFloat16(single)
+    if (java.lang.Float.float16ToFloat(half).toRawBits() == sBits) {
+        return onHalf(half.toInt() and 0xffff)
+    }
+    return onSingle(sBits)
 }
 
 /**

@@ -1761,10 +1761,10 @@ private fun normalizeCanonicalItemIterative(
                                 CborMap(items = backing.clone() as CanonicalMap, tag = normTag, chunked = false)
                             }
                     } else if (rawPairs == null && backing.isEmpty()) {
-                        completed = CborMap(items = CanonicalMap(sortOrder), tag = normTag, chunked = false)
+                        completed = CborMap.owned(items = CanonicalMap(sortOrder), tag = normTag, chunked = false)
                     } else if (rawPairs != null) {
                         if (rawPairs.isEmpty()) {
-                            completed = CborMap(items = CanonicalMap(sortOrder), tag = normTag, chunked = false)
+                            completed = CborMap.owned(items = CanonicalMap(sortOrder), tag = normTag, chunked = false)
                         } else {
                             val first = rawPairs[0]
                             val initialCap = maxOf(rawPairs.size, 4)
@@ -1917,7 +1917,7 @@ private fun normalizeCanonicalItemIterative(
                         batchMapFlags = nestedFlags,
                         retainArraysAsSnapshot = true,
                     )
-                    completed = CborMap(items = target, tag = top.normalizedTag, chunked = false)
+                    completed = CborMap.owned(items = target, tag = top.normalizedTag, chunked = false)
                 }
             }
         }
@@ -2056,10 +2056,9 @@ private fun normalizeScalarItem(
                     item
                 } else {
                     val stripped = if (firstNonZero == 0) rawMag else rawMag.copyOfRange(firstNonZero, rawMag.size)
-                    CborByteString(
+                    CborByteString.fromOwnedBuffer(
                         buffer = LongByteBuffer.wrap(stripped),
                         tag = CborTag.programmatic(innerTag.ulongValue, normOuterTag),
-                        chunked = false,
                     )
                 }
             } else {
@@ -2067,10 +2066,9 @@ private fun normalizeScalarItem(
                 if (!item.chunked && item.rawChunks == null && !item.hasRawWire && normTag === item.tag) {
                     item
                 } else {
-                    CborByteString(
+                    CborByteString.fromOwnedBuffer(
                         buffer = item.toLongByteBuffer(),
                         tag = normTag,
-                        chunked = false,
                     )
                 }
             }
