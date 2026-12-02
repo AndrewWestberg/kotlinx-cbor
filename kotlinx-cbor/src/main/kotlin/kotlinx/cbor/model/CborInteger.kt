@@ -250,6 +250,18 @@ public class CborInteger : CborDiscreteNumber {
                 trustedSlice = true,
             )
 
+        /**
+         * Creates an unsigned [CborInteger] ([CborMajorType.POSITIVE_INTEGER]) interpreting the 64
+         * two's-complement bits of [value] as an unsigned integer in `0 .. 2^64 - 1` without
+         * allocating a [BigInteger] (for example, `-1L` encodes `18446744073709551615`, `0x1bffffffffffffffff`).
+         */
+        @JvmStatic
+        @JvmOverloads
+        public fun ofUnsigned(
+            value: Long,
+            tag: CborTag? = null,
+        ): CborInteger = CborInteger(value, CborMajorType.POSITIVE_INTEGER, tag, null, 0, null, trustedSlice = true)
+
         @JvmStatic
         @JvmOverloads
         public fun fromBigInteger(

@@ -1,5 +1,6 @@
 package kotlinx.cbor.model
 
+import kotlinx.cbor.buffer.LongByteBuffer
 import kotlinx.cbor.doubleToHalfBits
 import kotlinx.cbor.floatBitsPreservingNaN
 import kotlinx.cbor.halfBitsToDouble
@@ -9,6 +10,8 @@ import java.io.ByteArrayOutputStream
 import java.lang.foreign.MemorySegment
 import java.math.BigDecimal
 import java.math.BigInteger
+import java.time.DateTimeException
+import java.time.LocalDate
 import kotlin.math.abs
 
 internal object CborDiagnosticLiterals {
@@ -378,6 +381,348 @@ internal object CborDiagnosticLiterals {
     }
 
     @JvmSynthetic
+    internal fun decodeFloatHexLiteral(
+        input: String,
+        cursor: IntArray,
+        tag: CborTag?,
+        fail: (String, Int, Throwable?) -> Nothing,
+    ): CborFloat {
+        val len = input.length
+        val startOffset = cursor[0]
+        var pos = startOffset + 6 // float'
+        val out = ByteArrayOutputStream(8)
+        var highNibble = -1
+        var closed = false
+
+        while (pos < len) {
+            val ch = input[pos]
+            if (ch == '\'') {
+                pos++
+                closed = true
+                break
+            }
+            if (isWhitespaceChar(ch) || ch == '/' || ch == '#') {
+                pos = skipWhitespaceAndAllComments(input, pos, fail)
+                continue
+            }
+            val nibble = hexDigitValue(ch)
+            if (nibble < 0) {
+                fail("Invalid hexadecimal character '${previewChar(ch)}' in float'...' literal", pos, null)
+            }
+            pos++
+            if (highNibble < 0) {
+                highNibble = nibble
+            } else {
+                if (out.size() >= 8) {
+                    fail(
+                        "Expected 4, 8, or 16 hexadecimal digits (2, 4, or 8 bytes) in float'...' literal",
+                        startOffset,
+                        null,
+                    )
+                }
+                out.write((highNibble shl 4) or nibble)
+                highNibble = -1
+            }
+        }
+
+        if (!closed) {
+            fail("Unclosed float'...' literal starting at offset $startOffset", startOffset, null)
+        }
+        if (highNibble >= 0) {
+            fail("Odd number of hexadecimal digits in float'...' literal", startOffset, null)
+        }
+        cursor[0] = pos
+
+        val bytes = out.toByteArray()
+        return when (bytes.size) {
+            2 -> {
+                val halfBits = ((bytes[0].toInt() and 0xff) shl 8) or (bytes[1].toInt() and 0xff)
+                val wire = byteArrayOf(0xf9.toByte(), bytes[0], bytes[1])
+                CborFloat.trusted(
+                    halfBitsToDouble(halfBits),
+                    CborOtherType.IEEE_754_HALF_PRECISION_FLOAT,
+                    tag,
+                    MemorySegment.ofArray(wire),
+                )
+            }
+            4 -> {
+                val singleBits =
+                    ((bytes[0].toInt() and 0xff) shl 24) or
+                        ((bytes[1].toInt() and 0xff) shl 16) or
+                        ((bytes[2].toInt() and 0xff) shl 8) or
+                        (bytes[3].toInt() and 0xff)
+                val wire = byteArrayOf(0xfa.toByte(), bytes[0], bytes[1], bytes[2], bytes[3])
+                CborFloat.trusted(
+                    singleBitsToDoublePreservingNaN(singleBits),
+                    CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT,
+                    tag,
+                    MemorySegment.ofArray(wire),
+                )
+            }
+            8 -> {
+                var doubleBits = 0L
+                for (b in bytes) {
+                    doubleBits = (doubleBits shl 8) or (b.toLong() and 0xffL)
+                }
+                val wire = ByteArray(9)
+                wire[0] = 0xfb.toByte()
+                bytes.copyInto(wire, destinationOffset = 1)
+                CborFloat.trusted(
+                    Double.fromBits(doubleBits),
+                    CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT,
+                    tag,
+                    MemorySegment.ofArray(wire),
+                )
+            }
+            else ->
+                fail(
+                    "Expected 4, 8, or 16 hexadecimal digits (2, 4, or 8 bytes) in float'...' literal, got ${bytes.size} bytes",
+                    startOffset,
+                    null,
+                )
+        }
+    }
+
+    @JvmSynthetic
+    internal fun parseDateTimeLiteral(
+        input: String,
+        cursor: IntArray,
+        tagged: Boolean,
+        tag: CborTag?,
+        fail: (String, Int, Throwable?) -> Nothing,
+    ): CborDataItem {
+        val len = input.length
+        val startOffset = cursor[0]
+        val label = if (tagged) "DT" else "dt"
+        var pos = startOffset + 3 // dt' or DT'
+
+        pos = skipWhitespaceAndAllComments(input, pos, fail)
+        val tokenStart = pos
+        while (pos < len && input[pos] != '\'' && !isWhitespaceChar(input[pos]) && input[pos] != '/' && input[pos] != '#') {
+            pos++
+        }
+        val token = input.substring(tokenStart, pos)
+        pos = skipWhitespaceAndAllComments(input, pos, fail)
+        if (pos >= len) {
+            fail("Unclosed $label'...' date-time literal starting at offset $startOffset", startOffset, null)
+        }
+        if (input[pos] != '\'') {
+            fail("Unexpected character '${previewChar(input[pos])}' in $label'...' date-time literal", pos, null)
+        }
+        pos++
+        cursor[0] = pos
+
+        if (token.length < 20) {
+            fail("Invalid RFC 3339 date-time '$token' in $label'...' literal", tokenStart, null)
+        }
+        val year = parseFixedDigits(token, 0, 4, label, tokenStart, fail)
+        if (token[4] != '-') {
+            fail("Expected '-' at date-time index 4 in $label'...' literal", tokenStart + 4, null)
+        }
+        val month = parseFixedDigits(token, 5, 2, label, tokenStart, fail)
+        if (token[7] != '-') {
+            fail("Expected '-' at date-time index 7 in $label'...' literal", tokenStart + 7, null)
+        }
+        val day = parseFixedDigits(token, 8, 2, label, tokenStart, fail)
+        if (token[10] != 'T' && token[10] != 't') {
+            fail("Expected 'T' or 't' date-time separator in $label'...' literal", tokenStart + 10, null)
+        }
+        val hour = parseFixedDigits(token, 11, 2, label, tokenStart, fail)
+        if (token[13] != ':') {
+            fail("Expected ':' time separator at index 13 in $label'...' literal", tokenStart + 13, null)
+        }
+        val minute = parseFixedDigits(token, 14, 2, label, tokenStart, fail)
+        if (token[16] != ':') {
+            fail("Expected ':' time separator at index 16 in $label'...' literal", tokenStart + 16, null)
+        }
+        val second = parseFixedDigits(token, 17, 2, label, tokenStart, fail)
+        if (hour !in 0..23 || minute !in 0..59 || second !in 0..60) {
+            fail("Time field out of range in $label'...' date-time literal '$token'", tokenStart, null)
+        }
+
+        var idx = 19
+        var fracStart = -1
+        var fracEnd = -1
+        if (idx < token.length && token[idx] == '.') {
+            idx++
+            fracStart = idx
+            while (idx < token.length && token[idx] in '0'..'9') {
+                idx++
+            }
+            fracEnd = idx
+            if (fracEnd == fracStart) {
+                fail("Fractional seconds require at least one digit in $label'...' literal", tokenStart + idx - 1, null)
+            }
+        }
+
+        if (idx >= token.length) {
+            fail("Missing UTC offset in $label'...' date-time literal '$token'", tokenStart + idx, null)
+        }
+        val offsetSeconds =
+            when (val tzChar = token[idx]) {
+                'Z', 'z' -> {
+                    if (idx + 1 != token.length) {
+                        fail("Trailing characters after '$tzChar' in $label'...' literal", tokenStart + idx + 1, null)
+                    }
+                    0
+                }
+                '+', '-' -> {
+                    if (token.length - idx != 6 || token[idx + 3] != ':') {
+                        fail("Invalid numeric UTC offset in $label'...' literal '$token'", tokenStart + idx, null)
+                    }
+                    val offHour = parseFixedDigits(token, idx + 1, 2, label, tokenStart, fail)
+                    val offMin = parseFixedDigits(token, idx + 4, 2, label, tokenStart, fail)
+                    if (offHour !in 0..23 || offMin !in 0..59) {
+                        fail("Numeric UTC offset out of range in $label'...' literal '$token'", tokenStart + idx, null)
+                    }
+                    val sign = if (tzChar == '-') -1 else 1
+                    sign * (offHour * 3_600 + offMin * 60)
+                }
+                else -> fail("Invalid UTC offset in $label'...' literal '$token'", tokenStart + idx, null)
+            }
+
+        val localDate =
+            try {
+                LocalDate.of(year, month, day)
+            } catch (e: DateTimeException) {
+                fail("Invalid calendar date in $label'...' literal '$token'", tokenStart, e)
+            }
+
+        val clampedSecond = if (second == 60) 59 else second
+        if (second == 60) {
+            val preLeapUtc =
+                localDate.toEpochDay() * 86_400L +
+                    hour * 3_600L +
+                    minute * 60L +
+                    59L -
+                    offsetSeconds
+            if (Math.floorMod(preLeapUtc, 86_400L) != 86_399L) {
+                fail("Invalid leap second outside 23:59 UTC in $label'...' literal '$token'", tokenStart, null)
+            }
+        }
+
+        val utcEpochSecond =
+            localDate.toEpochDay() * 86_400L +
+                hour * 3_600L +
+                minute * 60L +
+                clampedSecond -
+                offsetSeconds
+        val effectiveTag = if (tagged) CborTag(CborTag.EPOCH_DATE_TIME.toULong(), tag) else tag
+
+        if (fracStart < 0) {
+            return CborInteger(utcEpochSecond, tag = effectiveTag)
+        }
+        val fracDigits = token.substring(fracStart, fracEnd)
+        if (fracDigits.all { it == '0' }) {
+            return CborInteger(utcEpochSecond, tag = effectiveTag)
+        }
+        val parsedDouble =
+            BigDecimal
+                .valueOf(utcEpochSecond)
+                .add(BigDecimal("0.$fracDigits"))
+                .toDouble()
+        if (!parsedDouble.isFinite()) {
+            fail("Epoch timestamp overflows IEEE 754 binary64 in $label'...' literal", startOffset, null)
+        }
+        return when (shortestFloatByteWidth(parsedDouble, canonicalizeNaN = true)) {
+            2 -> {
+                val halfBits = doubleToHalfBits(parsedDouble)
+                CborFloat(halfBitsToDouble(halfBits), CborOtherType.IEEE_754_HALF_PRECISION_FLOAT, effectiveTag)
+            }
+            4 -> {
+                val singleBits = floatBitsPreservingNaN(parsedDouble)
+                CborFloat(
+                    singleBitsToDoublePreservingNaN(singleBits),
+                    CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT,
+                    effectiveTag,
+                )
+            }
+            else -> CborFloat(parsedDouble, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT, effectiveTag)
+        }
+    }
+
+    @JvmSynthetic
+    internal fun parseIpLiteral(
+        input: String,
+        cursor: IntArray,
+        tagged: Boolean,
+        tag: CborTag?,
+        fail: (String, Int, Throwable?) -> Nothing,
+    ): CborDataItem {
+        val len = input.length
+        val startOffset = cursor[0]
+        val label = if (tagged) "IP" else "ip"
+        var pos = startOffset + 3 // ip' or IP'
+
+        pos = skipWhitespaceAndHashComments(input, pos)
+        val tokenStart = pos
+        while (pos < len && input[pos] != '\'' && !isWhitespaceChar(input[pos]) && input[pos] != '#') {
+            pos++
+        }
+        val token = input.substring(tokenStart, pos)
+        pos = skipWhitespaceAndHashComments(input, pos)
+        if (pos >= len) {
+            fail("Unclosed $label'...' IP literal starting at offset $startOffset", startOffset, null)
+        }
+        if (input[pos] != '\'') {
+            fail("Unexpected character '${previewChar(input[pos])}' in $label'...' IP literal", pos, null)
+        }
+        pos++
+        cursor[0] = pos
+
+        if (token.isEmpty()) {
+            fail("Empty $label'...' IP literal", startOffset, null)
+        }
+        val slashIdx = token.indexOf('/')
+        if (slashIdx >= 0 && token.indexOf('/', slashIdx + 1) >= 0) {
+            fail("Multiple '/' separators in $label'...' IP literal '$token'", tokenStart + slashIdx, null)
+        }
+        val addrStr = if (slashIdx < 0) token else token.substring(0, slashIdx)
+        val prefixStr = if (slashIdx < 0) null else token.substring(slashIdx + 1)
+
+        val isIpv6 = ':' in addrStr
+        val addrBytes =
+            if (isIpv6) {
+                parseIpv6Bytes(addrStr, label, tokenStart, fail)
+            } else {
+                parseIpv4Bytes(addrStr, label, tokenStart, fail)
+            }
+        val ipTagNumber = if (isIpv6) IPV6_TAG_ULONG else IPV4_TAG_ULONG
+        val effectiveTag = if (tagged) CborTag(ipTagNumber, tag) else tag
+
+        if (prefixStr == null) {
+            return CborByteString(LongByteBuffer.wrap(addrBytes), tag = effectiveTag)
+        }
+
+        val maxPrefix = if (isIpv6) 128 else 32
+        val prefixOffset = tokenStart + slashIdx + 1
+        val prefixLen = parseDecimalBound(prefixStr, maxPrefix, "CIDR prefix length in $label'...' literal", prefixOffset, fail)
+        val fullBytes = prefixLen / 8
+        val remBits = prefixLen % 8
+        if (remBits != 0) {
+            val hostMask = (1 shl (8 - remBits)) - 1
+            if ((addrBytes[fullBytes].toInt() and hostMask) != 0) {
+                fail("Non-zero host bits after /$prefixLen in $label'...' IP prefix '$token'", tokenStart, null)
+            }
+        }
+        val zeroCheckStart = fullBytes + if (remBits != 0) 1 else 0
+        for (i in zeroCheckStart until addrBytes.size) {
+            if (addrBytes[i] != 0.toByte()) {
+                fail("Non-zero host bits after /$prefixLen in $label'...' IP prefix '$token'", tokenStart, null)
+            }
+        }
+        var trimLen = (prefixLen + 7) / 8
+        while (trimLen > 0 && addrBytes[trimLen - 1] == 0.toByte()) {
+            trimLen--
+        }
+        val trimmed = addrBytes.copyOf(trimLen)
+        return CborArray(
+            items = mutableListOf(CborInteger(prefixLen), CborByteString(LongByteBuffer.wrap(trimmed))),
+            tag = effectiveTag,
+        )
+    }
+
+    @JvmSynthetic
     internal fun parseFiniteFloat(
         token: String,
         radix: Int,
@@ -632,11 +977,28 @@ internal object CborDiagnosticLiterals {
                     val commentStart = pos
                     pos++
                     val closeIdx = input.indexOf('/', pos)
-                    if (closeIdx < 0) {
+                    val quoteIdx = input.indexOf('\'', pos)
+                    if (closeIdx < 0 || (quoteIdx in 0 until closeIdx)) {
                         fail("Unclosed '/' comment starting at offset $commentStart", commentStart, null)
                     }
                     pos = closeIdx + 1
                 }
+                '#' -> pos = skipHashComment(input, pos)
+                else -> return pos
+            }
+        }
+        return pos
+    }
+
+    private fun skipWhitespaceAndHashComments(
+        input: String,
+        startPos: Int,
+    ): Int {
+        val len = input.length
+        var pos = startPos
+        while (pos < len) {
+            when (input[pos]) {
+                ' ', '\t', '\r', '\n' -> pos++
                 '#' -> pos = skipHashComment(input, pos)
                 else -> return pos
             }
@@ -650,11 +1012,203 @@ internal object CborDiagnosticLiterals {
     ): Int {
         val len = input.length
         var pos = startPos + 1
-        while (pos < len && input[pos] != '\n' && input[pos] != '\r') {
+        while (pos < len && input[pos] != '\n' && input[pos] != '\r' && input[pos] != '\'') {
             pos++
         }
         return pos
     }
+
+    private fun parseFixedDigits(
+        text: String,
+        start: Int,
+        count: Int,
+        label: String,
+        baseOffset: Int,
+        fail: (String, Int, Throwable?) -> Nothing,
+    ): Int {
+        if (start + count > text.length) {
+            fail("Truncated numeric field in $label'...' date-time literal '$text'", baseOffset + start, null)
+        }
+        var acc = 0
+        for (i in start until start + count) {
+            val ch = text[i]
+            if (ch !in '0'..'9') {
+                fail("Expected ASCII digit in $label'...' date-time literal '$text'", baseOffset + i, null)
+            }
+            acc = acc * 10 + (ch - '0')
+        }
+        return acc
+    }
+
+    private fun parseDecimalBound(
+        part: String,
+        maxVal: Int,
+        desc: String,
+        offset: Int,
+        fail: (String, Int, Throwable?) -> Nothing,
+    ): Int {
+        if (part.isEmpty() || part.length > 3) {
+            fail("Invalid $desc '$part'", offset, null)
+        }
+        if (part.length > 1 && part[0] == '0') {
+            fail("Leading zeros are not permitted in $desc '$part'", offset, null)
+        }
+        var acc = 0
+        for (ch in part) {
+            if (ch !in '0'..'9') {
+                fail("Invalid character '${previewChar(ch)}' in $desc '$part'", offset, null)
+            }
+            acc = acc * 10 + (ch - '0')
+        }
+        if (acc > maxVal) {
+            fail("$desc $acc exceeds maximum $maxVal", offset, null)
+        }
+        return acc
+    }
+
+    private fun parseIpv4Bytes(
+        addr: String,
+        label: String,
+        offset: Int,
+        fail: (String, Int, Throwable?) -> Nothing,
+    ): ByteArray {
+        val out = ByteArray(4)
+        var partIdx = 0
+        var segStart = 0
+        for (i in 0..addr.length) {
+            if (i == addr.length || addr[i] == '.') {
+                if (partIdx >= 4) {
+                    fail("Invalid IPv4 address '$addr' in $label'...' literal", offset, null)
+                }
+                val seg = addr.substring(segStart, i)
+                out[partIdx++] =
+                    parseDecimalBound(
+                        seg,
+                        255,
+                        "IPv4 octet in $label'...' literal",
+                        offset + segStart,
+                        fail,
+                    ).toByte()
+                segStart = i + 1
+            }
+        }
+        if (partIdx != 4) {
+            fail("Invalid IPv4 address '$addr' in $label'...' literal", offset, null)
+        }
+        return out
+    }
+
+    private fun parseIpv6Bytes(
+        addr: String,
+        label: String,
+        offset: Int,
+        fail: (String, Int, Throwable?) -> Nothing,
+    ): ByteArray {
+        if (addr.length < 2 || '%' in addr) {
+            fail("Invalid IPv6 address '$addr' in $label'...' literal", offset, null)
+        }
+        val dblIdx = addr.indexOf("::")
+        if (dblIdx >= 0 && addr.indexOf("::", dblIdx + 2) >= 0) {
+            fail("Multiple '::' compressions in $label'...' IPv6 literal '$addr'", offset, null)
+        }
+        val leftStr: String
+        val rightStr: String?
+        if (dblIdx >= 0) {
+            leftStr = addr.substring(0, dblIdx)
+            rightStr = addr.substring(dblIdx + 2)
+            if (leftStr.startsWith(':') || leftStr.endsWith(':') || rightStr.startsWith(':') || rightStr.endsWith(':')) {
+                fail("Invalid ':' placement in $label'...' IPv6 literal '$addr'", offset, null)
+            }
+        } else {
+            leftStr = addr
+            rightStr = null
+            if (leftStr.startsWith(':') || leftStr.endsWith(':')) {
+                fail("Invalid leading or trailing ':' in $label'...' IPv6 literal '$addr'", offset, null)
+            }
+        }
+
+        val leftWords = ArrayList<Int>(8)
+        val rightWords = ArrayList<Int>(8)
+        if (rightStr == null) {
+            parseIpv6SegmentList(leftStr, allowTrailingIpv4 = true, leftWords, label, offset, fail)
+            if (leftWords.size != 8) {
+                fail("Expected 8 16-bit groups in $label'...' IPv6 literal '$addr', got ${leftWords.size}", offset, null)
+            }
+        } else {
+            if (leftStr.isNotEmpty()) {
+                parseIpv6SegmentList(leftStr, allowTrailingIpv4 = false, leftWords, label, offset, fail)
+            }
+            if (rightStr.isNotEmpty()) {
+                parseIpv6SegmentList(rightStr, allowTrailingIpv4 = true, rightWords, label, offset + dblIdx + 2, fail)
+            }
+            if (leftWords.size + rightWords.size > 7) {
+                fail("Too many 16-bit groups with '::' in $label'...' IPv6 literal '$addr'", offset, null)
+            }
+        }
+
+        val out = ByteArray(16)
+        var outPos = 0
+        for (w in leftWords) {
+            out[outPos++] = ((w ushr 8) and 0xff).toByte()
+            out[outPos++] = (w and 0xff).toByte()
+        }
+        if (rightStr != null) {
+            val zeroGroups = 8 - leftWords.size - rightWords.size
+            outPos += zeroGroups * 2
+            for (w in rightWords) {
+                out[outPos++] = ((w ushr 8) and 0xff).toByte()
+                out[outPos++] = (w and 0xff).toByte()
+            }
+        }
+        return out
+    }
+
+    private fun parseIpv6SegmentList(
+        part: String,
+        allowTrailingIpv4: Boolean,
+        dest: MutableList<Int>,
+        label: String,
+        baseOffset: Int,
+        fail: (String, Int, Throwable?) -> Nothing,
+    ) {
+        var segStart = 0
+        while (segStart <= part.length) {
+            val colonIdx = part.indexOf(':', segStart)
+            val segEnd = if (colonIdx < 0) part.length else colonIdx
+            val seg = part.substring(segStart, segEnd)
+            val isLast = colonIdx < 0
+            if ('.' in seg) {
+                if (!allowTrailingIpv4 || !isLast) {
+                    fail("Embedded IPv4 address must appear at end of $label'...' IPv6 literal", baseOffset + segStart, null)
+                }
+                val v4 = parseIpv4Bytes(seg, label, baseOffset + segStart, fail)
+                dest.add(((v4[0].toInt() and 0xff) shl 8) or (v4[1].toInt() and 0xff))
+                dest.add(((v4[2].toInt() and 0xff) shl 8) or (v4[3].toInt() and 0xff))
+            } else {
+                if (seg.isEmpty() || seg.length > 4) {
+                    fail("Invalid 16-bit hex group '$seg' in $label'...' IPv6 literal", baseOffset + segStart, null)
+                }
+                var word = 0
+                for (i in seg.indices) {
+                    val d = hexDigitValue(seg[i])
+                    if (d < 0) {
+                        fail(
+                            "Invalid hex digit '${previewChar(seg[i])}' in $label'...' IPv6 literal",
+                            baseOffset + segStart + i,
+                            null,
+                        )
+                    }
+                    word = (word shl 4) or d
+                }
+                dest.add(word)
+            }
+            if (isLast) break
+            segStart = colonIdx + 1
+        }
+    }
+
+    private const val IPV4_TAG_ULONG: ULong = 52uL
+    private const val IPV6_TAG_ULONG: ULong = 54uL
 
     private fun writeBigEndianToArray(
         dest: ByteArray,

@@ -5,6 +5,7 @@ import kotlinx.cbor.model.*
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
+import java.io.ByteArrayOutputStream
 import java.lang.foreign.MemorySegment
 import java.math.BigInteger
 import kotlin.test.assertContentEquals
@@ -261,14 +262,14 @@ class CborDiagnosticTest {
             val wireDecoded = decode(vector.hex)
             assertEquals(
                 vector.diagnostic,
-                wireDecoded.toDiagnosticNotation(),
-                "Wire toDiagnosticNotation() mismatch for ${vector.hex}",
+                wireDecoded.toDiagnosticNotation(encodingIndicators = false),
+                "Wire toDiagnosticNotation(encodingIndicators = false) mismatch for ${vector.hex}",
             )
-            val withIndicators = wireDecoded.toDiagnosticNotation(encodingIndicators = true)
+            val withIndicators = wireDecoded.toDiagnosticNotation()
             assertEquals(
                 vector.hex,
                 CborDiagnosticNotation.parseToByteArray(withIndicators).toHexString(),
-                "Indicator round-trip wire mismatch for ${vector.hex} ($withIndicators)",
+                "Default toDiagnosticNotation() wire mismatch for ${vector.hex} ($withIndicators)",
             )
 
             val parsed = CborDiagnosticNotation.parse(vector.diagnostic)
@@ -279,8 +280,8 @@ class CborDiagnosticTest {
             )
             assertEquals(
                 vector.diagnostic,
-                parsed.toDiagnosticNotation(),
-                "toDiagnosticNotation() round-trip mismatch for diagnostic: ${vector.diagnostic}",
+                parsed.toDiagnosticNotation(encodingIndicators = false),
+                "toDiagnosticNotation(encodingIndicators = false) round-trip mismatch for diagnostic: ${vector.diagnostic}",
             )
             assertEquals(
                 vector.deterministicHex,
@@ -559,6 +560,7 @@ class CborDiagnosticTest {
         val dup24Hex = "b818" + (0 until 24).joinToString("") { "6161" + it.toByte().toHexString() }
         val decodedDup24 = decode(dup24Hex, keepAllConfig)
         val expectedDup24Diag = "{" + (0 until 24).joinToString(", ") { "\"a\": $it" } + "}"
+        assertEquals(expectedDup24Diag, CborDiagnosticNotation.format(decodedDup24))
         assertEquals(expectedDup24Diag, CborDiagnosticNotation.format(decodedDup24, encodingIndicators = true))
         assertEquals(expectedDup24Diag, decodedDup24.toString())
 
@@ -757,14 +759,59 @@ class CborDiagnosticTest {
                 "(_ 123)",
                 "()",
                 "(\"a\", \"b\")",
-                "(\"a\" h'01')",
-                "(h'01' \"a\")",
+                "(\"a\" h'ff')",
+                "(h'ff' \"a\")",
+                "\"a\" h'ff'",
+                "\"a\" + h'ff'",
+                "\"\" h'eda080'",
+                "\"a\" +",
+                "(\"a\" +)",
+                "\"a\" + + \"b\"",
+                "\"a\" + 123",
+                "\"a\" + \"\"_",
                 "(\"a\" \"\"_)",
                 "(h'01' ''_)",
                 "(1(\"a\"))",
                 "(123)",
                 "(\"a\"",
                 "\"a\"_0 \"b\"",
+                "\"a\"_0 + \"b\"",
+                "h'01 / unclosed'",
+                "b32'CI2F / unclosed'",
+                "float''",
+                "float'01'",
+                "float'010203'",
+                "float'010203040506070809'",
+                "float'7c0'",
+                "float'zzzz'",
+                "float'7c01",
+                "float'7c01'_1",
+                "dt''",
+                "dt'1969-07-21'",
+                "dt'1969-07-21 02:56:16Z'",
+                "dt'1969-02-29T00:00:00Z'",
+                "dt'2016-12-31T22:59:60Z'",
+                "dt'1969-07-21T02:56:16.'",
+                "dt'1969-07-21T02:56:16+24:00'",
+                "dt'1969-07-21T02:56:16Z'_0",
+                "DT'1969-07-21T02:56:16Z'_0",
+                "ip''",
+                "ip'localhost'",
+                "ip'example.com'",
+                "ip'256.0.0.1'",
+                "ip'192.0.02.1'",
+                "ip'192.0.2'",
+                "ip'192.0.2.1.2'",
+                "ip'192.0.2.0/33'",
+                "ip'192.0.2.0/08'",
+                "ip'192.0.2.42/24'",
+                "IP'2001:db8::42/64'",
+                "ip'2001:db8:::1'",
+                "ip'2001:db8::1::2'",
+                "ip'2001:db8:1:2:3:4:5:6:7'",
+                "ip'fe80::1%eth0'",
+                "IP'192.0.2.42'_0",
+                "unknown'abc'",
                 "<< 1, >>",
                 "<< 1",
                 "< 1 >",
@@ -788,5 +835,542 @@ class CborDiagnosticTest {
         assertFailsWith<CborException> { CborDiagnosticNotation.parseSequence(", 1") }
         assertFailsWith<CborException> { CborDiagnosticNotation.parseSequence("1, ") }
         assertFailsWith<CborException> { CborDiagnosticNotation.parseSequence("1, , 2") }
+    }
+
+    @Test
+    fun `EDN quote-terminated hash comments mixed and plus concatenations application literals and sequence formatting round-trip`() {
+        // Requirement 1: quote-terminated # comments inside h'...', b64'...', b32'...', and h32'...'
+        val b64CommentItem = CborDiagnosticNotation.parse("b64'/base64 not a comment/ but one follows # comment'") as CborByteString
+        val expectedB64 = CborDiagnosticNotation.parse("b64'/base64notacomment/butonefollows'") as CborByteString
+        assertEquals(24, b64CommentItem.byteLength.toInt())
+        assertContentEquals(expectedB64.toByteArray(), b64CommentItem.toByteArray())
+        assertContentEquals(
+            byteArrayOf(0x01, 0x02),
+            (CborDiagnosticNotation.parse("h'0102 # eol comment'") as CborByteString).toByteArray(),
+        )
+        assertContentEquals(
+            "12345678".hexToByteArray(),
+            (CborDiagnosticNotation.parse("b32'CI2FM6A # eol'") as CborByteString).toByteArray(),
+        )
+        assertContentEquals(
+            "12321517c0".hexToByteArray(),
+            (CborDiagnosticNotation.parse("h32'28p1a5u0 # eol'") as CborByteString).toByteArray(),
+        )
+
+        // Requirement 2: mixed text/byte concatenation and '+' concatenation in parse and parseSequence
+        for (mixedHello in listOf("\"Hello\" h'20' \"world\"", "\"Hello\" + h'20' + \"world\"", "(\"Hello\" + h'20' + \"world\")")) {
+            assertEquals(CborTextString("Hello world"), CborDiagnosticNotation.parse(mixedHello))
+            assertEquals(listOf(CborTextString("Hello world")), CborDiagnosticNotation.parseSequence(mixedHello))
+        }
+        assertEquals(CborTextString("\uD83D\uDE00"), CborDiagnosticNotation.parse("\"\" h'f09f' h'9880'"))
+        assertEquals(listOf(CborTextString("\uD83D\uDE00")), CborDiagnosticNotation.parseSequence("\"\" h'f09f' h'9880'"))
+        assertEquals(CborTextString("a\u0001"), CborDiagnosticNotation.parse("(\"a\" h'01')"))
+        assertEquals(CborTextString("\u0001a"), CborDiagnosticNotation.parse("(h'01' \"a\")"))
+        assertEquals(
+            CborByteString("hello!".encodeToByteArray()),
+            CborDiagnosticNotation.parse("'hel' + h'6c6f' + b64'IQ=='"),
+        )
+        assertEquals(
+            listOf(CborTextString("a"), CborFloat(Double.POSITIVE_INFINITY, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT)),
+            CborDiagnosticNotation.parseSequence("\"a\" +Infinity"),
+        )
+        assertFailsWith<CborException> { CborDiagnosticNotation.parse("(\"a\" h'ff')") }
+        assertFailsWith<CborException> { CborDiagnosticNotation.parseSequence("(\"a\" h'ff')") }
+
+        // Requirement 3: float'...', dt'...' / DT'...', and ip'...' / IP'...' without DNS lookups
+        assertEquals("f97c01", CborDiagnosticNotation.parseToByteArray("float'7c01'").toHexString())
+        assertEquals("f97c01", CborDiagnosticNotation.parseToByteArray("float'7c 01 # half sNaN'").toHexString())
+        assertEquals("fa7f800001", CborDiagnosticNotation.parseToByteArray("float'7f800001'").toHexString())
+        assertEquals("fb7ff0000000000042", CborDiagnosticNotation.parseToByteArray("float'7ff0000000000042'").toHexString())
+
+        assertEquals(CborInteger(-14159024L), CborDiagnosticNotation.parse("dt'1969-07-21T02:56:16Z'"))
+        assertEquals("3a00d80caf", CborDiagnosticNotation.parseToByteArray("dt'1969-07-21T02:56:16Z'").toHexString())
+        assertEquals(
+            CborInteger(-14159024L, tag = CborTag(1uL)),
+            CborDiagnosticNotation.parse("DT'1969-07-21T02:56:16Z'"),
+        )
+        assertEquals("c13a00d80caf", CborDiagnosticNotation.parseToByteArray("DT'1969-07-21T02:56:16Z'").toHexString())
+        assertEquals(
+            "c1fb41d452d9ec200000",
+            CborDiagnosticNotation.parseToByteArray("DT'2013-03-21T20:04:00.5Z'").toHexString(),
+        )
+        assertEquals(
+            CborInteger(1363896240L, tag = CborTag(1uL)),
+            CborDiagnosticNotation.parse("DT'2013-03-21t21:04:00+01:00 # offset'"),
+        )
+        assertEquals(
+            CborFloat(-14159023.5, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT),
+            CborDiagnosticNotation.parse("dt'1969-07-21T02:56:16.5Z'"),
+        )
+        assertEquals(CborInteger(1483228799L), CborDiagnosticNotation.parse("dt'2016-12-31T23:59:60Z'"))
+
+        assertEquals("44c000022a", CborDiagnosticNotation.parseToByteArray("ip'192.0.2.42'").toHexString())
+        assertEquals("d83444c000022a", CborDiagnosticNotation.parseToByteArray("IP'192.0.2.42'").toHexString())
+        assertEquals(
+            "5020010db8000000000000000000000042",
+            CborDiagnosticNotation.parseToByteArray("ip'2001:db8::42'").toHexString(),
+        )
+        assertEquals(
+            "d8365020010db8000000000000000000000042",
+            CborDiagnosticNotation.parseToByteArray("IP'2001:db8::42'").toHexString(),
+        )
+        assertEquals(
+            "d8365000000000000000000000ffffc000022a",
+            CborDiagnosticNotation.parseToByteArray("IP'::ffff:192.0.2.42 # v4-mapped'").toHexString(),
+        )
+        assertEquals("82181843c00002", CborDiagnosticNotation.parseToByteArray("ip'192.0.2.0/24'").toHexString())
+        assertEquals("d83482181843c00002", CborDiagnosticNotation.parseToByteArray("IP'192.0.2.0/24'").toHexString())
+        assertEquals("d8368218204420010db8", CborDiagnosticNotation.parseToByteArray("IP'2001:db8::/32'").toHexString())
+        assertEquals("d834820040", CborDiagnosticNotation.parseToByteArray("IP'0.0.0.0/0'").toHexString())
+        assertEquals("d836820040", CborDiagnosticNotation.parseToByteArray("IP'::/0'").toHexString())
+        assertEquals("d83482181944c0000280", CborDiagnosticNotation.parseToByteArray("IP'192.0.2.128/25'").toHexString())
+
+        // Requirements 4 & 5: lossless custom NaN formatting and default wire-lossless single-item round-trips
+        val losslessWireVectors =
+            listOf(
+                "f97c01" to "float'7c01'",
+                "f9fe00" to "float'fe00'",
+                "fa7f800001" to "float'7f800001'",
+                "fb7ff0000000000042" to "float'7ff0000000000042'",
+                "fb3ff8000000000000" to "1.5_3",
+                "1800" to "0_0",
+                "d80249010000000000000000" to "2_0(h'010000000000000000')",
+            )
+        for ((wireHex, expectedDiag) in losslessWireVectors) {
+            val decoded = decode(wireHex)
+            val diagFromNotation = CborDiagnosticNotation.format(decoded)
+            val diagFromCbor = Cbor.formatDiagnostic(decoded)
+            val diagFromCodec = Cbor.DEFAULT.formatDiagnostic(decoded)
+            val diagFromExt = decoded.toDiagnosticNotation()
+            assertEquals(expectedDiag, diagFromNotation, "Default format mismatch for $wireHex")
+            assertEquals(expectedDiag, diagFromCbor, "Default Cbor.formatDiagnostic mismatch for $wireHex")
+            assertEquals(expectedDiag, diagFromCodec, "Default CborCodec.formatDiagnostic mismatch for $wireHex")
+            assertEquals(expectedDiag, diagFromExt, "Default toDiagnosticNotation mismatch for $wireHex")
+            assertEquals(
+                wireHex,
+                CborDiagnosticNotation.parseToByteArray(diagFromNotation).toHexString(),
+                "Wire round-trip mismatch for $wireHex via $diagFromNotation",
+            )
+            assertEquals(
+                wireHex,
+                Cbor.encodeToByteArray(Cbor.parseDiagnostic(diagFromCbor)).toHexString(),
+                "Cbor.parseDiagnostic wire round-trip mismatch for $wireHex",
+            )
+        }
+        // Custom NaN omits _1/_2/_3 even when encodingIndicators = false, whereas canonical NaN formats as bare NaN
+        assertEquals("float'7c01'", decode("f97c01").toDiagnosticNotation(encodingIndicators = false))
+        assertEquals("NaN_1", decode("f97e00").toDiagnosticNotation())
+        assertEquals("NaN", decode("f97e00").toDiagnosticNotation(encodingIndicators = false))
+
+        // Requirement 6: RFC 8742 Section 4.2 sequence formatting without merging adjacent strings
+        val stringSeq = listOf(CborTextString("Hello "), CborTextString("world"))
+        val formattedSeq = CborDiagnosticNotation.formatSequence(stringSeq)
+        assertEquals("\"Hello \", \"world\"", formattedSeq)
+        assertEquals(formattedSeq, Cbor.formatDiagnosticSequence(stringSeq))
+        assertEquals(formattedSeq, Cbor.DEFAULT.formatDiagnosticSequence(stringSeq))
+        assertEquals(formattedSeq, stringSeq.toDiagnosticNotationSequence())
+        assertEquals(stringSeq, CborDiagnosticNotation.parseSequence(formattedSeq))
+        assertEquals(stringSeq, Cbor.parseDiagnosticSequence(formattedSeq))
+
+        assertEquals("", CborDiagnosticNotation.formatSequence(emptyList()))
+        assertEquals("", Cbor.formatDiagnosticSequence(emptyList()))
+        assertEquals(emptyList(), CborDiagnosticNotation.parseSequence(CborDiagnosticNotation.formatSequence(emptyList())))
+
+        val mixedWireSeq = listOf(decode("1800"), decode("f97c01"), decode("d80249010000000000000000"))
+        val mixedWireSeqDiag = Cbor.formatDiagnosticSequence(mixedWireSeq)
+        assertEquals("0_0, float'7c01', 2_0(h'010000000000000000')", mixedWireSeqDiag)
+        val reparsedSeq = Cbor.parseDiagnosticSequence(mixedWireSeqDiag)
+        assertEquals(
+            mixedWireSeq.map { Cbor.encodeToByteArray(it).toHexString() },
+            reparsedSeq.map { Cbor.encodeToByteArray(it).toHexString() },
+        )
+        assertEquals(
+            "0, float'7c01', 18446744073709551616",
+            Cbor.formatDiagnosticSequence(mixedWireSeq, interpretBignums = true, encodingIndicators = false),
+        )
+    }
+
+    @Test
+    fun `512-deep embedded CBOR byte strings spool linearly with nested tags widths and concat rewinds`() {
+        val depth = 512
+        val deepCfg = CborDecoderConfig(maxNestingDepth = 2048)
+
+        // Bare 512-deep << ... << 1 >> ... >>
+        val bareDiag = "<< ".repeat(depth) + "1" + " >>".repeat(depth)
+        var cur: CborDataItem = Cbor.parseDiagnostic(bareDiag, deepCfg)
+        repeat(depth) {
+            assertTrue(cur is CborByteString)
+            cur = Cbor.decodeFull(cur.toByteArray())
+        }
+        assertEquals(CborInteger(1), cur)
+
+        // Payload-bearing 512-deep << h'<256B>', << ... >> >>
+        val payload256 = ByteArray(256) { (it and 0xff).toByte() }
+        val payloadHex = payload256.toHexString()
+        val payloadSb = StringBuilder(depth * (payloadHex.length + 12) + 8)
+        repeat(depth) { payloadSb.append("<< h'").append(payloadHex).append("', ") }
+        payloadSb.append("42")
+        repeat(depth) { payloadSb.append(" >>") }
+        var curPayload: CborDataItem = Cbor.parseDiagnostic(payloadSb.toString(), deepCfg)
+        repeat(depth) {
+            val bs = curPayload as CborByteString
+            val seq = Cbor.decodeSequence(bs.toByteArray())
+            assertEquals(2, seq.size)
+            assertContentEquals(payload256, (seq[0] as CborByteString).toByteArray())
+            curPayload = seq[1]
+        }
+        assertEquals(CborInteger(42), curPayload)
+
+        // Nested tagged embedded CBOR with explicit widths: << 24(<< 1 >>) >> and << 24_1(<< 1_0 >>_0) >>
+        assertEquals(
+            "44d8184101",
+            CborDiagnosticNotation.parseToByteArray("<< 24(<< 1 >>) >>").toHexString(),
+        )
+        assertEquals(
+            "47d9001858021800",
+            CborDiagnosticNotation.parseToByteArray("<< 24_1(<< 0_0 >>_0) >>").toHexString(),
+        )
+
+        // Concatenation rewind when >> is followed by adjacent byte/text literals or '+'
+        assertEquals(
+            "43420102",
+            CborDiagnosticNotation.parseToByteArray("<< (<< 1 >> h'02') >>").toHexString(),
+        )
+        assertEquals(
+            "45d818420102",
+            CborDiagnosticNotation.parseToByteArray("<< 24(<< 1 >> + h'02') >>").toHexString(),
+        )
+        assertEquals(
+            "4443010203",
+            CborDiagnosticNotation.parseToByteArray("<< (h'01' + << 2 >> + h'03') >>").toHexString(),
+        )
+        assertEquals(
+            CborTextString("A8a"),
+            CborDiagnosticNotation.parse("(\"A\" + << -98 >>)"),
+        )
+    }
+
+    @Test
+    fun `container width indicators _0 to _3 round-trip across encoders and clear on mutation`() {
+        val widthVectors =
+            listOf(
+                "[_0 ]" to "9800",
+                "[_1 ]" to "990000",
+                "[_2 ]" to "9a00000000",
+                "[_3 ]" to "9b0000000000000000",
+                "[_0 1, 2]" to "98020102",
+                "[_1 1, 2]" to "9900020102",
+                "[_2 1, 2]" to "9a000000020102",
+                "[_3 1, 2]" to "9b00000000000000020102",
+                "{_0 }" to "b800",
+                "{_1 }" to "b90000",
+                "{_2 }" to "ba00000000",
+                "{_3 }" to "bb0000000000000000",
+                "{_0 1: 2}" to "b8010102",
+                "{_1 1: 2}" to "b900010102",
+                "{_2 1: 2}" to "ba000000010102",
+                "{_3 1: 2}" to "bb00000000000000010102",
+            )
+        for ((diag, expectedHex) in widthVectors) {
+            val item = CborDiagnosticNotation.parse(diag)
+            assertEquals(expectedHex, Cbor.DEFAULT.encodeToByteArray(item).toHexString(), "Direct encode mismatch for $diag")
+            assertEquals(expectedHex.length / 2, item.encodedSize().toInt(), "encodedSize mismatch for $diag")
+            assertEquals(diag, item.toDiagnosticNotation(), "Diagnostic format mismatch for $diag")
+
+            // Sync CborGenerator path
+            val syncOut = ByteArrayOutputStream()
+            CborGenerator.encodeItemToOutputStream(syncOut, item, CborEncoderConfig.DEFAULT)
+            assertEquals(expectedHex, syncOut.toByteArray().toHexString(), "Sync generator mismatch for $diag")
+
+            // Suspend CborGenerator path
+            runBlocking {
+                val pipe = CborBytePipe(64)
+                CborGenerator(pipe, config = CborEncoderConfig.DEFAULT, closePipeOnClose = true).use { gen ->
+                    gen.writeDataItem(item)
+                    gen.flush()
+                }
+                assertEquals(expectedHex, pipe.readChunk(64)!!.hex(), "Suspend generator mismatch for $diag")
+            }
+
+            // Cbor.detachRawSlice and copyWithTag preserve headerWidthIndicator
+            val detached = Cbor.detachRawSlice(item)
+            assertEquals(expectedHex, Cbor.DEFAULT.encodeToByteArray(detached).toHexString(), "Detached mismatch for $diag")
+            val tagged =
+                when (item) {
+                    is CborArray -> item.copyWithTag(CborTag(42uL))
+                    is CborMap -> item.copyWithTag(CborTag(42uL))
+                    else -> item
+                }
+            assertEquals("d82a$expectedHex", Cbor.DEFAULT.encodeToByteArray(tagged).toHexString(), "Tagged mismatch for $diag")
+
+            // Canonical encoders (retainSlices = false) ignore non-preferred container widths
+            val canonicalHex = Cbor.CORE_DETERMINISTIC.encodeToByteArray(item).toHexString()
+            val lengthFirstHex = Cbor.LENGTH_FIRST_CANONICAL.encodeToByteArray(item).toHexString()
+            assertEquals(canonicalHex, lengthFirstHex)
+            assertTrue(canonicalHex.length < expectedHex.length, "Expected canonical header shorter than $expectedHex")
+        }
+
+        // Chunked strings preserve per-chunk width indicators without re-encoding
+        val chunkedBytes = CborDiagnosticNotation.parse("(_ h'0102'_0, h'03'_1)")
+        assertEquals("5f5802010259000103ff", Cbor.DEFAULT.encodeToByteArray(chunkedBytes).toHexString())
+        assertEquals("(_ h'0102'_0, h'03'_1)", chunkedBytes.toDiagnosticNotation())
+        val chunkedText = CborDiagnosticNotation.parse("(_ \"ab\"_0, \"cd\"_1)")
+        assertEquals("7f780261627900026364ff", Cbor.DEFAULT.encodeToByteArray(chunkedText).toHexString())
+        assertEquals("(_ \"ab\"_0, \"cd\"_1)", chunkedText.toDiagnosticNotation())
+
+        // 512-deep [_0 ...] and {_0 ...} with payload scale linearly and preserve every width indicator
+        val depth = 512
+        val deepCfg = CborDecoderConfig(maxNestingDepth = 2048)
+        val payloadHex = ByteArray(256) { (it and 0xff).toByte() }.toHexString()
+        val deepArrDiag = "[_0 h'$payloadHex', ".repeat(depth) + "1" + "]".repeat(depth)
+        val deepArrWire = Cbor.DEFAULT.encodeToByteArray(Cbor.parseDiagnostic(deepArrDiag, deepCfg))
+        assertEquals(0x98, deepArrWire[0].toInt() and 0xff)
+        assertEquals(0x02, deepArrWire[1].toInt() and 0xff)
+
+        val deepMapDiag = "{_0 1: ".repeat(depth) + "2" + "}".repeat(depth)
+        val deepMapWire = Cbor.DEFAULT.encodeToByteArray(Cbor.parseDiagnostic(deepMapDiag, deepCfg))
+        repeat(depth) { i ->
+            assertEquals(0xb8, deepMapWire[i * 3].toInt() and 0xff)
+            assertEquals(0x01, deepMapWire[i * 3 + 1].toInt() and 0xff)
+            assertEquals(0x01, deepMapWire[i * 3 + 2].toInt() and 0xff)
+        }
+
+        // Mutating CborArray (add, set, removeAt, clear, or nested child mutation) clears headerWidthIndicator
+        val arrAdd = CborDiagnosticNotation.parse("[_0 1, 2]") as CborArray
+        arrAdd.add(CborInteger(3))
+        assertEquals("83010203", Cbor.DEFAULT.encodeToByteArray(arrAdd).toHexString())
+
+        val arrSet = CborDiagnosticNotation.parse("[_1 1, 2]") as CborArray
+        arrSet[0] = CborInteger(9)
+        assertEquals("820902", Cbor.DEFAULT.encodeToByteArray(arrSet).toHexString())
+
+        val arrRemove = CborDiagnosticNotation.parse("[_2 1, 2]") as CborArray
+        arrRemove.removeAt(1)
+        assertEquals("8101", Cbor.DEFAULT.encodeToByteArray(arrRemove).toHexString())
+
+        val arrClear = CborDiagnosticNotation.parse("[_3 1, 2]") as CborArray
+        arrClear.clear()
+        assertEquals("80", Cbor.DEFAULT.encodeToByteArray(arrClear).toHexString())
+
+        val arrNested = CborDiagnosticNotation.parse("[_0 [1]]") as CborArray
+        (arrNested[0] as CborArray).add(CborInteger(2))
+        assertEquals("81820102", Cbor.DEFAULT.encodeToByteArray(arrNested).toHexString())
+
+        // Mutating CborMap (put, remove, clear, or nested child mutation) clears headerWidthIndicator
+        val mapPut = CborDiagnosticNotation.parse("{_0 1: 2}") as CborMap
+        mapPut[CborInteger(3)] = CborInteger(4)
+        assertEquals("a201020304", Cbor.DEFAULT.encodeToByteArray(mapPut).toHexString())
+
+        val mapRemove = CborDiagnosticNotation.parse("{_1 1: 2, 3: 4}") as CborMap
+        mapRemove.remove(CborInteger(3))
+        assertEquals("a10102", Cbor.DEFAULT.encodeToByteArray(mapRemove).toHexString())
+
+        val mapClear = CborDiagnosticNotation.parse("{_2 1: 2}") as CborMap
+        mapClear.clear()
+        assertEquals("a0", Cbor.DEFAULT.encodeToByteArray(mapClear).toHexString())
+
+        val mapNested = CborDiagnosticNotation.parse("{_0 1: [2]}") as CborMap
+        (mapNested[CborInteger(1)] as CborArray).add(CborInteger(3))
+        assertEquals("a101820203", Cbor.DEFAULT.encodeToByteArray(mapNested).toHexString())
+    }
+
+    @Test
+    fun `512-deep KEEP_ALL duplicate-key maps splice linearly and invalidate wire slices on mutation`() {
+        val depth = 512
+        val keepAllCfg =
+            CborDecoderConfig(
+                maxNestingDepth = 2048,
+                duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_ALL,
+            )
+
+        // Payload-bearing 512-deep duplicate-key maps {1: h'<256B>', 1: {1: h'<256B>', 1: ...}}
+        val payload256 = ByteArray(256) { ((it * 7) and 0xff).toByte() }
+        val payloadHex = payload256.toHexString()
+        val sb = StringBuilder(depth * (payloadHex.length + 18) + 8)
+        repeat(depth) { sb.append("{1: h'").append(payloadHex).append("', 1: ") }
+        sb.append("99")
+        repeat(depth) { sb.append('}') }
+
+        val root = Cbor.parseDiagnostic(sb.toString(), keepAllCfg) as CborMap
+        val encoded = Cbor.DEFAULT.encodeToByteArray(root)
+        val redecoded = Cbor.decodeFull(encoded, keepAllCfg) as CborMap
+        assertEquals(2, redecoded.entryPairs.size)
+        assertContentEquals(payload256, (redecoded.entryPairs[0].second as CborByteString).toByteArray())
+
+        // Wrapped nested KEEP_ALL maps (tagged and array-wrapped) splice accurately into outer KEEP_ALL map
+        val wrappedDiag = "{1: 42({1: 10, 1: 20}), 1: [{1: 30, 1: 40}]}"
+        val wrappedMap = Cbor.parseDiagnostic(wrappedDiag, keepAllCfg)
+        assertEquals("a201d82aa2010a01140181a201181e011828", Cbor.DEFAULT.encodeToByteArray(wrappedMap).toHexString())
+        assertEquals(wrappedDiag, wrappedMap.toDiagnosticNotation())
+
+        // Direct mutation of a KEEP_ALL map clears rawWire and headerWidthIndicator
+        val allowDupEncoder = CborEncoderConfig(allowDuplicateMapKeys = true)
+        val mutableDup = Cbor.parseDiagnostic("{_0 1: 10, 1: 20}", keepAllCfg) as CborMap
+        assertEquals("b802010a0114", Cbor.DEFAULT.encodeToByteArray(mutableDup).toHexString())
+        mutableDup[CborInteger(2)] = CborInteger(30)
+        assertEquals("a3010a011402181e", Cbor.encodeToByteArray(mutableDup, allowDupEncoder).toHexString())
+        mutableDup.remove(CborInteger(1))
+        assertEquals("a102181e", Cbor.DEFAULT.encodeToByteArray(mutableDup).toHexString())
+
+        // Mutating a nested child container inside a KEEP_ALL map invalidates the parent rawWire slice
+        val nestedChildDup = Cbor.parseDiagnostic("{1: [10], 1: [20]}", keepAllCfg) as CborMap
+        assertEquals("a201810a018114", Cbor.DEFAULT.encodeToByteArray(nestedChildDup).toHexString())
+        (nestedChildDup[CborInteger(1)] as CborArray).add(CborInteger(21))
+        assertEquals("a201810a01821415", Cbor.encodeToByteArray(nestedChildDup, allowDupEncoder).toHexString())
+    }
+
+    @Test
+    fun `STRICT and canonical decoder profiles validate diagnostic notation in flight`() {
+        // STRICT rejects non-byte-string bignum tags, nested bignum tags, and duplicate keys
+        val strictRejects =
+            listOf(
+                "2(\"not-bstr\")",
+                "3(42)",
+                "2([1])",
+                "2({1: 2})",
+                "2(2(h'01'))",
+                "3(2(h'01'))",
+                "2(DT'2020-01-01T00:00:00Z')",
+                "{1: 1, 1: 2}",
+                "{0.0: 1, -0.0: 2}",
+            )
+        for (bad in strictRejects) {
+            assertFailsWith<CborException>("Expected STRICT rejection for <$bad>") {
+                Cbor.parseDiagnostic(bad, CborDecoderConfig.STRICT)
+            }
+        }
+
+        // STRICT accepts indefinite lengths, non-minimal bignum byte strings, non-preferred widths, non-canonical NaNs, and unsorted keys
+        val strictAccepts =
+            listOf(
+                "[_ 1, 2]",
+                "{_ 1: 2}",
+                "(_ h'01')",
+                "2(h'')",
+                "2(h'00')",
+                "2(h'05')",
+                "1_0",
+                "[_0 1]",
+                "{_0 2: 1, 1: 2}",
+                "NaN_3",
+                "float'7c01'",
+            )
+        for (ok in strictAccepts) {
+            assertNotNull(Cbor.parseDiagnostic(ok, CborDecoderConfig.STRICT), "Expected STRICT acceptance for <$ok>")
+        }
+
+        // CORE_DETERMINISTIC & LENGTH_FIRST_CANONICAL shared rejections
+        val canonicalRejects =
+            listOf(
+                // Indefinite lengths
+                "[_ 1, 2]",
+                "{_ 1: 2}",
+                "(_ h'01')",
+                "(_ \"a\")",
+                "''_",
+                "\"\"_",
+                // Overlong _0.._3 widths across scalars, tags, strings, concat strings, containers, and outer << >>
+                "0_0",
+                "23_0",
+                "255_1",
+                "65535_2",
+                "-1_0",
+                "-24_0",
+                "1_0(0)",
+                "23_0(\"a\")",
+                "h'01'_0",
+                "(h'01' h'02'_0)",
+                "\"a\"_0",
+                "(\"a\" \"b\"_0)",
+                "[_0 ]",
+                "[_0 1]",
+                "{_0 }",
+                "{_0 1: 2}",
+                "<< 1 >>_0",
+                // Non-preferred float widths
+                "0.0_2",
+                "0.0_3",
+                "-0.0_3",
+                "1.5_2",
+                "1.5_3",
+                "100000.0_3",
+                "Infinity_2",
+                "-Infinity_3",
+                "float'3fc00000'",
+                "float'3ff8000000000000'",
+                // Non-canonical NaNs (wrong width, payload bits, sign bit, signaling NaN)
+                "NaN_2",
+                "NaN_3",
+                "float'7e01'",
+                "float'fe00'",
+                "float'7c01'",
+                "float'7fc00000'",
+                "float'7ff8000000000000'",
+                // -0.0 anywhere inside map keys
+                "{-0.0: 1}",
+                "{[-0.0]: 1}",
+                "{{\"k\": -0.0}: 1}",
+                // Non-minimal bignums (<= 8 bytes or leading zero byte)
+                "2(h'')",
+                "3(h'')",
+                "2(h'01')",
+                "2(h'ffffffffffffffff')",
+                "2(h'000102030405060708')",
+                "3(h'000102030405060708')",
+                // Duplicate keys (including canonical float equivalence)
+                "{1: 1, 1: 2}",
+            )
+        for (bad in canonicalRejects) {
+            assertFailsWith<CborException>("Expected CORE_DETERMINISTIC rejection for <$bad>") {
+                Cbor.CORE_DETERMINISTIC.parseDiagnostic(bad)
+            }
+            assertFailsWith<CborException>("Expected LENGTH_FIRST_CANONICAL rejection for <$bad>") {
+                Cbor.LENGTH_FIRST_CANONICAL.parseDiagnostic(bad)
+            }
+        }
+
+        // Canonical positive cases (preferred explicit widths, -0.0 in map values, minimal 9-byte bignums, opaque << >>)
+        val canonicalAccepts =
+            listOf(
+                "24_0",
+                "256_1",
+                "65536_2",
+                "4294967296_3",
+                "-25_0",
+                "1.5_1",
+                "100000.0_2",
+                "float'47c35000'",
+                "0.1_3",
+                "NaN_1",
+                "float'7e00'",
+                "Infinity_1",
+                "-Infinity_1",
+                "{\"a\": -0.0}",
+                "{1: [-0.0]}",
+                "2(h'010000000000000000')",
+                "18446744073709551616",
+                "<< [_0 1], 1.5_3, {2: 1, 1: 2} >>",
+            )
+        for (ok in canonicalAccepts) {
+            assertNotNull(Cbor.CORE_DETERMINISTIC.parseDiagnostic(ok), "Expected CORE_DETERMINISTIC acceptance for <$ok>")
+            assertNotNull(Cbor.LENGTH_FIRST_CANONICAL.parseDiagnostic(ok), "Expected LENGTH_FIRST_CANONICAL acceptance for <$ok>")
+        }
+
+        // RFC 8949 §4.2.1 bytewise lexicographic vs RFC 7049 §3.9 length-first divergence:
+        // 256 encodes as 0x190100 (3 bytes, first byte 0x19) while "a" encodes as 0x6161 (2 bytes, first byte 0x61).
+        assertNotNull(Cbor.CORE_DETERMINISTIC.parseDiagnostic("{256: 1, \"a\": 2}"))
+        assertFailsWith<CborException> { Cbor.CORE_DETERMINISTIC.parseDiagnostic("{\"a\": 2, 256: 1}") }
+
+        assertNotNull(Cbor.LENGTH_FIRST_CANONICAL.parseDiagnostic("{\"a\": 2, 256: 1}"))
+        assertFailsWith<CborException> { Cbor.LENGTH_FIRST_CANONICAL.parseDiagnostic("{256: 1, \"a\": 2}") }
+
+        // Standalone mapOrderValidation with requireCanonicalNaN = false compares exact NaN bit patterns
+        val rawOrderCfg =
+            CborDecoderConfig(
+                mapOrderValidation = CanonicalSortOrder.CORE_DETERMINISTIC,
+                requireCanonicalNaN = false,
+            )
+        assertNotNull(Cbor.parseDiagnostic("{float'7e01': 1, float'7e02': 2}", rawOrderCfg))
+        assertFailsWith<CborException> { Cbor.parseDiagnostic("{float'7e02': 1, float'7e01': 2}", rawOrderCfg) }
     }
 }

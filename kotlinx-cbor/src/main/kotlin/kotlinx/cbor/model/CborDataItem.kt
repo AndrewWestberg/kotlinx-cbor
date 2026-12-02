@@ -47,6 +47,10 @@ public sealed class CborDataItem protected constructor(
     internal open val hasRawWire: Boolean
         get() = false
 
+    @get:JvmSynthetic
+    internal val hasBackingWireSlice: Boolean
+        get() = (flags and MAJOR_TYPE_MASK) in 2..5 && hasRawWire
+
     @JvmSynthetic
     internal open fun isMultiSlabRawWire(): Boolean = false
 
@@ -71,6 +75,13 @@ public sealed class CborDataItem protected constructor(
 
     @JvmSynthetic
     internal open fun clearRawWire() {}
+
+    @JvmSynthetic
+    internal open fun rebaseRawWire(
+        wire: Any?,
+        offset: Int,
+        length: Int,
+    ) {}
 
     @JvmSynthetic
     internal open fun writeRawWireToByteArray(
@@ -190,6 +201,9 @@ public sealed class CborDataItem protected constructor(
 
     private fun hasLocalOrParentState(): Boolean {
         if (hasRawWire || (flags and (FLAG_RAW_SLICE_LOCKED or FLAG_HAS_CACHED_HASH)) != 0) return true
+        if ((this is CborArray && headerWidthIndicator >= 0) || (this is CborMap && headerWidthIndicator >= 0)) {
+            return true
+        }
         val state = parentStateOrNull() ?: return false
         return state is CborDataItem || (state is ContainerAux && state.cachedParents != null)
     }
@@ -350,12 +364,19 @@ public sealed class CborDataItem protected constructor(
         }
     }
 
+    private fun hasHeaderWidthIndicator(): Boolean =
+        when (this) {
+            is CborArray -> headerWidthIndicator >= 0
+            is CborMap -> headerWidthIndicator >= 0
+            else -> false
+        }
+
     private fun inspectSubtreeChild(
         root: CborDataItem,
         child: CborDataItem,
         pending: ArrayDeque<CborDataItem>?,
     ): ArrayDeque<CborDataItem>? {
-        if (child.canPropagateInvalidation() && child.addCachedParent(root) && !child.hasRawWire) {
+        if (child.canPropagateInvalidation() && child.addCachedParent(root) && !child.hasRawWire && !child.hasHeaderWidthIndicator()) {
             val queue = pending ?: ArrayDeque()
             queue.addLast(child)
             return queue
@@ -403,8 +424,11 @@ public sealed class CborDataItem protected constructor(
             }
         node.flags = node.flags and (FLAG_RAW_SLICE_LOCKED or FLAG_HAS_CACHED_HASH).inv()
         node.clearRawWire()
-        if (node is CborMap) {
+        if (node is CborArray) {
+            node.headerWidthIndicator = -1
+        } else if (node is CborMap) {
             node.clearPlainKeyCache()
+            node.headerWidthIndicator = -1
         }
         var q = queue
         when (parents) {

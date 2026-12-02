@@ -264,21 +264,23 @@ class SealedHierarchyAndTypedBuildersTest {
         assertEquals(777, decoded.getInt(-5L))
         assertEquals(99uL, decoded.getMap("sub").getULong(42L))
 
-        // Nullable getters return null on missing keys, CborSimpleValue.NULL, wrong types, and overflow
+        // Nullable getters return null only for missing keys, indices >= size, or untagged NULL / UNDEFINED
         assertNull(decoded.getIntOrNull("missing"))
         assertNull(decoded.getStringOrNull("nullVal"))
         assertNull(decoded.getBooleanOrNull("nullVal"))
-        assertNull(decoded.getIntOrNull("text"))
-        assertNull(decoded.getIntOrNull("ulong"))
-        assertNull(decoded.getULongOrNull("long"))
+        assertFailsWith<CborException> { decoded.getIntOrNull("text") }
+        assertFailsWith<CborException> { decoded.getIntOrNull("ulong") }
+        assertFailsWith<CborException> { decoded.getULongOrNull("long") }
         assertNull(decoded.getStringOrNull(999L))
 
-        // Strict getters throw CborException on missing/wrong-type and ArithmeticException on numeric overflow
+        // Strict getters throw CborException on missing/wrong-type and numeric overflow; *ValueExact() keeps ArithmeticException
         assertFailsWith<CborException> { decoded.getInt("missing") }
         assertFailsWith<CborException> { decoded.getInt("nullVal") }
         assertFailsWith<CborException> { decoded.getInt("text") }
-        assertFailsWith<ArithmeticException> { decoded.getInt("ulong") }
-        assertFailsWith<ArithmeticException> { decoded.getULong("long") }
+        assertFailsWith<CborException> { decoded.getInt("ulong") }
+        assertFailsWith<CborException> { decoded.getULong("long") }
+        assertFailsWith<ArithmeticException> { (decoded["ulong"] as CborInteger).intValueExact() }
+        assertFailsWith<ArithmeticException> { (decoded["long"] as CborInteger).ulongValueExact() }
 
         val arr = decoded.getArray("arr")
         assertTrue(arr.getBoolean(0))
@@ -298,10 +300,11 @@ class SealedHierarchyAndTypedBuildersTest {
         assertNull(arr.getStringOrNull(14))
         assertNull(arr.getBooleanOrNull(15))
         assertNull(arr.getIntOrNull(99))
-        assertNull(arr.getIntOrNull(-1))
-        assertFailsWith<IndexOutOfBoundsException> { arr.getInt(99) }
+        assertFailsWith<CborException> { arr.getIntOrNull(-1) }
+        assertFailsWith<CborException> { arr.getInt(99) }
+        assertFailsWith<IndexOutOfBoundsException> { arr[99] }
         assertFailsWith<CborException> { arr.getInt(12) }
-        assertFailsWith<ArithmeticException> { arr.getInt(8) }
+        assertFailsWith<CborException> { arr.getInt(8) }
 
         // Remove by String and Long keys
         assertEquals(CborTextString("by-long-key"), decoded.remove(1L))

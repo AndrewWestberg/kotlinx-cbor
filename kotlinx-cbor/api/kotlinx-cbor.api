@@ -98,6 +98,10 @@ public final class kotlinx/cbor/Cbor {
 	public static final fun formatDiagnostic (Lkotlinx/cbor/model/CborDataItem;Z)Ljava/lang/String;
 	public static final fun formatDiagnostic (Lkotlinx/cbor/model/CborDataItem;ZZ)Ljava/lang/String;
 	public static synthetic fun formatDiagnostic$default (Lkotlinx/cbor/model/CborDataItem;ZZILjava/lang/Object;)Ljava/lang/String;
+	public static final fun formatDiagnosticSequence (Ljava/lang/Iterable;)Ljava/lang/String;
+	public static final fun formatDiagnosticSequence (Ljava/lang/Iterable;Z)Ljava/lang/String;
+	public static final fun formatDiagnosticSequence (Ljava/lang/Iterable;ZZ)Ljava/lang/String;
+	public static synthetic fun formatDiagnosticSequence$default (Ljava/lang/Iterable;ZZILjava/lang/Object;)Ljava/lang/String;
 	public final synthetic fun invoke (Lkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/CborEncoderConfig;)Lkotlinx/cbor/CborCodec;
 	public static synthetic fun invoke$default (Lkotlinx/cbor/Cbor;Lkotlinx/cbor/CborDecoderConfig;Lkotlinx/cbor/CborEncoderConfig;ILjava/lang/Object;)Lkotlinx/cbor/CborCodec;
 	public static final fun isRawSliceLocked (Lkotlinx/cbor/model/CborDataItem;)Z
@@ -277,6 +281,10 @@ public final class kotlinx/cbor/CborCodec {
 	public final fun formatDiagnostic (Lkotlinx/cbor/model/CborDataItem;Z)Ljava/lang/String;
 	public final fun formatDiagnostic (Lkotlinx/cbor/model/CborDataItem;ZZ)Ljava/lang/String;
 	public static synthetic fun formatDiagnostic$default (Lkotlinx/cbor/CborCodec;Lkotlinx/cbor/model/CborDataItem;ZZILjava/lang/Object;)Ljava/lang/String;
+	public final fun formatDiagnosticSequence (Ljava/lang/Iterable;)Ljava/lang/String;
+	public final fun formatDiagnosticSequence (Ljava/lang/Iterable;Z)Ljava/lang/String;
+	public final fun formatDiagnosticSequence (Ljava/lang/Iterable;ZZ)Ljava/lang/String;
+	public static synthetic fun formatDiagnosticSequence$default (Lkotlinx/cbor/CborCodec;Ljava/lang/Iterable;ZZILjava/lang/Object;)Ljava/lang/String;
 	public final fun getDecoderConfig ()Lkotlinx/cbor/CborDecoderConfig;
 	public final fun getEncoderConfig ()Lkotlinx/cbor/CborEncoderConfig;
 	public final fun parseDiagnostic (Ljava/lang/String;)Lkotlinx/cbor/model/CborDataItem;
@@ -998,10 +1006,14 @@ public final class kotlinx/cbor/ktx/CborArrayBuilder {
 	public static synthetic fun addArray$default (Lkotlinx/cbor/ktx/CborArrayBuilder;Lkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Z
 	public final fun addMap (Lkotlin/jvm/functions/Function1;)Z
 	public final fun addMap (Lkotlinx/cbor/CanonicalSortOrder;Lkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Z
+	public final fun addMap (Lkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Z
+	public final fun addMap (Lkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Z
 	public final fun addMap (ZLkotlin/jvm/functions/Function1;)Z
 	public final fun addMap (ZLkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Z
 	public final fun addMap (ZLkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Z
 	public static synthetic fun addMap$default (Lkotlinx/cbor/ktx/CborArrayBuilder;Lkotlinx/cbor/CanonicalSortOrder;Lkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Z
+	public static synthetic fun addMap$default (Lkotlinx/cbor/ktx/CborArrayBuilder;Lkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Z
+	public static synthetic fun addMap$default (Lkotlinx/cbor/ktx/CborArrayBuilder;Lkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Z
 	public static synthetic fun addMap$default (Lkotlinx/cbor/ktx/CborArrayBuilder;ZLkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Z
 	public final fun addNull ()Z
 	public final fun addNull (Lkotlinx/cbor/model/CborTag;)Z
@@ -1022,15 +1034,40 @@ public final class kotlinx/cbor/ktx/CborKtxKt {
 	public static final fun cborMap (Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborMap;
 	public static final fun cborMap (Lkotlinx/cbor/CanonicalSortOrder;Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborMap;
 	public static final fun cborMap (Lkotlinx/cbor/CanonicalSortOrder;Lkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborMap;
+	public static final fun cborMap (Lkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborMap;
+	public static final fun cborMap (Lkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborMap;
 	public static final fun cborMap (ZLkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborMap;
 	public static final fun cborMap (ZLkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborMap;
 	public static final fun cborMap (ZLkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborMap;
 	public static synthetic fun cborMap$default (Lkotlinx/cbor/CanonicalSortOrder;Lkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborMap;
+	public static synthetic fun cborMap$default (Lkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborMap;
+	public static synthetic fun cborMap$default (Lkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborMap;
 	public static synthetic fun cborMap$default (ZLkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborMap;
 }
 
 public final class kotlinx/cbor/ktx/CborMapBuilder {
 	public final fun add (Lkotlin/Pair;)V
+	public final fun put (IB)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (IBLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (ID)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (IDLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (IF)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (IFLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (II)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (IILkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (IJ)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (IJLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (ILjava/lang/String;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (ILjava/lang/String;Lkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (ILjava/math/BigInteger;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (ILjava/math/BigInteger;Lkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (ILkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (IS)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (ISLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (IZ)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (IZLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (I[B)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (I[BLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun put (JB)Lkotlinx/cbor/model/CborDataItem;
 	public final fun put (JBLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun put (JD)Lkotlinx/cbor/model/CborDataItem;
@@ -1094,6 +1131,16 @@ public final class kotlinx/cbor/ktx/CborMapBuilder {
 	public final fun put (Lkotlinx/cbor/model/CborDataItem;ZLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun put (Lkotlinx/cbor/model/CborDataItem;[B)Lkotlinx/cbor/model/CborDataItem;
 	public final fun put (Lkotlinx/cbor/model/CborDataItem;[BLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Lkotlinx/cbor/ktx/CborMapBuilder;IBLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Lkotlinx/cbor/ktx/CborMapBuilder;IDLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Lkotlinx/cbor/ktx/CborMapBuilder;IFLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Lkotlinx/cbor/ktx/CborMapBuilder;IILkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Lkotlinx/cbor/ktx/CborMapBuilder;IJLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Lkotlinx/cbor/ktx/CborMapBuilder;ILjava/lang/String;Lkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Lkotlinx/cbor/ktx/CborMapBuilder;ILjava/math/BigInteger;Lkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Lkotlinx/cbor/ktx/CborMapBuilder;ISLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Lkotlinx/cbor/ktx/CborMapBuilder;IZLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Lkotlinx/cbor/ktx/CborMapBuilder;I[BLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun put$default (Lkotlinx/cbor/ktx/CborMapBuilder;JBLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun put$default (Lkotlinx/cbor/ktx/CborMapBuilder;JDLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun put$default (Lkotlinx/cbor/ktx/CborMapBuilder;JFLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
@@ -1124,32 +1171,101 @@ public final class kotlinx/cbor/ktx/CborMapBuilder {
 	public static synthetic fun put$default (Lkotlinx/cbor/ktx/CborMapBuilder;Lkotlinx/cbor/model/CborDataItem;SLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun put$default (Lkotlinx/cbor/ktx/CborMapBuilder;Lkotlinx/cbor/model/CborDataItem;ZLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun put$default (Lkotlinx/cbor/ktx/CborMapBuilder;Lkotlinx/cbor/model/CborDataItem;[BLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-4PLdz1A (JLkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-6Lj51g4 (IBLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-6Lj51g4$default (Lkotlinx/cbor/ktx/CborMapBuilder;IBLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-E0BElUM (JBLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-E0BElUM (JDLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-E0BElUM (JFLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-E0BElUM (JILkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-E0BElUM (JJLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-E0BElUM (JLjava/lang/String;Lkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-E0BElUM (JLjava/math/BigInteger;Lkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-E0BElUM (JSLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-E0BElUM (JZLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-E0BElUM (J[BLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-E0BElUM$default (Lkotlinx/cbor/ktx/CborMapBuilder;JBLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-E0BElUM$default (Lkotlinx/cbor/ktx/CborMapBuilder;JDLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-E0BElUM$default (Lkotlinx/cbor/ktx/CborMapBuilder;JFLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-E0BElUM$default (Lkotlinx/cbor/ktx/CborMapBuilder;JILkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-E0BElUM$default (Lkotlinx/cbor/ktx/CborMapBuilder;JJLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-E0BElUM$default (Lkotlinx/cbor/ktx/CborMapBuilder;JLjava/lang/String;Lkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-E0BElUM$default (Lkotlinx/cbor/ktx/CborMapBuilder;JLjava/math/BigInteger;Lkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-E0BElUM$default (Lkotlinx/cbor/ktx/CborMapBuilder;JSLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-E0BElUM$default (Lkotlinx/cbor/ktx/CborMapBuilder;JZLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-E0BElUM$default (Lkotlinx/cbor/ktx/CborMapBuilder;J[BLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OsBMiQA (IILkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
 	public final synthetic fun put-OsBMiQA (JILkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
 	public final synthetic fun put-OsBMiQA (Ljava/lang/String;ILkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
 	public final synthetic fun put-OsBMiQA (Lkotlinx/cbor/model/CborDataItem;ILkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OsBMiQA$default (Lkotlinx/cbor/ktx/CborMapBuilder;IILkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun put-OsBMiQA$default (Lkotlinx/cbor/ktx/CborMapBuilder;JILkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun put-OsBMiQA$default (Lkotlinx/cbor/ktx/CborMapBuilder;Ljava/lang/String;ILkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun put-OsBMiQA$default (Lkotlinx/cbor/ktx/CborMapBuilder;Lkotlinx/cbor/model/CborDataItem;ILkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OzbTU-A (IBLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OzbTU-A (IDLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OzbTU-A (IFLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OzbTU-A (IILkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OzbTU-A (IJLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OzbTU-A (ILjava/lang/String;Lkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OzbTU-A (ILjava/math/BigInteger;Lkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OzbTU-A (ISLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OzbTU-A (IZLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OzbTU-A (I[BLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OzbTU-A$default (Lkotlinx/cbor/ktx/CborMapBuilder;IBLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OzbTU-A$default (Lkotlinx/cbor/ktx/CborMapBuilder;IDLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OzbTU-A$default (Lkotlinx/cbor/ktx/CborMapBuilder;IFLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OzbTU-A$default (Lkotlinx/cbor/ktx/CborMapBuilder;IILkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OzbTU-A$default (Lkotlinx/cbor/ktx/CborMapBuilder;IJLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OzbTU-A$default (Lkotlinx/cbor/ktx/CborMapBuilder;ILjava/lang/String;Lkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OzbTU-A$default (Lkotlinx/cbor/ktx/CborMapBuilder;ILjava/math/BigInteger;Lkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OzbTU-A$default (Lkotlinx/cbor/ktx/CborMapBuilder;ISLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OzbTU-A$default (Lkotlinx/cbor/ktx/CborMapBuilder;IZLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OzbTU-A$default (Lkotlinx/cbor/ktx/CborMapBuilder;I[BLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-VpqY9s0 (ISLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-VpqY9s0$default (Lkotlinx/cbor/ktx/CborMapBuilder;ISLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-ZNE2v38 (JBLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-ZNE2v38$default (Lkotlinx/cbor/ktx/CborMapBuilder;JBLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-Zo7BePA (IBLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
 	public final synthetic fun put-Zo7BePA (JBLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
 	public final synthetic fun put-Zo7BePA (Ljava/lang/String;BLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
 	public final synthetic fun put-Zo7BePA (Lkotlinx/cbor/model/CborDataItem;BLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-Zo7BePA$default (Lkotlinx/cbor/ktx/CborMapBuilder;IBLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun put-Zo7BePA$default (Lkotlinx/cbor/ktx/CborMapBuilder;JBLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun put-Zo7BePA$default (Lkotlinx/cbor/ktx/CborMapBuilder;Ljava/lang/String;BLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun put-Zo7BePA$default (Lkotlinx/cbor/ktx/CborMapBuilder;Lkotlinx/cbor/model/CborDataItem;BLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-a8uFLkw (IJLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-a8uFLkw$default (Lkotlinx/cbor/ktx/CborMapBuilder;IJLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-j4JL-BM (JILkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-j4JL-BM$default (Lkotlinx/cbor/ktx/CborMapBuilder;JILkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-qEOnv9Y (ISLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
 	public final synthetic fun put-qEOnv9Y (JSLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
 	public final synthetic fun put-qEOnv9Y (Ljava/lang/String;SLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
 	public final synthetic fun put-qEOnv9Y (Lkotlinx/cbor/model/CborDataItem;SLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-qEOnv9Y$default (Lkotlinx/cbor/ktx/CborMapBuilder;ISLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun put-qEOnv9Y$default (Lkotlinx/cbor/ktx/CborMapBuilder;JSLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun put-qEOnv9Y$default (Lkotlinx/cbor/ktx/CborMapBuilder;Ljava/lang/String;SLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun put-qEOnv9Y$default (Lkotlinx/cbor/ktx/CborMapBuilder;Lkotlinx/cbor/model/CborDataItem;SLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-qim9Vi0 (ILkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-t3GQkyU (IILkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-t3GQkyU$default (Lkotlinx/cbor/ktx/CborMapBuilder;IILkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-twO9MuI (JJLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-twO9MuI$default (Lkotlinx/cbor/ktx/CborMapBuilder;JJLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-wpwAYZ4 (JSLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-wpwAYZ4$default (Lkotlinx/cbor/ktx/CborMapBuilder;JSLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-z13BHRw (IJLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
 	public final synthetic fun put-z13BHRw (JJLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
 	public final synthetic fun put-z13BHRw (Ljava/lang/String;JLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
 	public final synthetic fun put-z13BHRw (Lkotlinx/cbor/model/CborDataItem;JLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-z13BHRw$default (Lkotlinx/cbor/ktx/CborMapBuilder;IJLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun put-z13BHRw$default (Lkotlinx/cbor/ktx/CborMapBuilder;JJLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun put-z13BHRw$default (Lkotlinx/cbor/ktx/CborMapBuilder;Ljava/lang/String;JLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun put-z13BHRw$default (Lkotlinx/cbor/ktx/CborMapBuilder;Lkotlinx/cbor/model/CborDataItem;JLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putAll (Ljava/lang/Iterable;)V
 	public final fun putAll (Ljava/util/Map;)V
+	public final fun putArray (ILkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putArray (ILkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putArray (ILkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putArray (JLkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putArray (JLkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putArray (JLkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
@@ -1159,48 +1275,148 @@ public final class kotlinx/cbor/ktx/CborMapBuilder {
 	public final fun putArray (Lkotlinx/cbor/model/CborDataItem;Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putArray (Lkotlinx/cbor/model/CborDataItem;Lkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putArray (Lkotlinx/cbor/model/CborDataItem;Lkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putArray$default (Lkotlinx/cbor/ktx/CborMapBuilder;ILkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun putArray$default (Lkotlinx/cbor/ktx/CborMapBuilder;JLkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun putArray$default (Lkotlinx/cbor/ktx/CborMapBuilder;Ljava/lang/String;Lkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun putArray$default (Lkotlinx/cbor/ktx/CborMapBuilder;Lkotlinx/cbor/model/CborDataItem;Lkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putArray-SGjrQA4 (ILkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putArray-SGjrQA4$default (Lkotlinx/cbor/ktx/CborMapBuilder;ILkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putArray-v3sQxsQ (JLkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putArray-v3sQxsQ$default (Lkotlinx/cbor/ktx/CborMapBuilder;JLkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putMap (ILkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putMap (ILkotlinx/cbor/CanonicalSortOrder;Lkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putMap (ILkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putMap (ILkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putMap (IZLkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putMap (IZLkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putMap (IZLkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putMap (JLkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putMap (JLkotlinx/cbor/CanonicalSortOrder;Lkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putMap (JLkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putMap (JLkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putMap (JZLkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putMap (JZLkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putMap (JZLkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putMap (Ljava/lang/String;Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putMap (Ljava/lang/String;Lkotlinx/cbor/CanonicalSortOrder;Lkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putMap (Ljava/lang/String;Lkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putMap (Ljava/lang/String;Lkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putMap (Ljava/lang/String;ZLkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putMap (Ljava/lang/String;ZLkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putMap (Ljava/lang/String;ZLkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putMap (Lkotlinx/cbor/model/CborDataItem;Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putMap (Lkotlinx/cbor/model/CborDataItem;Lkotlinx/cbor/CanonicalSortOrder;Lkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putMap (Lkotlinx/cbor/model/CborDataItem;Lkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putMap (Lkotlinx/cbor/model/CborDataItem;Lkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putMap (Lkotlinx/cbor/model/CborDataItem;ZLkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putMap (Lkotlinx/cbor/model/CborDataItem;ZLkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putMap (Lkotlinx/cbor/model/CborDataItem;ZLkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap$default (Lkotlinx/cbor/ktx/CborMapBuilder;ILkotlinx/cbor/CanonicalSortOrder;Lkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap$default (Lkotlinx/cbor/ktx/CborMapBuilder;ILkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap$default (Lkotlinx/cbor/ktx/CborMapBuilder;ILkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap$default (Lkotlinx/cbor/ktx/CborMapBuilder;IZLkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun putMap$default (Lkotlinx/cbor/ktx/CborMapBuilder;JLkotlinx/cbor/CanonicalSortOrder;Lkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap$default (Lkotlinx/cbor/ktx/CborMapBuilder;JLkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap$default (Lkotlinx/cbor/ktx/CborMapBuilder;JLkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun putMap$default (Lkotlinx/cbor/ktx/CborMapBuilder;JZLkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun putMap$default (Lkotlinx/cbor/ktx/CborMapBuilder;Ljava/lang/String;Lkotlinx/cbor/CanonicalSortOrder;Lkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap$default (Lkotlinx/cbor/ktx/CborMapBuilder;Ljava/lang/String;Lkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap$default (Lkotlinx/cbor/ktx/CborMapBuilder;Ljava/lang/String;Lkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun putMap$default (Lkotlinx/cbor/ktx/CborMapBuilder;Ljava/lang/String;ZLkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun putMap$default (Lkotlinx/cbor/ktx/CborMapBuilder;Lkotlinx/cbor/model/CborDataItem;Lkotlinx/cbor/CanonicalSortOrder;Lkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap$default (Lkotlinx/cbor/ktx/CborMapBuilder;Lkotlinx/cbor/model/CborDataItem;Lkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap$default (Lkotlinx/cbor/ktx/CborMapBuilder;Lkotlinx/cbor/model/CborDataItem;Lkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun putMap$default (Lkotlinx/cbor/ktx/CborMapBuilder;Lkotlinx/cbor/model/CborDataItem;ZLkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putMap-E0BElUM (JLkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap-E0BElUM$default (Lkotlinx/cbor/ktx/CborMapBuilder;JLkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putMap-OzbTU-A (ILkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap-OzbTU-A$default (Lkotlinx/cbor/ktx/CborMapBuilder;ILkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putMap-R4QgNNg (JZLkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap-R4QgNNg$default (Lkotlinx/cbor/ktx/CborMapBuilder;JZLkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putMap-SGjrQA4 (ILkotlinx/cbor/CanonicalSortOrder;Lkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putMap-SGjrQA4 (ILkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap-SGjrQA4$default (Lkotlinx/cbor/ktx/CborMapBuilder;ILkotlinx/cbor/CanonicalSortOrder;Lkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap-SGjrQA4$default (Lkotlinx/cbor/ktx/CborMapBuilder;ILkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putMap-iyaXS9w (IZLkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap-iyaXS9w$default (Lkotlinx/cbor/ktx/CborMapBuilder;IZLkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putMap-v3sQxsQ (JLkotlinx/cbor/CanonicalSortOrder;Lkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putMap-v3sQxsQ (JLkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap-v3sQxsQ$default (Lkotlinx/cbor/ktx/CborMapBuilder;JLkotlinx/cbor/CanonicalSortOrder;Lkotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap-v3sQxsQ$default (Lkotlinx/cbor/ktx/CborMapBuilder;JLkotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putNull (I)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putNull (ILkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putNull (J)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putNull (JLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putNull (Ljava/lang/String;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putNull (Ljava/lang/String;Lkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putNull (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putNull (Lkotlinx/cbor/model/CborDataItem;Lkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putNull$default (Lkotlinx/cbor/ktx/CborMapBuilder;ILkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun putNull$default (Lkotlinx/cbor/ktx/CborMapBuilder;JLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun putNull$default (Lkotlinx/cbor/ktx/CborMapBuilder;Ljava/lang/String;Lkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun putNull$default (Lkotlinx/cbor/ktx/CborMapBuilder;Lkotlinx/cbor/model/CborDataItem;Lkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putNull-4PLdz1A (JLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putNull-4PLdz1A$default (Lkotlinx/cbor/ktx/CborMapBuilder;JLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putNull-qim9Vi0 (ILkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putNull-qim9Vi0$default (Lkotlinx/cbor/ktx/CborMapBuilder;ILkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUndefined (I)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUndefined (ILkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putUndefined (J)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putUndefined (JLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putUndefined (Ljava/lang/String;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putUndefined (Ljava/lang/String;Lkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putUndefined (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun putUndefined (Lkotlinx/cbor/model/CborDataItem;Lkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUndefined$default (Lkotlinx/cbor/ktx/CborMapBuilder;ILkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun putUndefined$default (Lkotlinx/cbor/ktx/CborMapBuilder;JLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun putUndefined$default (Lkotlinx/cbor/ktx/CborMapBuilder;Ljava/lang/String;Lkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public static synthetic fun putUndefined$default (Lkotlinx/cbor/ktx/CborMapBuilder;Lkotlinx/cbor/model/CborDataItem;Lkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putUndefined-4PLdz1A (JLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUndefined-4PLdz1A$default (Lkotlinx/cbor/ktx/CborMapBuilder;JLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putUndefined-qim9Vi0 (ILkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUndefined-qim9Vi0$default (Lkotlinx/cbor/ktx/CborMapBuilder;ILkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JB)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JBLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JD)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JDLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JF)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JFLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JI)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JILkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JJ)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JJLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JLjava/lang/String;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JLjava/lang/String;Lkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JLjava/math/BigInteger;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JLjava/math/BigInteger;Lkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JLkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JS)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JSLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JZ)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JZLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (J[B)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (J[BLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKey$default (Lkotlinx/cbor/ktx/CborMapBuilder;JBLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKey$default (Lkotlinx/cbor/ktx/CborMapBuilder;JDLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKey$default (Lkotlinx/cbor/ktx/CborMapBuilder;JFLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKey$default (Lkotlinx/cbor/ktx/CborMapBuilder;JILkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKey$default (Lkotlinx/cbor/ktx/CborMapBuilder;JJLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKey$default (Lkotlinx/cbor/ktx/CborMapBuilder;JLjava/lang/String;Lkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKey$default (Lkotlinx/cbor/ktx/CborMapBuilder;JLjava/math/BigInteger;Lkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKey$default (Lkotlinx/cbor/ktx/CborMapBuilder;JSLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKey$default (Lkotlinx/cbor/ktx/CborMapBuilder;JZLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKey$default (Lkotlinx/cbor/ktx/CborMapBuilder;J[BLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun set (IB)V
+	public final fun set (ID)V
+	public final fun set (IF)V
+	public final fun set (II)V
+	public final fun set (IJ)V
+	public final fun set (ILjava/lang/String;)V
+	public final fun set (ILjava/math/BigInteger;)V
+	public final fun set (ILkotlinx/cbor/model/CborDataItem;)V
+	public final fun set (IS)V
+	public final fun set (IZ)V
+	public final fun set (I[B)V
 	public final fun set (JB)V
 	public final fun set (JD)V
 	public final fun set (JF)V
@@ -1234,18 +1450,52 @@ public final class kotlinx/cbor/ktx/CborMapBuilder {
 	public final fun set (Lkotlinx/cbor/model/CborDataItem;S)V
 	public final fun set (Lkotlinx/cbor/model/CborDataItem;Z)V
 	public final fun set (Lkotlinx/cbor/model/CborDataItem;[B)V
+	public final synthetic fun set-2TYgG_w (IJ)V
 	public final synthetic fun set-2TYgG_w (JJ)V
 	public final synthetic fun set-2TYgG_w (Ljava/lang/String;J)V
 	public final synthetic fun set-2TYgG_w (Lkotlinx/cbor/model/CborDataItem;J)V
+	public final synthetic fun set-4PLdz1A (JB)V
+	public final synthetic fun set-4PLdz1A (JD)V
+	public final synthetic fun set-4PLdz1A (JF)V
+	public final synthetic fun set-4PLdz1A (JI)V
+	public final synthetic fun set-4PLdz1A (JJ)V
+	public final synthetic fun set-4PLdz1A (JLjava/lang/String;)V
+	public final synthetic fun set-4PLdz1A (JLjava/math/BigInteger;)V
+	public final synthetic fun set-4PLdz1A (JLkotlinx/cbor/model/CborDataItem;)V
+	public final synthetic fun set-4PLdz1A (JS)V
+	public final synthetic fun set-4PLdz1A (JZ)V
+	public final synthetic fun set-4PLdz1A (J[B)V
+	public final synthetic fun set-8GdB7C8 (JI)V
+	public final synthetic fun set-E2t620U (JS)V
+	public final synthetic fun set-EK-6454 (IB)V
 	public final synthetic fun set-EK-6454 (JB)V
 	public final synthetic fun set-EK-6454 (Ljava/lang/String;B)V
 	public final synthetic fun set-EK-6454 (Lkotlinx/cbor/model/CborDataItem;B)V
+	public final synthetic fun set-GO25_AU (IJ)V
+	public final synthetic fun set-LMfZGw8 (IB)V
+	public final synthetic fun set-PWzV0Is (JJ)V
+	public final synthetic fun set-Qn1smSk (II)V
 	public final synthetic fun set-Qn1smSk (JI)V
 	public final synthetic fun set-Qn1smSk (Ljava/lang/String;I)V
 	public final synthetic fun set-Qn1smSk (Lkotlinx/cbor/model/CborDataItem;I)V
+	public final synthetic fun set-RFc766c (JB)V
+	public final synthetic fun set-feOb9K0 (II)V
+	public final synthetic fun set-i8woANY (IS)V
 	public final synthetic fun set-i8woANY (JS)V
 	public final synthetic fun set-i8woANY (Ljava/lang/String;S)V
 	public final synthetic fun set-i8woANY (Lkotlinx/cbor/model/CborDataItem;S)V
+	public final synthetic fun set-qim9Vi0 (IB)V
+	public final synthetic fun set-qim9Vi0 (ID)V
+	public final synthetic fun set-qim9Vi0 (IF)V
+	public final synthetic fun set-qim9Vi0 (II)V
+	public final synthetic fun set-qim9Vi0 (IJ)V
+	public final synthetic fun set-qim9Vi0 (ILjava/lang/String;)V
+	public final synthetic fun set-qim9Vi0 (ILjava/math/BigInteger;)V
+	public final synthetic fun set-qim9Vi0 (ILkotlinx/cbor/model/CborDataItem;)V
+	public final synthetic fun set-qim9Vi0 (IS)V
+	public final synthetic fun set-qim9Vi0 (IZ)V
+	public final synthetic fun set-qim9Vi0 (I[B)V
+	public final synthetic fun set-s_vtm1Y (IS)V
 }
 
 public final class kotlinx/cbor/model/AdditionalInfo : java/lang/Enum {
@@ -1587,6 +1837,10 @@ public final class kotlinx/cbor/model/CborDiagnosticNotation {
 	public static final fun format (Lkotlinx/cbor/model/CborDataItem;Z)Ljava/lang/String;
 	public static final fun format (Lkotlinx/cbor/model/CborDataItem;ZZ)Ljava/lang/String;
 	public static synthetic fun format$default (Lkotlinx/cbor/model/CborDataItem;ZZILjava/lang/Object;)Ljava/lang/String;
+	public static final fun formatSequence (Ljava/lang/Iterable;)Ljava/lang/String;
+	public static final fun formatSequence (Ljava/lang/Iterable;Z)Ljava/lang/String;
+	public static final fun formatSequence (Ljava/lang/Iterable;ZZ)Ljava/lang/String;
+	public static synthetic fun formatSequence$default (Ljava/lang/Iterable;ZZILjava/lang/Object;)Ljava/lang/String;
 	public static final fun parse (Ljava/lang/String;)Lkotlinx/cbor/model/CborDataItem;
 	public static final fun parse (Ljava/lang/String;I)Lkotlinx/cbor/model/CborDataItem;
 	public static final fun parse (Ljava/lang/String;ILkotlinx/cbor/DuplicateMapKeyPolicy;)Lkotlinx/cbor/model/CborDataItem;
@@ -1605,11 +1859,14 @@ public final class kotlinx/cbor/model/CborDiagnosticNotation {
 public final class kotlinx/cbor/model/CborDiagnosticNotationKt {
 	public static final fun toDiagnosticNotation (Lkotlinx/cbor/model/CborDataItem;ZZ)Ljava/lang/String;
 	public static synthetic fun toDiagnosticNotation$default (Lkotlinx/cbor/model/CborDataItem;ZZILjava/lang/Object;)Ljava/lang/String;
+	public static final fun toDiagnosticNotationSequence (Ljava/lang/Iterable;ZZ)Ljava/lang/String;
+	public static synthetic fun toDiagnosticNotationSequence$default (Ljava/lang/Iterable;ZZILjava/lang/Object;)Ljava/lang/String;
 }
 
 public abstract class kotlinx/cbor/model/CborDiscreteNumber : kotlinx/cbor/model/CborDataItem {
 	public synthetic fun <init> (JZLkotlinx/cbor/model/CborMajorType;Lkotlinx/cbor/model/CborTag;Ljava/lang/Object;ZLkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun byteValueExact ()B
+	public final fun byteValueOrNull ()Ljava/lang/Byte;
 	public fun encodeCbor (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public synthetic fun encodedSize-s-VKNKU ()J
 	public fun equals (Ljava/lang/Object;)Z
@@ -1617,12 +1874,19 @@ public abstract class kotlinx/cbor/model/CborDiscreteNumber : kotlinx/cbor/model
 	public final fun getUlongValue ()J
 	public fun hashCode ()I
 	public final fun intValueExact ()I
+	public final fun intValueOrNull ()Ljava/lang/Integer;
 	public final fun longValueExact ()J
+	public final fun longValueOrNull ()Ljava/lang/Long;
 	public final fun shortValueExact ()S
+	public final fun shortValueOrNull ()Ljava/lang/Short;
 	public final fun ubyteValueExact ()B
+	public final synthetic fun ubyteValueOrNull-7PGSa80 ()Lkotlin/UByte;
 	public final fun uintValueExact ()I
+	public final synthetic fun uintValueOrNull-0hXNFcg ()Lkotlin/UInt;
 	public final fun ulongValueExact ()J
+	public final synthetic fun ulongValueOrNull-6VbMDqA ()Lkotlin/ULong;
 	public final fun ushortValueExact ()S
+	public final synthetic fun ushortValueOrNull-XRpZGF0 ()Lkotlin/UShort;
 }
 
 public final class kotlinx/cbor/model/CborEmbedded {
@@ -1710,6 +1974,8 @@ public final class kotlinx/cbor/model/CborInteger : kotlinx/cbor/model/CborDiscr
 	public static final fun fromBigInteger (Ljava/math/BigInteger;)Lkotlinx/cbor/model/CborDataItem;
 	public static final fun fromBigInteger (Ljava/math/BigInteger;Lkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun getValue ()Ljava/math/BigInteger;
+	public static final fun ofUnsigned (J)Lkotlinx/cbor/model/CborInteger;
+	public static final fun ofUnsigned (JLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborInteger;
 }
 
 public final class kotlinx/cbor/model/CborInteger$Companion {
@@ -1727,6 +1993,9 @@ public final class kotlinx/cbor/model/CborInteger$Companion {
 	public static synthetic fun invoke-qim9Vi0$default (Lkotlinx/cbor/model/CborInteger$Companion;ILkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborInteger;
 	public final synthetic fun invoke-vckuEUM (SLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborInteger;
 	public static synthetic fun invoke-vckuEUM$default (Lkotlinx/cbor/model/CborInteger$Companion;SLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborInteger;
+	public final fun ofUnsigned (J)Lkotlinx/cbor/model/CborInteger;
+	public final fun ofUnsigned (JLkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborInteger;
+	public static synthetic fun ofUnsigned$default (Lkotlinx/cbor/model/CborInteger$Companion;JLkotlinx/cbor/model/CborTag;ILjava/lang/Object;)Lkotlinx/cbor/model/CborInteger;
 }
 
 public final class kotlinx/cbor/model/CborMajorType : java/lang/Enum {
@@ -1759,11 +2028,17 @@ public final class kotlinx/cbor/model/CborMap : kotlinx/cbor/model/CborDataItem,
 	public fun <init> (Ljava/util/Map;Lkotlinx/cbor/model/CborTag;ZLkotlinx/coroutines/flow/Flow;Z)V
 	public synthetic fun <init> (Ljava/util/Map;Lkotlinx/cbor/model/CborTag;ZLkotlinx/coroutines/flow/Flow;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun <init> (Ljava/util/Map;Lkotlinx/cbor/model/CborTag;ZZ)V
+	public final fun asLooseKeyMap ()Ljava/util/Map;
 	public fun clear ()V
+	public final fun containsKey (I)Z
 	public final fun containsKey (J)Z
+	public final fun containsKey (Ljava/lang/Number;)Z
 	public final fun containsKey (Ljava/lang/Object;)Z
 	public final fun containsKey (Ljava/lang/String;)Z
 	public fun containsKey (Lkotlinx/cbor/model/CborDataItem;)Z
+	public final synthetic fun containsKey-VKZWuLQ (J)Z
+	public final synthetic fun containsKey-WZ4Q5Ns (I)Z
+	public final fun containsUnsignedKey (J)Z
 	public final fun containsValue (Ljava/lang/Object;)Z
 	public fun containsValue (Lkotlinx/cbor/model/CborDataItem;)Z
 	public fun encodeCbor (Lkotlinx/cbor/buffer/LongByteBuffer;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -1774,117 +2049,229 @@ public final class kotlinx/cbor/model/CborMap : kotlinx/cbor/model/CborDataItem,
 	public static final fun fromEntries (Ljava/util/List;Lkotlinx/cbor/model/CborTag;)Lkotlinx/cbor/model/CborMap;
 	public static final fun fromEntries (Ljava/util/List;Lkotlinx/cbor/model/CborTag;Z)Lkotlinx/cbor/model/CborMap;
 	public static final fun fromEntries (Ljava/util/List;Lkotlinx/cbor/model/CborTag;ZZ)Lkotlinx/cbor/model/CborMap;
+	public final fun get (I)Lkotlinx/cbor/model/CborDataItem;
 	public final fun get (J)Lkotlinx/cbor/model/CborDataItem;
+	public final fun get (Ljava/lang/Number;)Lkotlinx/cbor/model/CborDataItem;
 	public final synthetic fun get (Ljava/lang/Object;)Ljava/lang/Object;
 	public final fun get (Ljava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun get (Ljava/lang/String;)Lkotlinx/cbor/model/CborDataItem;
 	public fun get (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun get-VKZWuLQ (J)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun get-WZ4Q5Ns (I)Lkotlinx/cbor/model/CborDataItem;
+	public final fun getArray (I)Lkotlinx/cbor/model/CborArray;
 	public final fun getArray (J)Lkotlinx/cbor/model/CborArray;
 	public final fun getArray (Ljava/lang/String;)Lkotlinx/cbor/model/CborArray;
 	public final fun getArray (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/model/CborArray;
+	public final synthetic fun getArray-VKZWuLQ (J)Lkotlinx/cbor/model/CborArray;
+	public final synthetic fun getArray-WZ4Q5Ns (I)Lkotlinx/cbor/model/CborArray;
+	public final fun getArrayOrNull (I)Lkotlinx/cbor/model/CborArray;
 	public final fun getArrayOrNull (J)Lkotlinx/cbor/model/CborArray;
 	public final fun getArrayOrNull (Ljava/lang/String;)Lkotlinx/cbor/model/CborArray;
 	public final fun getArrayOrNull (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/model/CborArray;
+	public final synthetic fun getArrayOrNull-VKZWuLQ (J)Lkotlinx/cbor/model/CborArray;
+	public final synthetic fun getArrayOrNull-WZ4Q5Ns (I)Lkotlinx/cbor/model/CborArray;
+	public final fun getBigInteger (I)Ljava/math/BigInteger;
 	public final fun getBigInteger (J)Ljava/math/BigInteger;
 	public final fun getBigInteger (Ljava/lang/String;)Ljava/math/BigInteger;
 	public final fun getBigInteger (Lkotlinx/cbor/model/CborDataItem;)Ljava/math/BigInteger;
+	public final synthetic fun getBigInteger-VKZWuLQ (J)Ljava/math/BigInteger;
+	public final synthetic fun getBigInteger-WZ4Q5Ns (I)Ljava/math/BigInteger;
+	public final fun getBigIntegerOrNull (I)Ljava/math/BigInteger;
 	public final fun getBigIntegerOrNull (J)Ljava/math/BigInteger;
 	public final fun getBigIntegerOrNull (Ljava/lang/String;)Ljava/math/BigInteger;
 	public final fun getBigIntegerOrNull (Lkotlinx/cbor/model/CborDataItem;)Ljava/math/BigInteger;
+	public final synthetic fun getBigIntegerOrNull-VKZWuLQ (J)Ljava/math/BigInteger;
+	public final synthetic fun getBigIntegerOrNull-WZ4Q5Ns (I)Ljava/math/BigInteger;
+	public final fun getBoolean (I)Z
 	public final fun getBoolean (J)Z
 	public final fun getBoolean (Ljava/lang/String;)Z
 	public final fun getBoolean (Lkotlinx/cbor/model/CborDataItem;)Z
+	public final synthetic fun getBoolean-VKZWuLQ (J)Z
+	public final synthetic fun getBoolean-WZ4Q5Ns (I)Z
+	public final fun getBooleanOrNull (I)Ljava/lang/Boolean;
 	public final fun getBooleanOrNull (J)Ljava/lang/Boolean;
 	public final fun getBooleanOrNull (Ljava/lang/String;)Ljava/lang/Boolean;
 	public final fun getBooleanOrNull (Lkotlinx/cbor/model/CborDataItem;)Ljava/lang/Boolean;
+	public final synthetic fun getBooleanOrNull-VKZWuLQ (J)Ljava/lang/Boolean;
+	public final synthetic fun getBooleanOrNull-WZ4Q5Ns (I)Ljava/lang/Boolean;
+	public final fun getByUnsignedKey (J)Lkotlinx/cbor/model/CborDataItem;
+	public final fun getByte (I)B
 	public final fun getByte (J)B
 	public final fun getByte (Ljava/lang/String;)B
 	public final fun getByte (Lkotlinx/cbor/model/CborDataItem;)B
+	public final synthetic fun getByte-VKZWuLQ (J)B
+	public final synthetic fun getByte-WZ4Q5Ns (I)B
+	public final fun getByteOrNull (I)Ljava/lang/Byte;
 	public final fun getByteOrNull (J)Ljava/lang/Byte;
 	public final fun getByteOrNull (Ljava/lang/String;)Ljava/lang/Byte;
 	public final fun getByteOrNull (Lkotlinx/cbor/model/CborDataItem;)Ljava/lang/Byte;
+	public final synthetic fun getByteOrNull-VKZWuLQ (J)Ljava/lang/Byte;
+	public final synthetic fun getByteOrNull-WZ4Q5Ns (I)Ljava/lang/Byte;
+	public final fun getBytes (I)[B
 	public final fun getBytes (J)[B
 	public final fun getBytes (Ljava/lang/String;)[B
 	public final fun getBytes (Lkotlinx/cbor/model/CborDataItem;)[B
+	public final synthetic fun getBytes-VKZWuLQ (J)[B
+	public final synthetic fun getBytes-WZ4Q5Ns (I)[B
+	public final fun getBytesOrNull (I)[B
 	public final fun getBytesOrNull (J)[B
 	public final fun getBytesOrNull (Ljava/lang/String;)[B
 	public final fun getBytesOrNull (Lkotlinx/cbor/model/CborDataItem;)[B
+	public final synthetic fun getBytesOrNull-VKZWuLQ (J)[B
+	public final synthetic fun getBytesOrNull-WZ4Q5Ns (I)[B
 	public final fun getChunked ()Z
+	public final fun getDouble (I)D
 	public final fun getDouble (J)D
 	public final fun getDouble (Ljava/lang/String;)D
 	public final fun getDouble (Lkotlinx/cbor/model/CborDataItem;)D
+	public final synthetic fun getDouble-VKZWuLQ (J)D
+	public final synthetic fun getDouble-WZ4Q5Ns (I)D
+	public final fun getDoubleOrNull (I)Ljava/lang/Double;
 	public final fun getDoubleOrNull (J)Ljava/lang/Double;
 	public final fun getDoubleOrNull (Ljava/lang/String;)Ljava/lang/Double;
 	public final fun getDoubleOrNull (Lkotlinx/cbor/model/CborDataItem;)Ljava/lang/Double;
+	public final synthetic fun getDoubleOrNull-VKZWuLQ (J)Ljava/lang/Double;
+	public final synthetic fun getDoubleOrNull-WZ4Q5Ns (I)Ljava/lang/Double;
 	public fun getEntries ()Ljava/util/Set;
 	public final fun getEntryPairs ()Ljava/util/List;
+	public final fun getFloat (I)F
 	public final fun getFloat (J)F
 	public final fun getFloat (Ljava/lang/String;)F
 	public final fun getFloat (Lkotlinx/cbor/model/CborDataItem;)F
+	public final synthetic fun getFloat-VKZWuLQ (J)F
+	public final synthetic fun getFloat-WZ4Q5Ns (I)F
+	public final fun getFloatOrNull (I)Ljava/lang/Float;
 	public final fun getFloatOrNull (J)Ljava/lang/Float;
 	public final fun getFloatOrNull (Ljava/lang/String;)Ljava/lang/Float;
 	public final fun getFloatOrNull (Lkotlinx/cbor/model/CborDataItem;)Ljava/lang/Float;
+	public final synthetic fun getFloatOrNull-VKZWuLQ (J)Ljava/lang/Float;
+	public final synthetic fun getFloatOrNull-WZ4Q5Ns (I)Ljava/lang/Float;
+	public final fun getInt (I)I
 	public final fun getInt (J)I
 	public final fun getInt (Ljava/lang/String;)I
 	public final fun getInt (Lkotlinx/cbor/model/CborDataItem;)I
+	public final synthetic fun getInt-VKZWuLQ (J)I
+	public final synthetic fun getInt-WZ4Q5Ns (I)I
+	public final fun getIntOrNull (I)Ljava/lang/Integer;
 	public final fun getIntOrNull (J)Ljava/lang/Integer;
 	public final fun getIntOrNull (Ljava/lang/String;)Ljava/lang/Integer;
 	public final fun getIntOrNull (Lkotlinx/cbor/model/CborDataItem;)Ljava/lang/Integer;
+	public final synthetic fun getIntOrNull-VKZWuLQ (J)Ljava/lang/Integer;
+	public final synthetic fun getIntOrNull-WZ4Q5Ns (I)Ljava/lang/Integer;
 	public fun getKeys ()Ljava/util/Set;
+	public final fun getLong (I)J
 	public final fun getLong (J)J
 	public final fun getLong (Ljava/lang/String;)J
 	public final fun getLong (Lkotlinx/cbor/model/CborDataItem;)J
+	public final synthetic fun getLong-VKZWuLQ (J)J
+	public final synthetic fun getLong-WZ4Q5Ns (I)J
+	public final fun getLongOrNull (I)Ljava/lang/Long;
 	public final fun getLongOrNull (J)Ljava/lang/Long;
 	public final fun getLongOrNull (Ljava/lang/String;)Ljava/lang/Long;
 	public final fun getLongOrNull (Lkotlinx/cbor/model/CborDataItem;)Ljava/lang/Long;
+	public final synthetic fun getLongOrNull-VKZWuLQ (J)Ljava/lang/Long;
+	public final synthetic fun getLongOrNull-WZ4Q5Ns (I)Ljava/lang/Long;
+	public final fun getMap (I)Lkotlinx/cbor/model/CborMap;
 	public final fun getMap (J)Lkotlinx/cbor/model/CborMap;
 	public final fun getMap (Ljava/lang/String;)Lkotlinx/cbor/model/CborMap;
 	public final fun getMap (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/model/CborMap;
+	public final synthetic fun getMap-VKZWuLQ (J)Lkotlinx/cbor/model/CborMap;
+	public final synthetic fun getMap-WZ4Q5Ns (I)Lkotlinx/cbor/model/CborMap;
+	public final fun getMapOrNull (I)Lkotlinx/cbor/model/CborMap;
 	public final fun getMapOrNull (J)Lkotlinx/cbor/model/CborMap;
 	public final fun getMapOrNull (Ljava/lang/String;)Lkotlinx/cbor/model/CborMap;
 	public final fun getMapOrNull (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/model/CborMap;
+	public final synthetic fun getMapOrNull-VKZWuLQ (J)Lkotlinx/cbor/model/CborMap;
+	public final synthetic fun getMapOrNull-WZ4Q5Ns (I)Lkotlinx/cbor/model/CborMap;
 	public final fun getPreserveEntryOrder ()Z
+	public final fun getShort (I)S
 	public final fun getShort (J)S
 	public final fun getShort (Ljava/lang/String;)S
 	public final fun getShort (Lkotlinx/cbor/model/CborDataItem;)S
+	public final synthetic fun getShort-VKZWuLQ (J)S
+	public final synthetic fun getShort-WZ4Q5Ns (I)S
+	public final fun getShortOrNull (I)Ljava/lang/Short;
 	public final fun getShortOrNull (J)Ljava/lang/Short;
 	public final fun getShortOrNull (Ljava/lang/String;)Ljava/lang/Short;
 	public final fun getShortOrNull (Lkotlinx/cbor/model/CborDataItem;)Ljava/lang/Short;
+	public final synthetic fun getShortOrNull-VKZWuLQ (J)Ljava/lang/Short;
+	public final synthetic fun getShortOrNull-WZ4Q5Ns (I)Ljava/lang/Short;
 	public fun getSize ()I
+	public final fun getString (I)Ljava/lang/String;
 	public final fun getString (J)Ljava/lang/String;
 	public final fun getString (Ljava/lang/String;)Ljava/lang/String;
 	public final fun getString (Lkotlinx/cbor/model/CborDataItem;)Ljava/lang/String;
+	public final synthetic fun getString-VKZWuLQ (J)Ljava/lang/String;
+	public final synthetic fun getString-WZ4Q5Ns (I)Ljava/lang/String;
+	public final fun getStringOrNull (I)Ljava/lang/String;
 	public final fun getStringOrNull (J)Ljava/lang/String;
 	public final fun getStringOrNull (Ljava/lang/String;)Ljava/lang/String;
 	public final fun getStringOrNull (Lkotlinx/cbor/model/CborDataItem;)Ljava/lang/String;
+	public final synthetic fun getStringOrNull-VKZWuLQ (J)Ljava/lang/String;
+	public final synthetic fun getStringOrNull-WZ4Q5Ns (I)Ljava/lang/String;
+	public final fun getUByte (I)B
 	public final fun getUByte (J)B
 	public final fun getUByte (Ljava/lang/String;)B
 	public final fun getUByte (Lkotlinx/cbor/model/CborDataItem;)B
+	public final synthetic fun getUByte-8eTBPRA (I)B
+	public final synthetic fun getUByte-NsiRcpg (J)B
+	public final synthetic fun getUByteOrNull-NW4RQ68 (J)Lkotlin/UByte;
+	public final synthetic fun getUByteOrNull-do-JOtI (I)Lkotlin/UByte;
 	public final synthetic fun getUByteOrNull-do-JOtI (J)Lkotlin/UByte;
 	public final synthetic fun getUByteOrNull-do-JOtI (Ljava/lang/String;)Lkotlin/UByte;
 	public final synthetic fun getUByteOrNull-do-JOtI (Lkotlinx/cbor/model/CborDataItem;)Lkotlin/UByte;
+	public final synthetic fun getUByteOrNull-rMr9r28 (I)Lkotlin/UByte;
+	public final fun getUInt (I)I
 	public final fun getUInt (J)I
 	public final fun getUInt (Ljava/lang/String;)I
 	public final fun getUInt (Lkotlinx/cbor/model/CborDataItem;)I
+	public final synthetic fun getUInt--4l20Xc (J)I
+	public final synthetic fun getUInt-IKrLr70 (I)I
+	public final synthetic fun getUIntOrNull-XTOvfJI (I)Lkotlin/UInt;
+	public final synthetic fun getUIntOrNull-gbq4QnA (I)Lkotlin/UInt;
 	public final synthetic fun getUIntOrNull-gbq4QnA (J)Lkotlin/UInt;
 	public final synthetic fun getUIntOrNull-gbq4QnA (Ljava/lang/String;)Lkotlin/UInt;
 	public final synthetic fun getUIntOrNull-gbq4QnA (Lkotlinx/cbor/model/CborDataItem;)Lkotlin/UInt;
+	public final synthetic fun getUIntOrNull-hlTes4c (J)Lkotlin/UInt;
+	public final fun getULong (I)J
 	public final fun getULong (J)J
 	public final fun getULong (Ljava/lang/String;)J
 	public final fun getULong (Lkotlinx/cbor/model/CborDataItem;)J
+	public final synthetic fun getULong-PUiSbYQ (J)J
+	public final synthetic fun getULong-j8A87jM (I)J
+	public final synthetic fun getULongOrNull-JlBESG8 (I)Lkotlin/ULong;
 	public final synthetic fun getULongOrNull-JlBESG8 (J)Lkotlin/ULong;
 	public final synthetic fun getULongOrNull-JlBESG8 (Ljava/lang/String;)Lkotlin/ULong;
 	public final synthetic fun getULongOrNull-JlBESG8 (Lkotlinx/cbor/model/CborDataItem;)Lkotlin/ULong;
+	public final synthetic fun getULongOrNull-TDIkF7A (I)Lkotlin/ULong;
+	public final synthetic fun getULongOrNull-aouQNdc (J)Lkotlin/ULong;
+	public final fun getUShort (I)S
 	public final fun getUShort (J)S
 	public final fun getUShort (Ljava/lang/String;)S
 	public final fun getUShort (Lkotlinx/cbor/model/CborDataItem;)S
+	public final synthetic fun getUShort-JMfodVI (I)S
+	public final synthetic fun getUShort-ZO3KGMw (J)S
+	public final synthetic fun getUShortOrNull-162jBTc (I)Lkotlin/UShort;
 	public final synthetic fun getUShortOrNull-162jBTc (J)Lkotlin/UShort;
 	public final synthetic fun getUShortOrNull-162jBTc (Ljava/lang/String;)Lkotlin/UShort;
 	public final synthetic fun getUShortOrNull-162jBTc (Lkotlinx/cbor/model/CborDataItem;)Lkotlin/UShort;
+	public final synthetic fun getUShortOrNull-Dl_z67Y (J)Lkotlin/UShort;
+	public final synthetic fun getUShortOrNull-Wj7HWx4 (I)Lkotlin/UShort;
 	public fun getValues ()Ljava/util/Collection;
 	public fun hashCode ()I
 	public fun isEmpty ()Z
 	public final fun keySet ()Ljava/util/Set;
+	public final fun put (IB)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (ID)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (IF)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (II)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (IJ)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (ILjava/lang/String;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (ILjava/math/BigInteger;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (ILkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (IS)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (IZ)Lkotlinx/cbor/model/CborDataItem;
+	public final fun put (I[B)Lkotlinx/cbor/model/CborDataItem;
 	public final fun put (JB)Lkotlinx/cbor/model/CborDataItem;
 	public final fun put (JD)Lkotlinx/cbor/model/CborDataItem;
 	public final fun put (JF)Lkotlinx/cbor/model/CborDataItem;
@@ -1919,24 +2306,85 @@ public final class kotlinx/cbor/model/CborMap : kotlinx/cbor/model/CborDataItem,
 	public final fun put (Lkotlinx/cbor/model/CborDataItem;S)Lkotlinx/cbor/model/CborDataItem;
 	public final fun put (Lkotlinx/cbor/model/CborDataItem;Z)Lkotlinx/cbor/model/CborDataItem;
 	public final fun put (Lkotlinx/cbor/model/CborDataItem;[B)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-2TYgG_w (IJ)Lkotlinx/cbor/model/CborDataItem;
 	public final synthetic fun put-2TYgG_w (JJ)Lkotlinx/cbor/model/CborDataItem;
 	public final synthetic fun put-2TYgG_w (Ljava/lang/String;J)Lkotlinx/cbor/model/CborDataItem;
 	public final synthetic fun put-2TYgG_w (Lkotlinx/cbor/model/CborDataItem;J)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-4PLdz1A (JB)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-4PLdz1A (JD)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-4PLdz1A (JF)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-4PLdz1A (JI)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-4PLdz1A (JJ)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-4PLdz1A (JLjava/lang/String;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-4PLdz1A (JLjava/math/BigInteger;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-4PLdz1A (JLkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-4PLdz1A (JS)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-4PLdz1A (JZ)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-4PLdz1A (J[B)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-8GdB7C8 (JI)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-E2t620U (JS)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-EK-6454 (IB)Lkotlinx/cbor/model/CborDataItem;
 	public final synthetic fun put-EK-6454 (JB)Lkotlinx/cbor/model/CborDataItem;
 	public final synthetic fun put-EK-6454 (Ljava/lang/String;B)Lkotlinx/cbor/model/CborDataItem;
 	public final synthetic fun put-EK-6454 (Lkotlinx/cbor/model/CborDataItem;B)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-GO25_AU (IJ)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-LMfZGw8 (IB)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-PWzV0Is (JJ)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-Qn1smSk (II)Lkotlinx/cbor/model/CborDataItem;
 	public final synthetic fun put-Qn1smSk (JI)Lkotlinx/cbor/model/CborDataItem;
 	public final synthetic fun put-Qn1smSk (Ljava/lang/String;I)Lkotlinx/cbor/model/CborDataItem;
 	public final synthetic fun put-Qn1smSk (Lkotlinx/cbor/model/CborDataItem;I)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-RFc766c (JB)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-feOb9K0 (II)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-i8woANY (IS)Lkotlinx/cbor/model/CborDataItem;
 	public final synthetic fun put-i8woANY (JS)Lkotlinx/cbor/model/CborDataItem;
 	public final synthetic fun put-i8woANY (Ljava/lang/String;S)Lkotlinx/cbor/model/CborDataItem;
 	public final synthetic fun put-i8woANY (Lkotlinx/cbor/model/CborDataItem;S)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-qim9Vi0 (IB)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-qim9Vi0 (ID)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-qim9Vi0 (IF)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-qim9Vi0 (II)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-qim9Vi0 (IJ)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-qim9Vi0 (ILjava/lang/String;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-qim9Vi0 (ILjava/math/BigInteger;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-qim9Vi0 (ILkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-qim9Vi0 (IS)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-qim9Vi0 (IZ)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-qim9Vi0 (I[B)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-s_vtm1Y (IS)Lkotlinx/cbor/model/CborDataItem;
 	public fun putAll (Ljava/util/Map;)V
+	public final fun putUnsignedKey (JB)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JD)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JF)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JI)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JJ)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JLjava/lang/String;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JLjava/math/BigInteger;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JLkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JS)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JZ)Lkotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (J[B)Lkotlinx/cbor/model/CborDataItem;
+	public final fun remove (I)Lkotlinx/cbor/model/CborDataItem;
 	public final fun remove (J)Lkotlinx/cbor/model/CborDataItem;
+	public final fun remove (Ljava/lang/Number;)Lkotlinx/cbor/model/CborDataItem;
 	public final synthetic fun remove (Ljava/lang/Object;)Ljava/lang/Object;
 	public final fun remove (Ljava/lang/Object;)Lkotlinx/cbor/model/CborDataItem;
 	public final fun remove (Ljava/lang/String;)Lkotlinx/cbor/model/CborDataItem;
 	public fun remove (Lkotlinx/cbor/model/CborDataItem;)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun remove-VKZWuLQ (J)Lkotlinx/cbor/model/CborDataItem;
+	public final synthetic fun remove-WZ4Q5Ns (I)Lkotlinx/cbor/model/CborDataItem;
+	public final fun removeUnsignedKey (J)Lkotlinx/cbor/model/CborDataItem;
+	public final fun set (IB)V
+	public final fun set (ID)V
+	public final fun set (IF)V
+	public final fun set (II)V
+	public final fun set (IJ)V
+	public final fun set (ILjava/lang/String;)V
+	public final fun set (ILjava/math/BigInteger;)V
+	public final fun set (ILkotlinx/cbor/model/CborDataItem;)V
+	public final fun set (IS)V
+	public final fun set (IZ)V
+	public final fun set (I[B)V
 	public final fun set (JB)V
 	public final fun set (JD)V
 	public final fun set (JF)V
@@ -1969,18 +2417,52 @@ public final class kotlinx/cbor/model/CborMap : kotlinx/cbor/model/CborDataItem,
 	public final fun set (Lkotlinx/cbor/model/CborDataItem;S)V
 	public final fun set (Lkotlinx/cbor/model/CborDataItem;Z)V
 	public final fun set (Lkotlinx/cbor/model/CborDataItem;[B)V
+	public final synthetic fun set-2TYgG_w (IJ)V
 	public final synthetic fun set-2TYgG_w (JJ)V
 	public final synthetic fun set-2TYgG_w (Ljava/lang/String;J)V
 	public final synthetic fun set-2TYgG_w (Lkotlinx/cbor/model/CborDataItem;J)V
+	public final synthetic fun set-4PLdz1A (JB)V
+	public final synthetic fun set-4PLdz1A (JD)V
+	public final synthetic fun set-4PLdz1A (JF)V
+	public final synthetic fun set-4PLdz1A (JI)V
+	public final synthetic fun set-4PLdz1A (JJ)V
+	public final synthetic fun set-4PLdz1A (JLjava/lang/String;)V
+	public final synthetic fun set-4PLdz1A (JLjava/math/BigInteger;)V
+	public final synthetic fun set-4PLdz1A (JLkotlinx/cbor/model/CborDataItem;)V
+	public final synthetic fun set-4PLdz1A (JS)V
+	public final synthetic fun set-4PLdz1A (JZ)V
+	public final synthetic fun set-4PLdz1A (J[B)V
+	public final synthetic fun set-8GdB7C8 (JI)V
+	public final synthetic fun set-E2t620U (JS)V
+	public final synthetic fun set-EK-6454 (IB)V
 	public final synthetic fun set-EK-6454 (JB)V
 	public final synthetic fun set-EK-6454 (Ljava/lang/String;B)V
 	public final synthetic fun set-EK-6454 (Lkotlinx/cbor/model/CborDataItem;B)V
+	public final synthetic fun set-GO25_AU (IJ)V
+	public final synthetic fun set-LMfZGw8 (IB)V
+	public final synthetic fun set-PWzV0Is (JJ)V
+	public final synthetic fun set-Qn1smSk (II)V
 	public final synthetic fun set-Qn1smSk (JI)V
 	public final synthetic fun set-Qn1smSk (Ljava/lang/String;I)V
 	public final synthetic fun set-Qn1smSk (Lkotlinx/cbor/model/CborDataItem;I)V
+	public final synthetic fun set-RFc766c (JB)V
+	public final synthetic fun set-feOb9K0 (II)V
+	public final synthetic fun set-i8woANY (IS)V
 	public final synthetic fun set-i8woANY (JS)V
 	public final synthetic fun set-i8woANY (Ljava/lang/String;S)V
 	public final synthetic fun set-i8woANY (Lkotlinx/cbor/model/CborDataItem;S)V
+	public final synthetic fun set-qim9Vi0 (IB)V
+	public final synthetic fun set-qim9Vi0 (ID)V
+	public final synthetic fun set-qim9Vi0 (IF)V
+	public final synthetic fun set-qim9Vi0 (II)V
+	public final synthetic fun set-qim9Vi0 (IJ)V
+	public final synthetic fun set-qim9Vi0 (ILjava/lang/String;)V
+	public final synthetic fun set-qim9Vi0 (ILjava/math/BigInteger;)V
+	public final synthetic fun set-qim9Vi0 (ILkotlinx/cbor/model/CborDataItem;)V
+	public final synthetic fun set-qim9Vi0 (IS)V
+	public final synthetic fun set-qim9Vi0 (IZ)V
+	public final synthetic fun set-qim9Vi0 (I[B)V
+	public final synthetic fun set-s_vtm1Y (IS)V
 	public final fun size ()I
 	public final fun values ()Ljava/util/Collection;
 }

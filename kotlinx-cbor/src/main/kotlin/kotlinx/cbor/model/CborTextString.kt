@@ -98,6 +98,36 @@ public class CborTextString
         }
 
         @JvmSynthetic
+        override fun rebaseRawWire(
+            wire: Any?,
+            offset: Int,
+            length: Int,
+        ) {
+            rawWire = sanitizeRawWire(wire)
+            wireOffset = offset
+            wireLength = length
+            when (val s = payloadState) {
+                is LongByteBuffer -> payloadState = null
+                is TextStringChunkState -> s.cachedBuffer = null
+            }
+        }
+
+        @JvmSynthetic
+        internal fun rebaseHeapSlice(
+            wire: ByteArray,
+            offsetDelta: Int,
+        ) {
+            if (rawWire !== wire && rawWire != null) {
+                rawWire = wire
+                wireOffset += offsetDelta
+                when (val s = payloadState) {
+                    is LongByteBuffer -> payloadState = null
+                    is TextStringChunkState -> s.cachedBuffer = null
+                }
+            }
+        }
+
+        @JvmSynthetic
         override fun writeRawWireToByteArray(
             dst: ByteArray,
             startPos: Int,
@@ -146,6 +176,10 @@ public class CborTextString
 
         // Either null, LongByteBuffer (definite cached buffer), or TextStringChunkState (chunked/flow/chunks).
         private var payloadState: Any? = null
+
+        @get:JvmSynthetic
+        internal val rawChunksOrNull: MutableList<CborTextString>?
+            get() = (payloadState as? TextStringChunkState)?.chunks
 
         @get:JvmSynthetic
         internal val chunks: MutableList<CborTextString>

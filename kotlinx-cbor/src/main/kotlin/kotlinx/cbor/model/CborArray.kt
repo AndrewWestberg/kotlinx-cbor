@@ -114,6 +114,28 @@ public class CborArray
         }
 
         @JvmSynthetic
+        override fun rebaseRawWire(
+            wire: Any?,
+            offset: Int,
+            length: Int,
+        ) {
+            rawWire = sanitizeRawWire(wire)
+            wireOffset = offset
+            wireLength = length
+        }
+
+        @JvmSynthetic
+        internal fun rebaseHeapSlice(
+            wire: ByteArray,
+            offsetDelta: Int,
+        ): Boolean {
+            if (rawWire === wire || rawWire == null) return false
+            rawWire = wire
+            wireOffset += offsetDelta
+            return true
+        }
+
+        @JvmSynthetic
         override fun writeRawWireToByteArray(
             dst: ByteArray,
             startPos: Int,
@@ -225,8 +247,17 @@ public class CborArray
             ensureFlowMaterialized()
         }
 
+        @get:JvmSynthetic
+        @set:JvmSynthetic
+        internal var headerWidthIndicator: Byte = -1
+
         override val additionalInfo: AdditionalInfo
-            get() = if (chunked) AdditionalInfo.INDEFINITE else AdditionalInfo.ofLength(rawSize().toULong())
+            get() =
+                if (chunked) {
+                    AdditionalInfo.INDEFINITE
+                } else {
+                    AdditionalInfo.ofWidthIndicator(headerWidthIndicator.toInt(), rawSize().toULong())
+                }
 
         private fun rawSize(): Int =
             when (val s = rawStorage) {
@@ -309,6 +340,7 @@ public class CborArray
                 preserveIndefiniteFraming = preserveIndefiniteFraming,
             ).also { copy ->
                 copy.flowCollected = flowCollected
+                copy.headerWidthIndicator = headerWidthIndicator
                 registerSharedSlicePeer(copy)
             }
         }
@@ -531,196 +563,281 @@ public class CborArray
             ensureFlowMaterialized()
             val sz = rawSize()
             if (index < 0 || index >= sz) {
-                throw IndexOutOfBoundsException("Index $index out of bounds for CborArray of size $sz")
+                throw CborException("Index $index out of bounds for CborArray of size $sz")
             }
             return this[index]
         }
 
-        private fun elementOrNull(index: Int): CborDataItem? {
+        private fun requireElement(index: Long): CborDataItem {
             ensureFlowMaterialized()
             val sz = rawSize()
-            return if (index in 0 until sz) this[index] else null
+            if (index < 0L || index >= sz.toLong()) {
+                throw CborException("Index $index out of bounds for CborArray of size $sz")
+            }
+            return this[index.toInt()]
+        }
+
+        private fun optionalElement(index: Int): CborDataItem? {
+            ensureFlowMaterialized()
+            val sz = rawSize()
+            if (index < 0) {
+                throw CborException("Negative index $index out of bounds for CborArray of size $sz")
+            }
+            if (index >= sz) return null
+            val item = this[index]
+            return if (isUntaggedNullOrUndefined(item)) null else item
+        }
+
+        private fun optionalElement(index: Long): CborDataItem? {
+            ensureFlowMaterialized()
+            val sz = rawSize()
+            if (index < 0L) {
+                throw CborException("Negative index $index out of bounds for CborArray of size $sz")
+            }
+            if (index >= sz.toLong()) return null
+            val item = this[index.toInt()]
+            return if (isUntaggedNullOrUndefined(item)) null else item
         }
 
         @Throws(CborException::class)
         public fun getBoolean(index: Int): Boolean = extractStrictBoolean(requireElement(index), "index $index")
 
         @Throws(CborException::class)
-        public fun getBoolean(index: Long): Boolean = extractStrictBoolean(this[index], "index $index")
-
-        public fun getBooleanOrNull(index: Int): Boolean? = elementOrNull(index)?.let(::extractNullableBoolean)
-
-        public fun getBooleanOrNull(index: Long): Boolean? = getOrNull(index)?.let(::extractNullableBoolean)
+        public fun getBoolean(index: Long): Boolean = extractStrictBoolean(requireElement(index), "index $index")
 
         @Throws(CborException::class)
-        public fun getByte(index: Int): Byte = extractStrictInteger(requireElement(index), "index $index").byteValueExact()
+        public fun getBooleanOrNull(index: Int): Boolean? =
+            optionalElement(index)?.let { extractStrictBoolean(it, "index $index") }
 
         @Throws(CborException::class)
-        public fun getByte(index: Long): Byte = extractStrictInteger(this[index], "index $index").byteValueExact()
-
-        public fun getByteOrNull(index: Int): Byte? = (elementOrNull(index) as? CborInteger)?.byteValueOrNull()
-
-        public fun getByteOrNull(index: Long): Byte? = (getOrNull(index) as? CborInteger)?.byteValueOrNull()
+        public fun getBooleanOrNull(index: Long): Boolean? =
+            optionalElement(index)?.let { extractStrictBoolean(it, "index $index") }
 
         @Throws(CborException::class)
-        public fun getShort(index: Int): Short = extractStrictInteger(requireElement(index), "index $index").shortValueExact()
+        public fun getByte(index: Int): Byte = extractStrictByte(requireElement(index), "index $index")
 
         @Throws(CborException::class)
-        public fun getShort(index: Long): Short = extractStrictInteger(this[index], "index $index").shortValueExact()
-
-        public fun getShortOrNull(index: Int): Short? = (elementOrNull(index) as? CborInteger)?.shortValueOrNull()
-
-        public fun getShortOrNull(index: Long): Short? = (getOrNull(index) as? CborInteger)?.shortValueOrNull()
+        public fun getByte(index: Long): Byte = extractStrictByte(requireElement(index), "index $index")
 
         @Throws(CborException::class)
-        public fun getInt(index: Int): Int = extractStrictInteger(requireElement(index), "index $index").intValueExact()
+        public fun getByteOrNull(index: Int): Byte? =
+            optionalElement(index)?.let { extractStrictByte(it, "index $index") }
 
         @Throws(CborException::class)
-        public fun getInt(index: Long): Int = extractStrictInteger(this[index], "index $index").intValueExact()
-
-        public fun getIntOrNull(index: Int): Int? = (elementOrNull(index) as? CborInteger)?.intValueOrNull()
-
-        public fun getIntOrNull(index: Long): Int? = (getOrNull(index) as? CborInteger)?.intValueOrNull()
+        public fun getByteOrNull(index: Long): Byte? =
+            optionalElement(index)?.let { extractStrictByte(it, "index $index") }
 
         @Throws(CborException::class)
-        public fun getLong(index: Int): Long = extractStrictInteger(requireElement(index), "index $index").longValueExact()
+        public fun getShort(index: Int): Short = extractStrictShort(requireElement(index), "index $index")
 
         @Throws(CborException::class)
-        public fun getLong(index: Long): Long = extractStrictInteger(this[index], "index $index").longValueExact()
+        public fun getShort(index: Long): Short = extractStrictShort(requireElement(index), "index $index")
 
-        public fun getLongOrNull(index: Int): Long? = (elementOrNull(index) as? CborInteger)?.longValueOrNull()
+        @Throws(CborException::class)
+        public fun getShortOrNull(index: Int): Short? =
+            optionalElement(index)?.let { extractStrictShort(it, "index $index") }
 
-        public fun getLongOrNull(index: Long): Long? = (getOrNull(index) as? CborInteger)?.longValueOrNull()
+        @Throws(CborException::class)
+        public fun getShortOrNull(index: Long): Short? =
+            optionalElement(index)?.let { extractStrictShort(it, "index $index") }
+
+        @Throws(CborException::class)
+        public fun getInt(index: Int): Int = extractStrictInt(requireElement(index), "index $index")
+
+        @Throws(CborException::class)
+        public fun getInt(index: Long): Int = extractStrictInt(requireElement(index), "index $index")
+
+        @Throws(CborException::class)
+        public fun getIntOrNull(index: Int): Int? =
+            optionalElement(index)?.let { extractStrictInt(it, "index $index") }
+
+        @Throws(CborException::class)
+        public fun getIntOrNull(index: Long): Int? =
+            optionalElement(index)?.let { extractStrictInt(it, "index $index") }
+
+        @Throws(CborException::class)
+        public fun getLong(index: Int): Long = extractStrictLong(requireElement(index), "index $index")
+
+        @Throws(CborException::class)
+        public fun getLong(index: Long): Long = extractStrictLong(requireElement(index), "index $index")
+
+        @Throws(CborException::class)
+        public fun getLongOrNull(index: Int): Long? =
+            optionalElement(index)?.let { extractStrictLong(it, "index $index") }
+
+        @Throws(CborException::class)
+        public fun getLongOrNull(index: Long): Long? =
+            optionalElement(index)?.let { extractStrictLong(it, "index $index") }
 
         @JvmName("getUByte")
         @Throws(CborException::class)
-        public fun getUByte(index: Int): UByte = extractStrictInteger(requireElement(index), "index $index").ubyteValueExact()
+        public fun getUByte(index: Int): UByte = extractStrictUByte(requireElement(index), "index $index")
 
         @JvmName("getUByte")
         @Throws(CborException::class)
-        public fun getUByte(index: Long): UByte = extractStrictInteger(this[index], "index $index").ubyteValueExact()
+        public fun getUByte(index: Long): UByte = extractStrictUByte(requireElement(index), "index $index")
 
         @JvmSynthetic
-        public fun getUByteOrNull(index: Int): UByte? = (elementOrNull(index) as? CborInteger)?.ubyteValueOrNull()
+        @Throws(CborException::class)
+        public fun getUByteOrNull(index: Int): UByte? =
+            optionalElement(index)?.let { extractStrictUByte(it, "index $index") }
 
         @JvmSynthetic
-        public fun getUByteOrNull(index: Long): UByte? = (getOrNull(index) as? CborInteger)?.ubyteValueOrNull()
+        @Throws(CborException::class)
+        public fun getUByteOrNull(index: Long): UByte? =
+            optionalElement(index)?.let { extractStrictUByte(it, "index $index") }
 
         @JvmName("getUShort")
         @Throws(CborException::class)
-        public fun getUShort(index: Int): UShort = extractStrictInteger(requireElement(index), "index $index").ushortValueExact()
+        public fun getUShort(index: Int): UShort = extractStrictUShort(requireElement(index), "index $index")
 
         @JvmName("getUShort")
         @Throws(CborException::class)
-        public fun getUShort(index: Long): UShort = extractStrictInteger(this[index], "index $index").ushortValueExact()
+        public fun getUShort(index: Long): UShort = extractStrictUShort(requireElement(index), "index $index")
 
         @JvmSynthetic
-        public fun getUShortOrNull(index: Int): UShort? = (elementOrNull(index) as? CborInteger)?.ushortValueOrNull()
+        @Throws(CborException::class)
+        public fun getUShortOrNull(index: Int): UShort? =
+            optionalElement(index)?.let { extractStrictUShort(it, "index $index") }
 
         @JvmSynthetic
-        public fun getUShortOrNull(index: Long): UShort? = (getOrNull(index) as? CborInteger)?.ushortValueOrNull()
+        @Throws(CborException::class)
+        public fun getUShortOrNull(index: Long): UShort? =
+            optionalElement(index)?.let { extractStrictUShort(it, "index $index") }
 
         @JvmName("getUInt")
         @Throws(CborException::class)
-        public fun getUInt(index: Int): UInt = extractStrictInteger(requireElement(index), "index $index").uintValueExact()
+        public fun getUInt(index: Int): UInt = extractStrictUInt(requireElement(index), "index $index")
 
         @JvmName("getUInt")
         @Throws(CborException::class)
-        public fun getUInt(index: Long): UInt = extractStrictInteger(this[index], "index $index").uintValueExact()
+        public fun getUInt(index: Long): UInt = extractStrictUInt(requireElement(index), "index $index")
 
         @JvmSynthetic
-        public fun getUIntOrNull(index: Int): UInt? = (elementOrNull(index) as? CborInteger)?.uintValueOrNull()
+        @Throws(CborException::class)
+        public fun getUIntOrNull(index: Int): UInt? =
+            optionalElement(index)?.let { extractStrictUInt(it, "index $index") }
 
         @JvmSynthetic
-        public fun getUIntOrNull(index: Long): UInt? = (getOrNull(index) as? CborInteger)?.uintValueOrNull()
+        @Throws(CborException::class)
+        public fun getUIntOrNull(index: Long): UInt? =
+            optionalElement(index)?.let { extractStrictUInt(it, "index $index") }
 
         @JvmName("getULong")
         @Throws(CborException::class)
-        public fun getULong(index: Int): ULong = extractStrictInteger(requireElement(index), "index $index").ulongValueExact()
+        public fun getULong(index: Int): ULong = extractStrictULong(requireElement(index), "index $index")
 
         @JvmName("getULong")
         @Throws(CborException::class)
-        public fun getULong(index: Long): ULong = extractStrictInteger(this[index], "index $index").ulongValueExact()
+        public fun getULong(index: Long): ULong = extractStrictULong(requireElement(index), "index $index")
 
         @JvmSynthetic
-        public fun getULongOrNull(index: Int): ULong? = (elementOrNull(index) as? CborInteger)?.ulongValueOrNull()
+        @Throws(CborException::class)
+        public fun getULongOrNull(index: Int): ULong? =
+            optionalElement(index)?.let { extractStrictULong(it, "index $index") }
 
         @JvmSynthetic
-        public fun getULongOrNull(index: Long): ULong? = (getOrNull(index) as? CborInteger)?.ulongValueOrNull()
+        @Throws(CborException::class)
+        public fun getULongOrNull(index: Long): ULong? =
+            optionalElement(index)?.let { extractStrictULong(it, "index $index") }
 
         @Throws(CborException::class)
         public fun getBigInteger(index: Int): BigInteger = extractStrictBigInteger(requireElement(index), "index $index")
 
         @Throws(CborException::class)
-        public fun getBigInteger(index: Long): BigInteger = extractStrictBigInteger(this[index], "index $index")
+        public fun getBigInteger(index: Long): BigInteger = extractStrictBigInteger(requireElement(index), "index $index")
 
-        public fun getBigIntegerOrNull(index: Int): BigInteger? = elementOrNull(index)?.let(::extractNullableBigInteger)
+        @Throws(CborException::class)
+        public fun getBigIntegerOrNull(index: Int): BigInteger? =
+            optionalElement(index)?.let { extractStrictBigInteger(it, "index $index") }
 
-        public fun getBigIntegerOrNull(index: Long): BigInteger? = getOrNull(index)?.let(::extractNullableBigInteger)
+        @Throws(CborException::class)
+        public fun getBigIntegerOrNull(index: Long): BigInteger? =
+            optionalElement(index)?.let { extractStrictBigInteger(it, "index $index") }
 
         @Throws(CborException::class)
         public fun getFloat(index: Int): Float = extractStrictFloat(requireElement(index), "index $index").floatValue
 
         @Throws(CborException::class)
-        public fun getFloat(index: Long): Float = extractStrictFloat(this[index], "index $index").floatValue
+        public fun getFloat(index: Long): Float = extractStrictFloat(requireElement(index), "index $index").floatValue
 
-        public fun getFloatOrNull(index: Int): Float? = (elementOrNull(index) as? CborFloat)?.floatValue
+        @Throws(CborException::class)
+        public fun getFloatOrNull(index: Int): Float? =
+            optionalElement(index)?.let { extractStrictFloat(it, "index $index").floatValue }
 
-        public fun getFloatOrNull(index: Long): Float? = (getOrNull(index) as? CborFloat)?.floatValue
+        @Throws(CborException::class)
+        public fun getFloatOrNull(index: Long): Float? =
+            optionalElement(index)?.let { extractStrictFloat(it, "index $index").floatValue }
 
         @Throws(CborException::class)
         public fun getDouble(index: Int): Double = extractStrictFloat(requireElement(index), "index $index").doubleValue
 
         @Throws(CborException::class)
-        public fun getDouble(index: Long): Double = extractStrictFloat(this[index], "index $index").doubleValue
+        public fun getDouble(index: Long): Double = extractStrictFloat(requireElement(index), "index $index").doubleValue
 
-        public fun getDoubleOrNull(index: Int): Double? = (elementOrNull(index) as? CborFloat)?.doubleValue
+        @Throws(CborException::class)
+        public fun getDoubleOrNull(index: Int): Double? =
+            optionalElement(index)?.let { extractStrictFloat(it, "index $index").doubleValue }
 
-        public fun getDoubleOrNull(index: Long): Double? = (getOrNull(index) as? CborFloat)?.doubleValue
+        @Throws(CborException::class)
+        public fun getDoubleOrNull(index: Long): Double? =
+            optionalElement(index)?.let { extractStrictFloat(it, "index $index").doubleValue }
 
         @Throws(CborException::class)
         public fun getString(index: Int): String = extractStrictString(requireElement(index), "index $index")
 
         @Throws(CborException::class)
-        public fun getString(index: Long): String = extractStrictString(this[index], "index $index")
+        public fun getString(index: Long): String = extractStrictString(requireElement(index), "index $index")
 
         @Throws(CborException::class)
-        public fun getStringOrNull(index: Int): String? = (elementOrNull(index) as? CborTextString)?.value
+        public fun getStringOrNull(index: Int): String? =
+            optionalElement(index)?.let { extractStrictString(it, "index $index") }
 
         @Throws(CborException::class)
-        public fun getStringOrNull(index: Long): String? = (getOrNull(index) as? CborTextString)?.value
+        public fun getStringOrNull(index: Long): String? =
+            optionalElement(index)?.let { extractStrictString(it, "index $index") }
 
         @Throws(CborException::class)
         public fun getBytes(index: Int): ByteArray = extractStrictBytes(requireElement(index), "index $index")
 
         @Throws(CborException::class)
-        public fun getBytes(index: Long): ByteArray = extractStrictBytes(this[index], "index $index")
+        public fun getBytes(index: Long): ByteArray = extractStrictBytes(requireElement(index), "index $index")
 
         @Throws(CborException::class)
-        public fun getBytesOrNull(index: Int): ByteArray? = (elementOrNull(index) as? CborByteString)?.toByteArray()
+        public fun getBytesOrNull(index: Int): ByteArray? =
+            optionalElement(index)?.let { extractStrictBytes(it, "index $index") }
 
         @Throws(CborException::class)
-        public fun getBytesOrNull(index: Long): ByteArray? = (getOrNull(index) as? CborByteString)?.toByteArray()
+        public fun getBytesOrNull(index: Long): ByteArray? =
+            optionalElement(index)?.let { extractStrictBytes(it, "index $index") }
 
         @Throws(CborException::class)
         public fun getArray(index: Int): CborArray = extractStrictArray(requireElement(index), "index $index")
 
         @Throws(CborException::class)
-        public fun getArray(index: Long): CborArray = extractStrictArray(this[index], "index $index")
+        public fun getArray(index: Long): CborArray = extractStrictArray(requireElement(index), "index $index")
 
-        public fun getArrayOrNull(index: Int): CborArray? = elementOrNull(index) as? CborArray
+        @Throws(CborException::class)
+        public fun getArrayOrNull(index: Int): CborArray? =
+            optionalElement(index)?.let { extractStrictArray(it, "index $index") }
 
-        public fun getArrayOrNull(index: Long): CborArray? = getOrNull(index) as? CborArray
+        @Throws(CborException::class)
+        public fun getArrayOrNull(index: Long): CborArray? =
+            optionalElement(index)?.let { extractStrictArray(it, "index $index") }
 
         @Throws(CborException::class)
         public fun getMap(index: Int): CborMap = extractStrictMap(requireElement(index), "index $index")
 
         @Throws(CborException::class)
-        public fun getMap(index: Long): CborMap = extractStrictMap(this[index], "index $index")
+        public fun getMap(index: Long): CborMap = extractStrictMap(requireElement(index), "index $index")
 
-        public fun getMapOrNull(index: Int): CborMap? = elementOrNull(index) as? CborMap
+        @Throws(CborException::class)
+        public fun getMapOrNull(index: Int): CborMap? =
+            optionalElement(index)?.let { extractStrictMap(it, "index $index") }
 
-        public fun getMapOrNull(index: Long): CborMap? = getOrNull(index) as? CborMap
+        @Throws(CborException::class)
+        public fun getMapOrNull(index: Long): CborMap? =
+            optionalElement(index)?.let { extractStrictMap(it, "index $index") }
 
         override fun equals(other: Any?): Boolean =
             this === other ||

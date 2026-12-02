@@ -118,6 +118,36 @@ public class CborByteString
         }
 
         @JvmSynthetic
+        override fun rebaseRawWire(
+            wire: Any?,
+            offset: Int,
+            length: Int,
+        ) {
+            rawWire = sanitizeRawWire(wire)
+            wireOffset = offset
+            wireLength = length
+            when (val s = payloadState) {
+                is LongByteBuffer -> payloadState = null
+                is ByteStringChunkState -> s.cachedBuffer = null
+            }
+        }
+
+        @JvmSynthetic
+        internal fun rebaseHeapSlice(
+            wire: ByteArray,
+            offsetDelta: Int,
+        ) {
+            if (rawWire !== wire && rawWire != null) {
+                rawWire = wire
+                wireOffset += offsetDelta
+                when (val s = payloadState) {
+                    is LongByteBuffer -> payloadState = null
+                    is ByteStringChunkState -> s.cachedBuffer = null
+                }
+            }
+        }
+
+        @JvmSynthetic
         override fun writeRawWireToByteArray(
             dst: ByteArray,
             startPos: Int,
@@ -441,6 +471,11 @@ public class CborByteString
                         Arrays.equals(wireA, payStartA, payEndA, wireB, payStartB, payEndB)
                 }
             }
+            val rawA = if (cachedA == null) rawWire else null
+            val rawB = if (cachedB == null) other.rawWire else null
+            if (rawA is MultiSlabSlice || rawB is MultiSlabSlice) {
+                return equalsMultiSlabDefinitePayload(other)
+            }
             val segA: MemorySegment
             val offA: Long
             val lenA: Long
@@ -449,18 +484,18 @@ public class CborByteString
                 offA = 0L
                 lenA = cachedA.limit
             } else {
-                when (val wireA = rawWire) {
+                when (rawA) {
                     is ByteArray -> {
-                        val hdr = definiteHeaderLengthFromFirstByte(wireA[wireOffset], "Invalid byte string header").toInt()
-                        segA = MemorySegment.ofArray(wireA)
+                        val hdr = definiteHeaderLengthFromFirstByte(rawA[wireOffset], "Invalid byte string header").toInt()
+                        segA = MemorySegment.ofArray(rawA)
                         offA = (wireOffset + hdr).toLong()
                         lenA = (wireLength - hdr).toLong()
                     }
                     is MemorySegment -> {
                         val baseOff = wireOffset.toLong()
-                        val totalLen = if (wireLength >= 0) wireLength.toLong() else wireA.byteSize()
-                        val hdr = definiteHeaderLengthFromFirstByte(wireA.readByte(baseOff), "Invalid byte string header")
-                        segA = wireA
+                        val totalLen = if (wireLength >= 0) wireLength.toLong() else rawA.byteSize()
+                        val hdr = definiteHeaderLengthFromFirstByte(rawA.readByte(baseOff), "Invalid byte string header")
+                        segA = rawA
                         offA = baseOff + hdr
                         lenA = totalLen - hdr
                     }
@@ -480,18 +515,18 @@ public class CborByteString
                 offB = 0L
                 lenB = cachedB.limit
             } else {
-                when (val wireB = other.rawWire) {
+                when (rawB) {
                     is ByteArray -> {
-                        val hdr = definiteHeaderLengthFromFirstByte(wireB[other.wireOffset], "Invalid byte string header").toInt()
-                        segB = MemorySegment.ofArray(wireB)
+                        val hdr = definiteHeaderLengthFromFirstByte(rawB[other.wireOffset], "Invalid byte string header").toInt()
+                        segB = MemorySegment.ofArray(rawB)
                         offB = (other.wireOffset + hdr).toLong()
                         lenB = (other.wireLength - hdr).toLong()
                     }
                     is MemorySegment -> {
                         val baseOff = other.wireOffset.toLong()
-                        val totalLen = if (other.wireLength >= 0) other.wireLength.toLong() else wireB.byteSize()
-                        val hdr = definiteHeaderLengthFromFirstByte(wireB.readByte(baseOff), "Invalid byte string header")
-                        segB = wireB
+                        val totalLen = if (other.wireLength >= 0) other.wireLength.toLong() else rawB.byteSize()
+                        val hdr = definiteHeaderLengthFromFirstByte(rawB.readByte(baseOff), "Invalid byte string header")
+                        segB = rawB
                         offB = baseOff + hdr
                         lenB = totalLen - hdr
                     }
@@ -504,6 +539,76 @@ public class CborByteString
                 }
             }
             return lenA == lenB && MemorySegment.mismatch(segA, offA, offA + lenA, segB, offB, offB + lenB) < 0L
+        }
+
+        private fun definitePayloadSpans(): Pair<Array<MemorySegment>, LongArray> {
+            val cached = cachedBufferOrNull()
+            if (cached != null) {
+                return arrayOf(cached.internalSegment()) to longArrayOf(0L, cached.limit, cached.limit)
+            }
+            return when (val wire = rawWire) {
+                is MultiSlabSlice -> {
+                    val hdr = definiteHeaderLengthFromFirstByte(wire.firstByte, "Invalid byte string header")
+                    wire.segments to longArrayOf(hdr, wire.byteLength - hdr)
+                }
+                is ByteArray -> {
+                    val hdr = definiteHeaderLengthFromFirstByte(wire[wireOffset], "Invalid byte string header").toInt()
+                    val len = (wireLength - hdr).toLong()
+                    arrayOf(MemorySegment.ofArray(wire).asSlice((wireOffset + hdr).toLong(), len)) to longArrayOf(0L, len)
+                }
+                is MemorySegment -> {
+                    val baseOff = wireOffset.toLong()
+                    val totalLen = if (wireLength >= 0) wireLength.toLong() else wire.byteSize()
+                    val hdr = definiteHeaderLengthFromFirstByte(wire.readByte(baseOff), "Invalid byte string header")
+                    val len = totalLen - hdr
+                    arrayOf(wire.asSlice(baseOff + hdr, len)) to longArrayOf(0L, len)
+                }
+                else -> {
+                    val buf = internalLongByteBuffer()
+                    arrayOf(buf.internalSegment()) to longArrayOf(0L, buf.limit)
+                }
+            }
+        }
+
+        private fun equalsMultiSlabDefinitePayload(other: CborByteString): Boolean {
+            val (segsA, metaA) = definitePayloadSpans()
+            val (segsB, metaB) = other.definitePayloadSpans()
+            if (metaA[1] != metaB[1]) return false
+            var skipA = metaA[0]
+            var skipB = metaB[0]
+            var ia = 0
+            var ib = 0
+            while (ia < segsA.size && skipA >= segsA[ia].byteSize()) {
+                skipA -= segsA[ia].byteSize()
+                ia++
+            }
+            while (ib < segsB.size && skipB >= segsB[ib].byteSize()) {
+                skipB -= segsB[ib].byteSize()
+                ib++
+            }
+            var pa = skipA
+            var pb = skipB
+            var rem = metaA[1]
+            while (rem > 0L) {
+                val sa = segsA[ia]
+                val sb = segsB[ib]
+                val availA = sa.byteSize() - pa
+                val availB = sb.byteSize() - pb
+                val step = minOf(rem, minOf(availA, availB))
+                if (MemorySegment.mismatch(sa, pa, pa + step, sb, pb, pb + step) >= 0L) return false
+                pa += step
+                pb += step
+                rem -= step
+                if (pa == sa.byteSize()) {
+                    ia++
+                    pa = 0L
+                }
+                if (pb == sb.byteSize()) {
+                    ib++
+                    pb = 0L
+                }
+            }
+            return true
         }
 
         /**

@@ -1,6 +1,7 @@
 package kotlinx.cbor
 
 import kotlinx.cbor.buffer.LongByteBuffer
+import kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import kotlinx.cbor.model.CborArray
 import kotlinx.cbor.model.CborByteString
 import kotlinx.cbor.model.CborDataItem
@@ -13,7 +14,6 @@ import kotlinx.cbor.model.CborTag
 import kotlinx.cbor.model.CborTextString
 import kotlinx.cbor.model.decodeEmbeddedCbor
 import kotlinx.cbor.model.validateContainerSlice
-import java.lang.foreign.MemorySegment
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -21,6 +21,14 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
 import java.io.ByteArrayOutputStream
+import java.lang.foreign.MemorySegment
+import java.lang.management.ManagementFactory
+import java.lang.reflect.Array as ReflectArray
+import java.lang.reflect.Modifier
+import java.math.BigInteger
+import java.nio.ByteBuffer
+import java.nio.file.Files
+import java.util.IdentityHashMap
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -1278,6 +1286,594 @@ class UnifiedParserAndStreamConstraintsTest {
             val streamed = CborParser(pipe).readDataItemFull() as CborArray
             assertEquals(decodedSlice, streamed)
             assertEquals(wireHex, Cbor.rawBytesOrNull(streamed)?.toHexString())
+        }
+    }
+
+    @Test
+    fun `slice detached reads rebase containers strings and tags in one pass across heap direct and mapped buffers`() {
+        val innerMapEntries = linkedMapOf<CborDataItem, CborDataItem>()
+        // Include > 8 entries with both CborByteString and CborTextString keys (including colliding 2-char UTF-8 hashes "Aa" and "BB")
+        innerMapEntries[CborTextString("Aa")] = CborArray(mutableListOf(CborInteger(10), CborInteger(20)))
+        innerMapEntries[CborTextString("BB")] = CborByteString(byteArrayOf(1, 2, 3, 4))
+        for (i in 0 until 10) {
+            innerMapEntries[CborByteString(byteArrayOf(0x10, i.toByte()))] =
+                CborTextString("val-$i")
+        }
+        val chunkedBytes =
+            CborByteString(
+                chunked = true,
+                chunks = mutableListOf(CborByteString(byteArrayOf(0x0a, 0x0b)), CborByteString(byteArrayOf(0x0c))),
+            )
+        val chunkedText =
+            CborTextString(
+                chunked = true,
+                chunks = mutableListOf(CborTextString("hel"), CborTextString("lo")),
+            )
+        val taggedSubtree =
+            CborArray(
+                mutableListOf(
+                    CborMap(innerMapEntries),
+                    chunkedBytes,
+                    chunkedText,
+                ),
+                tag = CborTag(258uL),
+            )
+        val outerDoc =
+            CborArray(
+                mutableListOf(
+                    CborInteger(42, tag = CborTag(1000uL)),
+                    CborTextString("standalone-text", tag = CborTag(32uL)),
+                    taggedSubtree,
+                ),
+            )
+        val docBytes = Cbor.encodeToByteArray(outerDoc, CborEncoderConfig(definiteLengthsOnly = false))
+        val subtreeTotalEncodedBytes = Cbor.encodeToByteArray(taggedSubtree, CborEncoderConfig(definiteLengthsOnly = false)).size
+        // Tag 258 header is 3 bytes (0xd9 0x01 0x02), so untagged root body is subtreeTotalEncodedBytes - 3
+        val expectedUntaggedBodyBytes = subtreeTotalEncodedBytes - 3
+
+        val paddedHeap = ByteArray(docBytes.size + 128)
+        System.arraycopy(docBytes, 0, paddedHeap, 37, docBytes.size)
+        val directBacking =
+            ByteBuffer.allocateDirect(docBytes.size).apply {
+                put(docBytes)
+                flip()
+            }
+
+        val tempFile = Files.createTempFile("kotlinx-cbor-slice-detach-", ".cbor")
+        try {
+            Files.write(tempFile, paddedHeap)
+            LongByteBuffer.mapReadOnly(tempFile).use { mappedBuf ->
+                val parserFactories: List<Pair<String, () -> CborParser>> =
+                    listOf(
+                        "ByteArray" to { CborParser.fromBytes(paddedHeap, offset = 37, length = docBytes.size) },
+                        "OffsetHeapBuffer" to {
+                            CborParser.fromBuffer(
+                                LongByteBuffer.wrap(paddedHeap).apply {
+                                    position(37L)
+                                    limit(37L + docBytes.size.toLong())
+                                },
+                            )
+                        },
+                        "DirectBuffer" to {
+                            CborParser.fromBuffer(MemorySegment.ofBuffer(directBacking).asLongByteBuffer())
+                        },
+                        "MappedBuffer" to {
+                            mappedBuf.buffer.position(37L)
+                            mappedBuf.buffer.limit(37L + docBytes.size.toLong())
+                            CborParser.fromBuffer(mappedBuf.buffer)
+                        },
+                    )
+
+                for ((label, openParser) in parserFactories) {
+                    for (unmodifiable in listOf(false, true)) {
+                        openParser().use { parser ->
+                            assertEquals(CborTokenType.START_ARRAY, parser.nextTokenBlocking(), label)
+
+                            // Item 0: tagged scalar retains zero ByteArrays
+                            assertEquals(CborTokenType.TAG, parser.nextTokenBlocking(), label)
+                            val detachedScalar =
+                                if (unmodifiable) {
+                                    parser.readCurrentDetachedUnmodifiableDataItemBlocking()
+                                } else {
+                                    parser.readCurrentDetachedDataItemBlocking()
+                                }
+                            assertEquals(CborInteger(42, tag = CborTag(1000uL)), detachedScalar, label)
+                            assertEquals(0, collectReachableByteArrays(detachedScalar).size, "$label scalar arrays")
+
+                            // Item 1: tagged definite text string retains 1 compact ByteArray (untagged body)
+                            assertEquals(CborTokenType.TAG, parser.nextTokenBlocking(), label)
+                            val detachedText =
+                                (
+                                    if (unmodifiable) {
+                                        parser.readCurrentDetachedUnmodifiableDataItemBlocking()
+                                    } else {
+                                        parser.readCurrentDetachedDataItemBlocking()
+                                    }
+                                ) as CborTextString
+                            assertNull(detachedText.cachedBufferOrNull(), "$label text cachedBuffer before read")
+                            assertEquals(1, collectReachableByteArrays(detachedText).size, "$label text array count")
+                            assertFalse(collectReachableByteArrays(detachedText).any { it === paddedHeap }, label)
+                            assertEquals("standalone-text", detachedText.value, label)
+                            assertEquals(32uL, detachedText.tag?.ulongValue, label)
+
+                            // Item 2: tagged nested container with > 8 map entries and chunked strings
+                            assertEquals(CborTokenType.TAG, parser.nextTokenBlocking(), label)
+                            val detachedTree =
+                                (
+                                    if (unmodifiable) {
+                                        parser.readCurrentDetachedUnmodifiableDataItemBlocking()
+                                    } else {
+                                        parser.readCurrentDetachedDataItemBlocking()
+                                    }
+                                ) as CborArray
+
+                            assertNull(detachedTree.parentStateOrNull(), "$label detached root cachedParents")
+                            val innerMap = detachedTree[0] as CborMap
+                            for ((k, v) in innerMap) {
+                                if (k is CborByteString) assertNull(k.cachedBufferOrNull(), "$label bstr key cachedBuffer")
+                                if (k is CborTextString) assertNull(k.cachedBufferOrNull(), "$label tstr key cachedBuffer")
+                                if (v is CborByteString) assertNull(v.cachedBufferOrNull(), "$label bstr val cachedBuffer")
+                                if (v is CborTextString) assertNull(v.cachedBufferOrNull(), "$label tstr val cachedBuffer")
+                                if (unmodifiable) {
+                                    assertNull(k.parentStateOrNull(), "$label unmodifiable map key parentState")
+                                    assertNull(v.parentStateOrNull(), "$label unmodifiable map val parentState")
+                                }
+                            }
+
+                            val retainedArrays = collectReachableByteArrays(detachedTree)
+                            assertEquals(1, retainedArrays.size, "$label unmodifiable=$unmodifiable retained ByteArray count")
+                            assertFalse(retainedArrays.single() === paddedHeap, "$label must not retain outer array")
+                            assertEquals(expectedUntaggedBodyBytes, retainedArrays.single().size, "$label compact body size")
+                            assertNoNativeMemorySegments(detachedTree, "$label unmodifiable=$unmodifiable")
+
+                            assertEquals(taggedSubtree, detachedTree, label)
+                            assertContentEquals(
+                                Cbor.encodeToByteArray(taggedSubtree, CborEncoderConfig(definiteLengthsOnly = false)),
+                                Cbor.rawBytesOrNull(detachedTree),
+                                "$label raw wire parity",
+                            )
+
+                            if (unmodifiable) {
+                                assertFailsWith<UnsupportedOperationException> {
+                                    innerMap[CborTextString("mut")] = CborInteger(1)
+                                }
+                            } else {
+                                val nestedArr = innerMap[CborTextString("Aa")] as CborArray
+                                nestedArr.add(CborInteger(30))
+                                assertFalse(detachedTree.hasRawWire, "$label mutable child mutation invalidates root rawWire")
+                            }
+
+                            assertEquals(CborTokenType.END_ARRAY, parser.nextTokenBlocking(), label)
+                        }
+                    }
+                }
+            }
+        } finally {
+            Files.deleteIfExists(tempFile)
+        }
+
+        // DuplicateMapKeyPolicy.KEEP_ALL rebases shadowed duplicate keys/values idempotently onto 1 ByteArray
+        val keepAllCfg = CborDecoderConfig(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_ALL)
+        // [ { h'0102': "first", h'0102': "second" } ]
+        val keepAllHex = "81a2420102656669727374420102667365636f6e64"
+        val keepAllWire = keepAllHex.hexToByteArray()
+        CborParser.fromBytes(keepAllWire, config = keepAllCfg).use { parser ->
+            assertEquals(CborTokenType.START_ARRAY, parser.nextTokenBlocking())
+            assertEquals(CborTokenType.START_MAP, parser.nextTokenBlocking())
+            val detachedMap = parser.readCurrentDetachedDataItemBlocking() as CborMap
+            val arrays = collectReachableByteArrays(detachedMap)
+            assertEquals(1, arrays.size)
+            assertFalse(arrays.single() === keepAllWire)
+            assertEquals(keepAllWire.size - 1, arrays.single().size)
+            assertEquals("a2420102656669727374420102667365636f6e64", Cbor.encodeToByteArray(detachedMap).toHexString())
+        }
+
+        // Malformed subtree throws CborException at identical stream offset as readCurrentDataItemBlocking
+        val truncatedSubtree = "8201830102".hexToByteArray()
+        val paddedTrunc = ByteArray(20 + truncatedSubtree.size)
+        System.arraycopy(truncatedSubtree, 0, paddedTrunc, 20, truncatedSubtree.size)
+        val expectedEx =
+            CborParser.fromBytes(paddedTrunc, offset = 20, length = truncatedSubtree.size).use { p ->
+                assertEquals(CborTokenType.START_ARRAY, p.nextTokenBlocking())
+                assertEquals(CborTokenType.UNSIGNED_INTEGER, p.nextTokenBlocking())
+                assertEquals(CborTokenType.START_ARRAY, p.nextTokenBlocking())
+                assertFailsWith<CborException> { p.readCurrentDataItemBlocking() }
+            }
+        val actualEx =
+            CborParser.fromBytes(paddedTrunc, offset = 20, length = truncatedSubtree.size).use { p ->
+                assertEquals(CborTokenType.START_ARRAY, p.nextTokenBlocking())
+                assertEquals(CborTokenType.UNSIGNED_INTEGER, p.nextTokenBlocking())
+                assertEquals(CborTokenType.START_ARRAY, p.nextTokenBlocking())
+                assertFailsWith<CborException> { p.readCurrentDetachedDataItemBlocking() }
+            }
+        assertEquals(expectedEx.offset, actualEx.offset)
+    }
+
+    @Test
+    fun `pipe detached reads compact slabs once across carrySlab boundaries and deep multi-slab trees`(): Unit =
+        runBlocking {
+            // 1. Subtree with 16 child slices straddling a 64 KiB carrySlab boundary retains 1 ByteArray (not 16)
+            val prefixItem = CborByteString(ByteArray(64_500) { (it and 0xff).toByte() })
+            val straddlingEntries = linkedMapOf<CborDataItem, CborDataItem>()
+            for (i in 0 until 16) {
+                straddlingEntries[CborByteString(ByteArray(16) { (i + it).toByte() })] =
+                    CborArray(
+                        mutableListOf(
+                            CborByteString(ByteArray(180) { ((i * 7 + it) and 0xff).toByte() }),
+                            CborTextString("item-$i-" + "x".repeat(40)),
+                        ),
+                    )
+            }
+            val straddlingMap = CborMap(straddlingEntries, tag = CborTag(259uL))
+            val straddlingDoc = Cbor.encodeToByteArray(CborArray(mutableListOf(prefixItem, straddlingMap)))
+            val expectedMapBodySize = Cbor.encodeToByteArray(CborMap(straddlingEntries)).size
+
+            for (unmodifiable in listOf(false, true)) {
+                coroutineScope {
+                    val pipe = CborBytePipe(capacity = 16_384L)
+                    val writer =
+                        launch {
+                            var off = 0
+                            while (off < straddlingDoc.size) {
+                                val step = minOf(4096, straddlingDoc.size - off)
+                                pipe.write(straddlingDoc, off, step)
+                                off += step
+                            }
+                            pipe.close()
+                        }
+                    CborParser(pipe).use { parser ->
+                        assertEquals(CborTokenType.START_ARRAY, parser.nextToken())
+                        assertEquals(CborTokenType.BYTE_STRING, parser.nextToken())
+                        // Non-detached read populates WireSlabPager and leaves ~1 KiB carrySlab tail
+                        val prefixRead = parser.readCurrentDataItem()
+                        assertEquals(prefixItem, prefixRead)
+
+                        assertEquals(CborTokenType.TAG, parser.nextToken())
+                        val detached =
+                            (
+                                if (unmodifiable) {
+                                    parser.readCurrentDetachedUnmodifiableDataItem()
+                                } else {
+                                    parser.readCurrentDetachedDataItem()
+                                }
+                            ) as CborMap
+                        assertEquals(CborTokenType.END_ARRAY, parser.nextToken())
+
+                        val arrays = collectReachableByteArrays(detached)
+                        assertEquals(1, arrays.size, "carrySlab-straddling subtree must retain 1 ByteArray")
+                        assertEquals(expectedMapBodySize, arrays.single().size)
+                        assertEquals(straddlingMap, detached)
+                        for ((k, v) in detached) {
+                            if (k is CborByteString) assertNull(k.cachedBufferOrNull())
+                            if (unmodifiable) {
+                                assertNull(k.parentStateOrNull())
+                                assertNull(v.parentStateOrNull())
+                            }
+                        }
+                    }
+                    writer.join()
+                }
+            }
+
+            // 2. Multi-slab > 64 KiB byte-string and text-string map keys retain 1 shared ByteArray with null cachedBuffer
+            val bigKeyMapEntries = linkedMapOf<CborDataItem, CborDataItem>()
+            val bigBstrKey = CborByteString(ByteArray(68_000) { ((it * 3) and 0xff).toByte() })
+            val bigTstrKey = CborTextString("k".repeat(68_000))
+            bigKeyMapEntries[bigBstrKey] = CborByteString(byteArrayOf(1, 2, 3))
+            bigKeyMapEntries[bigTstrKey] = CborTextString("big-text-key-val")
+            for (i in 0 until 9) {
+                bigKeyMapEntries[CborTextString("small-$i")] = CborInteger(i)
+            }
+            val bigKeyMap = CborMap(bigKeyMapEntries)
+            val bigKeyWire = Cbor.encodeToByteArray(bigKeyMap)
+            coroutineScope {
+                val pipe = CborBytePipe(capacity = 16_384L)
+                val writer =
+                    launch {
+                        pipe.write(bigKeyWire)
+                        pipe.close()
+                    }
+                CborParser(pipe).use { parser ->
+                    assertEquals(CborTokenType.START_MAP, parser.nextToken())
+                    val detached = parser.readCurrentDetachedUnmodifiableDataItem() as CborMap
+                    val arrays = collectReachableByteArrays(detached)
+                    assertEquals(1, arrays.size, "Multi-slab string keys must share single rebased ByteArray")
+                    assertEquals(bigKeyWire.size, arrays.single().size)
+                    for ((k, _) in detached) {
+                        if (k is CborByteString) assertNull(k.cachedBufferOrNull())
+                        if (k is CborTextString) assertNull(k.cachedBufferOrNull())
+                    }
+                    assertEquals(CborByteString(byteArrayOf(1, 2, 3)), detached[bigBstrKey])
+                    assertEquals(CborTextString("big-text-key-val"), detached[bigTstrKey])
+                }
+                writer.join()
+            }
+
+            // 3. 256 KiB depth-64 multi-slab detached pipe read allocates linear O(B) memory and retains 1 ByteArray
+            val deepRoot = buildDeepMultiSlabNestedArray(depth = 64, totalPayloadBytes = 262_144)
+            val deepWire = Cbor.encodeToByteArray(deepRoot)
+            assertTrue(deepWire.size > 262_144)
+
+            // Warmup once
+            streamDetachedDeepPipe(deepWire, unmodifiable = true)
+
+            val allocated =
+                measureCurrentThreadAllocatedBytes {
+                    val detached = streamDetachedDeepPipe(deepWire, unmodifiable = true)
+                    val arrays = collectReachableByteArrays(detached)
+                    assertEquals(1, arrays.size, "256 KiB depth-64 detached pipe read must retain 1 ByteArray")
+                    assertEquals(deepWire.size, arrays.single().size)
+                    assertContentEquals(deepWire, Cbor.rawBytesOrNull(detached))
+                }
+            assertTrue(
+                allocated < 3L * 1024L * 1024L,
+                "Expected linear O(B) allocation (< 3 MiB) for 256 KiB depth-64 detached pipe read, got $allocated bytes",
+            )
+        }
+
+    @Test
+    fun `Cbor detachRawSlice and detachRawSliceUnmodifiable coalesce multi-slab and off-heap ASTs once in linear memory`(): Unit =
+        runBlocking {
+            val deepRoot = buildDeepMultiSlabNestedArray(depth = 64, totalPayloadBytes = 262_144)
+            val deepWire = Cbor.encodeToByteArray(deepRoot)
+
+            val multiSlabAst =
+                coroutineScope {
+                    val pipe = CborBytePipe(capacity = 16_384L)
+                    val writer =
+                        launch {
+                            var off = 0
+                            while (off < deepWire.size) {
+                                val step = minOf(8192, deepWire.size - off)
+                                pipe.write(deepWire, off, step)
+                                off += step
+                            }
+                            pipe.close()
+                        }
+                    val parsed = CborParser(pipe).use { it.readDataItem() as CborArray }
+                    writer.join()
+                    parsed
+                }
+
+            assertTrue(multiSlabAst.rawWireOrNull()!!.javaClass.simpleName == "MultiSlabSlice")
+            val childLevel1 = multiSlabAst[1] as CborArray
+            assertTrue(childLevel1.rawWireOrNull()!!.javaClass.simpleName == "MultiSlabSlice")
+
+            // Warmup
+            Cbor.detachRawSlice(multiSlabAst)
+            Cbor.detachRawSliceUnmodifiable(multiSlabAst)
+
+            // Descendant MultiSlabSlice on source AST must NOT have been coalesced!
+            assertEquals("MultiSlabSlice", multiSlabAst.rawWireOrNull()!!.javaClass.simpleName)
+            assertEquals("MultiSlabSlice", childLevel1.rawWireOrNull()!!.javaClass.simpleName)
+
+            val allocMutable =
+                measureCurrentThreadAllocatedBytes {
+                    val detached = Cbor.detachRawSlice(multiSlabAst)
+                    val arrays = collectReachableByteArrays(detached)
+                    assertEquals(1, arrays.size)
+                    assertEquals(deepWire.size, arrays.single().size)
+                    assertContentEquals(deepWire, Cbor.rawBytesOrNull(detached))
+                }
+            val allocUnmod =
+                measureCurrentThreadAllocatedBytes {
+                    val detached = Cbor.detachRawSliceUnmodifiable(multiSlabAst)
+                    val arrays = collectReachableByteArrays(detached)
+                    assertEquals(1, arrays.size)
+                    assertEquals(deepWire.size, arrays.single().size)
+                    assertContentEquals(deepWire, Cbor.rawBytesOrNull(detached))
+                }
+            assertTrue(
+                allocMutable < 2L * 1024L * 1024L,
+                "Expected < 2 MiB allocated in Cbor.detachRawSlice on 256 KiB depth-64 AST, got $allocMutable bytes",
+            )
+            assertTrue(
+                allocUnmod < 2L * 1024L * 1024L,
+                "Expected < 2 MiB allocated in Cbor.detachRawSliceUnmodifiable on 256 KiB depth-64 AST, got $allocUnmod bytes",
+            )
+
+            // Direct ByteBuffer AST + small map (<= 8), large map (> 8), KEEP_ALL map, and rawSliceLocked preservation
+            val smallMap = CborMap(linkedMapOf(CborTextString("a") to CborByteString(byteArrayOf(1, 2))))
+            val largeEntries = linkedMapOf<CborDataItem, CborDataItem>()
+            for (i in 0 until 12) {
+                largeEntries[CborByteString(byteArrayOf(i.toByte()))] = CborTextString("v$i")
+            }
+            val mixedDoc = CborArray(mutableListOf(smallMap, CborMap(largeEntries)))
+            val mixedBytes = Cbor.encodeToByteArray(mixedDoc)
+            val directSegBuf =
+                MemorySegment.ofBuffer(
+                    ByteBuffer.allocateDirect(mixedBytes.size).apply {
+                        put(mixedBytes)
+                        flip()
+                    },
+                ).asLongByteBuffer()
+            val directAst = Cbor.decodeFull(directSegBuf) as CborArray
+            directAst.rawSliceLocked = true
+            val detachedDirect = Cbor.detachRawSliceUnmodifiable(directAst)
+            assertTrue(detachedDirect.rawSliceLocked)
+            assertNoNativeMemorySegments(detachedDirect, "directAst detached")
+            assertEquals(1, collectReachableByteArrays(detachedDirect).size)
+            assertEquals(mixedDoc, detachedDirect)
+            assertFailsWith<UnsupportedOperationException> {
+                (detachedDirect[0] as CborMap)[CborTextString("x")] = CborInteger(1)
+            }
+            assertFailsWith<UnsupportedOperationException> {
+                (detachedDirect[1] as CborMap)[CborTextString("x")] = CborInteger(1)
+            }
+        }
+
+    private suspend fun streamDetachedDeepPipe(
+        wire: ByteArray,
+        unmodifiable: Boolean,
+    ): CborDataItem =
+        coroutineScope {
+            val pipe = CborBytePipe(capacity = 16_384L)
+            val writer =
+                launch {
+                    var off = 0
+                    while (off < wire.size) {
+                        val step = minOf(8192, wire.size - off)
+                        pipe.write(wire, off, step)
+                        off += step
+                    }
+                    pipe.close()
+                }
+            val item =
+                CborParser(pipe).use { parser ->
+                    assertEquals(CborTokenType.START_ARRAY, parser.nextToken())
+                    if (unmodifiable) {
+                        parser.readCurrentDetachedUnmodifiableDataItem()
+                    } else {
+                        parser.readCurrentDetachedDataItem()
+                    }
+                }
+            writer.join()
+            item
+        }
+
+    private fun buildDeepMultiSlabNestedArray(
+        depth: Int,
+        totalPayloadBytes: Int,
+    ): CborArray {
+        val perLevelBytes = totalPayloadBytes / depth
+        var cur =
+            CborArray(
+                mutableListOf<CborDataItem>(
+                    CborByteString(ByteArray(perLevelBytes) { (it and 0xff).toByte() }),
+                ),
+            )
+        for (d in 1 until depth) {
+            cur =
+                CborArray(
+                    mutableListOf<CborDataItem>(
+                        CborByteString(ByteArray(perLevelBytes) { ((d + it) and 0xff).toByte() }),
+                        cur,
+                    ),
+                )
+        }
+        return cur
+    }
+
+    private inline fun measureCurrentThreadAllocatedBytes(block: () -> Unit): Long {
+        val mx = ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
+        val tid = Thread.currentThread().threadId()
+        val before = mx.getThreadAllocatedBytes(tid)
+        block()
+        val after = mx.getThreadAllocatedBytes(tid)
+        return after - before
+    }
+
+    private fun collectReachableByteArrays(root: Any): Set<ByteArray> {
+        val found = IdentityHashMap<ByteArray, Boolean>()
+        val visited = IdentityHashMap<Any, Boolean>()
+        val queue = ArrayDeque<Any>()
+        visited[root] = true
+        queue.addLast(root)
+
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            if (current is ByteArray) {
+                found[current] = true
+                continue
+            }
+            if (current is MemorySegment) {
+                val base = current.heapBase().orElse(null)
+                if (base is ByteArray) {
+                    found[base] = true
+                }
+                continue
+            }
+            val cls = current.javaClass
+            if (cls == String::class.java ||
+                cls == BigInteger::class.java ||
+                cls.isEnum ||
+                cls == Class::class.java ||
+                cls == IntArray::class.java ||
+                cls == LongArray::class.java ||
+                cls == ShortArray::class.java ||
+                cls == DoubleArray::class.java ||
+                cls == FloatArray::class.java ||
+                cls == BooleanArray::class.java ||
+                cls == CharArray::class.java
+            ) {
+                continue
+            }
+            if (cls.isArray) {
+                val len = ReflectArray.getLength(current)
+                for (i in 0 until len) {
+                    val elem = ReflectArray.get(current, i) ?: continue
+                    if (visited.put(elem, true) == null) {
+                        queue.addLast(elem)
+                    }
+                }
+                continue
+            }
+            val pkg = cls.packageName
+            if (pkg.startsWith("java.lang.ref") || pkg.startsWith("jdk.internal.ref") || pkg.startsWith("sun.")) {
+                continue
+            }
+            var c: Class<*>? = cls
+            while (c != null && c != Any::class.java) {
+                val cPkg = c.packageName
+                if (!cPkg.startsWith("java.") || cPkg.startsWith("java.util") || cPkg.startsWith("java.nio")) {
+                    for (field in c.declaredFields) {
+                        if (Modifier.isStatic(field.modifiers) || field.type.isPrimitive) continue
+                        if (!field.trySetAccessible()) continue
+                        val child = field.get(current) ?: continue
+                        if (visited.put(child, true) == null) {
+                            queue.addLast(child)
+                        }
+                    }
+                }
+                c = c.superclass
+            }
+        }
+        return found.keys
+    }
+
+    private fun assertNoNativeMemorySegments(
+        root: Any,
+        label: String,
+    ) {
+        val visited = IdentityHashMap<Any, Boolean>()
+        val queue = ArrayDeque<Any>()
+        visited[root] = true
+        queue.addLast(root)
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            if (current is MemorySegment) {
+                assertFalse(current.isNative, "$label retained native MemorySegment")
+                continue
+            }
+            val cls = current.javaClass
+            if (cls.isPrimitive || cls == String::class.java || cls == ByteArray::class.java || cls.isEnum || cls == Class::class.java) {
+                continue
+            }
+            if (cls.isArray) {
+                if (!cls.componentType.isPrimitive) {
+                    val len = ReflectArray.getLength(current)
+                    for (i in 0 until len) {
+                        val elem = ReflectArray.get(current, i) ?: continue
+                        if (visited.put(elem, true) == null) queue.addLast(elem)
+                    }
+                }
+                continue
+            }
+            val pkg = cls.packageName
+            if (pkg.startsWith("java.lang.ref") || pkg.startsWith("jdk.internal.ref") || pkg.startsWith("sun.")) continue
+            var c: Class<*>? = cls
+            while (c != null && c != Any::class.java) {
+                val cPkg = c.packageName
+                if (!cPkg.startsWith("java.") || cPkg.startsWith("java.util") || cPkg.startsWith("java.nio")) {
+                    for (field in c.declaredFields) {
+                        if (Modifier.isStatic(field.modifiers) || field.type.isPrimitive) continue
+                        if (!field.trySetAccessible()) continue
+                        val child = field.get(current) ?: continue
+                        if (visited.put(child, true) == null) queue.addLast(child)
+                    }
+                }
+                c = c.superclass
+            }
         }
     }
 }

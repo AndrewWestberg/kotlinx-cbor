@@ -128,15 +128,28 @@ public class CborCodec
             Cbor.parseDiagnosticSequence(diagnostic, decoderConfig)
 
         /**
-         * Formats [item] in RFC 8949 Section 8 diagnostic notation.
+         * Formats [item] in RFC 8949 Section 8 / EDN diagnostic notation, preserving width indicators
+         * and non-preferred bignum tags by default.
          */
         @JvmOverloads
         @Throws(CborException::class)
         public fun formatDiagnostic(
             item: CborDataItem,
             interpretBignums: Boolean = true,
-            encodingIndicators: Boolean = false,
+            encodingIndicators: Boolean = true,
         ): String = Cbor.formatDiagnostic(item, interpretBignums, encodingIndicators)
+
+        /**
+         * Formats [items] as a comma-delimited RFC 8742 Section 4.2 CBOR Sequence in diagnostic notation,
+         * preserving width indicators and non-preferred bignum tags by default.
+         */
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun formatDiagnosticSequence(
+            items: Iterable<CborDataItem>,
+            interpretBignums: Boolean = true,
+            encodingIndicators: Boolean = true,
+        ): String = Cbor.formatDiagnosticSequence(items, interpretBignums, encodingIndicators)
 
         /**
          * Encodes [item] according to [encoderConfig] and wraps the encoded bytes in a `Tag 24` [CborByteString].
@@ -503,7 +516,8 @@ public object Cbor {
     ): List<CborDataItem> = parseCborDiagnosticSequence(diagnostic, config)
 
     /**
-     * Formats [item] in RFC 8949 Section 8 diagnostic notation.
+     * Formats [item] in RFC 8949 Section 8 / EDN diagnostic notation, preserving width indicators
+     * and non-preferred bignum tags by default.
      */
     @JvmStatic
     @JvmOverloads
@@ -511,8 +525,26 @@ public object Cbor {
     public fun formatDiagnostic(
         item: CborDataItem,
         interpretBignums: Boolean = true,
-        encodingIndicators: Boolean = false,
+        encodingIndicators: Boolean = true,
     ): String = CborDiagnosticNotation.format(item, interpretBignums = interpretBignums, encodingIndicators = encodingIndicators)
+
+    /**
+     * Formats [items] as a comma-delimited RFC 8742 Section 4.2 CBOR Sequence in diagnostic notation,
+     * preserving width indicators and non-preferred bignum tags by default.
+     */
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    public fun formatDiagnosticSequence(
+        items: Iterable<CborDataItem>,
+        interpretBignums: Boolean = true,
+        encodingIndicators: Boolean = true,
+    ): String =
+        CborDiagnosticNotation.formatSequence(
+            items = items,
+            interpretBignums = interpretBignums,
+            encodingIndicators = encodingIndicators,
+        )
 
     @JvmStatic
     @JvmOverloads
@@ -680,37 +712,140 @@ public object Cbor {
         )
 }
 
+private const val MAX_DETACH_HEAP_SLICE_BYTES: Long = (Int.MAX_VALUE - 8).toLong()
+
+private fun mixSpanBaseHash(hash: Int): Int {
+    val h = hash * -0x61c88647
+    return h xor (h ushr 16)
+}
+
 private fun <T : CborDataItem> detachDataItemTree(
     root: T,
     unmodifiableMaps: Boolean = false,
 ): T {
-    var spanHeapBase: ByteArray? = null
-    var spanStartAddr = 0L
-    var spanEndAddr = 0L
+    val rootRaw = if (root is CborDiscreteNumber || root is CborOther) null else root.rawWireOrNull()
     var compactBytes: ByteArray? = null
+    var compactSeg: MemorySegment? = null
+    var rootTotalBytes = 0L
 
-    val rootRaw = root.rawWireOrNull()
-    if (rootRaw is ByteArray) {
-        val off = root.rawWireOffset()
-        val len = root.rawWireLength()
-        spanHeapBase = rootRaw
-        spanStartAddr = off.toLong()
-        spanEndAddr = (off + len).toLong()
-        compactBytes = rootRaw.copyOfRange(off, off + len)
-    } else if (root !is CborInteger && root !is CborSimpleValue && root !is CborFloat) {
-        val rootBody = root.cbor
-        if (rootBody != null) {
-            val hb = rootBody.heapBase().orElse(null) as? ByteArray
-            if (hb != null) {
-                val minAddr = rootBody.address()
-                val maxAddr = minAddr + rootBody.byteSize()
-                val spanLen = maxAddr - minAddr
-                if (minAddr >= 0L && maxAddr <= hb.size.toLong() && spanLen in 0L..Int.MAX_VALUE.toLong()) {
-                    spanHeapBase = hb
-                    spanStartAddr = minAddr
-                    spanEndAddr = maxAddr
-                    compactBytes = hb.copyOfRange(minAddr.toInt(), maxAddr.toInt())
+    var singleBase: Any? = null
+    var singleIsNative = false
+    var singleSrcStart = 0L
+    var singleSrcEnd = 0L
+
+    var spanCount = 0
+    var spanBases: Array<Any?>? = null
+    var spanSrcStarts: LongArray? = null
+    var spanSrcEnds: LongArray? = null
+    var spanDstStarts: LongArray? = null
+    var spanHashHeads: IntArray? = null
+    var spanHashNext: IntArray? = null
+
+    when (rootRaw) {
+        is ByteArray -> {
+            val off = root.rawWireOffset()
+            val len = root.rawWireLength()
+            if (off >= 0 && len >= 0 && off <= rootRaw.size - len) {
+                singleBase = rootRaw
+                singleSrcStart = off.toLong()
+                singleSrcEnd = (off + len).toLong()
+                rootTotalBytes = len.toLong()
+                compactBytes = rootRaw.copyOfRange(off, off + len)
+            }
+        }
+        is MemorySegment -> {
+            val segOff = root.rawWireOffset().toLong()
+            val segLen = if (root.rawWireLength() >= 0) root.rawWireLength().toLong() else rootRaw.byteSize()
+            if (segOff >= 0L && segLen >= 0L && segOff <= rootRaw.byteSize() - segLen) {
+                val addr = rootRaw.address() + segOff
+                val hb = if (rootRaw.isNative) null else rootRaw.heapBase().orElse(null) as? ByteArray
+                if (hb != null) {
+                    singleBase = hb
+                    singleIsNative = false
+                } else if (rootRaw.isNative) {
+                    singleBase = rootRaw
+                    singleIsNative = true
                 }
+                singleSrcStart = addr
+                singleSrcEnd = addr + segLen
+                rootTotalBytes = segLen
+                if (segLen <= MAX_DETACH_HEAP_SLICE_BYTES) {
+                    val lenInt = segLen.toInt()
+                    val out = ByteArray(lenInt)
+                    if (lenInt > 0) {
+                        MemorySegment.copy(rootRaw, ValueLayout.JAVA_BYTE, segOff, out, 0, lenInt)
+                    }
+                    compactBytes = out
+                } else {
+                    val out = java.lang.foreign.Arena.ofAuto().allocate(segLen)
+                    MemorySegment.copy(rootRaw, segOff, out, 0L, segLen)
+                    compactSeg = out
+                }
+            }
+        }
+        is MultiSlabSlice -> {
+            val segs = rootRaw.segments
+            val n = segs.size
+            val totalLen = rootRaw.byteLength
+            rootTotalBytes = totalLen
+            val bases = arrayOfNulls<Any>(n)
+            val srcStarts = LongArray(n)
+            val srcEnds = LongArray(n)
+            val dstStarts = LongArray(n)
+            var dstCursor = 0L
+            if (totalLen <= MAX_DETACH_HEAP_SLICE_BYTES) {
+                val out = ByteArray(totalLen.toInt())
+                for (i in 0 until n) {
+                    val seg = segs[i]
+                    val segBytes = seg.byteSize()
+                    bases[i] = if (seg.isNative) null else seg.heapBase().orElse(null) as? ByteArray
+                    val addr = seg.address()
+                    srcStarts[i] = addr
+                    srcEnds[i] = addr + segBytes
+                    dstStarts[i] = dstCursor
+                    val chunkInt = segBytes.toInt()
+                    if (chunkInt > 0) {
+                        MemorySegment.copy(seg, ValueLayout.JAVA_BYTE, 0L, out, dstCursor.toInt(), chunkInt)
+                        dstCursor += segBytes
+                    }
+                }
+                compactBytes = out
+            } else {
+                val out = java.lang.foreign.Arena.ofAuto().allocate(totalLen)
+                for (i in 0 until n) {
+                    val seg = segs[i]
+                    val segBytes = seg.byteSize()
+                    bases[i] = if (seg.isNative) null else seg.heapBase().orElse(null) as? ByteArray
+                    val addr = seg.address()
+                    srcStarts[i] = addr
+                    srcEnds[i] = addr + segBytes
+                    dstStarts[i] = dstCursor
+                    if (segBytes > 0L) {
+                        MemorySegment.copy(seg, 0L, out, dstCursor, segBytes)
+                        dstCursor += segBytes
+                    }
+                }
+                compactSeg = out
+            }
+            spanCount = n
+            spanBases = bases
+            spanSrcStarts = srcStarts
+            spanSrcEnds = srcEnds
+            spanDstStarts = dstStarts
+            if (n > 8) {
+                var cap = 16
+                while (cap < n * 2) cap = cap shl 1
+                val mask = cap - 1
+                val heads = IntArray(cap) { -1 }
+                val next = IntArray(n) { -1 }
+                for (i in n - 1 downTo 0) {
+                    val b = bases[i] ?: continue
+                    val slot = mixSpanBaseHash(System.identityHashCode(b)) and mask
+                    next[i] = heads[slot]
+                    heads[slot] = i
+                }
+                spanHashHeads = heads
+                spanHashNext = next
             }
         }
     }
@@ -719,55 +854,213 @@ private fun <T : CborDataItem> detachDataItemTree(
     var detachedWireOff = 0
     var detachedWireLen = -1
 
+    fun assignCompactTargetRange(
+        dstStart: Long,
+        byteLen: Long,
+    ) {
+        val cBytes = compactBytes
+        if (cBytes != null) {
+            detachedWireObj = cBytes
+            detachedWireOff = dstStart.toInt()
+            detachedWireLen = byteLen.toInt()
+            return
+        }
+        val cSeg = compactSeg!!
+        if (dstStart <= Int.MAX_VALUE.toLong() && byteLen <= Int.MAX_VALUE.toLong()) {
+            detachedWireObj = cSeg
+            detachedWireOff = dstStart.toInt()
+            detachedWireLen = byteLen.toInt()
+        } else {
+            detachedWireObj = cSeg.asSlice(dstStart, byteLen)
+            detachedWireOff = 0
+            detachedWireLen = -1
+        }
+    }
+
+    fun findSpanIndex(
+        base: ByteArray?,
+        isNative: Boolean,
+        srcAddr: Long,
+        byteLen: Long,
+    ): Int {
+        if (spanCount == 0) return -1
+        val bases = spanBases!!
+        val starts = spanSrcStarts!!
+        val ends = spanSrcEnds!!
+        val endAddr = srcAddr + byteLen
+        if (!isNative && base != null) {
+            val heads = spanHashHeads
+            if (heads != null) {
+                val next = spanHashNext!!
+                var i = heads[mixSpanBaseHash(System.identityHashCode(base)) and (heads.size - 1)]
+                while (i >= 0) {
+                    if (bases[i] === base && srcAddr >= starts[i] && endAddr <= ends[i]) {
+                        return i
+                    }
+                    i = next[i]
+                }
+                return -1
+            }
+            for (i in 0 until spanCount) {
+                if (bases[i] === base && srcAddr >= starts[i] && endAddr <= ends[i]) {
+                    return i
+                }
+            }
+            return -1
+        }
+        if (isNative) {
+            for (i in 0 until spanCount) {
+                if (bases[i] == null && srcAddr >= starts[i] && endAddr <= ends[i]) {
+                    return i
+                }
+            }
+        }
+        return -1
+    }
+
     fun detachNonScalarWire(item: CborDataItem) {
         detachedWireObj = null
         detachedWireOff = 0
         detachedWireLen = -1
         if (!item.hasRawWire) return
-        val raw = item.rawWireOrNull()
-        val cBytes = compactBytes
-        val hb = spanHeapBase
-        if (raw is ByteArray) {
-            val off = item.rawWireOffset()
-            val len = item.rawWireLength()
-            if (cBytes != null && hb != null && raw === hb &&
-                off.toLong() >= spanStartAddr && (off + len).toLong() <= spanEndAddr
-            ) {
-                detachedWireObj = cBytes
-                detachedWireOff = (off.toLong() - spanStartAddr).toInt()
-                detachedWireLen = len
-            } else {
+        val raw = item.rawWireOrNull() ?: return
+        val hasCompactTarget = compactBytes != null || compactSeg != null
+
+        if (hasCompactTarget && raw === rootRaw &&
+            (
+                (raw !is ByteArray && raw !is MemorySegment) ||
+                    (item.rawWireOffset() == root.rawWireOffset() && item.rawWireLength() == root.rawWireLength())
+            )
+        ) {
+            assignCompactTargetRange(0L, rootTotalBytes)
+            return
+        }
+
+        when (raw) {
+            is ByteArray -> {
+                val off = item.rawWireOffset()
+                val len = item.rawWireLength()
+                val offLong = off.toLong()
+                val lenLong = len.toLong()
+                if (hasCompactTarget) {
+                    if (!singleIsNative && singleBase === raw && offLong >= singleSrcStart && offLong + lenLong <= singleSrcEnd) {
+                        assignCompactTargetRange(offLong - singleSrcStart, lenLong)
+                        return
+                    }
+                    val spanIdx = findSpanIndex(raw, isNative = false, srcAddr = offLong, byteLen = lenLong)
+                    if (spanIdx >= 0) {
+                        val dstStart = spanDstStarts!![spanIdx] + (offLong - spanSrcStarts!![spanIdx])
+                        assignCompactTargetRange(dstStart, lenLong)
+                        return
+                    }
+                }
                 val copy = raw.copyOfRange(off, off + len)
                 detachedWireObj = copy
                 detachedWireOff = 0
                 detachedWireLen = len
             }
-            return
-        }
-        val seg = item.cbor ?: return
-        if (cBytes != null && hb != null && seg.heapBase().orElse(null) === hb) {
-            val addr = seg.address()
-            val len = seg.byteSize()
-            if (addr >= spanStartAddr && addr + len <= spanEndAddr) {
-                detachedWireObj = cBytes
-                detachedWireOff = (addr - spanStartAddr).toInt()
-                detachedWireLen = len.toInt()
-                return
+            is MemorySegment -> {
+                val segOff = item.rawWireOffset().toLong()
+                val segLen = if (item.rawWireLength() >= 0) item.rawWireLength().toLong() else raw.byteSize()
+                val addr = raw.address() + segOff
+                if (hasCompactTarget) {
+                    val isNat = raw.isNative
+                    val hb = if (isNat) null else raw.heapBase().orElse(null) as? ByteArray
+                    if (singleIsNative && isNat && singleBase != null && addr >= singleSrcStart && addr + segLen <= singleSrcEnd) {
+                        assignCompactTargetRange(addr - singleSrcStart, segLen)
+                        return
+                    }
+                    if (!singleIsNative && hb != null && singleBase === hb && addr >= singleSrcStart && addr + segLen <= singleSrcEnd) {
+                        assignCompactTargetRange(addr - singleSrcStart, segLen)
+                        return
+                    }
+                    val spanIdx = findSpanIndex(hb, isNative = isNat, srcAddr = addr, byteLen = segLen)
+                    if (spanIdx >= 0) {
+                        val dstStart = spanDstStarts!![spanIdx] + (addr - spanSrcStarts!![spanIdx])
+                        assignCompactTargetRange(dstStart, segLen)
+                        return
+                    }
+                }
+                if (segLen <= MAX_DETACH_HEAP_SLICE_BYTES) {
+                    val lenInt = segLen.toInt()
+                    val copy = ByteArray(lenInt)
+                    if (lenInt > 0) {
+                        MemorySegment.copy(raw, ValueLayout.JAVA_BYTE, segOff, copy, 0, lenInt)
+                    }
+                    detachedWireObj = copy
+                    detachedWireOff = 0
+                    detachedWireLen = lenInt
+                } else {
+                    val copy = java.lang.foreign.Arena.ofAuto().allocate(segLen)
+                    MemorySegment.copy(raw, segOff, copy, 0L, segLen)
+                    detachedWireObj = copy
+                    detachedWireOff = 0
+                    detachedWireLen = -1
+                }
+            }
+            is MultiSlabSlice -> {
+                val totalLen = raw.byteLength
+                val dSegs = raw.segments
+                if (hasCompactTarget && spanCount > 0 && dSegs.isNotEmpty()) {
+                    val firstSeg = dSegs[0]
+                    val firstNat = firstSeg.isNative
+                    val firstHb = if (firstNat) null else firstSeg.heapBase().orElse(null) as? ByteArray
+                    val firstAddr = firstSeg.address()
+                    val firstLen = firstSeg.byteSize()
+                    val startIdx = findSpanIndex(firstHb, isNative = firstNat, srcAddr = firstAddr, byteLen = firstLen)
+                    val endIdx = startIdx + dSegs.size - 1
+                    if (startIdx >= 0 && endIdx < spanCount) {
+                        val starts = spanSrcStarts!!
+                        val ends = spanSrcEnds!!
+                        val dsts = spanDstStarts!!
+                        val bases = spanBases!!
+                        val lastSeg = dSegs[dSegs.lastIndex]
+                        val lastNat = lastSeg.isNative
+                        val lastHb = if (lastNat) null else lastSeg.heapBase().orElse(null) as? ByteArray
+                        val lastEndAddr = lastSeg.address() + lastSeg.byteSize()
+                        val matchesEnd =
+                            (if (lastNat) bases[endIdx] == null else bases[endIdx] === lastHb) &&
+                                lastSeg.address() >= starts[endIdx] &&
+                                lastEndAddr <= ends[endIdx]
+                        if (matchesEnd) {
+                            val dstStart = dsts[startIdx] + (firstAddr - starts[startIdx])
+                            val dstEnd = dsts[endIdx] + (lastEndAddr - starts[endIdx])
+                            if (dstEnd - dstStart == totalLen && dstEnd <= rootTotalBytes) {
+                                assignCompactTargetRange(dstStart, totalLen)
+                                return
+                            }
+                        }
+                    }
+                }
+                if (totalLen <= MAX_DETACH_HEAP_SLICE_BYTES) {
+                    val copy = ByteArray(totalLen.toInt())
+                    var dstPos = 0
+                    for (seg in dSegs) {
+                        val n = seg.byteSize().toInt()
+                        if (n > 0) {
+                            MemorySegment.copy(seg, ValueLayout.JAVA_BYTE, 0L, copy, dstPos, n)
+                            dstPos += n
+                        }
+                    }
+                    detachedWireObj = copy
+                    detachedWireOff = 0
+                    detachedWireLen = copy.size
+                } else {
+                    val copy = java.lang.foreign.Arena.ofAuto().allocate(totalLen)
+                    var dstPos = 0L
+                    for (seg in dSegs) {
+                        val n = seg.byteSize()
+                        if (n > 0L) {
+                            MemorySegment.copy(seg, 0L, copy, dstPos, n)
+                            dstPos += n
+                        }
+                    }
+                    detachedWireObj = copy
+                    detachedWireOff = 0
+                    detachedWireLen = -1
+                }
             }
         }
-        val size = seg.byteSize()
-        if (size <= Int.MAX_VALUE.toLong()) {
-            val copy = seg.toArray(ValueLayout.JAVA_BYTE)
-            detachedWireObj = copy
-            detachedWireOff = 0
-            detachedWireLen = copy.size
-            return
-        }
-        val copy = java.lang.foreign.Arena.ofAuto().allocate(size)
-        MemorySegment.copy(seg, 0L, copy, 0L, size)
-        detachedWireObj = copy
-        detachedWireOff = 0
-        detachedWireLen = -1
     }
 
     fun detachTagChain(tag: CborTag?): CborTag? {
@@ -804,6 +1097,17 @@ private fun <T : CborDataItem> detachDataItemTree(
         cloned: CborDataItem,
     ): CborDataItem {
         cloned.parsedDepth = orig.parsedDepth
+        if (orig is CborArray && cloned is CborArray) {
+            cloned.headerWidthIndicator = orig.headerWidthIndicator
+            if (cloned.headerWidthIndicator >= 0 && !cloned.hasRawWire) {
+                cloned.registerCachedSubtree()
+            }
+        } else if (orig is CborMap && cloned is CborMap) {
+            cloned.headerWidthIndicator = orig.headerWidthIndicator
+            if (cloned.headerWidthIndicator >= 0 && !cloned.hasRawWire) {
+                cloned.registerCachedSubtree()
+            }
+        }
         if (orig.rawSliceLocked && cloned.hasCompleteRawSlice()) {
             cloned.rawSliceLocked = true
         }
@@ -860,36 +1164,109 @@ private fun <T : CborDataItem> detachDataItemTree(
         return detachLeaf(root) as T
     }
 
-    class DetachStep(
-        val orig: CborDataItem,
-        val childList: List<CborDataItem>? =
+    class DetachStep(val orig: CborDataItem) {
+        val srcArray: Array<CborDataItem>?
+        val childList: List<CborDataItem>?
+        val explicitPairs: List<Pair<CborDataItem, CborDataItem>>?
+        val srcFlatKvs: Array<CborDataItem>?
+        val mapIter: Iterator<Map.Entry<CborDataItem, CborDataItem>>?
+
+        var index: Int = 0
+        var inMapValue: Boolean = false
+        var builtKey: CborDataItem? = null
+        var curMapValue: CborDataItem? = null
+
+        val byteChunks: ArrayList<CborByteString>?
+        val textChunks: ArrayList<CborTextString>?
+        val dstArray: Array<CborDataItem?>?
+        val arrayItems: ArrayList<CborDataItem>?
+        val dstFlatKvs: Array<CborDataItem?>?
+        val mapItems: LinkedHashMap<CborDataItem, CborDataItem>?
+        val rawPairs: ArrayList<Pair<CborDataItem, CborDataItem>>?
+
+        init {
             when (orig) {
-                is CborArray -> orig.semanticItems()
-                is CborByteString -> if (orig.chunked) orig.chunkItems() else orig.rawChunks
-                is CborTextString -> orig.previewChunks()
-                else -> null
-            },
-        val sourcePairs: List<Pair<CborDataItem, CborDataItem>>? =
-            if (orig is CborMap) {
-                orig.internalEntryPairs() ?: orig.semanticItems().entries.map { it.key to it.value }
-            } else {
-                null
-            },
-        val retainExplicitPairs: Boolean = orig is CborMap && orig.internalEntryPairs() != null,
-        var index: Int = 0,
-        var inMapValue: Boolean = false,
-        var builtKey: CborDataItem? = null,
-        val byteChunks: ArrayList<CborByteString>? =
-            if (orig is CborByteString) ArrayList(childList?.size ?: 0) else null,
-        val textChunks: ArrayList<CborTextString>? =
-            if (orig is CborTextString) ArrayList(childList?.size ?: 0) else null,
-        val arrayItems: ArrayList<CborDataItem>? =
-            if (orig is CborArray) ArrayList(childList?.size ?: 0) else null,
-        val mapItems: LinkedHashMap<CborDataItem, CborDataItem>? =
-            if (orig is CborMap) LinkedHashMap(maxOf(4, sourcePairs?.size ?: 0)) else null,
-        val rawPairs: ArrayList<Pair<CborDataItem, CborDataItem>>? =
-            if (orig is CborMap && orig.internalEntryPairs() != null) ArrayList(sourcePairs?.size ?: 0) else null,
-    )
+                is CborArray -> {
+                    orig.ensureMaterializedForRead()
+                    val arr = orig.rawArrayOrNull()
+                    srcArray = arr
+                    childList = if (arr == null) orig.rawListOrNull() else null
+                    explicitPairs = null
+                    srcFlatKvs = null
+                    mapIter = null
+                    byteChunks = null
+                    textChunks = null
+                    dstArray = if (arr != null && arr.isNotEmpty()) arrayOfNulls(arr.size) else null
+                    arrayItems = if (arr == null) ArrayList(childList!!.size) else null
+                    dstFlatKvs = null
+                    mapItems = null
+                    rawPairs = null
+                }
+                is CborMap -> {
+                    orig.ensureMaterializedForRead()
+                    val pairs = orig.internalEntryPairs()
+                    val kvs = if (pairs == null) orig.flatKvsOrNull() else null
+                    val backingMap = if (pairs == null && kvs == null) orig.mapStorageOrNull() else null
+                    srcArray = null
+                    childList = null
+                    explicitPairs = pairs
+                    srcFlatKvs = kvs
+                    mapIter = backingMap?.entries?.iterator()
+                    byteChunks = null
+                    textChunks = null
+                    dstArray = null
+                    arrayItems = null
+                    if (kvs != null) {
+                        dstFlatKvs = if (kvs.isEmpty()) null else arrayOfNulls(kvs.size)
+                        mapItems = null
+                        rawPairs = null
+                    } else {
+                        dstFlatKvs = null
+                        val entryCount = pairs?.size ?: backingMap!!.size
+                        val cap =
+                            if (entryCount > 12) {
+                                minOf((entryCount.toLong() * 4L) / 3L + 2L, Int.MAX_VALUE.toLong()).toInt()
+                            } else {
+                                maxOf(4, entryCount * 2)
+                            }
+                        mapItems = LinkedHashMap(cap)
+                        rawPairs = if (pairs != null) ArrayList(pairs.size) else null
+                    }
+                }
+                is CborByteString -> {
+                    val kids = if (orig.chunked) orig.chunkItems() else orig.rawChunks
+                    srcArray = null
+                    childList = kids
+                    explicitPairs = null
+                    srcFlatKvs = null
+                    mapIter = null
+                    byteChunks = ArrayList(kids?.size ?: 0)
+                    textChunks = null
+                    dstArray = null
+                    arrayItems = null
+                    dstFlatKvs = null
+                    mapItems = null
+                    rawPairs = null
+                }
+                is CborTextString -> {
+                    val kids = orig.previewChunks()
+                    srcArray = null
+                    childList = kids
+                    explicitPairs = null
+                    srcFlatKvs = null
+                    mapIter = null
+                    byteChunks = null
+                    textChunks = ArrayList(kids.size)
+                    dstArray = null
+                    arrayItems = null
+                    dstFlatKvs = null
+                    mapItems = null
+                    rawPairs = null
+                }
+                else -> error("Unexpected container ${orig.javaClass.simpleName}")
+            }
+        }
+    }
 
     val work = ArrayList<DetachStep>(8)
     work.add(DetachStep(root))
@@ -898,51 +1275,123 @@ private fun <T : CborDataItem> detachDataItemTree(
         val top = work[work.lastIndex]
         val container = top.orig
         if (container !is CborMap) {
-            val kids = top.childList!!
-            if (top.index < kids.size) {
-                val child = kids[top.index++]
-                if (!isLeaf(child)) {
-                    work.add(DetachStep(child))
-                } else {
-                    val built = detachLeaf(child)
-                    when (container) {
-                        is CborByteString -> top.byteChunks!!.add(built as CborByteString)
-                        is CborTextString -> top.textChunks!!.add(built as CborTextString)
-                        is CborArray -> top.arrayItems!!.add(built)
-                        else -> error("Unexpected container ${container.javaClass.simpleName}")
-                    }
-                }
-                continue
-            }
-        } else {
-            val pairs = top.sourcePairs!!
-            if (top.index < pairs.size) {
-                val pair = pairs[top.index]
-                if (!top.inMapValue) {
-                    top.inMapValue = true
-                    val k = pair.first
-                    if (!isLeaf(k)) {
-                        work.add(DetachStep(k))
+            val sArr = top.srcArray
+            if (sArr != null) {
+                if (top.index < sArr.size) {
+                    val slot = top.index++
+                    val child = sArr[slot]
+                    if (!isLeaf(child)) {
+                        work.add(DetachStep(child))
                     } else {
-                        top.builtKey = detachLeaf(k)
+                        top.dstArray!![slot] = detachLeaf(child)
                     }
                     continue
-                } else {
-                    top.inMapValue = false
-                    top.index++
-                    val v = pair.second
-                    if (!isLeaf(v)) {
-                        work.add(DetachStep(v))
+                }
+            } else {
+                val kids = top.childList!!
+                if (top.index < kids.size) {
+                    val child = kids[top.index++]
+                    if (!isLeaf(child)) {
+                        work.add(DetachStep(child))
                     } else {
-                        val kBuilt = top.builtKey!!
-                        top.builtKey = null
-                        val vBuilt = detachLeaf(v)
-                        top.mapItems!![kBuilt] = vBuilt
-                        if (top.retainExplicitPairs) {
-                            top.rawPairs!!.add(kBuilt to vBuilt)
+                        val built = detachLeaf(child)
+                        when (container) {
+                            is CborByteString -> top.byteChunks!!.add(built as CborByteString)
+                            is CborTextString -> top.textChunks!!.add(built as CborTextString)
+                            is CborArray -> top.arrayItems!!.add(built)
+                            else -> error("Unexpected container ${container.javaClass.simpleName}")
                         }
                     }
                     continue
+                }
+            }
+        } else {
+            val kvs = top.srcFlatKvs
+            if (kvs != null) {
+                if (top.index < kvs.size) {
+                    if (!top.inMapValue) {
+                        top.inMapValue = true
+                        val k = kvs[top.index]
+                        if (!isLeaf(k)) {
+                            work.add(DetachStep(k))
+                        } else {
+                            top.builtKey = detachLeaf(k)
+                        }
+                        continue
+                    } else {
+                        top.inMapValue = false
+                        val base = top.index
+                        top.index = base + 2
+                        val v = kvs[base + 1]
+                        if (!isLeaf(v)) {
+                            work.add(DetachStep(v))
+                        } else {
+                            val dst = top.dstFlatKvs!!
+                            dst[base] = top.builtKey!!
+                            dst[base + 1] = detachLeaf(v)
+                            top.builtKey = null
+                        }
+                        continue
+                    }
+                }
+            } else {
+                val pairs = top.explicitPairs
+                if (pairs != null) {
+                    if (top.index < pairs.size) {
+                        val pair = pairs[top.index]
+                        if (!top.inMapValue) {
+                            top.inMapValue = true
+                            val k = pair.first
+                            if (!isLeaf(k)) {
+                                work.add(DetachStep(k))
+                            } else {
+                                top.builtKey = detachLeaf(k)
+                            }
+                            continue
+                        } else {
+                            top.inMapValue = false
+                            top.index++
+                            val v = pair.second
+                            if (!isLeaf(v)) {
+                                work.add(DetachStep(v))
+                            } else {
+                                val kBuilt = top.builtKey!!
+                                top.builtKey = null
+                                val vBuilt = detachLeaf(v)
+                                top.mapItems!![kBuilt] = vBuilt
+                                top.rawPairs!!.add(kBuilt to vBuilt)
+                            }
+                            continue
+                        }
+                    }
+                } else {
+                    val iter = top.mapIter!!
+                    if (!top.inMapValue) {
+                        if (iter.hasNext()) {
+                            val entry = iter.next()
+                            top.curMapValue = entry.value
+                            top.inMapValue = true
+                            val k = entry.key
+                            if (!isLeaf(k)) {
+                                work.add(DetachStep(k))
+                            } else {
+                                top.builtKey = detachLeaf(k)
+                            }
+                            continue
+                        }
+                    } else {
+                        val v = top.curMapValue!!
+                        top.curMapValue = null
+                        top.inMapValue = false
+                        if (!isLeaf(v)) {
+                            work.add(DetachStep(v))
+                        } else {
+                            val kBuilt = top.builtKey!!
+                            top.builtKey = null
+                            top.mapItems!![kBuilt] = detachLeaf(v)
+                        }
+                        continue
+                    }
                 }
             }
         }
@@ -975,17 +1424,54 @@ private fun <T : CborDataItem> detachDataItemTree(
                         CborTextString(value = null, tag = newTag, chunked = true, chunks = top.textChunks!!)
                     }
                 is CborArray ->
-                    CborArray.trusted(
-                        items = top.arrayItems!!,
-                        tag = newTag,
-                        cbor = newBody,
-                        chunked = container.chunked,
-                        preserveIndefiniteFraming = container.preserveIndefiniteFraming,
-                        wireOffset = newOff,
-                        wireLength = newLen,
-                    )
+                    if (top.srcArray != null) {
+                        @Suppress("UNCHECKED_CAST")
+                        val builtArr =
+                            if (top.dstArray == null) {
+                                EMPTY_DATA_ITEM_ARRAY
+                            } else {
+                                top.dstArray as Array<CborDataItem>
+                            }
+                        CborArray.trustedArray(
+                            items = builtArr,
+                            tag = newTag,
+                            cbor = newBody,
+                            chunked = container.chunked,
+                            preserveIndefiniteFraming = container.preserveIndefiniteFraming,
+                            wireOffset = newOff,
+                            wireLength = newLen,
+                        )
+                    } else {
+                        CborArray.trusted(
+                            items = top.arrayItems!!,
+                            tag = newTag,
+                            cbor = newBody,
+                            chunked = container.chunked,
+                            preserveIndefiniteFraming = container.preserveIndefiniteFraming,
+                            wireOffset = newOff,
+                            wireLength = newLen,
+                        )
+                    }
                 is CborMap ->
-                    if (unmodifiableMaps) {
+                    if (top.srcFlatKvs != null) {
+                        @Suppress("UNCHECKED_CAST")
+                        val builtKvs =
+                            if (top.dstFlatKvs == null) {
+                                EMPTY_DATA_ITEM_ARRAY
+                            } else {
+                                top.dstFlatKvs as Array<CborDataItem>
+                            }
+                        CborMap.trustedFlat(
+                            kvs = builtKvs,
+                            tag = newTag,
+                            cbor = newBody,
+                            chunked = container.chunked,
+                            preserveEntryOrder = container.preserveEntryOrder,
+                            unmodifiable = unmodifiableMaps,
+                            wireOffset = newOff,
+                            wireLength = newLen,
+                        )
+                    } else if (unmodifiableMaps) {
                         CborMap.trustedUnmodifiable(
                             items = top.mapItems!!,
                             tag = newTag,
@@ -1020,16 +1506,26 @@ private fun <T : CborDataItem> detachDataItemTree(
         when (parent.orig) {
             is CborByteString -> parent.byteChunks!!.add(finished as CborByteString)
             is CborTextString -> parent.textChunks!!.add(finished as CborTextString)
-            is CborArray -> parent.arrayItems!!.add(finished)
+            is CborArray ->
+                if (parent.srcArray != null) {
+                    parent.dstArray!![parent.index - 1] = finished
+                } else {
+                    parent.arrayItems!!.add(finished)
+                }
             is CborMap -> {
                 if (parent.inMapValue) {
                     parent.builtKey = finished
                 } else {
                     val kBuilt = parent.builtKey!!
                     parent.builtKey = null
-                    parent.mapItems!![kBuilt] = finished
-                    if (parent.retainExplicitPairs) {
-                        parent.rawPairs!!.add(kBuilt to finished)
+                    if (parent.srcFlatKvs != null) {
+                        val dst = parent.dstFlatKvs!!
+                        val base = parent.index - 2
+                        dst[base] = kBuilt
+                        dst[base + 1] = finished
+                    } else {
+                        parent.mapItems!![kBuilt] = finished
+                        parent.rawPairs?.add(kBuilt to finished)
                     }
                 }
             }

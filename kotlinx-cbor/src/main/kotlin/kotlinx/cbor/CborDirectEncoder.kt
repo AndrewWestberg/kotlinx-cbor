@@ -460,6 +460,36 @@ private class NegZeroFrame(
     var hasNegZero: Boolean = false,
 )
 
+private sealed class KeepAllSpliceTask {
+    object BreakByte : KeepAllSpliceTask()
+
+    class Item(val item: CborDataItem) : KeepAllSpliceTask()
+
+    class ArrayArr(
+        val elements: Array<CborDataItem>,
+        var index: Int,
+    ) : KeepAllSpliceTask()
+
+    class ArrayItems(
+        val elements: List<CborDataItem>,
+        var index: Int,
+    ) : KeepAllSpliceTask()
+
+    class MapPairs(
+        val pairs: List<Pair<CborDataItem, CborDataItem>>,
+        var index: Int,
+    ) : KeepAllSpliceTask()
+
+    class MapFlat(
+        val kvs: Array<CborDataItem>,
+        var index: Int,
+    ) : KeepAllSpliceTask()
+
+    class MapIter(
+        val iter: Iterator<Map.Entry<CborDataItem, CborDataItem>>,
+    ) : KeepAllSpliceTask()
+}
+
 private val CONTEXT_POOL: ThreadLocal<EncoderContext> = ThreadLocal.withInitial { EncoderContext() }
 
 internal object CborDirectEncoder {
@@ -687,6 +717,43 @@ internal object CborDirectEncoder {
                 null
             }
         ctx.init(config, retainSlices, negZeroBypass)
+    }
+
+    @JvmSynthetic
+    internal fun newCanonicalKeyContext(config: CborEncoderConfig): Any =
+        EncoderContext().apply { init(config, false, null) }
+
+    @JvmSynthetic
+    internal fun computeCanonicalKeyLength(
+        ctxObj: Any,
+        key: CborDataItem,
+    ): Int {
+        val ctx = ctxObj as EncoderContext
+        ctx.init(ctx.config, false, null)
+        ctx.scratch?.resetAndTrim()
+        val kLenLong = computeLength(ctx, key, true, 0)
+        if (kLenLong > Int.MAX_VALUE.toLong()) {
+            throw CborException("Canonical map key length $kLenLong exceeds JVM ByteArray limit")
+        }
+        return kLenLong.toInt()
+    }
+
+    @JvmSynthetic
+    internal fun writeCanonicalKeySegment(
+        ctxObj: Any,
+        key: CborDataItem,
+        dstObj: Any,
+        kStart: Long,
+    ): Long {
+        val ctx = ctxObj as EncoderContext
+        val dst = dstObj as MemorySegment
+        ctx.beginReplay()
+        return try {
+            writeSegment(ctx, key, true, dst, kStart, 0)
+        } finally {
+            ctx.scratch?.resetAndTrim()
+            ctx.init(ctx.config, false, null)
+        }
     }
 
     private fun validateTargetBufferSpace(
@@ -1027,7 +1094,7 @@ internal object CborDirectEncoder {
                 if (cur.chunked && (!ctx.config.definiteLengthsOnly || cur.preserveIndefiniteFraming)) {
                     2L
                 } else {
-                    headerSizeLong(arr.size.toULong())
+                    containerHeaderSizeLong(arr.size.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
                 }
             for (i in 0 until arr.size) {
                 total = addExactSize(total, computeLength(ctx, arr[i], curInMapKey, depth + 1))
@@ -1039,7 +1106,7 @@ internal object CborDirectEncoder {
             if (cur.chunked && (!ctx.config.definiteLengthsOnly || cur.preserveIndefiniteFraming)) {
                 2L
             } else {
-                headerSizeLong(elements.size.toULong())
+                containerHeaderSizeLong(elements.size.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
             }
         if (elements is ArrayList<CborDataItem>) {
             for (i in 0 until elements.size) {
@@ -1071,7 +1138,12 @@ internal object CborDirectEncoder {
                         ctx.acquireSeenKeys(rawPairs.size),
                     )
                 }
-                var total = if (cur.chunked && !config.definiteLengthsOnly) 2L else headerSizeLong(rawPairs.size.toULong())
+                var total =
+                    if (cur.chunked && !config.definiteLengthsOnly) {
+                        2L
+                    } else {
+                        containerHeaderSizeLong(rawPairs.size.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
+                    }
                 for (i in 0 until rawPairs.size) {
                     val (k, v) = rawPairs[i]
                     total = addExactSize(total, computeLength(ctx, k, true, depth + 1))
@@ -1092,7 +1164,12 @@ internal object CborDirectEncoder {
                         ctx.acquireSeenKeys(count),
                     )
                 }
-                var total = if (cur.chunked && !config.definiteLengthsOnly) 2L else headerSizeLong(count.toULong())
+                var total =
+                    if (cur.chunked && !config.definiteLengthsOnly) {
+                        2L
+                    } else {
+                        containerHeaderSizeLong(count.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
+                    }
                 var i = 0
                 while (i < kvs.size) {
                     total = addExactSize(total, computeLength(ctx, kvs[i], true, depth + 1))
@@ -1111,7 +1188,12 @@ internal object CborDirectEncoder {
                     ctx.acquireSeenKeys(entries.size),
                 )
             }
-            var total = if (cur.chunked && !config.definiteLengthsOnly) 2L else headerSizeLong(entries.size.toULong())
+            var total =
+                if (cur.chunked && !config.definiteLengthsOnly) {
+                    2L
+                } else {
+                    containerHeaderSizeLong(entries.size.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
+                }
             for ((k, v) in entries) {
                 total = addExactSize(total, computeLength(ctx, k, true, depth + 1))
                 total = addExactSize(total, computeLength(ctx, v, curInMapKey, depth + 1))
@@ -1471,7 +1553,7 @@ internal object CborDirectEncoder {
                     if (cur.chunked && (!config.definiteLengthsOnly || cur.preserveIndefiniteFraming)) {
                         2L
                     } else {
-                        headerSizeLong(arr.size.toULong())
+                        containerHeaderSizeLong(arr.size.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
                     }
                 } else {
                     val elements = cur.rawListOrNull()!!
@@ -1481,7 +1563,7 @@ internal object CborDirectEncoder {
                     if (cur.chunked && (!config.definiteLengthsOnly || cur.preserveIndefiniteFraming)) {
                         2L
                     } else {
-                        headerSizeLong(elements.size.toULong())
+                        containerHeaderSizeLong(elements.size.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
                     }
                 }
             }
@@ -1513,7 +1595,7 @@ internal object CborDirectEncoder {
                 if (rawPairs.isNotEmpty()) {
                     ctx.pushIter(ITER_MAP_PAIRS, 0, rawPairs.size, inKeyLong, rawPairs, null)
                 }
-                return if (indefinite) 2L else headerSizeLong(rawPairs.size.toULong())
+                return if (indefinite) 2L else containerHeaderSizeLong(rawPairs.size.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
             }
             cur.ensureMaterializedForRead()
             val kvs = cur.flatKvsOrNull()
@@ -1531,7 +1613,7 @@ internal object CborDirectEncoder {
                 if (count > 0) {
                     ctx.pushIter(ITER_MAP_FLAT, 0, count, inKeyLong, kvs, null)
                 }
-                return if (indefinite) 2L else headerSizeLong(count.toULong())
+                return if (indefinite) 2L else containerHeaderSizeLong(count.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
             }
             val entries = cur.mapStorageOrNull()!!
             if (!config.allowDuplicateMapKeys) {
@@ -1544,7 +1626,7 @@ internal object CborDirectEncoder {
                 )
             }
             pushPlainMapEntriesToStack(ctx, entries, inKeyInt)
-            return if (indefinite) 2L else headerSizeLong(entries.size.toULong())
+            return if (indefinite) 2L else containerHeaderSizeLong(entries.size.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
         }
 
         val flatKvs =
@@ -2179,7 +2261,7 @@ internal object CborDirectEncoder {
                     dst[pos] = 0x9f.toByte()
                     pos + 1
                 } else {
-                    writeHeaderByteArray(dst, dstSeg, pos, 4, arr.size.toULong())
+                    writeContainerHeaderByteArray(dst, dstSeg, pos, 4, arr.size.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
                 }
             for (i in 0 until arr.size) {
                 p = writeByteArray(ctx, arr[i], curInMapKey, dst, dstSeg, p, depth + 1)
@@ -2193,7 +2275,7 @@ internal object CborDirectEncoder {
                 dst[pos] = 0x9f.toByte()
                 pos + 1
             } else {
-                writeHeaderByteArray(dst, dstSeg, pos, 4, elements.size.toULong())
+                writeContainerHeaderByteArray(dst, dstSeg, pos, 4, elements.size.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
             }
         if (elements is ArrayList<CborDataItem>) {
             for (i in 0 until elements.size) {
@@ -2227,7 +2309,7 @@ internal object CborDirectEncoder {
                         dst[pos] = 0xbf.toByte()
                         pos + 1
                     } else {
-                        writeHeaderByteArray(dst, dstSeg, pos, 5, rawPairs.size.toULong())
+                        writeContainerHeaderByteArray(dst, dstSeg, pos, 5, rawPairs.size.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
                     }
                 for (i in 0 until rawPairs.size) {
                     val (k, v) = rawPairs[i]
@@ -2244,7 +2326,7 @@ internal object CborDirectEncoder {
                         dst[pos] = 0xbf.toByte()
                         pos + 1
                     } else {
-                        writeHeaderByteArray(dst, dstSeg, pos, 5, (kvs.size ushr 1).toULong())
+                        writeContainerHeaderByteArray(dst, dstSeg, pos, 5, (kvs.size ushr 1).toULong(), cur.headerWidthIndicator, ctx.retainSlices)
                     }
                 var i = 0
                 while (i < kvs.size) {
@@ -2261,7 +2343,7 @@ internal object CborDirectEncoder {
                     dst[pos] = 0xbf.toByte()
                     pos + 1
                 } else {
-                    writeHeaderByteArray(dst, dstSeg, pos, 5, entries.size.toULong())
+                    writeContainerHeaderByteArray(dst, dstSeg, pos, 5, entries.size.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
                 }
             for ((k, v) in entries) {
                 p = writeByteArray(ctx, k, true, dst, dstSeg, p, depth + 1)
@@ -3568,7 +3650,7 @@ internal object CborDirectEncoder {
                     dst.set(ValueLayout.JAVA_BYTE, pos, 0x9f.toByte())
                     pos + 1L
                 } else {
-                    writeHeaderSegment(dst, pos, 4, arr.size.toULong())
+                    writeContainerHeaderSegment(dst, pos, 4, arr.size.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
                 }
             for (i in 0 until arr.size) {
                 p = writeSegment(ctx, arr[i], curInMapKey, dst, p, depth + 1)
@@ -3582,7 +3664,7 @@ internal object CborDirectEncoder {
                 dst.set(ValueLayout.JAVA_BYTE, pos, 0x9f.toByte())
                 pos + 1L
             } else {
-                writeHeaderSegment(dst, pos, 4, elements.size.toULong())
+                writeContainerHeaderSegment(dst, pos, 4, elements.size.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
             }
         for (i in 0 until elements.size) {
             p = writeSegment(ctx, elements[i], curInMapKey, dst, p, depth + 1)
@@ -3609,7 +3691,7 @@ internal object CborDirectEncoder {
                         dst.set(ValueLayout.JAVA_BYTE, pos, 0xbf.toByte())
                         pos + 1L
                     } else {
-                        writeHeaderSegment(dst, pos, 5, rawPairs.size.toULong())
+                        writeContainerHeaderSegment(dst, pos, 5, rawPairs.size.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
                     }
                 for (i in 0 until rawPairs.size) {
                     val (k, v) = rawPairs[i]
@@ -3626,7 +3708,7 @@ internal object CborDirectEncoder {
                         dst.set(ValueLayout.JAVA_BYTE, pos, 0xbf.toByte())
                         pos + 1L
                     } else {
-                        writeHeaderSegment(dst, pos, 5, (kvs.size ushr 1).toULong())
+                        writeContainerHeaderSegment(dst, pos, 5, (kvs.size ushr 1).toULong(), cur.headerWidthIndicator, ctx.retainSlices)
                     }
                 var i = 0
                 while (i < kvs.size) {
@@ -3643,7 +3725,7 @@ internal object CborDirectEncoder {
                     dst.set(ValueLayout.JAVA_BYTE, pos, 0xbf.toByte())
                     pos + 1L
                 } else {
-                    writeHeaderSegment(dst, pos, 5, entries.size.toULong())
+                    writeContainerHeaderSegment(dst, pos, 5, entries.size.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
                 }
             for ((k, v) in entries) {
                 p = writeSegment(ctx, k, true, dst, p, depth + 1)
@@ -3880,7 +3962,7 @@ internal object CborDirectEncoder {
                     dst.set(ValueLayout.JAVA_BYTE, pos, 0x9f.toByte())
                     pos + 1L
                 } else {
-                    writeHeaderSegmentChecked(dst, pos, limitPos, 4, arr.size.toULong())
+                    writeContainerHeaderSegmentChecked(dst, pos, limitPos, 4, arr.size.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
                 }
             for (i in 0 until arr.size) {
                 p = writeSegmentChecked(ctx, arr[i], curInMapKey, dst, p, limitPos, depth + 1)
@@ -3898,7 +3980,7 @@ internal object CborDirectEncoder {
                 dst.set(ValueLayout.JAVA_BYTE, pos, 0x9f.toByte())
                 pos + 1L
             } else {
-                writeHeaderSegmentChecked(dst, pos, limitPos, 4, elements.size.toULong())
+                writeContainerHeaderSegmentChecked(dst, pos, limitPos, 4, elements.size.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
             }
         for (i in 0 until elements.size) {
             p = writeSegmentChecked(ctx, elements[i], curInMapKey, dst, p, limitPos, depth + 1)
@@ -3938,7 +4020,7 @@ internal object CborDirectEncoder {
                         dst.set(ValueLayout.JAVA_BYTE, pos, 0xbf.toByte())
                         pos + 1L
                     } else {
-                        writeHeaderSegmentChecked(dst, pos, limitPos, 5, rawPairs.size.toULong())
+                        writeContainerHeaderSegmentChecked(dst, pos, limitPos, 5, rawPairs.size.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
                     }
                 for (i in 0 until rawPairs.size) {
                     val (k, v) = rawPairs[i]
@@ -3970,7 +4052,7 @@ internal object CborDirectEncoder {
                         dst.set(ValueLayout.JAVA_BYTE, pos, 0xbf.toByte())
                         pos + 1L
                     } else {
-                        writeHeaderSegmentChecked(dst, pos, limitPos, 5, count.toULong())
+                        writeContainerHeaderSegmentChecked(dst, pos, limitPos, 5, count.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
                     }
                 var i = 0
                 while (i < kvs.size) {
@@ -4000,7 +4082,7 @@ internal object CborDirectEncoder {
                     dst.set(ValueLayout.JAVA_BYTE, pos, 0xbf.toByte())
                     pos + 1L
                 } else {
-                    writeHeaderSegmentChecked(dst, pos, limitPos, 5, entries.size.toULong())
+                    writeContainerHeaderSegmentChecked(dst, pos, limitPos, 5, entries.size.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
                 }
             for ((k, v) in entries) {
                 p = writeSegmentChecked(ctx, k, true, dst, p, limitPos, depth + 1)
@@ -4275,7 +4357,8 @@ internal object CborDirectEncoder {
                         scratch.buf[scratch.reserveBytes(1)] = 0x9f.toByte()
                     } else {
                         val p = scratch.ensureHeadroom(9)
-                        scratch.byteWatermark = writeHeaderByteArray(scratch.buf, scratch.seg, p, 4, arr.size.toULong())
+                        scratch.byteWatermark =
+                            writeContainerHeaderByteArray(scratch.buf, scratch.seg, p, 4, arr.size.toULong(), cur.headerWidthIndicator, retainSlices)
                     }
                     for (i in 0 until arr.size) writeItemToScratchDynamic(ctx, arr[i], curInMapKey, scratch, depth + 1)
                     if (indefinite) scratch.buf[scratch.reserveBytes(1)] = 0xff.toByte()
@@ -4285,7 +4368,8 @@ internal object CborDirectEncoder {
                         scratch.buf[scratch.reserveBytes(1)] = 0x9f.toByte()
                     } else {
                         val p = scratch.ensureHeadroom(9)
-                        scratch.byteWatermark = writeHeaderByteArray(scratch.buf, scratch.seg, p, 4, elements.size.toULong())
+                        scratch.byteWatermark =
+                            writeContainerHeaderByteArray(scratch.buf, scratch.seg, p, 4, elements.size.toULong(), cur.headerWidthIndicator, retainSlices)
                     }
                     for (i in 0 until elements.size) writeItemToScratchDynamic(ctx, elements[i], curInMapKey, scratch, depth + 1)
                     if (indefinite) scratch.buf[scratch.reserveBytes(1)] = 0xff.toByte()
@@ -4314,7 +4398,8 @@ internal object CborDirectEncoder {
                     scratch.buf[scratch.reserveBytes(1)] = 0xbf.toByte()
                 } else {
                     val p = scratch.ensureHeadroom(9)
-                    scratch.byteWatermark = writeHeaderByteArray(scratch.buf, scratch.seg, p, 5, rawPairs.size.toULong())
+                    scratch.byteWatermark =
+                        writeContainerHeaderByteArray(scratch.buf, scratch.seg, p, 5, rawPairs.size.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
                 }
                 for (i in 0 until rawPairs.size) {
                     val (k, v) = rawPairs[i]
@@ -4335,7 +4420,8 @@ internal object CborDirectEncoder {
                     scratch.buf[scratch.reserveBytes(1)] = 0xbf.toByte()
                 } else {
                     val p = scratch.ensureHeadroom(9)
-                    scratch.byteWatermark = writeHeaderByteArray(scratch.buf, scratch.seg, p, 5, count.toULong())
+                    scratch.byteWatermark =
+                        writeContainerHeaderByteArray(scratch.buf, scratch.seg, p, 5, count.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
                 }
                 var i = 0
                 while (i < kvs.size) {
@@ -4354,7 +4440,8 @@ internal object CborDirectEncoder {
                 scratch.buf[scratch.reserveBytes(1)] = 0xbf.toByte()
             } else {
                 val p = scratch.ensureHeadroom(9)
-                scratch.byteWatermark = writeHeaderByteArray(scratch.buf, scratch.seg, p, 5, entries.size.toULong())
+                scratch.byteWatermark =
+                    writeContainerHeaderByteArray(scratch.buf, scratch.seg, p, 5, entries.size.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
             }
             for ((k, v) in entries) {
                 writeItemToScratchDynamic(ctx, k, true, scratch, depth + 1)
@@ -5164,7 +5251,7 @@ internal object CborDirectEncoder {
                     ctx.pushIter(ITER_RAW_BYTE, 0xff, 0, 0L, null, null)
                     pos + 1
                 } else {
-                    writeHeaderByteArray(dst, dstSeg, pos, 4, sz.toULong())
+                    writeContainerHeaderByteArray(dst, dstSeg, pos, 4, sz.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
                 }
             if (sz > 0) {
                 if (arr != null) {
@@ -5186,7 +5273,7 @@ internal object CborDirectEncoder {
                         ctx.pushIter(ITER_RAW_BYTE, 0xff, 0, 0L, null, null)
                         pos + 1
                     } else {
-                        writeHeaderByteArray(dst, dstSeg, pos, 5, rawPairs.size.toULong())
+                        writeContainerHeaderByteArray(dst, dstSeg, pos, 5, rawPairs.size.toULong(), map.headerWidthIndicator, ctx.retainSlices)
                     }
                 if (rawPairs.isNotEmpty()) ctx.pushIter(ITER_MAP_PAIRS, 0, rawPairs.size, inKeyLong, rawPairs, null)
                 return p
@@ -5200,7 +5287,7 @@ internal object CborDirectEncoder {
                         ctx.pushIter(ITER_RAW_BYTE, 0xff, 0, 0L, null, null)
                         pos + 1
                     } else {
-                        writeHeaderByteArray(dst, dstSeg, pos, 5, count.toULong())
+                        writeContainerHeaderByteArray(dst, dstSeg, pos, 5, count.toULong(), map.headerWidthIndicator, ctx.retainSlices)
                     }
                 if (count > 0) ctx.pushIter(ITER_MAP_FLAT, 0, count, inKeyLong, kvs, null)
                 return p
@@ -5212,7 +5299,7 @@ internal object CborDirectEncoder {
                     ctx.pushIter(ITER_RAW_BYTE, 0xff, 0, 0L, null, null)
                     pos + 1
                 } else {
-                    writeHeaderByteArray(dst, dstSeg, pos, 5, entries.size.toULong())
+                    writeContainerHeaderByteArray(dst, dstSeg, pos, 5, entries.size.toULong(), map.headerWidthIndicator, ctx.retainSlices)
                 }
             pushPlainMapEntriesToStack(ctx, entries, inKeyInt)
             return p
@@ -5259,7 +5346,7 @@ internal object CborDirectEncoder {
                     ctx.pushIter(ITER_RAW_BYTE, 0xff, 0, 0L, null, null)
                     pos + 1L
                 } else {
-                    writeHeaderSegment(dst, pos, 4, sz.toULong())
+                    writeContainerHeaderSegment(dst, pos, 4, sz.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
                 }
             if (sz > 0) {
                 if (arr != null) {
@@ -5281,7 +5368,7 @@ internal object CborDirectEncoder {
                         ctx.pushIter(ITER_RAW_BYTE, 0xff, 0, 0L, null, null)
                         pos + 1L
                     } else {
-                        writeHeaderSegment(dst, pos, 5, rawPairs.size.toULong())
+                        writeContainerHeaderSegment(dst, pos, 5, rawPairs.size.toULong(), map.headerWidthIndicator, ctx.retainSlices)
                     }
                 if (rawPairs.isNotEmpty()) ctx.pushIter(ITER_MAP_PAIRS, 0, rawPairs.size, inKeyLong, rawPairs, null)
                 return p
@@ -5295,7 +5382,7 @@ internal object CborDirectEncoder {
                         ctx.pushIter(ITER_RAW_BYTE, 0xff, 0, 0L, null, null)
                         pos + 1L
                     } else {
-                        writeHeaderSegment(dst, pos, 5, count.toULong())
+                        writeContainerHeaderSegment(dst, pos, 5, count.toULong(), map.headerWidthIndicator, ctx.retainSlices)
                     }
                 if (count > 0) ctx.pushIter(ITER_MAP_FLAT, 0, count, inKeyLong, kvs, null)
                 return p
@@ -5307,7 +5394,7 @@ internal object CborDirectEncoder {
                     ctx.pushIter(ITER_RAW_BYTE, 0xff, 0, 0L, null, null)
                     pos + 1L
                 } else {
-                    writeHeaderSegment(dst, pos, 5, entries.size.toULong())
+                    writeContainerHeaderSegment(dst, pos, 5, entries.size.toULong(), map.headerWidthIndicator, ctx.retainSlices)
                 }
             pushPlainMapEntriesToStack(ctx, entries, inKeyInt)
             return p
@@ -5356,7 +5443,7 @@ internal object CborDirectEncoder {
                     ctx.pushIter(ITER_RAW_BYTE, 0xff, 0, 0L, null, null)
                     pos + 1L
                 } else {
-                    writeHeaderSegmentChecked(dst, pos, limitPos, 4, sz.toULong())
+                    writeContainerHeaderSegmentChecked(dst, pos, limitPos, 4, sz.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
                 }
             if (sz > 0) {
                 if (arr != null) {
@@ -5382,7 +5469,7 @@ internal object CborDirectEncoder {
                         ctx.pushIter(ITER_RAW_BYTE, 0xff, 0, 0L, null, null)
                         pos + 1L
                     } else {
-                        writeHeaderSegmentChecked(dst, pos, limitPos, 5, rawPairs.size.toULong())
+                        writeContainerHeaderSegmentChecked(dst, pos, limitPos, 5, rawPairs.size.toULong(), map.headerWidthIndicator, ctx.retainSlices)
                     }
                 if (rawPairs.isNotEmpty()) ctx.pushIter(ITER_MAP_PAIRS, 0, rawPairs.size, inKeyLong, rawPairs, null)
                 return p
@@ -5401,7 +5488,7 @@ internal object CborDirectEncoder {
                         ctx.pushIter(ITER_RAW_BYTE, 0xff, 0, 0L, null, null)
                         pos + 1L
                     } else {
-                        writeHeaderSegmentChecked(dst, pos, limitPos, 5, count.toULong())
+                        writeContainerHeaderSegmentChecked(dst, pos, limitPos, 5, count.toULong(), map.headerWidthIndicator, ctx.retainSlices)
                     }
                 if (count > 0) ctx.pushIter(ITER_MAP_FLAT, 0, count, inKeyLong, kvs, null)
                 return p
@@ -5417,7 +5504,7 @@ internal object CborDirectEncoder {
                     ctx.pushIter(ITER_RAW_BYTE, 0xff, 0, 0L, null, null)
                     pos + 1L
                 } else {
-                    writeHeaderSegmentChecked(dst, pos, limitPos, 5, entries.size.toULong())
+                    writeContainerHeaderSegmentChecked(dst, pos, limitPos, 5, entries.size.toULong(), map.headerWidthIndicator, ctx.retainSlices)
                 }
             pushPlainMapEntriesToStack(ctx, entries, inKeyInt)
             return p
@@ -5471,7 +5558,8 @@ internal object CborDirectEncoder {
                 ctx.pushIter(ITER_RAW_BYTE, 0xff, 0, 0L, null, null)
             } else {
                 val p = targetScratch.ensureHeadroom(9)
-                targetScratch.byteWatermark = writeHeaderByteArray(targetScratch.buf, targetScratch.seg, p, 4, sz.toULong())
+                targetScratch.byteWatermark =
+                    writeContainerHeaderByteArray(targetScratch.buf, targetScratch.seg, p, 4, sz.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
             }
             if (sz > 0) {
                 if (arr != null) {
@@ -5495,7 +5583,8 @@ internal object CborDirectEncoder {
                     ctx.pushIter(ITER_RAW_BYTE, 0xff, 0, 0L, null, null)
                 } else {
                     val p = targetScratch.ensureHeadroom(9)
-                    targetScratch.byteWatermark = writeHeaderByteArray(targetScratch.buf, targetScratch.seg, p, 5, rawPairs.size.toULong())
+                    targetScratch.byteWatermark =
+                        writeContainerHeaderByteArray(targetScratch.buf, targetScratch.seg, p, 5, rawPairs.size.toULong(), map.headerWidthIndicator, ctx.retainSlices)
                 }
                 if (rawPairs.isNotEmpty()) ctx.pushIter(ITER_MAP_PAIRS, 0, rawPairs.size, inKeyLong, rawPairs, null)
                 return
@@ -5512,7 +5601,8 @@ internal object CborDirectEncoder {
                     ctx.pushIter(ITER_RAW_BYTE, 0xff, 0, 0L, null, null)
                 } else {
                     val p = targetScratch.ensureHeadroom(9)
-                    targetScratch.byteWatermark = writeHeaderByteArray(targetScratch.buf, targetScratch.seg, p, 5, count.toULong())
+                    targetScratch.byteWatermark =
+                        writeContainerHeaderByteArray(targetScratch.buf, targetScratch.seg, p, 5, count.toULong(), map.headerWidthIndicator, ctx.retainSlices)
                 }
                 if (count > 0) ctx.pushIter(ITER_MAP_FLAT, 0, count, inKeyLong, kvs, null)
                 return
@@ -5526,7 +5616,8 @@ internal object CborDirectEncoder {
                 ctx.pushIter(ITER_RAW_BYTE, 0xff, 0, 0L, null, null)
             } else {
                 val p = targetScratch.ensureHeadroom(9)
-                targetScratch.byteWatermark = writeHeaderByteArray(targetScratch.buf, targetScratch.seg, p, 5, entries.size.toULong())
+                targetScratch.byteWatermark =
+                    writeContainerHeaderByteArray(targetScratch.buf, targetScratch.seg, p, 5, entries.size.toULong(), map.headerWidthIndicator, ctx.retainSlices)
             }
             pushPlainMapEntriesToStack(ctx, entries, inKeyInt)
             return
@@ -7294,6 +7385,539 @@ internal object CborDirectEncoder {
                 pos + 9L
             }
         }
+    }
+
+    private fun containerHeaderSizeLong(
+        count: ULong,
+        widthIndicator: Byte,
+        retainSlices: Boolean,
+    ): Long {
+        val minSize = headerSizeLong(count)
+        if (!retainSlices) return minSize
+        val explicitSize =
+            when (widthIndicator.toInt()) {
+                0 -> 2L
+                1 -> 3L
+                2 -> 5L
+                3 -> 9L
+                else -> return minSize
+            }
+        return maxOf(minSize, explicitSize)
+    }
+
+    private fun writeContainerHeaderByteArray(
+        dst: ByteArray,
+        dstSeg: MemorySegment,
+        pos: Int,
+        major: Int,
+        count: ULong,
+        widthIndicator: Byte,
+        retainSlices: Boolean,
+    ): Int {
+        val w = widthIndicator.toInt()
+        if (retainSlices && w in 0..3) {
+            val minWidth =
+                when {
+                    count > 0xffffffffuL -> 3
+                    count > 0xffffuL -> 2
+                    count > 0xffuL -> 1
+                    else -> 0
+                }
+            val eff = maxOf(w, minWidth)
+            val majorBits = major shl 5
+            return when (eff) {
+                0 -> {
+                    dstSeg.set(
+                        SHORT_BE_UNALIGNED,
+                        pos.toLong(),
+                        (((majorBits or 24) shl 8) or (count.toInt() and 0xff)).toShort(),
+                    )
+                    pos + 2
+                }
+                1 -> {
+                    dst[pos] = (majorBits or 25).toByte()
+                    dstSeg.set(SHORT_BE_UNALIGNED, pos + 1L, count.toShort())
+                    pos + 3
+                }
+                2 -> writeInt32WithPrefixByteArray(dst, dstSeg, pos, majorBits or 26, count.toInt())
+                else -> writeInt64WithPrefixByteArray(dst, dstSeg, pos, majorBits or 27, count.toLong())
+            }
+        }
+        return writeHeaderByteArray(dst, dstSeg, pos, major, count)
+    }
+
+    private fun writeContainerHeaderSegment(
+        dst: MemorySegment,
+        pos: Long,
+        major: Int,
+        count: ULong,
+        widthIndicator: Byte,
+        retainSlices: Boolean,
+    ): Long {
+        val w = widthIndicator.toInt()
+        if (retainSlices && w in 0..3) {
+            val minWidth =
+                when {
+                    count > 0xffffffffuL -> 3
+                    count > 0xffffuL -> 2
+                    count > 0xffuL -> 1
+                    else -> 0
+                }
+            val eff = maxOf(w, minWidth)
+            val majorBits = major shl 5
+            return when (eff) {
+                0 -> {
+                    dst.set(ValueLayout.JAVA_BYTE, pos, (majorBits or 24).toByte())
+                    dst.set(ValueLayout.JAVA_BYTE, pos + 1L, count.toByte())
+                    pos + 2L
+                }
+                1 -> {
+                    dst.set(ValueLayout.JAVA_BYTE, pos, (majorBits or 25).toByte())
+                    dst.set(SHORT_BE_UNALIGNED, pos + 1L, count.toShort())
+                    pos + 3L
+                }
+                2 -> {
+                    dst.set(ValueLayout.JAVA_BYTE, pos, (majorBits or 26).toByte())
+                    dst.set(INT_BE_UNALIGNED, pos + 1L, count.toInt())
+                    pos + 5L
+                }
+                else -> {
+                    dst.set(ValueLayout.JAVA_BYTE, pos, (majorBits or 27).toByte())
+                    dst.set(LONG_BE_UNALIGNED, pos + 1L, count.toLong())
+                    pos + 9L
+                }
+            }
+        }
+        return writeHeaderSegment(dst, pos, major, count)
+    }
+
+    private fun writeContainerHeaderSegmentChecked(
+        dst: MemorySegment,
+        pos: Long,
+        limitPos: Long,
+        major: Int,
+        count: ULong,
+        widthIndicator: Byte,
+        retainSlices: Boolean,
+    ): Long {
+        val w = widthIndicator.toInt()
+        if (retainSlices && w in 0..3) {
+            val minWidth =
+                when {
+                    count > 0xffffffffuL -> 3
+                    count > 0xffffuL -> 2
+                    count > 0xffuL -> 1
+                    else -> 0
+                }
+            val eff = maxOf(w, minWidth)
+            val majorBits = major shl 5
+            return when (eff) {
+                0 -> {
+                    ensureSegmentRoom(pos, limitPos, 2L)
+                    dst.set(SHORT_BE_UNALIGNED, pos, (((majorBits or 24) shl 8) or (count.toInt() and 0xff)).toShort())
+                    pos + 2L
+                }
+                1 -> {
+                    ensureSegmentRoom(pos, limitPos, 3L)
+                    dst.set(ValueLayout.JAVA_BYTE, pos, (majorBits or 25).toByte())
+                    dst.set(SHORT_BE_UNALIGNED, pos + 1L, count.toShort())
+                    pos + 3L
+                }
+                2 -> {
+                    ensureSegmentRoom(pos, limitPos, 5L)
+                    dst.set(ValueLayout.JAVA_BYTE, pos, (majorBits or 26).toByte())
+                    dst.set(INT_BE_UNALIGNED, pos + 1L, count.toInt())
+                    pos + 5L
+                }
+                else -> {
+                    ensureSegmentRoom(pos, limitPos, 9L)
+                    dst.set(ValueLayout.JAVA_BYTE, pos, (majorBits or 27).toByte())
+                    dst.set(LONG_BE_UNALIGNED, pos + 1L, count.toLong())
+                    pos + 9L
+                }
+            }
+        }
+        return writeHeaderSegmentChecked(dst, pos, limitPos, major, count)
+    }
+
+    // --- Diagnostic Parser Shared Spool & KEEP_ALL Slice Helpers ---
+
+    @JvmSynthetic
+    internal fun createDiagnosticContext(): Any =
+        EncoderContext().apply { init(CborEncoderConfig.DEFAULT, true, null) }
+
+    @JvmSynthetic
+    internal fun computeDiagnosticItemLength(
+        rawCtx: Any,
+        item: CborDataItem,
+    ): Long {
+        val ctx = rawCtx as EncoderContext
+        ctx.init(CborEncoderConfig.DEFAULT, true, null)
+        return computeLength(ctx, item, false, 0)
+    }
+
+    @JvmSynthetic
+    internal fun writeDiagnosticItemToSegment(
+        rawCtx: Any,
+        item: CborDataItem,
+        dst: MemorySegment,
+        pos: Long,
+    ): Long {
+        val ctx = rawCtx as EncoderContext
+        ctx.beginReplay()
+        return try {
+            writeSegment(ctx, item, false, dst, pos, 0)
+        } finally {
+            ctx.init(CborEncoderConfig.DEFAULT, true, null)
+        }
+    }
+
+    @JvmSynthetic
+    internal fun computeDiagnosticTagChainLength(tag: CborTag?): Long =
+        computeTagChainLength(tag, retainSlices = true)
+
+    @JvmSynthetic
+    internal fun writeDiagnosticTagChainToSegment(
+        rawCtx: Any,
+        tag: CborTag?,
+        dst: MemorySegment,
+        pos: Long,
+    ): Long = writeTagChainSegment(rawCtx as EncoderContext, tag, true, dst, pos)
+
+    @JvmSynthetic
+    internal fun writeDiagnosticDefiniteHeaderToSegment(
+        dst: MemorySegment,
+        pos: Long,
+        major: Int,
+        count: ULong,
+        widthIndicator: Byte,
+    ): Long = writeContainerHeaderSegment(dst, pos, major, count, widthIndicator, retainSlices = true)
+
+    @JvmSynthetic
+    internal fun measureUntaggedKeepAllMapWithPivot(
+        rawCtx: Any,
+        rootPairs: List<Pair<CborDataItem, CborDataItem>>,
+        rootChunked: Boolean,
+        rootWidthIndicator: Byte,
+        pivotMap: CborMap?,
+        pivotBodyLen: Long,
+        outPivotOffset: LongArray,
+    ): Long {
+        val ctx = rawCtx as EncoderContext
+        ctx.init(CborEncoderConfig.DEFAULT, true, null)
+        outPivotOffset[0] = -1L
+        var offset =
+            if (rootChunked) {
+                1L
+            } else {
+                containerHeaderSizeLong(rootPairs.size.toULong(), rootWidthIndicator, true)
+            }
+        val stack = ArrayDeque<KeepAllSpliceTask>(8)
+        if (rootChunked) {
+            stack.addLast(KeepAllSpliceTask.BreakByte)
+        }
+        if (rootPairs.isNotEmpty()) {
+            stack.addLast(KeepAllSpliceTask.MapPairs(rootPairs, 0))
+        }
+        while (stack.isNotEmpty()) {
+            when (val task = stack.removeLast()) {
+                KeepAllSpliceTask.BreakByte -> offset = addExactSize(offset, 1L)
+                is KeepAllSpliceTask.ArrayArr -> {
+                    if (task.index < task.elements.size) {
+                        val child = task.elements[task.index++]
+                        if (task.index < task.elements.size) stack.addLast(task)
+                        stack.addLast(KeepAllSpliceTask.Item(child))
+                    }
+                }
+                is KeepAllSpliceTask.ArrayItems -> {
+                    if (task.index < task.elements.size) {
+                        val child = task.elements[task.index++]
+                        if (task.index < task.elements.size) stack.addLast(task)
+                        stack.addLast(KeepAllSpliceTask.Item(child))
+                    }
+                }
+                is KeepAllSpliceTask.MapPairs -> {
+                    if (task.index < task.pairs.size) {
+                        val (k, v) = task.pairs[task.index++]
+                        if (task.index < task.pairs.size) stack.addLast(task)
+                        stack.addLast(KeepAllSpliceTask.Item(v))
+                        stack.addLast(KeepAllSpliceTask.Item(k))
+                    }
+                }
+                is KeepAllSpliceTask.MapFlat -> {
+                    val kvIdx = task.index shl 1
+                    if (kvIdx < task.kvs.size) {
+                        val k = task.kvs[kvIdx]
+                        val v = task.kvs[kvIdx + 1]
+                        task.index++
+                        if ((task.index shl 1) < task.kvs.size) stack.addLast(task)
+                        stack.addLast(KeepAllSpliceTask.Item(v))
+                        stack.addLast(KeepAllSpliceTask.Item(k))
+                    }
+                }
+                is KeepAllSpliceTask.MapIter -> {
+                    if (task.iter.hasNext()) {
+                        val entry = task.iter.next()
+                        if (task.iter.hasNext()) stack.addLast(task)
+                        stack.addLast(KeepAllSpliceTask.Item(entry.value))
+                        stack.addLast(KeepAllSpliceTask.Item(entry.key))
+                    }
+                }
+                is KeepAllSpliceTask.Item -> {
+                    offset = measureKeepAllSpliceItem(ctx, task.item, offset, pivotMap, pivotBodyLen, outPivotOffset, stack)
+                }
+            }
+        }
+        ctx.init(CborEncoderConfig.DEFAULT, true, null)
+        return offset
+    }
+
+    private fun measureKeepAllSpliceItem(
+        ctx: EncoderContext,
+        cur: CborDataItem,
+        currentOffset: Long,
+        pivotMap: CborMap?,
+        pivotBodyLen: Long,
+        outPivotOffset: LongArray,
+        stack: ArrayDeque<KeepAllSpliceTask>,
+    ): Long {
+        var offset = currentOffset
+        if (pivotMap != null && cur === pivotMap && outPivotOffset[0] < 0L) {
+            offset = addExactSize(offset, computeTagChainLength(cur.tag, true))
+            outPivotOffset[0] = offset
+            return addExactSize(offset, pivotBodyLen)
+        }
+        if (cur.hasCompleteRawSlice()) {
+            return addExactSize(offset, rawCompleteSliceLength(cur))
+        }
+        if (cur.hasRawWire) {
+            return addExactSize(
+                offset,
+                addExactSize(computeTagChainLength(cur.tag, true), cur.rawByteSizeOrNull()!!),
+            )
+        }
+        if (cur is CborArray) {
+            offset = addExactSize(offset, computeTagChainLength(cur.tag, true))
+            cur.ensureMaterializedForRead()
+            val arr = cur.rawArrayOrNull()
+            val sz = arr?.size ?: cur.rawListOrNull()!!.size
+            if (cur.chunked) {
+                offset = addExactSize(offset, 1L)
+                stack.addLast(KeepAllSpliceTask.BreakByte)
+            } else {
+                offset = addExactSize(offset, containerHeaderSizeLong(sz.toULong(), cur.headerWidthIndicator, true))
+            }
+            if (sz > 0) {
+                if (arr != null) {
+                    stack.addLast(KeepAllSpliceTask.ArrayArr(arr, 0))
+                } else {
+                    stack.addLast(KeepAllSpliceTask.ArrayItems(cur.rawListOrNull()!!, 0))
+                }
+            }
+            return offset
+        }
+        if (cur is CborMap) {
+            offset = addExactSize(offset, computeTagChainLength(cur.tag, true))
+            val mPairs = cur.internalEntryPairs()
+            if (mPairs != null) {
+                if (cur.chunked) {
+                    offset = addExactSize(offset, 1L)
+                    stack.addLast(KeepAllSpliceTask.BreakByte)
+                } else {
+                    offset = addExactSize(offset, containerHeaderSizeLong(mPairs.size.toULong(), cur.headerWidthIndicator, true))
+                }
+                if (mPairs.isNotEmpty()) {
+                    stack.addLast(KeepAllSpliceTask.MapPairs(mPairs, 0))
+                }
+                return offset
+            }
+            cur.ensureMaterializedForRead()
+            val kvs = cur.flatKvsOrNull()
+            if (kvs != null) {
+                val count = kvs.size ushr 1
+                if (cur.chunked) {
+                    offset = addExactSize(offset, 1L)
+                    stack.addLast(KeepAllSpliceTask.BreakByte)
+                } else {
+                    offset = addExactSize(offset, containerHeaderSizeLong(count.toULong(), cur.headerWidthIndicator, true))
+                }
+                if (count > 0) {
+                    stack.addLast(KeepAllSpliceTask.MapFlat(kvs, 0))
+                }
+                return offset
+            }
+            val entries = cur.mapStorageOrNull()!!
+            if (cur.chunked) {
+                offset = addExactSize(offset, 1L)
+                stack.addLast(KeepAllSpliceTask.BreakByte)
+            } else {
+                offset = addExactSize(offset, containerHeaderSizeLong(entries.size.toULong(), cur.headerWidthIndicator, true))
+            }
+            if (entries.isNotEmpty()) {
+                stack.addLast(KeepAllSpliceTask.MapIter(entries.entries.iterator()))
+            }
+            return offset
+        }
+        return addExactSize(offset, computeLength(ctx, cur, false, 0))
+    }
+
+    @JvmSynthetic
+    internal fun writeUntaggedKeepAllMapSkippingPivot(
+        rawCtx: Any,
+        rootPairs: List<Pair<CborDataItem, CborDataItem>>,
+        rootChunked: Boolean,
+        rootWidthIndicator: Byte,
+        dst: MemorySegment,
+        startPos: Long,
+        pivotMap: CborMap?,
+        pivotBodyLen: Long,
+    ): Long {
+        val ctx = rawCtx as EncoderContext
+        ctx.init(CborEncoderConfig.DEFAULT, true, null)
+        var skippedPivot = false
+        var p =
+            if (rootChunked) {
+                dst.set(ValueLayout.JAVA_BYTE, startPos, 0xbf.toByte())
+                startPos + 1L
+            } else {
+                writeContainerHeaderSegment(dst, startPos, 5, rootPairs.size.toULong(), rootWidthIndicator, true)
+            }
+        val stack = ArrayDeque<KeepAllSpliceTask>(8)
+        if (rootChunked) {
+            stack.addLast(KeepAllSpliceTask.BreakByte)
+        }
+        if (rootPairs.isNotEmpty()) {
+            stack.addLast(KeepAllSpliceTask.MapPairs(rootPairs, 0))
+        }
+        while (stack.isNotEmpty()) {
+            when (val task = stack.removeLast()) {
+                KeepAllSpliceTask.BreakByte -> dst.set(ValueLayout.JAVA_BYTE, p++, 0xff.toByte())
+                is KeepAllSpliceTask.ArrayArr -> {
+                    if (task.index < task.elements.size) {
+                        val child = task.elements[task.index++]
+                        if (task.index < task.elements.size) stack.addLast(task)
+                        stack.addLast(KeepAllSpliceTask.Item(child))
+                    }
+                }
+                is KeepAllSpliceTask.ArrayItems -> {
+                    if (task.index < task.elements.size) {
+                        val child = task.elements[task.index++]
+                        if (task.index < task.elements.size) stack.addLast(task)
+                        stack.addLast(KeepAllSpliceTask.Item(child))
+                    }
+                }
+                is KeepAllSpliceTask.MapPairs -> {
+                    if (task.index < task.pairs.size) {
+                        val (k, v) = task.pairs[task.index++]
+                        if (task.index < task.pairs.size) stack.addLast(task)
+                        stack.addLast(KeepAllSpliceTask.Item(v))
+                        stack.addLast(KeepAllSpliceTask.Item(k))
+                    }
+                }
+                is KeepAllSpliceTask.MapFlat -> {
+                    val kvIdx = task.index shl 1
+                    if (kvIdx < task.kvs.size) {
+                        val k = task.kvs[kvIdx]
+                        val v = task.kvs[kvIdx + 1]
+                        task.index++
+                        if ((task.index shl 1) < task.kvs.size) stack.addLast(task)
+                        stack.addLast(KeepAllSpliceTask.Item(v))
+                        stack.addLast(KeepAllSpliceTask.Item(k))
+                    }
+                }
+                is KeepAllSpliceTask.MapIter -> {
+                    if (task.iter.hasNext()) {
+                        val entry = task.iter.next()
+                        if (task.iter.hasNext()) stack.addLast(task)
+                        stack.addLast(KeepAllSpliceTask.Item(entry.value))
+                        stack.addLast(KeepAllSpliceTask.Item(entry.key))
+                    }
+                }
+                is KeepAllSpliceTask.Item -> {
+                    val cur = task.item
+                    if (pivotMap != null && cur === pivotMap && !skippedPivot) {
+                        skippedPivot = true
+                        p = writeTagChainSegment(ctx, cur.tag, true, dst, p)
+                        p += pivotBodyLen
+                    } else {
+                        p = writeKeepAllSpliceItem(ctx, cur, dst, p, stack)
+                    }
+                }
+            }
+        }
+        return p
+    }
+
+    private fun writeKeepAllSpliceItem(
+        ctx: EncoderContext,
+        cur: CborDataItem,
+        dst: MemorySegment,
+        startPos: Long,
+        stack: ArrayDeque<KeepAllSpliceTask>,
+    ): Long {
+        if (cur.hasRawWire || (cur !is CborArray && cur !is CborMap)) {
+            return writeSegment(ctx, cur, false, dst, startPos, 0)
+        }
+        var p = writeTagChainSegment(ctx, cur.tag, true, dst, startPos)
+        if (cur is CborArray) {
+            cur.ensureMaterializedForRead()
+            val arr = cur.rawArrayOrNull()
+            val sz = arr?.size ?: cur.rawListOrNull()!!.size
+            if (cur.chunked) {
+                dst.set(ValueLayout.JAVA_BYTE, p++, 0x9f.toByte())
+                stack.addLast(KeepAllSpliceTask.BreakByte)
+            } else {
+                p = writeContainerHeaderSegment(dst, p, 4, sz.toULong(), cur.headerWidthIndicator, true)
+            }
+            if (sz > 0) {
+                if (arr != null) {
+                    stack.addLast(KeepAllSpliceTask.ArrayArr(arr, 0))
+                } else {
+                    stack.addLast(KeepAllSpliceTask.ArrayItems(cur.rawListOrNull()!!, 0))
+                }
+            }
+            return p
+        }
+        val map = cur as CborMap
+        val mPairs = map.internalEntryPairs()
+        if (mPairs != null) {
+            if (map.chunked) {
+                dst.set(ValueLayout.JAVA_BYTE, p++, 0xbf.toByte())
+                stack.addLast(KeepAllSpliceTask.BreakByte)
+            } else {
+                p = writeContainerHeaderSegment(dst, p, 5, mPairs.size.toULong(), map.headerWidthIndicator, true)
+            }
+            if (mPairs.isNotEmpty()) {
+                stack.addLast(KeepAllSpliceTask.MapPairs(mPairs, 0))
+            }
+            return p
+        }
+        map.ensureMaterializedForRead()
+        val kvs = map.flatKvsOrNull()
+        if (kvs != null) {
+            val count = kvs.size ushr 1
+            if (map.chunked) {
+                dst.set(ValueLayout.JAVA_BYTE, p++, 0xbf.toByte())
+                stack.addLast(KeepAllSpliceTask.BreakByte)
+            } else {
+                p = writeContainerHeaderSegment(dst, p, 5, count.toULong(), map.headerWidthIndicator, true)
+            }
+            if (count > 0) {
+                stack.addLast(KeepAllSpliceTask.MapFlat(kvs, 0))
+            }
+            return p
+        }
+        val entries = map.mapStorageOrNull()!!
+        if (map.chunked) {
+            dst.set(ValueLayout.JAVA_BYTE, p++, 0xbf.toByte())
+            stack.addLast(KeepAllSpliceTask.BreakByte)
+        } else {
+            p = writeContainerHeaderSegment(dst, p, 5, entries.size.toULong(), map.headerWidthIndicator, true)
+        }
+        if (entries.isNotEmpty()) {
+            stack.addLast(KeepAllSpliceTask.MapIter(entries.entries.iterator()))
+        }
+        return p
     }
 
     private fun utf8ByteLength(text: String): Long {

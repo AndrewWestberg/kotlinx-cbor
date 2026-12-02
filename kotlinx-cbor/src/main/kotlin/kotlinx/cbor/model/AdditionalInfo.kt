@@ -84,5 +84,22 @@ public enum class AdditionalInfo(public val value: Int) {
                 in 65536uL..4294967295uL -> FOUR_BYTES
                 else -> EIGHT_BYTES
             }
+
+        @JvmSynthetic
+        internal fun ofWidthIndicator(
+            widthIndicator: Int,
+            length: ULong,
+        ): AdditionalInfo {
+            val minRequired = ofLength(length)
+            val explicit =
+                when (widthIndicator) {
+                    0 -> ONE_BYTE
+                    1 -> TWO_BYTES
+                    2 -> FOUR_BYTES
+                    3 -> EIGHT_BYTES
+                    else -> return minRequired
+                }
+            return if (explicit.value >= minRequired.value) explicit else minRequired
+        }
     }
 }
