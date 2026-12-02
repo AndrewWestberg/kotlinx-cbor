@@ -40,7 +40,7 @@ public object CborBignum {
         val negative = value.signum() < 0
         val magnitude = unsignedMagnitudeBytes(if (negative) value.not() else value)
         val bignumTag = CborTag(if (negative) NEGATIVE_TAG_ULONG else UNSIGNED_TAG_ULONG, enclosingTag)
-        return CborByteString(LongByteBuffer.wrap(magnitude), tag = bignumTag)
+        return CborByteString.fromOwnedBuffer(LongByteBuffer.wrap(magnitude), tag = bignumTag)
     }
 
     /**
@@ -63,13 +63,13 @@ public object CborBignum {
         val magnitude = unsignedMagnitudeBytes(if (negative) value.not() else value)
         val bignumTag = CborTag(if (negative) NEGATIVE_TAG_ULONG else UNSIGNED_TAG_ULONG, enclosingTag)
         if (magnitude.size <= maxChunkBytes) {
-            return CborByteString(LongByteBuffer.wrap(magnitude), tag = bignumTag)
+            return CborByteString.fromOwnedBuffer(LongByteBuffer.wrap(magnitude), tag = bignumTag)
         }
         val chunks = ArrayList<CborByteString>((magnitude.size + maxChunkBytes - 1) / maxChunkBytes)
         var offset = 0
         while (offset < magnitude.size) {
             val end = minOf(offset + maxChunkBytes, magnitude.size)
-            chunks.add(CborByteString(LongByteBuffer.wrap(magnitude.copyOfRange(offset, end))))
+            chunks.add(CborByteString.fromOwnedBuffer(LongByteBuffer.wrap(magnitude.copyOfRange(offset, end))))
             offset = end
         }
         return CborByteString(tag = bignumTag, chunked = true, chunks = chunks)
