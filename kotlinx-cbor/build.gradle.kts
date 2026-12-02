@@ -57,7 +57,7 @@ tasks.register<JavaExec>("cborBenchmark") {
     workingDir = rootProject.projectDir
     dependsOn(fetchBenchmarkFixture)
     classpath = benchmark.runtimeClasspath
-    mainClass.set("kotlinx.cbor.benchmark.CborBenchmarkKt")
+    mainClass.set("technology.westberg.kotlinx.cbor.benchmark.CborBenchmarkKt")
     javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(Versions.JAVA)) })
     jvmArgs("-Xms2g", "-Xmx2g")
     providers.gradleProperty("benchmarkJvmArgs").orNull?.let { jvmArgs(it.split(' ').filter(String::isNotBlank)) }
@@ -69,7 +69,7 @@ tasks.test {
 }
 
 mavenPublishing {
-    coordinates("kotlinx.cbor", "kotlinx-cbor", version.toString())
+    coordinates("technology.westberg.kotlinx.cbor", "kotlinx-cbor", version.toString())
     pom {
         name.set("KotlinX Cbor")
         description.set("Kotlin Cbor implementation")
