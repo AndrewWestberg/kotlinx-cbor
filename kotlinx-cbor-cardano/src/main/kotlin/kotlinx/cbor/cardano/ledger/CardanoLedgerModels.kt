@@ -381,6 +381,60 @@ public class MultiEraHeaderEnvelope(
 
         @JvmStatic
         @Throws(CborException::class)
+        public fun decode(buffer: LongByteBuffer): MultiEraHeaderEnvelope =
+            decode(buffer, CardanoEra.BYRON.decoderConfig)
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decode(
+            buffer: LongByteBuffer,
+            config: CborDecoderConfig,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): MultiEraHeaderEnvelope = CardanoStreamDecoders.decodeMultiEraHeaderEnvelope(buffer, config, maxMessageBytes)
+
+        @JvmStatic
+        @Throws(CborException::class)
+        public fun decodeFirst(bytes: ByteArray): MultiEraHeaderEnvelope =
+            decodeFirst(bytes, CardanoEra.BYRON.decoderConfig)
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirst(
+            bytes: ByteArray,
+            config: CborDecoderConfig,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): MultiEraHeaderEnvelope =
+            CardanoStreamDecoders.decodeMultiEraHeaderEnvelope(
+                bytes = bytes,
+                customConfig = config,
+                maxMessageBytes = maxMessageBytes,
+                requireFullInput = false,
+            )
+
+        @JvmStatic
+        @Throws(CborException::class)
+        public fun decodeFirst(buffer: LongByteBuffer): MultiEraHeaderEnvelope =
+            decodeFirst(buffer, CardanoEra.BYRON.decoderConfig)
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirst(
+            buffer: LongByteBuffer,
+            config: CborDecoderConfig,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): MultiEraHeaderEnvelope =
+            CardanoStreamDecoders.decodeMultiEraHeaderEnvelope(
+                buffer = buffer,
+                customConfig = config,
+                maxMessageBytes = maxMessageBytes,
+                requireFullInput = false,
+            )
+
+        @JvmStatic
+        @Throws(CborException::class)
         public fun fromDataItem(item: CborDataItem): MultiEraHeaderEnvelope =
             fromDataItem(item, customConfig = null, maxMessageBytes = Long.MAX_VALUE)
 
@@ -647,7 +701,7 @@ public class CardanoTxOutput private constructor(
         public fun fromDataItem(
             item: CborDataItem,
             era: CardanoEra,
-        ): CardanoTxOutput = CardanoStreamDecoders.decodeTxOutputFromItemDetached(item, era, era.decoderConfig)
+        ): CardanoTxOutput = CardanoStreamDecoders.decodeTxOutputFromItemDetached(item, era, era.readerDecoderConfig)
     }
 }
 
@@ -877,9 +931,9 @@ public class CardanoTxBody private constructor(
         ): KeepRaw<CardanoTxBody> =
             CardanoStreamDecoders.decodeTxBodyKeepRaw(
                 bytes = bytes,
-                config = era.decoderConfig,
+                config = era.readerDecoderConfig,
                 era = era,
-                maxMessageBytes = era.decoderConfig.streamConstraints.maxDocumentBytes,
+                maxMessageBytes = era.readerDecoderConfig.streamConstraints.maxDocumentBytes,
             )
 
         @JvmStatic
@@ -891,6 +945,152 @@ public class CardanoTxBody private constructor(
             era: CardanoEra = CardanoEra.CONWAY,
             maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
         ): KeepRaw<CardanoTxBody> = CardanoStreamDecoders.decodeTxBodyKeepRaw(bytes, config, era, maxMessageBytes)
+
+        @JvmStatic
+        @Throws(CborException::class)
+        public fun decodeKeepRaw(
+            bytes: ByteArray,
+            era: CardanoEra,
+            config: CborDecoderConfig,
+        ): KeepRaw<CardanoTxBody> =
+            CardanoStreamDecoders.decodeTxBodyKeepRaw(
+                bytes = bytes,
+                config = config,
+                era = era,
+                maxMessageBytes = config.streamConstraints.maxDocumentBytes,
+            )
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeKeepRaw(
+            buffer: LongByteBuffer,
+            era: CardanoEra = CardanoEra.CONWAY,
+        ): KeepRaw<CardanoTxBody> =
+            CardanoStreamDecoders.decodeTxBodyKeepRaw(
+                buffer = buffer,
+                config = era.readerDecoderConfig,
+                era = era,
+                maxMessageBytes = era.readerDecoderConfig.streamConstraints.maxDocumentBytes,
+            )
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeKeepRaw(
+            buffer: LongByteBuffer,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.CONWAY,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<CardanoTxBody> = CardanoStreamDecoders.decodeTxBodyKeepRaw(buffer, config, era, maxMessageBytes)
+
+        @JvmStatic
+        @Throws(CborException::class)
+        public fun decodeKeepRaw(
+            buffer: LongByteBuffer,
+            era: CardanoEra,
+            config: CborDecoderConfig,
+        ): KeepRaw<CardanoTxBody> =
+            CardanoStreamDecoders.decodeTxBodyKeepRaw(
+                buffer = buffer,
+                config = config,
+                era = era,
+                maxMessageBytes = config.streamConstraints.maxDocumentBytes,
+            )
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirstKeepRaw(
+            bytes: ByteArray,
+            era: CardanoEra = CardanoEra.CONWAY,
+        ): KeepRaw<CardanoTxBody> =
+            CardanoStreamDecoders.decodeTxBodyKeepRaw(
+                bytes = bytes,
+                config = era.readerDecoderConfig,
+                era = era,
+                maxMessageBytes = era.readerDecoderConfig.streamConstraints.maxDocumentBytes,
+                requireFullInput = false,
+            )
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirstKeepRaw(
+            bytes: ByteArray,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.CONWAY,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<CardanoTxBody> =
+            CardanoStreamDecoders.decodeTxBodyKeepRaw(
+                bytes = bytes,
+                config = config,
+                era = era,
+                maxMessageBytes = maxMessageBytes,
+                requireFullInput = false,
+            )
+
+        @JvmStatic
+        @Throws(CborException::class)
+        public fun decodeFirstKeepRaw(
+            bytes: ByteArray,
+            era: CardanoEra,
+            config: CborDecoderConfig,
+        ): KeepRaw<CardanoTxBody> =
+            CardanoStreamDecoders.decodeTxBodyKeepRaw(
+                bytes = bytes,
+                config = config,
+                era = era,
+                maxMessageBytes = config.streamConstraints.maxDocumentBytes,
+                requireFullInput = false,
+            )
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirstKeepRaw(
+            buffer: LongByteBuffer,
+            era: CardanoEra = CardanoEra.CONWAY,
+        ): KeepRaw<CardanoTxBody> =
+            CardanoStreamDecoders.decodeTxBodyKeepRaw(
+                buffer = buffer,
+                config = era.readerDecoderConfig,
+                era = era,
+                maxMessageBytes = era.readerDecoderConfig.streamConstraints.maxDocumentBytes,
+                requireFullInput = false,
+            )
+
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirstKeepRaw(
+            buffer: LongByteBuffer,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.CONWAY,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<CardanoTxBody> =
+            CardanoStreamDecoders.decodeTxBodyKeepRaw(
+                buffer = buffer,
+                config = config,
+                era = era,
+                maxMessageBytes = maxMessageBytes,
+                requireFullInput = false,
+            )
+
+        @JvmStatic
+        @Throws(CborException::class)
+        public fun decodeFirstKeepRaw(
+            buffer: LongByteBuffer,
+            era: CardanoEra,
+            config: CborDecoderConfig,
+        ): KeepRaw<CardanoTxBody> =
+            CardanoStreamDecoders.decodeTxBodyKeepRaw(
+                buffer = buffer,
+                config = config,
+                era = era,
+                maxMessageBytes = config.streamConstraints.maxDocumentBytes,
+                requireFullInput = false,
+            )
 
         @JvmStatic
         @JvmOverloads
@@ -1061,8 +1261,101 @@ public class CardanoTransaction
             @Throws(CborException::class)
             public fun decode(
                 bytes: ByteArray,
+                config: CborDecoderConfig,
+            ): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decode(bytes, config)
+
+            @JvmStatic
+            @Throws(CborException::class)
+            public fun decode(
+                bytes: ByteArray,
                 era: CardanoEra,
             ): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decode(bytes, era)
+
+            @JvmStatic
+            @Throws(CborException::class)
+            public fun decode(
+                bytes: ByteArray,
+                era: CardanoEra,
+                config: CborDecoderConfig,
+            ): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decode(bytes, era, config)
+
+            @JvmStatic
+            @Throws(CborException::class)
+            public fun decode(buffer: LongByteBuffer): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decode(buffer)
+
+            @JvmStatic
+            @Throws(CborException::class)
+            public fun decode(
+                buffer: LongByteBuffer,
+                config: CborDecoderConfig,
+            ): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decode(buffer, config)
+
+            @JvmStatic
+            @Throws(CborException::class)
+            public fun decode(
+                buffer: LongByteBuffer,
+                era: CardanoEra,
+            ): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decode(buffer, era)
+
+            @JvmStatic
+            @Throws(CborException::class)
+            public fun decode(
+                buffer: LongByteBuffer,
+                era: CardanoEra,
+                config: CborDecoderConfig,
+            ): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decode(buffer, era, config)
+
+            @JvmStatic
+            @Throws(CborException::class)
+            public fun decodeFirst(bytes: ByteArray): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decodeFirst(bytes)
+
+            @JvmStatic
+            @Throws(CborException::class)
+            public fun decodeFirst(
+                bytes: ByteArray,
+                config: CborDecoderConfig,
+            ): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decodeFirst(bytes, config)
+
+            @JvmStatic
+            @Throws(CborException::class)
+            public fun decodeFirst(
+                bytes: ByteArray,
+                era: CardanoEra,
+            ): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decodeFirst(bytes, era)
+
+            @JvmStatic
+            @Throws(CborException::class)
+            public fun decodeFirst(
+                bytes: ByteArray,
+                era: CardanoEra,
+                config: CborDecoderConfig,
+            ): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decodeFirst(bytes, era, config)
+
+            @JvmStatic
+            @Throws(CborException::class)
+            public fun decodeFirst(buffer: LongByteBuffer): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decodeFirst(buffer)
+
+            @JvmStatic
+            @Throws(CborException::class)
+            public fun decodeFirst(
+                buffer: LongByteBuffer,
+                config: CborDecoderConfig,
+            ): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decodeFirst(buffer, config)
+
+            @JvmStatic
+            @Throws(CborException::class)
+            public fun decodeFirst(
+                buffer: LongByteBuffer,
+                era: CardanoEra,
+            ): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decodeFirst(buffer, era)
+
+            @JvmStatic
+            @Throws(CborException::class)
+            public fun decodeFirst(
+                buffer: LongByteBuffer,
+                era: CardanoEra,
+                config: CborDecoderConfig,
+            ): KeepRaw<CardanoTransaction> = CardanoTransactionReader.decodeFirst(buffer, era, config)
 
             @JvmStatic
             @Throws(CborException::class)
@@ -1099,6 +1392,13 @@ public object CardanoTransactionReader {
     public fun decode(bytes: ByteArray): KeepRaw<CardanoTransaction> =
         CardanoStreamDecoders.decodeTransactionAuto(bytes)
 
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decode(
+        bytes: ByteArray,
+        config: CborDecoderConfig,
+    ): KeepRaw<CardanoTransaction> = CardanoStreamDecoders.decodeTransactionAuto(bytes, explicitConfig = config)
+
     /**
      * Decodes a standalone transaction (or matching HFC-wrapped `[hfc_tag, tx]` envelope) under [era] rules.
      */
@@ -1116,6 +1416,93 @@ public object CardanoTransactionReader {
         era: CardanoEra,
         config: CborDecoderConfig,
     ): KeepRaw<CardanoTransaction> = CardanoStreamDecoders.decodeTransactionForEra(bytes, era, explicitConfig = config)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decode(buffer: LongByteBuffer): KeepRaw<CardanoTransaction> =
+        CardanoStreamDecoders.decodeTransactionAuto(buffer)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decode(
+        buffer: LongByteBuffer,
+        config: CborDecoderConfig,
+    ): KeepRaw<CardanoTransaction> = CardanoStreamDecoders.decodeTransactionAuto(buffer, explicitConfig = config)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decode(
+        buffer: LongByteBuffer,
+        era: CardanoEra,
+    ): KeepRaw<CardanoTransaction> = CardanoStreamDecoders.decodeTransactionForEra(buffer, era, explicitConfig = null)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decode(
+        buffer: LongByteBuffer,
+        era: CardanoEra,
+        config: CborDecoderConfig,
+    ): KeepRaw<CardanoTransaction> = CardanoStreamDecoders.decodeTransactionForEra(buffer, era, explicitConfig = config)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeFirst(bytes: ByteArray): KeepRaw<CardanoTransaction> =
+        CardanoStreamDecoders.decodeTransactionAuto(bytes, explicitConfig = null, requireFullInput = false)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeFirst(
+        bytes: ByteArray,
+        config: CborDecoderConfig,
+    ): KeepRaw<CardanoTransaction> =
+        CardanoStreamDecoders.decodeTransactionAuto(bytes, explicitConfig = config, requireFullInput = false)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeFirst(
+        bytes: ByteArray,
+        era: CardanoEra,
+    ): KeepRaw<CardanoTransaction> =
+        CardanoStreamDecoders.decodeTransactionForEra(bytes, era, explicitConfig = null, requireFullInput = false)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeFirst(
+        bytes: ByteArray,
+        era: CardanoEra,
+        config: CborDecoderConfig,
+    ): KeepRaw<CardanoTransaction> =
+        CardanoStreamDecoders.decodeTransactionForEra(bytes, era, explicitConfig = config, requireFullInput = false)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeFirst(buffer: LongByteBuffer): KeepRaw<CardanoTransaction> =
+        CardanoStreamDecoders.decodeTransactionAuto(buffer, explicitConfig = null, requireFullInput = false)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeFirst(
+        buffer: LongByteBuffer,
+        config: CborDecoderConfig,
+    ): KeepRaw<CardanoTransaction> =
+        CardanoStreamDecoders.decodeTransactionAuto(buffer, explicitConfig = config, requireFullInput = false)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeFirst(
+        buffer: LongByteBuffer,
+        era: CardanoEra,
+    ): KeepRaw<CardanoTransaction> =
+        CardanoStreamDecoders.decodeTransactionForEra(buffer, era, explicitConfig = null, requireFullInput = false)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeFirst(
+        buffer: LongByteBuffer,
+        era: CardanoEra,
+        config: CborDecoderConfig,
+    ): KeepRaw<CardanoTransaction> =
+        CardanoStreamDecoders.decodeTransactionForEra(buffer, era, explicitConfig = config, requireFullInput = false)
 
     /**
      * Decodes a standalone [CborDataItem] transaction (or HFC-wrapped `[hfc_tag, tx]` envelope).
@@ -1169,6 +1556,120 @@ public object CardanoTransactionReader {
         bytes: ByteArray,
         era: CardanoEra = CardanoEra.DIJKSTRA,
     ): KeepRaw<CardanoTransaction> = CardanoStreamDecoders.decodeMempoolTransactionForEra(bytes, era)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeMempool(
+        bytes: ByteArray,
+        config: CborDecoderConfig,
+    ): KeepRaw<CardanoTransaction> =
+        CardanoStreamDecoders.decodeMempoolTransactionForEra(bytes, CardanoEra.DIJKSTRA, explicitConfig = config)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeMempool(
+        bytes: ByteArray,
+        era: CardanoEra,
+        config: CborDecoderConfig,
+    ): KeepRaw<CardanoTransaction> =
+        CardanoStreamDecoders.decodeMempoolTransactionForEra(bytes, era, explicitConfig = config)
+
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    public fun decodeMempool(
+        buffer: LongByteBuffer,
+        era: CardanoEra = CardanoEra.DIJKSTRA,
+    ): KeepRaw<CardanoTransaction> = CardanoStreamDecoders.decodeMempoolTransactionForEra(buffer, era)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeMempool(
+        buffer: LongByteBuffer,
+        config: CborDecoderConfig,
+    ): KeepRaw<CardanoTransaction> =
+        CardanoStreamDecoders.decodeMempoolTransactionForEra(buffer, CardanoEra.DIJKSTRA, explicitConfig = config)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeMempool(
+        buffer: LongByteBuffer,
+        era: CardanoEra,
+        config: CborDecoderConfig,
+    ): KeepRaw<CardanoTransaction> =
+        CardanoStreamDecoders.decodeMempoolTransactionForEra(buffer, era, explicitConfig = config)
+
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    public fun decodeFirstMempool(
+        bytes: ByteArray,
+        era: CardanoEra = CardanoEra.DIJKSTRA,
+    ): KeepRaw<CardanoTransaction> =
+        CardanoStreamDecoders.decodeMempoolTransactionForEra(bytes, era, explicitConfig = null, requireFullInput = false)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeFirstMempool(
+        bytes: ByteArray,
+        config: CborDecoderConfig,
+    ): KeepRaw<CardanoTransaction> =
+        CardanoStreamDecoders.decodeMempoolTransactionForEra(
+            bytes = bytes,
+            era = CardanoEra.DIJKSTRA,
+            explicitConfig = config,
+            requireFullInput = false,
+        )
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeFirstMempool(
+        bytes: ByteArray,
+        era: CardanoEra,
+        config: CborDecoderConfig,
+    ): KeepRaw<CardanoTransaction> =
+        CardanoStreamDecoders.decodeMempoolTransactionForEra(
+            bytes = bytes,
+            era = era,
+            explicitConfig = config,
+            requireFullInput = false,
+        )
+
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    public fun decodeFirstMempool(
+        buffer: LongByteBuffer,
+        era: CardanoEra = CardanoEra.DIJKSTRA,
+    ): KeepRaw<CardanoTransaction> =
+        CardanoStreamDecoders.decodeMempoolTransactionForEra(buffer, era, explicitConfig = null, requireFullInput = false)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeFirstMempool(
+        buffer: LongByteBuffer,
+        config: CborDecoderConfig,
+    ): KeepRaw<CardanoTransaction> =
+        CardanoStreamDecoders.decodeMempoolTransactionForEra(
+            buffer = buffer,
+            era = CardanoEra.DIJKSTRA,
+            explicitConfig = config,
+            requireFullInput = false,
+        )
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeFirstMempool(
+        buffer: LongByteBuffer,
+        era: CardanoEra,
+        config: CborDecoderConfig,
+    ): KeepRaw<CardanoTransaction> =
+        CardanoStreamDecoders.decodeMempoolTransactionForEra(
+            buffer = buffer,
+            era = era,
+            explicitConfig = config,
+            requireFullInput = false,
+        )
 
     /**
      * Decodes a mempool transaction [CborDataItem] under [era] rules.
@@ -1235,6 +1736,93 @@ public object CardanoTransactionReader {
         era: CardanoEra,
         config: CborDecoderConfig,
     ): List<CardanoTransaction> = CardanoStreamDecoders.decodeBlockTransactionsForEra(bytes, era, config)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeBlockTransactions(buffer: LongByteBuffer): List<CardanoTransaction> =
+        CardanoStreamDecoders.decodeBlockTransactionsAuto(buffer, explicitConfig = null)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeBlockTransactions(
+        buffer: LongByteBuffer,
+        config: CborDecoderConfig,
+    ): List<CardanoTransaction> = CardanoStreamDecoders.decodeBlockTransactionsAuto(buffer, explicitConfig = config)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeBlockTransactions(
+        buffer: LongByteBuffer,
+        era: CardanoEra,
+    ): List<CardanoTransaction> = CardanoStreamDecoders.decodeBlockTransactionsForEra(buffer, era, era.readerDecoderConfig)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeBlockTransactions(
+        buffer: LongByteBuffer,
+        era: CardanoEra,
+        config: CborDecoderConfig,
+    ): List<CardanoTransaction> = CardanoStreamDecoders.decodeBlockTransactionsForEra(buffer, era, config)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeFirstBlockTransactions(bytes: ByteArray): List<CardanoTransaction> =
+        CardanoStreamDecoders.decodeBlockTransactionsAuto(bytes, explicitConfig = null, requireFullInput = false)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeFirstBlockTransactions(
+        bytes: ByteArray,
+        config: CborDecoderConfig,
+    ): List<CardanoTransaction> =
+        CardanoStreamDecoders.decodeBlockTransactionsAuto(bytes, explicitConfig = config, requireFullInput = false)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeFirstBlockTransactions(
+        bytes: ByteArray,
+        era: CardanoEra,
+    ): List<CardanoTransaction> =
+        CardanoStreamDecoders.decodeBlockTransactionsForEra(bytes, era, era.readerDecoderConfig, requireFullInput = false)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeFirstBlockTransactions(
+        bytes: ByteArray,
+        era: CardanoEra,
+        config: CborDecoderConfig,
+    ): List<CardanoTransaction> =
+        CardanoStreamDecoders.decodeBlockTransactionsForEra(bytes, era, config, requireFullInput = false)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeFirstBlockTransactions(buffer: LongByteBuffer): List<CardanoTransaction> =
+        CardanoStreamDecoders.decodeBlockTransactionsAuto(buffer, explicitConfig = null, requireFullInput = false)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeFirstBlockTransactions(
+        buffer: LongByteBuffer,
+        config: CborDecoderConfig,
+    ): List<CardanoTransaction> =
+        CardanoStreamDecoders.decodeBlockTransactionsAuto(buffer, explicitConfig = config, requireFullInput = false)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeFirstBlockTransactions(
+        buffer: LongByteBuffer,
+        era: CardanoEra,
+    ): List<CardanoTransaction> =
+        CardanoStreamDecoders.decodeBlockTransactionsForEra(buffer, era, era.readerDecoderConfig, requireFullInput = false)
+
+    @JvmStatic
+    @Throws(CborException::class)
+    public fun decodeFirstBlockTransactions(
+        buffer: LongByteBuffer,
+        era: CardanoEra,
+        config: CborDecoderConfig,
+    ): List<CardanoTransaction> =
+        CardanoStreamDecoders.decodeBlockTransactionsForEra(buffer, era, config, requireFullInput = false)
 
     /**
      * Decodes all transactions from a parsed Shelley..Dijkstra block [CborDataItem] or HFC `[hfc_tag, block]` envelope.
@@ -1496,7 +2084,7 @@ public object CardanoTransactionReader {
     internal fun unwrapTag24IfPresent(
         payload: CborDataItem,
         era: CardanoEra,
-        config: CborDecoderConfig = era.decoderConfig,
+        config: CborDecoderConfig = era.readerDecoderConfig,
     ): CborDataItem = CardanoStreamDecoders.unwrapTag24SinglePass(payload, era, config)
 
     private fun isUntaggedBool(item: CborDataItem): Boolean =
