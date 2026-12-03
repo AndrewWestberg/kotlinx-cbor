@@ -1095,183 +1095,247 @@ private class PreSortedCanonicalMapView(
 }
 
 /**
- * Staged flat-array canonical map builder backing `CborMapBuilder` (`cborMap` DSL).
- * Preserves single-entry `put` overwrite and return-value semantics via open-addressed
- * primitive hash indexing while rejecting duplicate normalized keys inside `putAll` batches,
- * sorting once and building balanced `TreeMap` nodes in linear time on [build].
+ * Staged flat-array builder for [CanonicalMap].
+ *
+ * Preserves single-entry [put] overwrite and return-value semantics via open-addressed primitive
+ * hash indexing while rejecting duplicate normalized keys inside [putAll] batches, sorting once
+ * and constructing a snapshot-backed [CanonicalMap] in linear time on [build].
+ *
+ * @property sortOrder Deterministic key sort order applied to staged entries.
  */
-internal class CanonicalMapStager(
-    private val sortOrder: CanonicalSortOrder,
-) {
-    private val comparator: Comparator<CborDataItem> =
-        when (sortOrder) {
-            CanonicalSortOrder.CORE_DETERMINISTIC -> CoreDeterministicComparator
-            CanonicalSortOrder.LENGTH_FIRST -> CanonicalComparator
-        }
-
-    private var keys: Array<CborDataItem?> = EMPTY_ITEMS
-    private var values: Array<CborDataItem?> = EMPTY_ITEMS
-    private var hashes: IntArray = EMPTY_INTS
-    private var count: Int = 0
-    private var hashSlots: IntArray? = null
-    private var hashMask: Int = 0
-    private var alreadySorted: Boolean = true
-    private var stagedMapFlags: Int = 0
-    private var flagBox: SubtreeFlagBox? = null
-
-    private fun acquireFlagBox(): SubtreeFlagBox {
-        var box = flagBox
-        if (box == null) {
-            box = SubtreeFlagBox()
-            flagBox = box
-        }
-        box.bits = 0
-        return box
-    }
-
-    private fun normalizeStagedKey(key: CborDataItem): CborDataItem {
-        if (!key.isRawSliceLocked && key !is CborArray && key !is CborMap) {
-            if (key.tag != null) {
-                CborBignum.validateNormalizableTagChain(key)
+public class CanonicalMapBuilder
+    @JvmOverloads
+    public constructor(
+        public val sortOrder: CanonicalSortOrder = CanonicalSortOrder.CORE_DETERMINISTIC,
+    ) {
+        private val comparator: Comparator<CborDataItem> =
+            when (sortOrder) {
+                CanonicalSortOrder.CORE_DETERMINISTIC -> CoreDeterministicComparator
+                CanonicalSortOrder.LENGTH_FIRST -> CanonicalComparator
             }
-            val norm = normalizeScalarItem(key, sortOrder, inMapKey = true)
-            val bits = scalarSubtreeFlags(norm)
+
+        private var keys: Array<CborDataItem?> = EMPTY_ITEMS
+        private var values: Array<CborDataItem?> = EMPTY_ITEMS
+        private var hashes: IntArray = EMPTY_INTS
+        private var count: Int = 0
+        private var hashSlots: IntArray? = null
+        private var hashMask: Int = 0
+        private var alreadySorted: Boolean = true
+        private var stagedMapFlags: Int = 0
+        private var flagBox: SubtreeFlagBox? = null
+
+        private fun acquireFlagBox(): SubtreeFlagBox {
+            var box = flagBox
+            if (box == null) {
+                box = SubtreeFlagBox()
+                flagBox = box
+            }
+            box.bits = 0
+            return box
+        }
+
+        private fun normalizeStagedKey(key: CborDataItem): CborDataItem {
+            if (!key.isRawSliceLocked && key !is CborArray && key !is CborMap) {
+                if (key.tag != null) {
+                    CborBignum.validateNormalizableTagChain(key)
+                }
+                val norm = normalizeScalarItem(key, sortOrder, inMapKey = true)
+                val bits = scalarSubtreeFlags(norm)
+                if ((bits and SUBTREE_HAS_NAN) != 0) stagedMapFlags = stagedMapFlags or CMAP_FLAG_HAS_NAN_KEY
+                if ((bits and SUBTREE_HAS_LOCKED_OR_RAW) != 0) stagedMapFlags = stagedMapFlags or CMAP_FLAG_HAS_LOCKED_OR_RAW_KEY
+                return norm
+            }
+            val box = acquireFlagBox()
+            val norm = normalizeCanonicalItemWithFlags(key, sortOrder = sortOrder, inMapKey = true, flagBox = box)
+            val bits = box.bits
             if ((bits and SUBTREE_HAS_NAN) != 0) stagedMapFlags = stagedMapFlags or CMAP_FLAG_HAS_NAN_KEY
             if ((bits and SUBTREE_HAS_LOCKED_OR_RAW) != 0) stagedMapFlags = stagedMapFlags or CMAP_FLAG_HAS_LOCKED_OR_RAW_KEY
             return norm
         }
-        val box = acquireFlagBox()
-        val norm = normalizeCanonicalItemWithFlags(key, sortOrder = sortOrder, inMapKey = true, flagBox = box)
-        val bits = box.bits
-        if ((bits and SUBTREE_HAS_NAN) != 0) stagedMapFlags = stagedMapFlags or CMAP_FLAG_HAS_NAN_KEY
-        if ((bits and SUBTREE_HAS_LOCKED_OR_RAW) != 0) stagedMapFlags = stagedMapFlags or CMAP_FLAG_HAS_LOCKED_OR_RAW_KEY
-        return norm
-    }
 
-    private fun normalizeStagedValue(value: CborDataItem): CborDataItem {
-        if (!value.isRawSliceLocked && value !is CborArray && value !is CborMap) {
-            if (value.tag != null) {
-                CborBignum.validateNormalizableTagChain(value)
+        private fun normalizeStagedValue(value: CborDataItem): CborDataItem {
+            if (!value.isRawSliceLocked && value !is CborArray && value !is CborMap) {
+                if (value.tag != null) {
+                    CborBignum.validateNormalizableTagChain(value)
+                }
+                val norm = normalizeScalarItem(value, sortOrder, inMapKey = false)
+                val bits = scalarSubtreeFlags(norm)
+                if ((bits and SUBTREE_HAS_NEG_ZERO) != 0) stagedMapFlags = stagedMapFlags or CMAP_FLAG_HAS_NEG_ZERO_VAL
+                if ((bits and SUBTREE_HAS_NAN) != 0) stagedMapFlags = stagedMapFlags or CMAP_FLAG_HAS_NAN_VAL
+                return norm
             }
-            val norm = normalizeScalarItem(value, sortOrder, inMapKey = false)
-            val bits = scalarSubtreeFlags(norm)
+            val box = acquireFlagBox()
+            val norm = normalizeCanonicalItemWithFlags(value, sortOrder = sortOrder, inMapKey = false, flagBox = box)
+            val bits = box.bits
             if ((bits and SUBTREE_HAS_NEG_ZERO) != 0) stagedMapFlags = stagedMapFlags or CMAP_FLAG_HAS_NEG_ZERO_VAL
             if ((bits and SUBTREE_HAS_NAN) != 0) stagedMapFlags = stagedMapFlags or CMAP_FLAG_HAS_NAN_VAL
+            if ((bits and SUBTREE_HAS_LOCKED_OR_RAW) != 0) stagedMapFlags = stagedMapFlags or CMAP_FLAG_HAS_LOCKED_OR_RAW_VAL
             return norm
         }
-        val box = acquireFlagBox()
-        val norm = normalizeCanonicalItemWithFlags(value, sortOrder = sortOrder, inMapKey = false, flagBox = box)
-        val bits = box.bits
-        if ((bits and SUBTREE_HAS_NEG_ZERO) != 0) stagedMapFlags = stagedMapFlags or CMAP_FLAG_HAS_NEG_ZERO_VAL
-        if ((bits and SUBTREE_HAS_NAN) != 0) stagedMapFlags = stagedMapFlags or CMAP_FLAG_HAS_NAN_VAL
-        if ((bits and SUBTREE_HAS_LOCKED_OR_RAW) != 0) stagedMapFlags = stagedMapFlags or CMAP_FLAG_HAS_LOCKED_OR_RAW_VAL
-        return norm
-    }
 
-    @JvmSynthetic
-    internal fun put(
-        key: CborDataItem,
-        value: CborDataItem,
-    ): CborDataItem? {
-        val normKey = normalizeStagedKey(key)
-        val normVal = normalizeStagedValue(value)
-        return upsertNormalized(normKey, normVal)
-    }
-
-    @JvmSynthetic
-    internal fun putAll(entries: Iterable<Pair<CborDataItem, CborDataItem>>) {
-        val initialCap = if (entries is Collection<*>) entries.size else 16
-        if (entries is Collection<*> && initialCap == 0) return
-        var batchKeys = arrayOfNulls<CborDataItem>(maxOf(initialCap, 4))
-        var batchVals = arrayOfNulls<CborDataItem>(batchKeys.size)
-        var batchCount = 0
-        for ((k, v) in entries) {
-            if (batchCount == batchKeys.size) {
-                val nextCap = batchKeys.size shl 1
-                batchKeys = batchKeys.copyOf(nextCap)
-                batchVals = batchVals.copyOf(nextCap)
-            }
-            batchKeys[batchCount] = normalizeStagedKey(k)
-            batchVals[batchCount] = normalizeStagedValue(v)
-            batchCount++
+        /**
+         * Normalizes [key] and [value] and stages the entry in this builder, replacing any previously staged entry with an equal normalized key.
+         *
+         * @param key CBOR map key to normalize and stage.
+         * @param value CBOR map value to normalize and stage.
+         * @return Previously staged normalized value for [key], or `null` if none existed.
+         * @throws CborException If [key] or [value] fails canonical normalization.
+         */
+        @Throws(CborException::class)
+        public fun put(
+            key: CborDataItem,
+            value: CborDataItem,
+        ): CborDataItem? {
+            val normKey = normalizeStagedKey(key)
+            val normVal = normalizeStagedValue(value)
+            return upsertNormalized(normKey, normVal)
         }
-        if (batchCount == 0) return
-        commitValidatedBatch(batchKeys, batchVals, batchCount)
-    }
 
-    @JvmSynthetic
-    internal fun putAll(map: Map<out CborDataItem, CborDataItem>) {
-        if (map is CborMap) {
-            val rawPairs = map.internalEntryPairs()
-            if (rawPairs != null) {
-                putAll(rawPairs)
-                return
-            }
-            val backing = map.mapStorageOrNull()
-            if (backing is CanonicalMap) {
-                putAllFromCanonicalMap(backing)
-                return
-            }
-        }
-        if (map is CanonicalMap) {
-            putAllFromCanonicalMap(map)
-            return
-        }
-        val expected = map.size
-        if (expected == 0) return
-        var batchKeys = arrayOfNulls<CborDataItem>(expected)
-        var batchVals = arrayOfNulls<CborDataItem>(expected)
-        var batchCount = 0
-        val sourceEntries = if (map is CanonicalMap) map.rawEntries() else map.entries
-        for ((k, v) in sourceEntries) {
-            if (batchCount == batchKeys.size) {
-                val nextCap = maxOf(batchKeys.size shl 1, 4)
-                batchKeys = batchKeys.copyOf(nextCap)
-                batchVals = batchVals.copyOf(nextCap)
-            }
-            batchKeys[batchCount] = normalizeStagedKey(k)
-            batchVals[batchCount] = normalizeStagedValue(v)
-            batchCount++
-        }
-        if (batchCount == 0) return
-        commitValidatedBatch(batchKeys, batchVals, batchCount)
-    }
-
-    private fun putAllFromCanonicalMap(from: CanonicalMap) {
-        val expected = from.size
-        if (expected == 0) return
-        if (from.isCleanForSortOrder(sortOrder)) {
-            val exported = from.exportSubtreeFlags()
-            if ((exported and SUBTREE_HAS_NAN) != 0) stagedMapFlags = stagedMapFlags or CMAP_FLAG_HAS_NAN_KEY or CMAP_FLAG_HAS_NAN_VAL
-            if ((exported and SUBTREE_HAS_LOCKED_OR_RAW) != 0) stagedMapFlags = stagedMapFlags or CMAP_FLAG_HAS_LOCKED_OR_RAW_VAL
-            if ((exported and SUBTREE_HAS_NEG_ZERO) != 0) stagedMapFlags = stagedMapFlags or CMAP_FLAG_HAS_NEG_ZERO_VAL
-
-            val snapKs = from.cleanSnapshotKeysOrNull()
-            val snapVs = from.cleanSnapshotValuesOrNull()
-            if (count == 0 && snapKs != null && snapVs != null) {
-                val n = from.cleanSnapshotCount()
-                keys = snapKs.copyOf(n)
-                values = snapVs.copyOf(n)
-                hashes = EMPTY_INTS
-                count = n
-                hashSlots = null
-                hashMask = 0
-                alreadySorted = true
-                return
-            }
-            var batchKeys = arrayOfNulls<CborDataItem>(expected)
-            var batchVals = arrayOfNulls<CborDataItem>(expected)
+        /**
+         * Normalizes and stages all `(key, value)` pairs from [entries], rejecting duplicate normalized keys within [entries].
+         *
+         * @param entries Iterable of CBOR key-value pairs to normalize and stage.
+         * @throws CborException If any entry fails canonical normalization or [entries] contains colliding normalized keys.
+         */
+        @Throws(CborException::class)
+        public fun putAll(entries: Iterable<Pair<CborDataItem, CborDataItem>>) {
+            val initialCap = if (entries is Collection<*>) entries.size else 16
+            if (entries is Collection<*> && initialCap == 0) return
+            var batchKeys = arrayOfNulls<CborDataItem>(maxOf(initialCap, 4))
+            var batchVals = arrayOfNulls<CborDataItem>(batchKeys.size)
             var batchCount = 0
-            for ((k, v) in from) {
+            for ((k, v) in entries) {
                 if (batchCount == batchKeys.size) {
                     val nextCap = batchKeys.size shl 1
                     batchKeys = batchKeys.copyOf(nextCap)
                     batchVals = batchVals.copyOf(nextCap)
                 }
-                batchKeys[batchCount] = k
-                batchVals[batchCount] = v
+                batchKeys[batchCount] = normalizeStagedKey(k)
+                batchVals[batchCount] = normalizeStagedValue(v)
                 batchCount++
             }
+            if (batchCount == 0) return
+            commitValidatedBatch(batchKeys, batchVals, batchCount)
+        }
+
+        /**
+         * Normalizes and stages all entries from [map], rejecting duplicate normalized keys within [map].
+         *
+         * @param map Source map of CBOR key-value entries to normalize and stage.
+         * @throws CborException If any entry fails canonical normalization or [map] contains colliding normalized keys.
+         */
+        @Throws(CborException::class)
+        public fun putAll(map: Map<out CborDataItem, CborDataItem>) {
+            if (map is CborMap) {
+                val rawPairs = map.internalEntryPairs()
+                if (rawPairs != null) {
+                    putAll(rawPairs)
+                    return
+                }
+                val backing = map.mapStorageOrNull()
+                if (backing is CanonicalMap) {
+                    putAllFromCanonicalMap(backing)
+                    return
+                }
+            }
+            if (map is CanonicalMap) {
+                putAllFromCanonicalMap(map)
+                return
+            }
+            val expected = map.size
+            if (expected == 0) return
+            var batchKeys = arrayOfNulls<CborDataItem>(expected)
+            var batchVals = arrayOfNulls<CborDataItem>(expected)
+            var batchCount = 0
+            val sourceEntries = if (map is CanonicalMap) map.rawEntries() else map.entries
+            for ((k, v) in sourceEntries) {
+                if (batchCount == batchKeys.size) {
+                    val nextCap = maxOf(batchKeys.size shl 1, 4)
+                    batchKeys = batchKeys.copyOf(nextCap)
+                    batchVals = batchVals.copyOf(nextCap)
+                }
+                batchKeys[batchCount] = normalizeStagedKey(k)
+                batchVals[batchCount] = normalizeStagedValue(v)
+                batchCount++
+            }
+            if (batchCount == 0) return
+            commitValidatedBatch(batchKeys, batchVals, batchCount)
+        }
+
+        private fun putAllFromCanonicalMap(from: CanonicalMap) {
+            val expected = from.size
+            if (expected == 0) return
+            if (from.isCleanForSortOrder(sortOrder)) {
+                val exported = from.exportSubtreeFlags()
+                if ((exported and SUBTREE_HAS_NAN) != 0) stagedMapFlags = stagedMapFlags or CMAP_FLAG_HAS_NAN_KEY or CMAP_FLAG_HAS_NAN_VAL
+                if ((exported and SUBTREE_HAS_LOCKED_OR_RAW) != 0) stagedMapFlags = stagedMapFlags or CMAP_FLAG_HAS_LOCKED_OR_RAW_VAL
+                if ((exported and SUBTREE_HAS_NEG_ZERO) != 0) stagedMapFlags = stagedMapFlags or CMAP_FLAG_HAS_NEG_ZERO_VAL
+
+                val snapKs = from.cleanSnapshotKeysOrNull()
+                val snapVs = from.cleanSnapshotValuesOrNull()
+                if (count == 0 && snapKs != null && snapVs != null) {
+                    val n = from.cleanSnapshotCount()
+                    keys = snapKs.copyOf(n)
+                    values = snapVs.copyOf(n)
+                    hashes = EMPTY_INTS
+                    count = n
+                    hashSlots = null
+                    hashMask = 0
+                    alreadySorted = true
+                    return
+                }
+                var batchKeys = arrayOfNulls<CborDataItem>(expected)
+                var batchVals = arrayOfNulls<CborDataItem>(expected)
+                var batchCount = 0
+                for ((k, v) in from) {
+                    if (batchCount == batchKeys.size) {
+                        val nextCap = batchKeys.size shl 1
+                        batchKeys = batchKeys.copyOf(nextCap)
+                        batchVals = batchVals.copyOf(nextCap)
+                    }
+                    batchKeys[batchCount] = k
+                    batchVals[batchCount] = v
+                    batchCount++
+                }
+                if (count == 0) {
+                    keys = batchKeys
+                    values = batchVals
+                    hashes = EMPTY_INTS
+                    count = batchCount
+                    hashSlots = null
+                    hashMask = 0
+                    alreadySorted = true
+                } else {
+                    for (i in 0 until batchCount) {
+                        upsertNormalized(batchKeys[i]!!, batchVals[i]!!)
+                    }
+                }
+                return
+            }
+
+            var batchKeys = arrayOfNulls<CborDataItem>(expected)
+            var batchVals = arrayOfNulls<CborDataItem>(expected)
+            var batchCount = 0
+            for ((k, v) in from) {
+                if (batchCount == batchKeys.size) {
+                    val nextCap = maxOf(batchKeys.size shl 1, 4)
+                    batchKeys = batchKeys.copyOf(nextCap)
+                    batchVals = batchVals.copyOf(nextCap)
+                }
+                batchKeys[batchCount] = normalizeStagedKey(k)
+                batchVals[batchCount] = normalizeStagedValue(v)
+                batchCount++
+            }
+            if (batchCount == 0) return
+            commitValidatedBatch(batchKeys, batchVals, batchCount)
+        }
+
+        private fun commitValidatedBatch(
+            batchKeys: Array<CborDataItem?>,
+            batchVals: Array<CborDataItem?>,
+            batchCount: Int,
+        ) {
+            CanonicalKeyCompare.sortAndRejectDuplicates(batchKeys, batchVals, batchCount, comparator)
             if (count == 0) {
                 keys = batchKeys
                 values = batchVals
@@ -1280,199 +1344,166 @@ internal class CanonicalMapStager(
                 hashSlots = null
                 hashMask = 0
                 alreadySorted = true
-            } else {
-                for (i in 0 until batchCount) {
-                    upsertNormalized(batchKeys[i]!!, batchVals[i]!!)
+                return
+            }
+            for (i in 0 until batchCount) {
+                upsertNormalized(batchKeys[i]!!, batchVals[i]!!)
+            }
+        }
+
+        private fun upsertNormalized(
+            normKey: CborDataItem,
+            normVal: CborDataItem,
+        ): CborDataItem? {
+            val curCount = count
+            if (curCount == 0) {
+                keys = arrayOfNulls(8)
+                values = arrayOfNulls(8)
+                keys[0] = normKey
+                values[0] = normVal
+                count = 1
+                alreadySorted = true
+                return null
+            }
+
+            // Small-map fast path (<= 4 entries without hash table allocation)
+            if (hashSlots == null && curCount < 4) {
+                var lastCmp = 0
+                for (i in 0 until curCount) {
+                    val cmp = comparator.compare(keys[i]!!, normKey)
+                    if (cmp == 0) {
+                        val prev = values[i]
+                        values[i] = normVal
+                        return prev
+                    }
+                    lastCmp = cmp
                 }
+                ensureArrayCapacity(curCount + 1)
+                if (alreadySorted && lastCmp > 0) {
+                    alreadySorted = false
+                }
+                keys[curCount] = normKey
+                values[curCount] = normVal
+                count = curCount + 1
+                return null
             }
-            return
-        }
 
-        var batchKeys = arrayOfNulls<CborDataItem>(expected)
-        var batchVals = arrayOfNulls<CborDataItem>(expected)
-        var batchCount = 0
-        for ((k, v) in from) {
-            if (batchCount == batchKeys.size) {
-                val nextCap = maxOf(batchKeys.size shl 1, 4)
-                batchKeys = batchKeys.copyOf(nextCap)
-                batchVals = batchVals.copyOf(nextCap)
+            var table = hashSlots
+            if (table == null) {
+                table = rebuildHashTable(curCount + 1)
             }
-            batchKeys[batchCount] = normalizeStagedKey(k)
-            batchVals[batchCount] = normalizeStagedValue(v)
-            batchCount++
-        }
-        if (batchCount == 0) return
-        commitValidatedBatch(batchKeys, batchVals, batchCount)
-    }
 
-    private fun commitValidatedBatch(
-        batchKeys: Array<CborDataItem?>,
-        batchVals: Array<CborDataItem?>,
-        batchCount: Int,
-    ) {
-        CanonicalKeyCompare.sortAndRejectDuplicates(batchKeys, batchVals, batchCount, comparator)
-        if (count == 0) {
-            keys = batchKeys
-            values = batchVals
-            hashes = EMPTY_INTS
-            count = batchCount
-            hashSlots = null
-            hashMask = 0
-            alreadySorted = true
-            return
-        }
-        for (i in 0 until batchCount) {
-            upsertNormalized(batchKeys[i]!!, batchVals[i]!!)
-        }
-    }
-
-    private fun upsertNormalized(
-        normKey: CborDataItem,
-        normVal: CborDataItem,
-    ): CborDataItem? {
-        val curCount = count
-        if (curCount == 0) {
-            keys = arrayOfNulls(8)
-            values = arrayOfNulls(8)
-            keys[0] = normKey
-            values[0] = normVal
-            count = 1
-            alreadySorted = true
-            return null
-        }
-
-        // Small-map fast path (<= 4 entries without hash table allocation)
-        if (hashSlots == null && curCount < 4) {
-            var lastCmp = 0
-            for (i in 0 until curCount) {
-                val cmp = comparator.compare(keys[i]!!, normKey)
-                if (cmp == 0) {
-                    val prev = values[i]
-                    values[i] = normVal
+            val rawHash = normKey.hashCode()
+            val mask = hashMask
+            var slot = mixHash(rawHash) and mask
+            while (true) {
+                val entryPlusOne = table[slot]
+                if (entryPlusOne == 0) break
+                val idx = entryPlusOne - 1
+                if (hashes[idx] == rawHash && comparator.compare(keys[idx]!!, normKey) == 0) {
+                    val prev = values[idx]
+                    values[idx] = normVal
                     return prev
                 }
-                lastCmp = cmp
+                slot = (slot + 1) and mask
             }
-            ensureArrayCapacity(curCount + 1)
-            if (alreadySorted && lastCmp > 0) {
+
+            val nextCount = curCount + 1
+            ensureArrayCapacity(nextCount)
+            if (alreadySorted && comparator.compare(keys[curCount - 1]!!, normKey) >= 0) {
                 alreadySorted = false
             }
             keys[curCount] = normKey
             values[curCount] = normVal
-            count = curCount + 1
+            hashes[curCount] = rawHash
+            count = nextCount
+
+            if (nextCount > (table.size * 3) ushr 2) {
+                rebuildHashTable(nextCount)
+            } else {
+                table[slot] = nextCount
+            }
             return null
         }
 
-        var table = hashSlots
-        if (table == null) {
-            table = rebuildHashTable(curCount + 1)
-        }
-
-        val rawHash = normKey.hashCode()
-        val mask = hashMask
-        var slot = mixHash(rawHash) and mask
-        while (true) {
-            val entryPlusOne = table[slot]
-            if (entryPlusOne == 0) break
-            val idx = entryPlusOne - 1
-            if (hashes[idx] == rawHash && comparator.compare(keys[idx]!!, normKey) == 0) {
-                val prev = values[idx]
-                values[idx] = normVal
-                return prev
+        private fun ensureArrayCapacity(required: Int) {
+            if (required <= keys.size && (hashSlots == null || required <= hashes.size)) return
+            var nextCap = maxOf(keys.size, 8)
+            while (nextCap < required) {
+                nextCap = nextCap shl 1
             }
-            slot = (slot + 1) and mask
+            if (keys.size < nextCap) {
+                keys = keys.copyOf(nextCap)
+                values = values.copyOf(nextCap)
+            }
+            if (hashSlots != null && hashes.size < nextCap) {
+                hashes = hashes.copyOf(nextCap)
+            }
         }
 
-        val nextCount = curCount + 1
-        ensureArrayCapacity(nextCount)
-        if (alreadySorted && comparator.compare(keys[curCount - 1]!!, normKey) >= 0) {
-            alreadySorted = false
-        }
-        keys[curCount] = normKey
-        values[curCount] = normVal
-        hashes[curCount] = rawHash
-        count = nextCount
-
-        if (nextCount > (table.size * 3) ushr 2) {
-            rebuildHashTable(nextCount)
-        } else {
-            table[slot] = nextCount
-        }
-        return null
-    }
-
-    private fun ensureArrayCapacity(required: Int) {
-        if (required <= keys.size && (hashSlots == null || required <= hashes.size)) return
-        var nextCap = maxOf(keys.size, 8)
-        while (nextCap < required) {
-            nextCap = nextCap shl 1
-        }
-        if (keys.size < nextCap) {
-            keys = keys.copyOf(nextCap)
-            values = values.copyOf(nextCap)
-        }
-        if (hashSlots != null && hashes.size < nextCap) {
-            hashes = hashes.copyOf(nextCap)
-        }
-    }
-
-    private fun rebuildHashTable(minEntries: Int): IntArray {
-        var cap = 16
-        while ((cap * 3) ushr 2 < minEntries) {
-            cap = cap shl 1
-        }
-        if (hashes.size < maxOf(keys.size, count)) {
-            hashes = hashes.copyOf(maxOf(keys.size, count))
+        private fun rebuildHashTable(minEntries: Int): IntArray {
+            var cap = 16
+            while ((cap * 3) ushr 2 < minEntries) {
+                cap = cap shl 1
+            }
+            if (hashes.size < maxOf(keys.size, count)) {
+                hashes = hashes.copyOf(maxOf(keys.size, count))
+                for (i in 0 until count) {
+                    hashes[i] = keys[i]!!.hashCode()
+                }
+            } else if (hashSlots == null) {
+                for (i in 0 until count) {
+                    hashes[i] = keys[i]!!.hashCode()
+                }
+            }
+            val table = IntArray(cap)
+            val mask = cap - 1
             for (i in 0 until count) {
-                hashes[i] = keys[i]!!.hashCode()
+                var slot = mixHash(hashes[i]) and mask
+                while (table[slot] != 0) {
+                    slot = (slot + 1) and mask
+                }
+                table[slot] = i + 1
             }
-        } else if (hashSlots == null) {
-            for (i in 0 until count) {
-                hashes[i] = keys[i]!!.hashCode()
+            hashSlots = table
+            hashMask = mask
+            return table
+        }
+
+        /**
+         * Finalizes staged entries into a new [CanonicalMap] ordered by [sortOrder].
+         *
+         * @return Newly constructed [CanonicalMap] containing all staged entries.
+         * @throws CborException If duplicate normalized keys exist across unsorted staged entries.
+         */
+        @Throws(CborException::class)
+        public fun build(): CanonicalMap {
+            val result = CanonicalMap(sortOrder)
+            val n = count
+            if (n == 0) return result
+            if (!alreadySorted) {
+                CanonicalKeyCompare.sortAndRejectDuplicates(keys, values, n, comparator)
             }
+            result.loadPreSortedNormalized(
+                keys = keys,
+                values = values,
+                count = n,
+                batchMapFlags = stagedMapFlags,
+                retainArraysAsSnapshot = true,
+            )
+            return result
         }
-        val table = IntArray(cap)
-        val mask = cap - 1
-        for (i in 0 until count) {
-            var slot = mixHash(hashes[i]) and mask
-            while (table[slot] != 0) {
-                slot = (slot + 1) and mask
+
+        private companion object {
+            val EMPTY_ITEMS: Array<CborDataItem?> = emptyArray()
+            val EMPTY_INTS: IntArray = IntArray(0)
+
+            fun mixHash(h: Int): Int {
+                val x = h * -0x61c88647
+                return x xor (x ushr 16)
             }
-            table[slot] = i + 1
-        }
-        hashSlots = table
-        hashMask = mask
-        return table
-    }
-
-    @JvmSynthetic
-    internal fun build(): CanonicalMap {
-        val result = CanonicalMap(sortOrder)
-        val n = count
-        if (n == 0) return result
-        if (!alreadySorted) {
-            CanonicalKeyCompare.sortAndRejectDuplicates(keys, values, n, comparator)
-        }
-        result.loadPreSortedNormalized(
-            keys = keys,
-            values = values,
-            count = n,
-            batchMapFlags = stagedMapFlags,
-            retainArraysAsSnapshot = true,
-        )
-        return result
-    }
-
-    private companion object {
-        val EMPTY_ITEMS: Array<CborDataItem?> = emptyArray()
-        val EMPTY_INTS: IntArray = IntArray(0)
-
-        fun mixHash(h: Int): Int {
-            val x = h * -0x61c88647
-            return x xor (x ushr 16)
         }
     }
-}
 
 /**
  * Creates a length-first canonical [MutableMap] (RFC 7049 section 3.9 / RFC 8949 section 4.2.3).

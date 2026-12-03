@@ -17,9 +17,11 @@ A high-performance, RFC 8949-compliant CBOR streaming and buffer codec for Kotli
 | Module | Maven Coordinates | Root Package | Dependencies |
 | --- | --- | --- | --- |
 | **`:kotlinx-cbor`** | `technology.westberg:kotlinx-cbor` | `technology.westberg.kotlinx.cbor` | `kotlinx-coroutines-core`, `kotlin-stdlib` |
+| **`:kotlinx-cbor-dsl`** | `technology.westberg:kotlinx-cbor-dsl` | `technology.westberg.kotlinx.cbor.dsl` | `:kotlinx-cbor`, `kotlin-stdlib` |
 | **`:kotlinx-cbor-cardano`** | `technology.westberg:kotlinx-cbor-cardano` | `technology.westberg.kotlinx.cbor.cardano` | `:kotlinx-cbor`, `kotlin-stdlib` |
+| **`:kotlinx-cbor-cardano-dsl`** | `technology.westberg:kotlinx-cbor-cardano-dsl` | `technology.westberg.kotlinx.cbor.cardano.dsl` | `:kotlinx-cbor-cardano`, `:kotlinx-cbor-dsl`, `kotlin-stdlib` |
 
-`:kotlinx-cbor` contains zero Cardano-specific domain types. `:kotlinx-cbor-cardano` exposes `:kotlinx-cbor` as an `api` dependency.
+`:kotlinx-cbor` and `:kotlinx-cbor-dsl` contain zero Cardano-specific domain types. `:kotlinx-cbor-dsl` exposes `:kotlinx-cbor` as an `api` dependency, and `:kotlinx-cbor-cardano-dsl` exposes both `:kotlinx-cbor-cardano` and `:kotlinx-cbor-dsl` as `api` dependencies.
 
 ## Installation
 
@@ -32,8 +34,14 @@ dependencies {
     // Core RFC 8949 CBOR codec
     implementation("technology.westberg:kotlinx-cbor:<version>")
 
+    // Optional: Idiomatic Kotlin CBOR DSL (brings in kotlinx-cbor transitively)
+    implementation("technology.westberg:kotlinx-cbor-dsl:<version>")
+
     // Optional: Cardano ledger, CDDL primitives, and Plutus Data (brings in kotlinx-cbor transitively)
     implementation("technology.westberg:kotlinx-cbor-cardano:<version>")
+
+    // Optional: Idiomatic Kotlin DSL for Cardano & Plutus Data (brings in cardano + dsl transitively)
+    implementation("technology.westberg:kotlinx-cbor-cardano-dsl:<version>")
 }
 ```
 
@@ -46,41 +54,64 @@ dependencies {
   <version>${kotlinx-cbor.version}</version>
 </dependency>
 
+<!-- Optional Kotlin CBOR DSL -->
+<dependency>
+  <groupId>technology.westberg</groupId>
+  <artifactId>kotlinx-cbor-dsl</artifactId>
+  <version>${kotlinx-cbor.version}</version>
+</dependency>
+
 <!-- Optional Cardano module -->
 <dependency>
   <groupId>technology.westberg</groupId>
   <artifactId>kotlinx-cbor-cardano</artifactId>
   <version>${kotlinx-cbor.version}</version>
 </dependency>
+
+<!-- Optional Kotlin Cardano DSL -->
+<dependency>
+  <groupId>technology.westberg</groupId>
+  <artifactId>kotlinx-cbor-cardano-dsl</artifactId>
+  <version>${kotlinx-cbor.version}</version>
+</dependency>
 ```
 
 ## Quick Start
 
-### Core CBOR (Kotlin)
+### Core CBOR & Kotlin DSL (`:kotlinx-cbor-dsl`)
 
 ```kotlin
 import technology.westberg.kotlinx.cbor.Cbor
-import technology.westberg.kotlinx.cbor.ktx.cborArray
-import technology.westberg.kotlinx.cbor.ktx.cborMap
+import technology.westberg.kotlinx.cbor.dsl.cborBytes
+import technology.westberg.kotlinx.cbor.dsl.cborMap
+import technology.westberg.kotlinx.cbor.dsl.encodeToByteArray
 import technology.westberg.kotlinx.cbor.model.CborMap
 
 val item = cborMap {
-    put("name", "kotlinx-cbor")
-    put("version", 1)
-    put("tags", cborArray {
-        add("rfc8949")
-        add("streaming")
-    })
+    "name" to "kotlinx-cbor"
+    "version" to 1
+    "tags" to array {
+        +"rfc8949"
+        +"streaming"
+    }
 }
 
 // Encode & decode with default or deterministic codecs
-val bytes: ByteArray = Cbor.CORE_DETERMINISTIC.encodeToByteArray(item)
+val bytes: ByteArray = item.encodeToByteArray(Cbor.CORE_DETERMINISTIC)
 val decoded = Cbor.CORE_DETERMINISTIC.decodeFull(bytes) as CborMap
 println(decoded.getString("name")) // kotlinx-cbor
 
+// Zero-AST streaming generation via CborGenerator
+val streamedBytes: ByteArray = cborBytes {
+    map {
+        "name" to "kotlinx-cbor"
+        "version" to 1
+    }
+}
+
 // Decode first item from a prefix or a full RFC 8742 CBOR sequence
 val first = Cbor.decodeFirst(bytes)
-val sequence = Cbor.decodeSequence(bytes + bytes)
+val sequence = Cbor.decodeSequence(bytes + streamedBytes)
 ```
 
 ### Two-Way Diagnostic Notation

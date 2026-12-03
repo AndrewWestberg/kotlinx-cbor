@@ -1,7 +1,7 @@
 package technology.westberg.kotlinx.cbor
 
 import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer
-import technology.westberg.kotlinx.cbor.ktx.cborArray
+import technology.westberg.kotlinx.cbor.dsl.cborArray
 import technology.westberg.kotlinx.cbor.model.*
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking

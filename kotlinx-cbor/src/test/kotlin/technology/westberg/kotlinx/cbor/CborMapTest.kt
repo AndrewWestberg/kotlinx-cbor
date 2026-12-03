@@ -1,7 +1,7 @@
 package technology.westberg.kotlinx.cbor
 
 import technology.westberg.kotlinx.cbor.canonical.CanonicalMap
-import technology.westberg.kotlinx.cbor.ktx.cborMap
+import technology.westberg.kotlinx.cbor.dsl.cborMap
 import technology.westberg.kotlinx.cbor.model.*
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking

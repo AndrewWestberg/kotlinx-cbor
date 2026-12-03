@@ -156,6 +156,43 @@ public object CborTags {
         tagValue: Long,
     ): CborDataItem = untagAllULong(item, tagValue.toULong())
 
+    /**
+     * Encloses [item] in an outer [CborTag] with [tagValue], preserving existing inner tags and retained wire slices.
+     *
+     * @param item CBOR data item to wrap.
+     * @param tagValue Outer tag number (raw 64-bit unsigned bits).
+     * @return A copy of [item] enclosed by [tagValue] as its outermost tag.
+     */
+    @JvmStatic
+    public fun withOuterTag(
+        item: CborDataItem,
+        tagValue: Long,
+    ): CborDataItem = withOuterTagULong(item, tagValue.toULong())
+
+    /**
+     * Encloses [item] in an outer [CborTag] with unsigned 64-bit [tagValue], preserving existing inner tags and retained wire slices.
+     *
+     * @param item CBOR data item to wrap.
+     * @param tagValue Unsigned 64-bit outer tag number.
+     * @return A copy of [item] enclosed by [tagValue] as its outermost tag.
+     */
+    @JvmSynthetic
+    public fun withOuterTagULong(
+        item: CborDataItem,
+        tagValue: ULong,
+    ): CborDataItem {
+        val first = item.tag
+        if (first == null) {
+            return copyDataItemWithTag(item, CborTag.programmatic(tagValue, null))
+        }
+        val chain = collectChainInnerFirst(first)
+        var rebuilt: CborTag? = CborTag.programmatic(tagValue, null)
+        for (i in chain.lastIndex downTo 0) {
+            rebuilt = copyTagWithEnclosing(chain[i], rebuilt)
+        }
+        return copyDataItemWithTag(item, rebuilt)
+    }
+
     @JvmSynthetic
     internal fun outermostULongTag(item: CborDataItem): ULong? {
         var current = item.tag ?: return null

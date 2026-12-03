@@ -5813,6 +5813,28 @@ public class CborMap
                     exclusiveRawItems = true,
                 )
 
+            /**
+             * Kotlin-only (`@JvmSynthetic`) zero-copy wrapper for an exclusively owned backing map.
+             *
+             * @param items Exclusively owned mutable map backing the returned [CborMap].
+             * @param tag Optional enclosing [CborTag] chain.
+             * @param chunked Whether to encode the map using indefinite-length CBOR framing.
+             * @param normalizeTagChain Whether to strip non-canonical raw wire widths from [tag].
+             * @return A [CborMap] backed directly by [items].
+             */
+            @JvmSynthetic
+            public fun wrapExclusive(
+                items: MutableMap<CborDataItem, CborDataItem>,
+                tag: CborTag? = null,
+                chunked: Boolean = false,
+                normalizeTagChain: Boolean = false,
+            ): CborMap =
+                owned(
+                    items = items,
+                    tag = if (normalizeTagChain) technology.westberg.kotlinx.cbor.canonical.normalizeTagChain(tag) else tag,
+                    chunked = chunked,
+                )
+
             @JvmSynthetic
             internal operator fun invoke(
                 items: MutableMap<CborDataItem, CborDataItem> = mutableMapOf(),

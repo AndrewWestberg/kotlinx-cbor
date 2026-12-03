@@ -1,0 +1,72 @@
+name: dokka-pages
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: deploy-dokka-pages
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - name: Check if pushed tag is latest release tag
+        id: check_latest
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          stable_latest="$(git -c versionsort.suffix=- tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+          if [ -n "$stable_latest" ]; then
+            latest_tag="$stable_latest"
+          else
+            latest_tag="$(git -c versionsort.suffix=- tag -l 'v*' --sort=-v:refname | head -n 1 || true)"
+          fi
+          echo "latest_tag=${latest_tag}" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || { [ -n "$latest_tag" ] && [ "$REF_NAME" = "$latest_tag" ]; }; then
+            echo "is_latest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_latest=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: steps.check_latest.outputs.is_latest == 'true'
+        with:
+          distribution: 'zulu'
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        if: steps.check_latest.outputs.is_latest == 'true'
+        with:
+          cache-read-only: true
+      - name: Generate aggregated Dokka HTML
+        if: steps.check_latest.outputs.is_latest == 'true'
+        run: ./gradlew :dokkaGeneratePublicationHtml -PisGithubActions --build-cache --configuration-cache
+      - name: Setup Pages
+        if: steps.check_latest.outputs.is_latest == 'true'
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - name: Upload Pages artifact
+        if: steps.check_latest.outputs.is_latest == 'true'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: build/dokka/html
+      - name: Deploy to GitHub Pages
+        id: deployment
+        if: steps.check_latest.outputs.is_latest == 'true'
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

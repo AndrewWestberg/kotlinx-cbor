@@ -3,8 +3,8 @@ package technology.westberg.kotlinx.cbor
 import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer
 import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import technology.westberg.kotlinx.cbor.buffer.MappedLongByteBuffer
-import technology.westberg.kotlinx.cbor.ktx.cborArray
-import technology.westberg.kotlinx.cbor.ktx.cborMap
+import technology.westberg.kotlinx.cbor.dsl.cborArray
+import technology.westberg.kotlinx.cbor.dsl.cborMap
 import technology.westberg.kotlinx.cbor.model.CborArray
 import technology.westberg.kotlinx.cbor.model.CborBignum
 import technology.westberg.kotlinx.cbor.model.CborByteString
