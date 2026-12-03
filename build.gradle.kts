@@ -183,6 +183,17 @@ if (stagedRootDir != null) {
     }
 }
 
+val pathEnvProvider = providers.environmentVariable("PATH")
+val shellcheckIdentityProvider =
+    providers.of(CheckScriptsAndWorkflowsTask.ShellcheckIdentityValueSource::class) {
+        parameters.pathEnv.set(pathEnvProvider)
+    }
+val requireShellcheckProvider =
+    providers
+        .gradleProperty("requireShellcheck")
+        .map { raw -> raw.trim().ifEmpty { "true" }.toBooleanStrictOrNull() ?: true }
+        .orElse(false)
+
 val checkLineEndings =
     tasks.register<CheckLineEndingsTask>("checkLineEndings") {
         val stagedDir = stagedRootDir
@@ -213,12 +224,53 @@ val checkLineEndings =
         crlfFiles.from(resolvedPaths.map(CheckLineEndingsTask.ResolvedPaths::crlfFiles))
     }
 
+val checkScriptsAndWorkflows =
+    tasks.register<CheckScriptsAndWorkflowsTask>("checkScriptsAndWorkflows") {
+        val stagedDir = stagedRootDir
+        val rootDir = repoRootDir
+        val providerFactory = providers
+        val isStagedScriptsCheck = stagedDir != null
+        val baseDirectory =
+            if (stagedDir != null) {
+                objects.directoryProperty().fileValue(stagedDir).get()
+            } else {
+                layout.projectDirectory
+            }
+        val useGitDiscovery =
+            !isStagedScriptsCheck &&
+                InstallGitHookTask.resolveCommonGitDir(rootDir) != null
+        val resolvedTargets =
+            providerFactory.of(CheckScriptsAndWorkflowsTask.TargetDiscoveryValueSource::class) {
+                parameters.rootDirectory.set(baseDirectory)
+                parameters.useGit.set(useGitDiscovery)
+            }
+        group = "verification"
+        description =
+            "Validates shell scripts (bash -n, sh -n, shellcheck) and .github YAML workflows and Dependabot config."
+        rootDirectory.set(baseDirectory)
+        environmentPath.set(pathEnvProvider)
+        shellcheckIdentity.set(shellcheckIdentityProvider)
+        requireShellcheck.set(requireShellcheckProvider)
+        reportFile.set(layout.buildDirectory.file("reports/scripts-and-workflows/checkScriptsAndWorkflows.txt"))
+        outputs.cacheIf { !isStagedScriptsCheck }
+        outputs.upToDateWhen { !isStagedScriptsCheck }
+        bashScripts.from(resolvedTargets.map(CheckScriptsAndWorkflowsTask.ResolvedTargets::bashScripts))
+        posixScripts.from(resolvedTargets.map(CheckScriptsAndWorkflowsTask.ResolvedTargets::posixScripts))
+        workflowFiles.from(resolvedTargets.map(CheckScriptsAndWorkflowsTask.ResolvedTargets::workflowFiles))
+        dependabotFiles.from(resolvedTargets.map(CheckScriptsAndWorkflowsTask.ResolvedTargets::dependabotFiles))
+        otherGithubYamlFiles.from(
+            resolvedTargets.map(CheckScriptsAndWorkflowsTask.ResolvedTargets::otherGithubYamlFiles),
+        )
+    }
+
 tasks.named("ktlintCheck") {
     dependsOn(checkLineEndings)
+    dependsOn(checkScriptsAndWorkflows)
 }
 
 tasks.named("check") {
     dependsOn(checkLineEndings)
+    dependsOn(checkScriptsAndWorkflows)
     dependsOn(
         subprojects.map { subproject ->
             "${subproject.path}:packagingTest"
@@ -236,6 +288,9 @@ val installKtlintGitPreCommitHook =
         group = "verification"
         description = "Installs the tracked ktlint Git pre-commit hook."
         hookScript.set(layout.projectDirectory.file("scripts/git-pre-commit.sh"))
+        rootDirectory.set(layout.projectDirectory)
+        environmentPath.set(pathEnvProvider)
+        shellcheckIdentity.set(shellcheckIdentityProvider)
         if (targetGitPreCommitHook != null) {
             targetHook.set(targetGitPreCommitHook)
         }

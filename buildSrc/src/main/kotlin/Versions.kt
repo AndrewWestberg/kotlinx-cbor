@@ -9,6 +9,7 @@ object Versions {
     const val MAVEN_PUBLISH_PLUGIN = "0.37.0"
     const val KTLINT = "1.8.0"
     const val BOUNCY_CASTLE = "1.87"
+    const val SNAKEYAML_ENGINE = "3.2"
 
     const val COROUTINES = "1.11.0"
     const val FASTUTIL = "8.5.19"

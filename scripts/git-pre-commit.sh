@@ -114,7 +114,7 @@ if [[ -f "$paths_file" ]]; then
     while IFS= read -r -d '' old_rel; do
         [[ -n "$old_rel" ]] || continue
         if [[ -d "$export_dir/$old_rel" || ( ! -e "$export_dir/$old_rel" && ! -L "$export_dir/$old_rel" ) ]]; then
-            rm -rf -- "$snapshot_dir/$old_rel"
+            rm -rf -- "${snapshot_dir:?}/${old_rel:?}"
             prune_empty_parents "$(dirname "$snapshot_dir/$old_rel")"
         fi
     done < "$paths_file"
@@ -180,6 +180,7 @@ if (( full_ktlint_check == 1 || ${#staged_targets[@]} > 0 )); then
 else
     gradle_args=(
         checkLineEndings
+        checkScriptsAndWorkflows
         -PisGithubActions
     )
 fi

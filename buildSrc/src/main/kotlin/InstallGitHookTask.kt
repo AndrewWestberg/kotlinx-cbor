@@ -1,10 +1,14 @@
 import org.gradle.api.DefaultTask
+import org.gradle.api.GradleException
+import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.provider.ProviderFactory
 import org.gradle.api.provider.ValueSource
 import org.gradle.api.provider.ValueSourceParameters
+import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
@@ -30,13 +34,48 @@ abstract class InstallGitHookTask : DefaultTask() {
     @get:OutputFile
     abstract val targetHook: RegularFileProperty
 
+    @get:Optional
+    @get:Input
+    abstract val shellcheckIdentity: Property<String>
+
+    @get:Internal
+    abstract val environmentPath: Property<String>
+
+    @get:Internal
+    abstract val rootDirectory: DirectoryProperty
+
     @TaskAction
     fun install() {
         val targetFile = targetHook.orNull?.asFile ?: return
         if (!canInstallTo(targetFile)) {
             return
         }
-        val sourcePath = hookScript.get().asFile.toPath()
+        val sourceFile = hookScript.get().asFile
+        val baseDir = rootDirectory.orNull?.asFile
+        val displayPath =
+            if (baseDir != null) {
+                sourceFile.relativeToOrSelf(baseDir).invariantSeparatorsPath
+            } else {
+                sourceFile.invariantSeparatorsPath
+            }
+        val effectivePath = if (environmentPath.isPresent) environmentPath.get() else System.getenv("PATH")
+        val violations =
+            ScriptAndWorkflowValidators.validateShellScript(
+                file = sourceFile,
+                displayPath = displayPath,
+                dialect = ScriptAndWorkflowValidators.ShellDialect.BASH,
+                pathEnv = effectivePath,
+                requireShellcheck = false,
+            )
+        if (violations.isNotEmpty()) {
+            throw GradleException(
+                buildString {
+                    appendLine("Refusing to install invalid Git pre-commit hook '$displayPath':")
+                    violations.forEach { appendLine("  - $it") }
+                }.trimEnd(),
+            )
+        }
+        val sourcePath = sourceFile.toPath()
         val targetPath = targetFile.toPath()
         targetPath.parent?.let(Files::createDirectories)
         Files.copy(sourcePath, targetPath, StandardCopyOption.REPLACE_EXISTING)
