@@ -7,6 +7,7 @@ plugins {
 
 dependencies {
     api(Dependencies.Coroutines.CORE)
+    testImplementation(project(":kotlinx-cbor-dsl"))
 }
 
 // The comparison library is opt-in and never enters the published/runtime main classpath.

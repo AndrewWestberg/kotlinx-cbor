@@ -21,7 +21,7 @@ class VerifyPublishedArtifactsTaskTest {
             public final class technology/westberg/kotlinx/cbor/Cbor${'$'}Companion {
             }
 
-            public abstract interface annotation class technology/westberg/kotlinx/cbor/ktx/CborDsl : java/lang/annotation/Annotation {
+            public abstract interface annotation class technology/westberg/kotlinx/cbor/dsl/CborDsl : java/lang/annotation/Annotation {
             }
 
             public abstract class technology/westberg/kotlinx/cbor/cardano/PlutusData {
@@ -32,6 +32,9 @@ class VerifyPublishedArtifactsTaskTest {
 
             public final class technology/westberg/kotlinx/cbor/cardano/PlutusData${'$'}DefaultImpls {
             }
+
+            public abstract interface annotation class technology/westberg/kotlinx/cbor/cardano/dsl/CardanoCborDsl : java/lang/annotation/Annotation {
+            }
             """.trimIndent()
 
         val entries = VerifyPublishedArtifactsTask.extractRequiredJavadocEntriesFromAbi(abi)
@@ -39,11 +42,13 @@ class VerifyPublishedArtifactsTaskTest {
             setOf(
                 "technology/westberg/kotlinx/cbor/Cbor.html",
                 "technology/westberg/kotlinx/cbor/package-summary.html",
-                "technology/westberg/kotlinx/cbor/ktx/CborDsl.html",
-                "technology/westberg/kotlinx/cbor/ktx/package-summary.html",
+                "technology/westberg/kotlinx/cbor/dsl/CborDsl.html",
+                "technology/westberg/kotlinx/cbor/dsl/package-summary.html",
                 "technology/westberg/kotlinx/cbor/cardano/PlutusData.html",
                 "technology/westberg/kotlinx/cbor/cardano/PlutusData.Constr.html",
                 "technology/westberg/kotlinx/cbor/cardano/package-summary.html",
+                "technology/westberg/kotlinx/cbor/cardano/dsl/CardanoCborDsl.html",
+                "technology/westberg/kotlinx/cbor/cardano/dsl/package-summary.html",
             ),
             entries,
         )

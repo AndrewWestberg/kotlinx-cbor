@@ -914,7 +914,9 @@ public sealed class PlutusData : Comparable<PlutusData> {
         private val EXTENDED_CONSTR_LAST: ULong = 1400uL
         private val GENERAL_CONSTR_TAG_ULONG: ULong = 102uL
         private val MAX_UINT64_BIGINT: BigInteger = CborInteger.MAX_VALUE
-        private val SMALL_UINT_CACHE: Array<Int> = Array(256) { Int.fromUnsignedBits(Int.KIND_UNSIGNED, it.toLong()) }
+        private val SMALL_UINT_CACHE: Array<Int> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+            Array(256) { Int.fromUnsignedBits(Int.KIND_UNSIGNED, it.toLong()) }
+        }
 
         private val PLUTUS_ENCODER_CONFIG: CborEncoderConfig =
             CborEncoderConfig(

@@ -6,7 +6,7 @@ import technology.westberg.kotlinx.cbor.canonical.CanonicalMap
 import technology.westberg.kotlinx.cbor.canonical.CoreDeterministicComparator
 import technology.westberg.kotlinx.cbor.canonical.canonicalMapOf
 import technology.westberg.kotlinx.cbor.canonical.coreDeterministicMapOf
-import technology.westberg.kotlinx.cbor.ktx.cborMap
+import technology.westberg.kotlinx.cbor.dsl.cborMap
 import technology.westberg.kotlinx.cbor.model.CborArray
 import technology.westberg.kotlinx.cbor.model.CborBignum
 import technology.westberg.kotlinx.cbor.model.CborByteString

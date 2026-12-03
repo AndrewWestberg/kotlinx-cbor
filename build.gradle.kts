@@ -312,7 +312,9 @@ dokka {
 
 dependencies {
     dokka(project(":kotlinx-cbor"))
+    dokka(project(":kotlinx-cbor-dsl"))
     dokka(project(":kotlinx-cbor-cardano"))
+    dokka(project(":kotlinx-cbor-cardano-dsl"))
 }
 
 subprojects {
@@ -654,7 +656,9 @@ val verifyPublishedArtifacts =
         stagingRepoDirs.from(subprojectStagingDirs)
         dokkaHtmlDir.set(dokkaHtmlPublication.flatMap { it.outputDirectory })
         coreAbiFile.set(layout.projectDirectory.file("kotlinx-cbor/api/kotlinx-cbor.api"))
+        dslAbiFile.set(layout.projectDirectory.file("kotlinx-cbor-dsl/api/kotlinx-cbor-dsl.api"))
         cardanoAbiFile.set(layout.projectDirectory.file("kotlinx-cbor-cardano/api/kotlinx-cbor-cardano.api"))
+        cardanoDslAbiFile.set(layout.projectDirectory.file("kotlinx-cbor-cardano-dsl/api/kotlinx-cbor-cardano-dsl.api"))
         groupId.set(rootGroupId)
         projectVersion.set(Versions.PROJECT)
         coroutinesVersion.set(Versions.COROUTINES)

@@ -9,6 +9,7 @@ plugins {
 
 dependencies {
     api(project(":kotlinx-cbor"))
+    testImplementation(project(":kotlinx-cbor-dsl"))
 }
 
 tasks.processTestResources {

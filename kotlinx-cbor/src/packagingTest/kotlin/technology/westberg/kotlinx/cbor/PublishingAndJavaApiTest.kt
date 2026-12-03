@@ -1139,8 +1139,7 @@ class PublishingAndJavaApiTest {
             import technology.westberg.kotlinx.cbor.Cbor
             import technology.westberg.kotlinx.cbor.CborChannel
             import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer
-            import technology.westberg.kotlinx.cbor.ktx.cborArray
-            import technology.westberg.kotlinx.cbor.ktx.cborMap
+            import technology.westberg.kotlinx.cbor.canonical.coreDeterministicMapOf
             import technology.westberg.kotlinx.cbor.model.*
             import kotlinx.coroutines.flow.toList
             import kotlinx.coroutines.runBlocking
@@ -1159,18 +1158,22 @@ class PublishingAndJavaApiTest {
                 }
 
             fun main() = runBlocking {
-                val payload = cborMap {
-                    add(
-                        CborTextString("items") to cborArray(tag = CborTag(42L)) {
-                            add(7L, CborTag(1uL))
-                            add(byteArrayOf(9, 8))
-                            add(1.5f)
-                            add(true)
-                        }
-                    )
-                    put("count", 12)
-                    put(9L, "nine")
-                }
+                val nestedItems = CborArray(
+                    mutableListOf<CborDataItem>(
+                        CborInteger(7L, CborTag(1L)),
+                        CborByteString(byteArrayOf(9, 8)),
+                        CborFloat(1.5f),
+                        CborSimpleValue.TRUE,
+                    ),
+                    tag = CborTag(42L),
+                )
+                val payload = CborMap(
+                    coreDeterministicMapOf(
+                        CborTextString("items") to nestedItems,
+                        CborTextString("count") to CborInteger(12),
+                        CborInteger(9L) to CborTextString("nine"),
+                    ),
+                )
                 check(payload.getInt("count") == 12 && payload.getString(9L) == "nine")
                 check(describeExhaustively(payload).startsWith("map:"))
                 val encoded = payload.encodeCbor().toByteArray()
@@ -1245,18 +1248,14 @@ class PublishingAndJavaApiTest {
                     """.trimIndent(),
                 "BareTagInContainer.kt" to
                     """
-                    import technology.westberg.kotlinx.cbor.ktx.cborArray
+                    import technology.westberg.kotlinx.cbor.model.CborArray
                     import technology.westberg.kotlinx.cbor.model.CborTag
-                    fun bad() = cborArray { add(CborTag(1L)) }
+                    fun bad() = CborArray(mutableListOf(CborTag(1L)))
                     """.trimIndent(),
-                "DslReceiverLeak.kt" to
+                "RemovedKtxPackage.kt" to
                     """
                     import technology.westberg.kotlinx.cbor.ktx.cborMap
-                    fun leak() = cborMap {
-                        putArray("nested") {
-                            put("outerLeak", 1)
-                        }
-                    }
+                    fun removed() = cborMap {}
                     """.trimIndent(),
             )
         val negKtDir = tempDir.resolve("neg-kt-src").also { Files.createDirectories(it) }

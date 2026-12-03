@@ -10,7 +10,7 @@ import technology.westberg.kotlinx.cbor.CborGenerator
 import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer
 import technology.westberg.kotlinx.cbor.canonical.CanonicalMap
 import technology.westberg.kotlinx.cbor.cardano.ledger.*
-import technology.westberg.kotlinx.cbor.ktx.cborMap
+import technology.westberg.kotlinx.cbor.dsl.cborMap
 import technology.westberg.kotlinx.cbor.model.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking

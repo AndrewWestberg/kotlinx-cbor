@@ -25,4 +25,9 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "kotlinx-cbor-root"
-include(":kotlinx-cbor", ":kotlinx-cbor-cardano")
+include(
+    ":kotlinx-cbor",
+    ":kotlinx-cbor-dsl",
+    ":kotlinx-cbor-cardano",
+    ":kotlinx-cbor-cardano-dsl",
+)

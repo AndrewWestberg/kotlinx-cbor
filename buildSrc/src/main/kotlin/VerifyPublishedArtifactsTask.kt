@@ -36,7 +36,15 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
 
     @get:InputFile
     @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val dslAbiFile: RegularFileProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val cardanoAbiFile: RegularFileProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val cardanoDslAbiFile: RegularFileProperty
 
     @get:Input
     abstract val groupId: Property<String>
@@ -82,11 +90,17 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
         val stagingDirs = stagingRepoDirs.files
         val htmlRoot = dokkaHtmlDir.get().asFile
         val coreAbi = coreAbiFile.get().asFile
+        val dslAbi = dslAbiFile.get().asFile
         val cardanoAbi = cardanoAbiFile.get().asFile
+        val cardanoDslAbi = cardanoDslAbiFile.get().asFile
         requireFile(coreAbi, "Core ABI baseline")
+        requireFile(dslAbi, "DSL ABI baseline")
         requireFile(cardanoAbi, "Cardano ABI baseline")
+        requireFile(cardanoDslAbi, "Cardano DSL ABI baseline")
         val coreAbiJavadocEntries = extractRequiredJavadocEntriesFromAbi(coreAbi.readText())
+        val dslAbiJavadocEntries = extractRequiredJavadocEntriesFromAbi(dslAbi.readText())
         val cardanoAbiJavadocEntries = extractRequiredJavadocEntriesFromAbi(cardanoAbi.readText())
+        val cardanoDslAbiJavadocEntries = extractRequiredJavadocEntriesFromAbi(cardanoDslAbi.readText())
         val expectedGroup = groupId.get()
         val expectedVersion = projectVersion.get()
         val expectedCoroutinesVersion = coroutinesVersion.get()
@@ -158,6 +172,61 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
                         ),
                 ),
                 ModuleExpectation(
+                    artifactId = "kotlinx-cbor-dsl",
+                    expectedPomDependencies =
+                        setOf(
+                            PomDependencyCoord(
+                                groupId = expectedGroup,
+                                artifactId = "kotlinx-cbor",
+                                version = expectedVersion,
+                                scope = "compile",
+                            ),
+                            PomDependencyCoord(
+                                groupId = "org.jetbrains.kotlin",
+                                artifactId = "kotlin-stdlib",
+                                version = expectedKotlinVersion,
+                                scope = "compile",
+                            ),
+                        ),
+                    expectedModuleDependencies =
+                        setOf(
+                            "$expectedGroup:kotlinx-cbor:$expectedVersion",
+                            "org.jetbrains.kotlin:kotlin-stdlib:$expectedKotlinVersion",
+                        ),
+                    requiredClassEntries =
+                        setOf(
+                            "technology/westberg/kotlinx/cbor/dsl/CborDsl.class",
+                            "technology/westberg/kotlinx/cbor/dsl/CborArrayBuilder.class",
+                            "technology/westberg/kotlinx/cbor/dsl/CborMapBuilder.class",
+                            "technology/westberg/kotlinx/cbor/dsl/CborStreamWriter.class",
+                        ),
+                    requiredSourceEntries =
+                        setOf(
+                            "technology/westberg/kotlinx/cbor/dsl/CborDsl.kt",
+                            "technology/westberg/kotlinx/cbor/dsl/CborValueFactories.kt",
+                            "technology/westberg/kotlinx/cbor/dsl/CborArrayDsl.kt",
+                            "technology/westberg/kotlinx/cbor/dsl/CborMapDsl.kt",
+                            "technology/westberg/kotlinx/cbor/dsl/CborStreamDsl.kt",
+                        ),
+                    requiredJavadocEntries =
+                        dslAbiJavadocEntries +
+                            setOf(
+                                "index.html",
+                                "allclasses.html",
+                                "package-list",
+                                "element-list",
+                                "technology/westberg/kotlinx/cbor/dsl/CborDsl.html",
+                                "technology/westberg/kotlinx/cbor/dsl/CborArrayBuilder.html",
+                                "technology/westberg/kotlinx/cbor/dsl/CborMapBuilder.html",
+                                "technology/westberg/kotlinx/cbor/dsl/CborStreamWriter.html",
+                            ),
+                    forbiddenPathSubstrings = setOf("cardano", "TrustedSlice"),
+                    allowedPackageDirs =
+                        setOf(
+                            "technology/westberg/kotlinx/cbor/dsl",
+                        ),
+                ),
+                ModuleExpectation(
                     artifactId = "kotlinx-cbor-cardano",
                     expectedPomDependencies =
                         setOf(
@@ -218,6 +287,73 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
                         setOf(
                             "technology/westberg/kotlinx/cbor/cardano",
                             "technology/westberg/kotlinx/cbor/cardano/ledger",
+                        ),
+                ),
+                ModuleExpectation(
+                    artifactId = "kotlinx-cbor-cardano-dsl",
+                    expectedPomDependencies =
+                        setOf(
+                            PomDependencyCoord(
+                                groupId = expectedGroup,
+                                artifactId = "kotlinx-cbor-cardano",
+                                version = expectedVersion,
+                                scope = "compile",
+                            ),
+                            PomDependencyCoord(
+                                groupId = expectedGroup,
+                                artifactId = "kotlinx-cbor-dsl",
+                                version = expectedVersion,
+                                scope = "compile",
+                            ),
+                            PomDependencyCoord(
+                                groupId = "org.jetbrains.kotlin",
+                                artifactId = "kotlin-stdlib",
+                                version = expectedKotlinVersion,
+                                scope = "compile",
+                            ),
+                        ),
+                    expectedModuleDependencies =
+                        setOf(
+                            "$expectedGroup:kotlinx-cbor-cardano:$expectedVersion",
+                            "$expectedGroup:kotlinx-cbor-dsl:$expectedVersion",
+                            "org.jetbrains.kotlin:kotlin-stdlib:$expectedKotlinVersion",
+                        ),
+                    requiredClassEntries =
+                        setOf(
+                            "technology/westberg/kotlinx/cbor/cardano/dsl/CardanoCborDsl.class",
+                            "technology/westberg/kotlinx/cbor/cardano/dsl/PlutusDataScope.class",
+                            "technology/westberg/kotlinx/cbor/cardano/dsl/NativeScriptScope.class",
+                            "technology/westberg/kotlinx/cbor/cardano/dsl/CardanoTxBodyBuilder.class",
+                        ),
+                    requiredSourceEntries =
+                        setOf(
+                            "technology/westberg/kotlinx/cbor/cardano/dsl/CardanoCborDsl.kt",
+                            "technology/westberg/kotlinx/cbor/cardano/dsl/PlutusDataDsl.kt",
+                            "technology/westberg/kotlinx/cbor/cardano/dsl/NativeScriptDsl.kt",
+                            "technology/westberg/kotlinx/cbor/cardano/dsl/CardanoTxDsl.kt",
+                            "technology/westberg/kotlinx/cbor/cardano/dsl/CardanoDslHelpers.kt",
+                        ),
+                    requiredJavadocEntries =
+                        cardanoDslAbiJavadocEntries +
+                            setOf(
+                                "index.html",
+                                "allclasses.html",
+                                "package-list",
+                                "element-list",
+                                "technology/westberg/kotlinx/cbor/cardano/dsl/CardanoCborDsl.html",
+                                "technology/westberg/kotlinx/cbor/cardano/dsl/PlutusDataScope.html",
+                                "technology/westberg/kotlinx/cbor/cardano/dsl/NativeScriptScope.html",
+                                "technology/westberg/kotlinx/cbor/cardano/dsl/CardanoTxBodyBuilder.html",
+                            ),
+                    forbiddenPathSubstrings =
+                        setOf(
+                            "technology/westberg/kotlinx/cbor/cardano/ouroboros/",
+                            "kotlinx/cbor/cardano/ouroboros/",
+                            "TrustedSlice",
+                        ),
+                    allowedPackageDirs =
+                        setOf(
+                            "technology/westberg/kotlinx/cbor/cardano/dsl",
                         ),
                 ),
             )
@@ -996,10 +1132,14 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
     private fun verifyAggregatedDokkaHtml(htmlRoot: File): String {
         val rootIndex = htmlRoot.resolve("index.html")
         val coreIndex = htmlRoot.resolve("kotlinx-cbor/index.html")
+        val dslIndex = htmlRoot.resolve("kotlinx-cbor-dsl/index.html")
         val cardanoIndex = htmlRoot.resolve("kotlinx-cbor-cardano/index.html")
+        val cardanoDslIndex = htmlRoot.resolve("kotlinx-cbor-cardano-dsl/index.html")
         requireFile(rootIndex, "Root Dokka index.html")
         requireFile(coreIndex, "Core module Dokka index.html")
+        requireFile(dslIndex, "DSL module Dokka index.html")
         requireFile(cardanoIndex, "Cardano module Dokka index.html")
+        requireFile(cardanoDslIndex, "Cardano DSL module Dokka index.html")
 
         val rootIndexHtml = rootIndex.readText()
         if (rootIndexHtml.contains("kotlinx-cbor-root")) {
@@ -1017,9 +1157,19 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
                 "Core module Dokka index.html is missing rendered module overview documentation from kotlinx-cbor/Module.md",
             )
         }
+        if (!dslIndex.readText().contains("DSL")) {
+            throw GradleException(
+                "DSL module Dokka index.html is missing rendered module overview documentation from kotlinx-cbor-dsl/Module.md",
+            )
+        }
         if (!cardanoIndex.readText().contains("Cardano")) {
             throw GradleException(
                 "Cardano module Dokka index.html is missing rendered module overview documentation from kotlinx-cbor-cardano/Module.md",
+            )
+        }
+        if (!cardanoDslIndex.readText().contains("Cardano")) {
+            throw GradleException(
+                "Cardano DSL module Dokka index.html is missing rendered module overview documentation from kotlinx-cbor-cardano-dsl/Module.md",
             )
         }
 
@@ -1076,6 +1226,24 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
             expectedHrefFragment = "-cbor-decoder-config/",
             description = "CardanoTransactionReader.decodeBlockTransactions -> CborDecoderConfig",
         )
+
+        val dslMapBuilderPage =
+            htmlRoot.resolve(
+                "kotlinx-cbor-dsl/technology.westberg.kotlinx.cbor.dsl/-cbor-map-builder/index.html",
+            )
+        requireFile(dslMapBuilderPage, "CborMapBuilder Dokka HTML page")
+        if (!dslMapBuilderPage.readText().contains("https://github.com/AndrewWestberg/kotlinx-cbor/tree/master/kotlinx-cbor-dsl/src/main/kotlin/")) {
+            throw GradleException("Missing GitHub sourceLink on ${dslMapBuilderPage.absolutePath}")
+        }
+
+        val cardanoDslTxBuilderPage =
+            htmlRoot.resolve(
+                "kotlinx-cbor-cardano-dsl/technology.westberg.kotlinx.cbor.cardano.dsl/-cardano-tx-body-builder/index.html",
+            )
+        requireFile(cardanoDslTxBuilderPage, "CardanoTxBodyBuilder Dokka HTML page")
+        if (!cardanoDslTxBuilderPage.readText().contains("https://github.com/AndrewWestberg/kotlinx-cbor/tree/master/kotlinx-cbor-cardano-dsl/src/main/kotlin/")) {
+            throw GradleException("Missing GitHub sourceLink on ${cardanoDslTxBuilderPage.absolutePath}")
+        }
 
         val htmlFiles =
             htmlRoot

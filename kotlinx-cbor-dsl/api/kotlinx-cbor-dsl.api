@@ -1,0 +1,1021 @@
+public final class technology/westberg/kotlinx/cbor/dsl/CborArrayBuilder : technology/westberg/kotlinx/cbor/dsl/CborValueScope {
+	public final fun add (B)Z
+	public final fun add (BLtechnology/westberg/kotlinx/cbor/model/CborTag;)Z
+	public final fun add (D)Z
+	public final fun add (DLtechnology/westberg/kotlinx/cbor/model/CborTag;)Z
+	public final fun add (F)Z
+	public final fun add (FLtechnology/westberg/kotlinx/cbor/model/CborTag;)Z
+	public final fun add (I)Z
+	public final fun add (ILtechnology/westberg/kotlinx/cbor/model/CborTag;)Z
+	public final fun add (J)Z
+	public final fun add (JLtechnology/westberg/kotlinx/cbor/model/CborTag;)Z
+	public final fun add (Ljava/lang/String;)Z
+	public final fun add (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Z
+	public final fun add (Ljava/math/BigInteger;)Z
+	public final fun add (Ljava/math/BigInteger;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Z
+	public final fun add (Ljava/net/URI;)Z
+	public final fun add (Ljava/net/URI;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Z
+	public final fun add (Ljava/time/Instant;)Z
+	public final fun add (Ljava/time/Instant;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Z
+	public final fun add (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Z
+	public final fun add (Ltechnology/westberg/kotlinx/cbor/model/CborRational;)Z
+	public final fun add (Ltechnology/westberg/kotlinx/cbor/model/CborRational;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Z
+	public final fun add (S)Z
+	public final fun add (SLtechnology/westberg/kotlinx/cbor/model/CborTag;)Z
+	public final fun add (Z)Z
+	public final fun add (ZLtechnology/westberg/kotlinx/cbor/model/CborTag;)Z
+	public final fun add ([B)Z
+	public final fun add ([BLtechnology/westberg/kotlinx/cbor/model/CborTag;)Z
+	public static synthetic fun add$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborArrayBuilder;BLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Z
+	public static synthetic fun add$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborArrayBuilder;DLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Z
+	public static synthetic fun add$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborArrayBuilder;FLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Z
+	public static synthetic fun add$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborArrayBuilder;ILtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Z
+	public static synthetic fun add$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborArrayBuilder;JLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Z
+	public static synthetic fun add$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborArrayBuilder;Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Z
+	public static synthetic fun add$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborArrayBuilder;Ljava/math/BigInteger;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Z
+	public static synthetic fun add$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborArrayBuilder;Ljava/net/URI;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Z
+	public static synthetic fun add$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborArrayBuilder;Ljava/time/Instant;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Z
+	public static synthetic fun add$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborArrayBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborRational;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Z
+	public static synthetic fun add$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborArrayBuilder;SLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Z
+	public static synthetic fun add$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborArrayBuilder;ZLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Z
+	public static synthetic fun add$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborArrayBuilder;[BLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Z
+	public final synthetic fun add-0ky7B_Q (BLtechnology/westberg/kotlinx/cbor/model/CborTag;)Z
+	public static synthetic fun add-0ky7B_Q$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborArrayBuilder;BLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Z
+	public final synthetic fun add-4PLdz1A (JLtechnology/westberg/kotlinx/cbor/model/CborTag;)Z
+	public static synthetic fun add-4PLdz1A$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborArrayBuilder;JLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Z
+	public final synthetic fun add-qim9Vi0 (ILtechnology/westberg/kotlinx/cbor/model/CborTag;)Z
+	public static synthetic fun add-qim9Vi0$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborArrayBuilder;ILtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Z
+	public final synthetic fun add-vckuEUM (SLtechnology/westberg/kotlinx/cbor/model/CborTag;)Z
+	public static synthetic fun add-vckuEUM$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborArrayBuilder;SLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Z
+	public final fun addAll (Ljava/lang/Iterable;)Z
+	public final fun addArray (Lkotlin/jvm/functions/Function1;)Z
+	public final fun addArray (Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Z
+	public final fun addArray (Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Z
+	public static synthetic fun addArray$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborArrayBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Z
+	public final fun addMap (Lkotlin/jvm/functions/Function1;)Z
+	public final fun addMap (Ltechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Z
+	public final fun addMap (Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Z
+	public final fun addMap (Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Z
+	public final fun addMap (ZLkotlin/jvm/functions/Function1;)Z
+	public final fun addMap (ZLtechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Z
+	public final fun addMap (ZLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Z
+	public static synthetic fun addMap$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborArrayBuilder;Ltechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Z
+	public static synthetic fun addMap$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborArrayBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Z
+	public static synthetic fun addMap$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborArrayBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Z
+	public static synthetic fun addMap$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborArrayBuilder;ZLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Z
+	public final fun addNull ()Z
+	public final fun addNull (Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Z
+	public static synthetic fun addNull$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborArrayBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Z
+	public final fun addUndefined ()Z
+	public final fun addUndefined (Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Z
+	public static synthetic fun addUndefined$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborArrayBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Z
+	public final fun unaryPlus (B)Z
+	public final fun unaryPlus (D)Z
+	public final fun unaryPlus (F)Z
+	public final fun unaryPlus (I)Z
+	public final fun unaryPlus (J)Z
+	public final fun unaryPlus (Ljava/lang/String;)Z
+	public final fun unaryPlus (Ljava/math/BigInteger;)Z
+	public final fun unaryPlus (Ljava/net/URI;)Z
+	public final fun unaryPlus (Ljava/time/Instant;)Z
+	public final fun unaryPlus (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Z
+	public final fun unaryPlus (Ltechnology/westberg/kotlinx/cbor/model/CborRational;)Z
+	public final fun unaryPlus (S)Z
+	public final fun unaryPlus (Z)Z
+	public final fun unaryPlus ([B)Z
+	public final synthetic fun unaryPlus-7apg3OU (B)Z
+	public final synthetic fun unaryPlus-VKZWuLQ (J)Z
+	public final synthetic fun unaryPlus-WZ4Q5Ns (I)Z
+	public final synthetic fun unaryPlus-xj2QHRw (S)Z
+}
+
+public final class technology/westberg/kotlinx/cbor/dsl/CborArrayDslKt {
+	public static final fun cborArray (Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborArray;
+	public static final fun cborArray (Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborArray;
+	public static final fun cborArray (Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborArray;
+	public static synthetic fun cborArray$default (Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborArray;
+}
+
+public abstract interface annotation class technology/westberg/kotlinx/cbor/dsl/CborDsl : java/lang/annotation/Annotation {
+}
+
+public final class technology/westberg/kotlinx/cbor/dsl/CborMapBuilder : technology/westberg/kotlinx/cbor/dsl/CborValueScope {
+	public final fun add (Lkotlin/Pair;)V
+	public final fun build ()Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public final fun build (Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public final fun build (Ltechnology/westberg/kotlinx/cbor/model/CborTag;Z)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public static synthetic fun build$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public final fun put (IB)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (IBLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (ID)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (IDLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (IF)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (IFLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (II)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (IILtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (IJ)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (IJLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (ILjava/lang/String;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (ILjava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (ILjava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (ILjava/math/BigInteger;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (ILjava/net/URI;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (ILjava/net/URI;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (ILjava/time/Instant;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (ILjava/time/Instant;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (ILtechnology/westberg/kotlinx/cbor/model/CborDataItem;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (ILtechnology/westberg/kotlinx/cbor/model/CborRational;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (ILtechnology/westberg/kotlinx/cbor/model/CborRational;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (IS)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (ISLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (IZ)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (IZLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (I[B)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (I[BLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (JB)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (JBLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (JD)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (JDLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (JF)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (JFLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (JI)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (JILtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (JJ)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (JJLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (JLjava/lang/String;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (JLjava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (JLjava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (JLjava/math/BigInteger;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (JLjava/net/URI;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (JLjava/net/URI;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (JLjava/time/Instant;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (JLjava/time/Instant;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (JLtechnology/westberg/kotlinx/cbor/model/CborDataItem;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (JLtechnology/westberg/kotlinx/cbor/model/CborRational;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (JLtechnology/westberg/kotlinx/cbor/model/CborRational;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (JS)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (JSLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (JZ)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (JZLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (J[B)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (J[BLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;B)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;BLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;D)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;DLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;F)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;FLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;I)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;ILtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;J)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;JLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;Ljava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;Ljava/math/BigInteger;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;Ljava/net/URI;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;Ljava/net/URI;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;Ljava/time/Instant;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;Ljava/time/Instant;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborRational;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborRational;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;S)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;SLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;Z)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;ZLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;[B)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ljava/lang/String;[BLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;B)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;BLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;D)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;DLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;F)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;FLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;I)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;ILtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;J)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;JLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ljava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ljava/math/BigInteger;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ljava/net/URI;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ljava/net/URI;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ljava/time/Instant;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ljava/time/Instant;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborRational;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborRational;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;S)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;SLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Z)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;ZLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;[B)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;[BLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;IBLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;IDLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;IFLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;IILtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;IJLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;ILjava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;ILjava/math/BigInteger;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;ILjava/net/URI;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;ILjava/time/Instant;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;ILtechnology/westberg/kotlinx/cbor/model/CborRational;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;ISLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;IZLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;I[BLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JBLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JDLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JFLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JILtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JJLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLjava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLjava/math/BigInteger;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLjava/net/URI;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLjava/time/Instant;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLtechnology/westberg/kotlinx/cbor/model/CborRational;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JSLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JZLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;J[BLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ljava/lang/String;BLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ljava/lang/String;DLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ljava/lang/String;FLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ljava/lang/String;ILtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ljava/lang/String;JLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ljava/lang/String;Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ljava/lang/String;Ljava/math/BigInteger;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ljava/lang/String;Ljava/net/URI;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ljava/lang/String;Ljava/time/Instant;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborRational;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ljava/lang/String;SLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ljava/lang/String;ZLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ljava/lang/String;[BLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;BLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;DLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;FLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;ILtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;JLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ljava/math/BigInteger;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ljava/net/URI;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ljava/time/Instant;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborRational;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;SLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;ZLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;[BLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-4PLdz1A (JLtechnology/westberg/kotlinx/cbor/model/CborDataItem;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-6Lj51g4 (IBLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-6Lj51g4$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;IBLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-E0BElUM (JBLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-E0BElUM (JDLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-E0BElUM (JFLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-E0BElUM (JILtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-E0BElUM (JJLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-E0BElUM (JLjava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-E0BElUM (JLjava/math/BigInteger;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-E0BElUM (JLjava/net/URI;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-E0BElUM (JLjava/time/Instant;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-E0BElUM (JLtechnology/westberg/kotlinx/cbor/model/CborRational;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-E0BElUM (JSLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-E0BElUM (JZLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-E0BElUM (J[BLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-E0BElUM$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JBLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-E0BElUM$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JDLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-E0BElUM$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JFLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-E0BElUM$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JILtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-E0BElUM$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JJLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-E0BElUM$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLjava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-E0BElUM$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLjava/math/BigInteger;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-E0BElUM$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLjava/net/URI;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-E0BElUM$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLjava/time/Instant;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-E0BElUM$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLtechnology/westberg/kotlinx/cbor/model/CborRational;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-E0BElUM$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JSLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-E0BElUM$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JZLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-E0BElUM$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;J[BLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OsBMiQA (IILtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OsBMiQA (JILtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OsBMiQA (Ljava/lang/String;ILtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OsBMiQA (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;ILtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OsBMiQA$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;IILtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OsBMiQA$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JILtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OsBMiQA$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ljava/lang/String;ILtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OsBMiQA$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;ILtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OzbTU-A (IBLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OzbTU-A (IDLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OzbTU-A (IFLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OzbTU-A (IILtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OzbTU-A (IJLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OzbTU-A (ILjava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OzbTU-A (ILjava/math/BigInteger;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OzbTU-A (ILjava/net/URI;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OzbTU-A (ILjava/time/Instant;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OzbTU-A (ILtechnology/westberg/kotlinx/cbor/model/CborRational;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OzbTU-A (ISLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OzbTU-A (IZLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-OzbTU-A (I[BLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OzbTU-A$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;IBLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OzbTU-A$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;IDLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OzbTU-A$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;IFLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OzbTU-A$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;IILtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OzbTU-A$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;IJLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OzbTU-A$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;ILjava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OzbTU-A$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;ILjava/math/BigInteger;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OzbTU-A$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;ILjava/net/URI;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OzbTU-A$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;ILjava/time/Instant;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OzbTU-A$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;ILtechnology/westberg/kotlinx/cbor/model/CborRational;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OzbTU-A$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;ISLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OzbTU-A$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;IZLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-OzbTU-A$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;I[BLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-VpqY9s0 (ISLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-VpqY9s0$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;ISLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-ZNE2v38 (JBLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-ZNE2v38$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JBLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-Zo7BePA (IBLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-Zo7BePA (JBLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-Zo7BePA (Ljava/lang/String;BLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-Zo7BePA (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;BLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-Zo7BePA$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;IBLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-Zo7BePA$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JBLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-Zo7BePA$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ljava/lang/String;BLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-Zo7BePA$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;BLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-a8uFLkw (IJLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-a8uFLkw$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;IJLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-j4JL-BM (JILtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-j4JL-BM$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JILtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-qEOnv9Y (ISLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-qEOnv9Y (JSLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-qEOnv9Y (Ljava/lang/String;SLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-qEOnv9Y (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;SLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-qEOnv9Y$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;ISLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-qEOnv9Y$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JSLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-qEOnv9Y$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ljava/lang/String;SLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-qEOnv9Y$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;SLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-qim9Vi0 (ILtechnology/westberg/kotlinx/cbor/model/CborDataItem;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-t3GQkyU (IILtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-t3GQkyU$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;IILtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-twO9MuI (JJLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-twO9MuI$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JJLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-wpwAYZ4 (JSLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-wpwAYZ4$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JSLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-z13BHRw (IJLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-z13BHRw (JJLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-z13BHRw (Ljava/lang/String;JLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun put-z13BHRw (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;JLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-z13BHRw$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;IJLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-z13BHRw$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JJLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-z13BHRw$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ljava/lang/String;JLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun put-z13BHRw$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;JLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putAll (Ljava/lang/Iterable;)V
+	public final fun putAll (Ljava/util/Map;)V
+	public final fun putArray (ILkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putArray (ILtechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putArray (ILtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putArray (JLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putArray (JLtechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putArray (JLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putArray (Ljava/lang/String;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putArray (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putArray (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putArray (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putArray (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putArray (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putArray$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;ILtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putArray$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putArray$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putArray$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putArray-SGjrQA4 (ILtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putArray-SGjrQA4$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;ILtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putArray-v3sQxsQ (JLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putArray-v3sQxsQ$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (ILkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (ILtechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (ILtechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (ILtechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (ILtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (IZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (IZLtechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (IZLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (JLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (JLtechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (JLtechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (JLtechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (JLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (JZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (JZLtechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (JZLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (Ljava/lang/String;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (Ljava/lang/String;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (Ljava/lang/String;ZLtechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (Ljava/lang/String;ZLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;ZLtechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putMap (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;ZLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;ILtechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;ILtechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;ILtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;IZLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLtechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLtechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JZLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ljava/lang/String;ZLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;ZLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putMap-E0BElUM (JLtechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap-E0BElUM$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLtechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putMap-OzbTU-A (ILtechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap-OzbTU-A$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;ILtechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putMap-R4QgNNg (JZLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap-R4QgNNg$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JZLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putMap-SGjrQA4 (ILtechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putMap-SGjrQA4 (ILtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap-SGjrQA4$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;ILtechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap-SGjrQA4$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;ILtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putMap-iyaXS9w (IZLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap-iyaXS9w$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;IZLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putMap-v3sQxsQ (JLtechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putMap-v3sQxsQ (JLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap-v3sQxsQ$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLtechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putMap-v3sQxsQ$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putNull (I)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putNull (ILtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putNull (J)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putNull (JLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putNull (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putNull (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putNull (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putNull (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putNull$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;ILtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putNull$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putNull$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putNull$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putNull-4PLdz1A (JLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putNull-4PLdz1A$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putNull-qim9Vi0 (ILtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putNull-qim9Vi0$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;ILtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUndefined (I)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUndefined (ILtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUndefined (J)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUndefined (JLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUndefined (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUndefined (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUndefined (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUndefined (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUndefined$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;ILtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUndefined$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUndefined$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUndefined$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putUndefined-4PLdz1A (JLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUndefined-4PLdz1A$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun putUndefined-qim9Vi0 (ILtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUndefined-qim9Vi0$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;ILtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JB)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JBLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JD)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JDLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JF)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JFLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JI)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JILtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JJ)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JJLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JLjava/lang/String;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JLjava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JLjava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JLjava/math/BigInteger;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JLjava/net/URI;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JLjava/net/URI;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JLjava/time/Instant;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JLjava/time/Instant;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JLtechnology/westberg/kotlinx/cbor/model/CborDataItem;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JLtechnology/westberg/kotlinx/cbor/model/CborRational;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JLtechnology/westberg/kotlinx/cbor/model/CborRational;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JS)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JSLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JZ)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (JZLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (J[B)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKey (J[BLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKey$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JBLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKey$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JDLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKey$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JFLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKey$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JILtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKey$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JJLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKey$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLjava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKey$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLjava/math/BigInteger;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKey$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLjava/net/URI;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKey$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLjava/time/Instant;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKey$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLtechnology/westberg/kotlinx/cbor/model/CborRational;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKey$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JSLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKey$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JZLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKey$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;J[BLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKeyArray (JLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKeyArray (JLtechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKeyArray (JLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKeyArray$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKeyMap (JLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKeyMap (JLtechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKeyMap (JLtechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKeyMap (JLtechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKeyMap (JLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKeyMap (JZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKeyMap (JZLtechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKeyMap (JZLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKeyMap$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLtechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKeyMap$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLtechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKeyMap$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKeyMap$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JZLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKeyNull (J)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKeyNull (JLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKeyNull$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKeyUndefined (J)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun putUnsignedKeyUndefined (JLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun putUnsignedKeyUndefined$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborMapBuilder;JLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun set (IB)V
+	public final fun set (ID)V
+	public final fun set (IF)V
+	public final fun set (II)V
+	public final fun set (IJ)V
+	public final fun set (ILjava/lang/String;)V
+	public final fun set (ILjava/math/BigInteger;)V
+	public final fun set (ILjava/net/URI;)V
+	public final fun set (ILjava/time/Instant;)V
+	public final fun set (ILtechnology/westberg/kotlinx/cbor/model/CborDataItem;)V
+	public final fun set (ILtechnology/westberg/kotlinx/cbor/model/CborRational;)V
+	public final fun set (IS)V
+	public final fun set (IZ)V
+	public final fun set (I[B)V
+	public final fun set (JB)V
+	public final fun set (JD)V
+	public final fun set (JF)V
+	public final fun set (JI)V
+	public final fun set (JJ)V
+	public final fun set (JLjava/lang/String;)V
+	public final fun set (JLjava/math/BigInteger;)V
+	public final fun set (JLjava/net/URI;)V
+	public final fun set (JLjava/time/Instant;)V
+	public final fun set (JLtechnology/westberg/kotlinx/cbor/model/CborDataItem;)V
+	public final fun set (JLtechnology/westberg/kotlinx/cbor/model/CborRational;)V
+	public final fun set (JS)V
+	public final fun set (JZ)V
+	public final fun set (J[B)V
+	public final fun set (Ljava/lang/String;B)V
+	public final fun set (Ljava/lang/String;D)V
+	public final fun set (Ljava/lang/String;F)V
+	public final fun set (Ljava/lang/String;I)V
+	public final fun set (Ljava/lang/String;J)V
+	public final fun set (Ljava/lang/String;Ljava/lang/String;)V
+	public final fun set (Ljava/lang/String;Ljava/math/BigInteger;)V
+	public final fun set (Ljava/lang/String;Ljava/net/URI;)V
+	public final fun set (Ljava/lang/String;Ljava/time/Instant;)V
+	public final fun set (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)V
+	public final fun set (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborRational;)V
+	public final fun set (Ljava/lang/String;S)V
+	public final fun set (Ljava/lang/String;Z)V
+	public final fun set (Ljava/lang/String;[B)V
+	public final fun set (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;B)V
+	public final fun set (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;D)V
+	public final fun set (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;F)V
+	public final fun set (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;I)V
+	public final fun set (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;J)V
+	public final fun set (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ljava/lang/String;)V
+	public final fun set (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ljava/math/BigInteger;)V
+	public final fun set (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ljava/net/URI;)V
+	public final fun set (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ljava/time/Instant;)V
+	public final fun set (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)V
+	public final fun set (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborRational;)V
+	public final fun set (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;S)V
+	public final fun set (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Z)V
+	public final fun set (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;[B)V
+	public final synthetic fun set-2TYgG_w (IJ)V
+	public final synthetic fun set-2TYgG_w (JJ)V
+	public final synthetic fun set-2TYgG_w (Ljava/lang/String;J)V
+	public final synthetic fun set-2TYgG_w (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;J)V
+	public final synthetic fun set-4PLdz1A (JB)V
+	public final synthetic fun set-4PLdz1A (JD)V
+	public final synthetic fun set-4PLdz1A (JF)V
+	public final synthetic fun set-4PLdz1A (JI)V
+	public final synthetic fun set-4PLdz1A (JJ)V
+	public final synthetic fun set-4PLdz1A (JLjava/lang/String;)V
+	public final synthetic fun set-4PLdz1A (JLjava/math/BigInteger;)V
+	public final synthetic fun set-4PLdz1A (JLjava/net/URI;)V
+	public final synthetic fun set-4PLdz1A (JLjava/time/Instant;)V
+	public final synthetic fun set-4PLdz1A (JLtechnology/westberg/kotlinx/cbor/model/CborDataItem;)V
+	public final synthetic fun set-4PLdz1A (JLtechnology/westberg/kotlinx/cbor/model/CborRational;)V
+	public final synthetic fun set-4PLdz1A (JS)V
+	public final synthetic fun set-4PLdz1A (JZ)V
+	public final synthetic fun set-4PLdz1A (J[B)V
+	public final synthetic fun set-8GdB7C8 (JI)V
+	public final synthetic fun set-E2t620U (JS)V
+	public final synthetic fun set-EK-6454 (IB)V
+	public final synthetic fun set-EK-6454 (JB)V
+	public final synthetic fun set-EK-6454 (Ljava/lang/String;B)V
+	public final synthetic fun set-EK-6454 (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;B)V
+	public final synthetic fun set-GO25_AU (IJ)V
+	public final synthetic fun set-LMfZGw8 (IB)V
+	public final synthetic fun set-PWzV0Is (JJ)V
+	public final synthetic fun set-Qn1smSk (II)V
+	public final synthetic fun set-Qn1smSk (JI)V
+	public final synthetic fun set-Qn1smSk (Ljava/lang/String;I)V
+	public final synthetic fun set-Qn1smSk (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;I)V
+	public final synthetic fun set-RFc766c (JB)V
+	public final synthetic fun set-feOb9K0 (II)V
+	public final synthetic fun set-i8woANY (IS)V
+	public final synthetic fun set-i8woANY (JS)V
+	public final synthetic fun set-i8woANY (Ljava/lang/String;S)V
+	public final synthetic fun set-i8woANY (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;S)V
+	public final synthetic fun set-qim9Vi0 (IB)V
+	public final synthetic fun set-qim9Vi0 (ID)V
+	public final synthetic fun set-qim9Vi0 (IF)V
+	public final synthetic fun set-qim9Vi0 (II)V
+	public final synthetic fun set-qim9Vi0 (IJ)V
+	public final synthetic fun set-qim9Vi0 (ILjava/lang/String;)V
+	public final synthetic fun set-qim9Vi0 (ILjava/math/BigInteger;)V
+	public final synthetic fun set-qim9Vi0 (ILjava/net/URI;)V
+	public final synthetic fun set-qim9Vi0 (ILjava/time/Instant;)V
+	public final synthetic fun set-qim9Vi0 (ILtechnology/westberg/kotlinx/cbor/model/CborDataItem;)V
+	public final synthetic fun set-qim9Vi0 (ILtechnology/westberg/kotlinx/cbor/model/CborRational;)V
+	public final synthetic fun set-qim9Vi0 (IS)V
+	public final synthetic fun set-qim9Vi0 (IZ)V
+	public final synthetic fun set-qim9Vi0 (I[B)V
+	public final synthetic fun set-s_vtm1Y (IS)V
+	public final fun to (IB)Lkotlin/Pair;
+	public final fun to (ID)Lkotlin/Pair;
+	public final fun to (IF)Lkotlin/Pair;
+	public final fun to (II)Lkotlin/Pair;
+	public final fun to (IJ)Lkotlin/Pair;
+	public final fun to (ILjava/lang/String;)Lkotlin/Pair;
+	public final fun to (ILjava/math/BigInteger;)Lkotlin/Pair;
+	public final fun to (ILjava/net/URI;)Lkotlin/Pair;
+	public final fun to (ILjava/time/Instant;)Lkotlin/Pair;
+	public final fun to (ILtechnology/westberg/kotlinx/cbor/model/CborDataItem;)Lkotlin/Pair;
+	public final fun to (ILtechnology/westberg/kotlinx/cbor/model/CborRational;)Lkotlin/Pair;
+	public final fun to (IS)Lkotlin/Pair;
+	public final fun to (IZ)Lkotlin/Pair;
+	public final fun to (I[B)Lkotlin/Pair;
+	public final fun to (JB)Lkotlin/Pair;
+	public final fun to (JD)Lkotlin/Pair;
+	public final fun to (JF)Lkotlin/Pair;
+	public final fun to (JI)Lkotlin/Pair;
+	public final fun to (JJ)Lkotlin/Pair;
+	public final fun to (JLjava/lang/String;)Lkotlin/Pair;
+	public final fun to (JLjava/math/BigInteger;)Lkotlin/Pair;
+	public final fun to (JLjava/net/URI;)Lkotlin/Pair;
+	public final fun to (JLjava/time/Instant;)Lkotlin/Pair;
+	public final fun to (JLtechnology/westberg/kotlinx/cbor/model/CborDataItem;)Lkotlin/Pair;
+	public final fun to (JLtechnology/westberg/kotlinx/cbor/model/CborRational;)Lkotlin/Pair;
+	public final fun to (JS)Lkotlin/Pair;
+	public final fun to (JZ)Lkotlin/Pair;
+	public final fun to (J[B)Lkotlin/Pair;
+	public final fun to (Ljava/lang/String;B)Lkotlin/Pair;
+	public final fun to (Ljava/lang/String;D)Lkotlin/Pair;
+	public final fun to (Ljava/lang/String;F)Lkotlin/Pair;
+	public final fun to (Ljava/lang/String;I)Lkotlin/Pair;
+	public final fun to (Ljava/lang/String;J)Lkotlin/Pair;
+	public final fun to (Ljava/lang/String;Ljava/lang/String;)Lkotlin/Pair;
+	public final fun to (Ljava/lang/String;Ljava/math/BigInteger;)Lkotlin/Pair;
+	public final fun to (Ljava/lang/String;Ljava/net/URI;)Lkotlin/Pair;
+	public final fun to (Ljava/lang/String;Ljava/time/Instant;)Lkotlin/Pair;
+	public final fun to (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Lkotlin/Pair;
+	public final fun to (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborRational;)Lkotlin/Pair;
+	public final fun to (Ljava/lang/String;S)Lkotlin/Pair;
+	public final fun to (Ljava/lang/String;Z)Lkotlin/Pair;
+	public final fun to (Ljava/lang/String;[B)Lkotlin/Pair;
+	public final fun to (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;B)Lkotlin/Pair;
+	public final fun to (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;D)Lkotlin/Pair;
+	public final fun to (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;F)Lkotlin/Pair;
+	public final fun to (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;I)Lkotlin/Pair;
+	public final fun to (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;J)Lkotlin/Pair;
+	public final fun to (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ljava/lang/String;)Lkotlin/Pair;
+	public final fun to (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ljava/math/BigInteger;)Lkotlin/Pair;
+	public final fun to (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ljava/net/URI;)Lkotlin/Pair;
+	public final fun to (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ljava/time/Instant;)Lkotlin/Pair;
+	public final fun to (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Lkotlin/Pair;
+	public final fun to (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborRational;)Lkotlin/Pair;
+	public final fun to (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;S)Lkotlin/Pair;
+	public final fun to (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Z)Lkotlin/Pair;
+	public final fun to (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;[B)Lkotlin/Pair;
+	public final synthetic fun to-2TYgG_w (IJ)Lkotlin/Pair;
+	public final synthetic fun to-2TYgG_w (JJ)Lkotlin/Pair;
+	public final synthetic fun to-2TYgG_w (Ljava/lang/String;J)Lkotlin/Pair;
+	public final synthetic fun to-2TYgG_w (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;J)Lkotlin/Pair;
+	public final synthetic fun to-4PLdz1A (JB)Lkotlin/Pair;
+	public final synthetic fun to-4PLdz1A (JD)Lkotlin/Pair;
+	public final synthetic fun to-4PLdz1A (JF)Lkotlin/Pair;
+	public final synthetic fun to-4PLdz1A (JI)Lkotlin/Pair;
+	public final synthetic fun to-4PLdz1A (JJ)Lkotlin/Pair;
+	public final synthetic fun to-4PLdz1A (JLjava/lang/String;)Lkotlin/Pair;
+	public final synthetic fun to-4PLdz1A (JLjava/math/BigInteger;)Lkotlin/Pair;
+	public final synthetic fun to-4PLdz1A (JLjava/net/URI;)Lkotlin/Pair;
+	public final synthetic fun to-4PLdz1A (JLjava/time/Instant;)Lkotlin/Pair;
+	public final synthetic fun to-4PLdz1A (JLtechnology/westberg/kotlinx/cbor/model/CborDataItem;)Lkotlin/Pair;
+	public final synthetic fun to-4PLdz1A (JLtechnology/westberg/kotlinx/cbor/model/CborRational;)Lkotlin/Pair;
+	public final synthetic fun to-4PLdz1A (JS)Lkotlin/Pair;
+	public final synthetic fun to-4PLdz1A (JZ)Lkotlin/Pair;
+	public final synthetic fun to-4PLdz1A (J[B)Lkotlin/Pair;
+	public final synthetic fun to-8GdB7C8 (JI)Lkotlin/Pair;
+	public final synthetic fun to-E2t620U (JS)Lkotlin/Pair;
+	public final synthetic fun to-EK-6454 (IB)Lkotlin/Pair;
+	public final synthetic fun to-EK-6454 (JB)Lkotlin/Pair;
+	public final synthetic fun to-EK-6454 (Ljava/lang/String;B)Lkotlin/Pair;
+	public final synthetic fun to-EK-6454 (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;B)Lkotlin/Pair;
+	public final synthetic fun to-GO25_AU (IJ)Lkotlin/Pair;
+	public final synthetic fun to-LMfZGw8 (IB)Lkotlin/Pair;
+	public final synthetic fun to-PWzV0Is (JJ)Lkotlin/Pair;
+	public final synthetic fun to-Qn1smSk (II)Lkotlin/Pair;
+	public final synthetic fun to-Qn1smSk (JI)Lkotlin/Pair;
+	public final synthetic fun to-Qn1smSk (Ljava/lang/String;I)Lkotlin/Pair;
+	public final synthetic fun to-Qn1smSk (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;I)Lkotlin/Pair;
+	public final synthetic fun to-RFc766c (JB)Lkotlin/Pair;
+	public final synthetic fun to-feOb9K0 (II)Lkotlin/Pair;
+	public final synthetic fun to-i8woANY (IS)Lkotlin/Pair;
+	public final synthetic fun to-i8woANY (JS)Lkotlin/Pair;
+	public final synthetic fun to-i8woANY (Ljava/lang/String;S)Lkotlin/Pair;
+	public final synthetic fun to-i8woANY (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;S)Lkotlin/Pair;
+	public final synthetic fun to-qim9Vi0 (IB)Lkotlin/Pair;
+	public final synthetic fun to-qim9Vi0 (ID)Lkotlin/Pair;
+	public final synthetic fun to-qim9Vi0 (IF)Lkotlin/Pair;
+	public final synthetic fun to-qim9Vi0 (II)Lkotlin/Pair;
+	public final synthetic fun to-qim9Vi0 (IJ)Lkotlin/Pair;
+	public final synthetic fun to-qim9Vi0 (ILjava/lang/String;)Lkotlin/Pair;
+	public final synthetic fun to-qim9Vi0 (ILjava/math/BigInteger;)Lkotlin/Pair;
+	public final synthetic fun to-qim9Vi0 (ILjava/net/URI;)Lkotlin/Pair;
+	public final synthetic fun to-qim9Vi0 (ILjava/time/Instant;)Lkotlin/Pair;
+	public final synthetic fun to-qim9Vi0 (ILtechnology/westberg/kotlinx/cbor/model/CborDataItem;)Lkotlin/Pair;
+	public final synthetic fun to-qim9Vi0 (ILtechnology/westberg/kotlinx/cbor/model/CborRational;)Lkotlin/Pair;
+	public final synthetic fun to-qim9Vi0 (IS)Lkotlin/Pair;
+	public final synthetic fun to-qim9Vi0 (IZ)Lkotlin/Pair;
+	public final synthetic fun to-qim9Vi0 (I[B)Lkotlin/Pair;
+	public final synthetic fun to-s_vtm1Y (IS)Lkotlin/Pair;
+}
+
+public final class technology/westberg/kotlinx/cbor/dsl/CborMapDslKt {
+	public static final fun cborMap (Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public static final fun cborMap (Ltechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public static final fun cborMap (Ltechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public static final fun cborMap (Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public static final fun cborMap (Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public static final fun cborMap (ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public static final fun cborMap (ZLtechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public static final fun cborMap (ZLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public static synthetic fun cborMap$default (Ltechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public static synthetic fun cborMap$default (Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public static synthetic fun cborMap$default (Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public static synthetic fun cborMap$default (ZLtechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+}
+
+public final class technology/westberg/kotlinx/cbor/dsl/CborStreamDslKt {
+	public static final fun cborBytes (Lkotlin/jvm/functions/Function1;)[B
+	public static final fun cborBytes (Ltechnology/westberg/kotlinx/cbor/CborEncoderConfig;Lkotlin/jvm/functions/Function1;)[B
+	public static synthetic fun cborBytes$default (Ltechnology/westberg/kotlinx/cbor/CborEncoderConfig;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)[B
+	public static final fun writeCbor (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;
+	public static final fun writeCbor (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborEncoderConfig;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;
+	public static synthetic fun writeCbor$default (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborEncoderConfig;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;
+}
+
+public final class technology/westberg/kotlinx/cbor/dsl/CborStreamMapWriter {
+	public final fun array (ILkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/dsl/CborStreamNestedValue;
+	public final fun array (Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/dsl/CborStreamNestedValue;
+	public final fun array (ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/dsl/CborStreamNestedValue;
+	public static synthetic fun array$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborStreamMapWriter;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/dsl/CborStreamNestedValue;
+	public final fun entry (JJ)V
+	public final fun entry (JLjava/lang/String;)V
+	public final fun entry (JLkotlin/jvm/functions/Function1;)V
+	public final fun entry (JLtechnology/westberg/kotlinx/cbor/dsl/CborStreamNestedValue;)V
+	public final fun entry (JLtechnology/westberg/kotlinx/cbor/model/CborDataItem;)V
+	public final fun entry (JZ)V
+	public final fun entry (J[B)V
+	public final fun entry (Ljava/lang/String;D)V
+	public final fun entry (Ljava/lang/String;I)V
+	public final fun entry (Ljava/lang/String;J)V
+	public final fun entry (Ljava/lang/String;Ljava/lang/String;)V
+	public final fun entry (Ljava/lang/String;Lkotlin/jvm/functions/Function1;)V
+	public final fun entry (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/dsl/CborStreamNestedValue;)V
+	public final fun entry (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)V
+	public final fun entry (Ljava/lang/String;Z)V
+	public final fun entry (Ljava/lang/String;[B)V
+	public final fun entry (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Lkotlin/jvm/functions/Function1;)V
+	public final fun entry (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)V
+	public final fun map (ILkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/dsl/CborStreamNestedValue;
+	public final fun map (Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/dsl/CborStreamNestedValue;
+	public final fun map (ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/dsl/CborStreamNestedValue;
+	public static synthetic fun map$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborStreamMapWriter;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/dsl/CborStreamNestedValue;
+	public final fun tag (JLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/dsl/CborStreamNestedValue;
+	public final synthetic fun tag-4PLdz1A (JLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/dsl/CborStreamNestedValue;
+	public final fun to (II)V
+	public final fun to (IJ)V
+	public final fun to (ILjava/lang/String;)V
+	public final fun to (ILtechnology/westberg/kotlinx/cbor/dsl/CborStreamNestedValue;)V
+	public final fun to (ILtechnology/westberg/kotlinx/cbor/model/CborDataItem;)V
+	public final fun to (IZ)V
+	public final fun to (I[B)V
+	public final fun to (JI)V
+	public final fun to (JJ)V
+	public final fun to (JLjava/lang/String;)V
+	public final fun to (JLtechnology/westberg/kotlinx/cbor/dsl/CborStreamNestedValue;)V
+	public final fun to (JLtechnology/westberg/kotlinx/cbor/model/CborDataItem;)V
+	public final fun to (JZ)V
+	public final fun to (J[B)V
+	public final fun to (Ljava/lang/String;B)V
+	public final fun to (Ljava/lang/String;D)V
+	public final fun to (Ljava/lang/String;F)V
+	public final fun to (Ljava/lang/String;I)V
+	public final fun to (Ljava/lang/String;J)V
+	public final fun to (Ljava/lang/String;Ljava/lang/String;)V
+	public final fun to (Ljava/lang/String;Ljava/math/BigInteger;)V
+	public final fun to (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/dsl/CborStreamNestedValue;)V
+	public final fun to (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)V
+	public final fun to (Ljava/lang/String;S)V
+	public final fun to (Ljava/lang/String;Z)V
+	public final fun to (Ljava/lang/String;[B)V
+	public final fun to (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/dsl/CborStreamNestedValue;)V
+	public final fun to (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)V
+	public final synthetic fun to-2TYgG_w (Ljava/lang/String;J)V
+	public final synthetic fun to-4PLdz1A (JLjava/lang/String;)V
+	public final synthetic fun to-4PLdz1A (JLtechnology/westberg/kotlinx/cbor/dsl/CborStreamNestedValue;)V
+	public final synthetic fun to-GO25_AU (IJ)V
+	public final synthetic fun to-PWzV0Is (JJ)V
+	public final synthetic fun to-Qn1smSk (Ljava/lang/String;I)V
+	public final synthetic fun to-qim9Vi0 (ILjava/lang/String;)V
+	public final synthetic fun to-qim9Vi0 (ILtechnology/westberg/kotlinx/cbor/dsl/CborStreamNestedValue;)V
+}
+
+public final class technology/westberg/kotlinx/cbor/dsl/CborStreamNestedValue {
+}
+
+public final class technology/westberg/kotlinx/cbor/dsl/CborStreamWriter {
+	public final fun array (ILkotlin/jvm/functions/Function1;)V
+	public final fun array (JLkotlin/jvm/functions/Function1;)V
+	public final fun array (Lkotlin/jvm/functions/Function1;)V
+	public final fun array (ZLkotlin/jvm/functions/Function1;)V
+	public static synthetic fun array$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborStreamWriter;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)V
+	public final fun bool (Z)V
+	public final fun bytes ([B)V
+	public final fun bytes ([BI)V
+	public final fun bytes ([BII)V
+	public static synthetic fun bytes$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborStreamWriter;[BIIILjava/lang/Object;)V
+	public final fun float (D)V
+	public final fun float (F)V
+	public final fun float16 (D)V
+	public final fun float32 (F)V
+	public final fun float64 (D)V
+	public final fun int (B)V
+	public final fun int (I)V
+	public final fun int (J)V
+	public final fun int (Ljava/math/BigInteger;)V
+	public final fun int (S)V
+	public final fun item (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)V
+	public final fun map (ILkotlin/jvm/functions/Function1;)V
+	public final fun map (JLkotlin/jvm/functions/Function1;)V
+	public final fun map (Lkotlin/jvm/functions/Function1;)V
+	public final fun map (ZLkotlin/jvm/functions/Function1;)V
+	public static synthetic fun map$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborStreamWriter;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)V
+	public final fun nullValue ()V
+	public final fun tag (JLkotlin/jvm/functions/Function1;)V
+	public final synthetic fun tag-4PLdz1A (JLkotlin/jvm/functions/Function1;)V
+	public final fun text (Ljava/lang/String;)V
+	public final synthetic fun uint-7apg3OU (B)V
+	public final synthetic fun uint-VKZWuLQ (J)V
+	public final synthetic fun uint-WZ4Q5Ns (I)V
+	public final synthetic fun uint-xj2QHRw (S)V
+	public final fun uintBits (J)V
+	public final fun undefinedValue ()V
+}
+
+public final class technology/westberg/kotlinx/cbor/dsl/CborTaggedBuilder : technology/westberg/kotlinx/cbor/dsl/CborValueScope {
+}
+
+public final class technology/westberg/kotlinx/cbor/dsl/CborValueFactoriesKt {
+	public static final fun base64 (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/model/CborByteString;
+	public static final fun base64 (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborByteString;
+	public static synthetic fun base64$default (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborByteString;
+	public static final fun bignum (Ljava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static final fun bignum (Ljava/math/BigInteger;Z)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun bignum$default (Ljava/math/BigInteger;ZILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static final fun cborEmbedded (Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborByteString;
+	public static final fun cborEmbedded (Ltechnology/westberg/kotlinx/cbor/CborEncoderConfig;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborByteString;
+	public static synthetic fun cborEmbedded$default (Ltechnology/westberg/kotlinx/cbor/CborEncoderConfig;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborByteString;
+	public static final fun cborTagged (JLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static final synthetic fun cborTagged-4PLdz1A (JLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static final fun dateTime (Ljava/time/Instant;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static final fun dateTime (Ljava/time/Instant;Z)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun dateTime$default (Ljava/time/Instant;ZILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static final fun encodeToByteArray (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)[B
+	public static final fun encodeToByteArray (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/CborCodec;)[B
+	public static synthetic fun encodeToByteArray$default (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/CborCodec;ILjava/lang/Object;)[B
+	public static final fun float16 (D)Ltechnology/westberg/kotlinx/cbor/model/CborFloat;
+	public static final fun float16 (DLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborFloat;
+	public static synthetic fun float16$default (DLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborFloat;
+	public static final fun float32 (F)Ltechnology/westberg/kotlinx/cbor/model/CborFloat;
+	public static final fun float32 (FLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborFloat;
+	public static synthetic fun float32$default (FLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborFloat;
+	public static final fun getNullValue ()Ltechnology/westberg/kotlinx/cbor/model/CborSimpleValue;
+	public static final fun getUndefinedValue ()Ltechnology/westberg/kotlinx/cbor/model/CborSimpleValue;
+	public static final fun hex (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/model/CborByteString;
+	public static final fun hex (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborByteString;
+	public static synthetic fun hex$default (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborByteString;
+	public static final fun rational (JJ)Ltechnology/westberg/kotlinx/cbor/model/CborArray;
+	public static final fun rational (Ljava/math/BigInteger;Ljava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/model/CborArray;
+	public static final fun tag ([J)Ltechnology/westberg/kotlinx/cbor/model/CborTag;
+	public static final synthetic fun tag-PWzV0Is (JJ)Ltechnology/westberg/kotlinx/cbor/model/CborTag;
+	public static final synthetic fun tag-QwZRm1k ([J)Ltechnology/westberg/kotlinx/cbor/model/CborTag;
+	public static final synthetic fun tag-VKZWuLQ (J)Ltechnology/westberg/kotlinx/cbor/model/CborTag;
+	public static final synthetic fun tag-nJd8lh8 (JJJ)Ltechnology/westberg/kotlinx/cbor/model/CborTag;
+	public static final fun toDiagnostic (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Ljava/lang/String;
+	public static final fun toDiagnostic (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Z)Ljava/lang/String;
+	public static synthetic fun toDiagnostic$default (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;ZILjava/lang/Object;)Ljava/lang/String;
+	public static final fun uri (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/model/CborTextString;
+	public static final fun uri (Ljava/net/URI;)Ltechnology/westberg/kotlinx/cbor/model/CborTextString;
+}
+
+public abstract class technology/westberg/kotlinx/cbor/dsl/CborValueScope {
+	public final fun array (Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborArray;
+	public final fun array (Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborArray;
+	public final fun array (Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborArray;
+	public static synthetic fun array$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborValueScope;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborArray;
+	public final fun base64 (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/model/CborByteString;
+	public final fun base64 (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborByteString;
+	public static synthetic fun base64$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborValueScope;Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborByteString;
+	public final fun bignum (Ljava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun bignum (Ljava/math/BigInteger;Z)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun bignum$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborValueScope;Ljava/math/BigInteger;ZILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun bool (Z)Ltechnology/westberg/kotlinx/cbor/model/CborSimpleValue;
+	public final fun bool (ZLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborSimpleValue;
+	public static synthetic fun bool$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborValueScope;ZLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborSimpleValue;
+	public final fun bytes ([B)Ltechnology/westberg/kotlinx/cbor/model/CborByteString;
+	public final fun bytes ([BLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborByteString;
+	public static synthetic fun bytes$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborValueScope;[BLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborByteString;
+	public final fun dateTime (Ljava/time/Instant;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun dateTime (Ljava/time/Instant;Z)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun dateTime$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborValueScope;Ljava/time/Instant;ZILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun embedded (Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborByteString;
+	public final fun embedded (Ltechnology/westberg/kotlinx/cbor/CborEncoderConfig;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborByteString;
+	public static synthetic fun embedded$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborValueScope;Ltechnology/westberg/kotlinx/cbor/CborEncoderConfig;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborByteString;
+	public final fun float (D)Ltechnology/westberg/kotlinx/cbor/model/CborFloat;
+	public final fun float (DLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborFloat;
+	public static synthetic fun float$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborValueScope;DLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborFloat;
+	public final fun float16 (D)Ltechnology/westberg/kotlinx/cbor/model/CborFloat;
+	public final fun float16 (DLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborFloat;
+	public static synthetic fun float16$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborValueScope;DLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborFloat;
+	public final fun float32 (F)Ltechnology/westberg/kotlinx/cbor/model/CborFloat;
+	public final fun float32 (FLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborFloat;
+	public static synthetic fun float32$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborValueScope;FLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborFloat;
+	public final fun float64 (D)Ltechnology/westberg/kotlinx/cbor/model/CborFloat;
+	public final fun float64 (DLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborFloat;
+	public static synthetic fun float64$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborValueScope;DLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborFloat;
+	public final fun getNullValue ()Ltechnology/westberg/kotlinx/cbor/model/CborSimpleValue;
+	public final fun getUndefinedValue ()Ltechnology/westberg/kotlinx/cbor/model/CborSimpleValue;
+	public final fun hex (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/model/CborByteString;
+	public final fun hex (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborByteString;
+	public static synthetic fun hex$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborValueScope;Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborByteString;
+	public final fun int (I)Ltechnology/westberg/kotlinx/cbor/model/CborInteger;
+	public final fun int (ILtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborInteger;
+	public final fun int (J)Ltechnology/westberg/kotlinx/cbor/model/CborInteger;
+	public final fun int (JLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborInteger;
+	public final fun int (Ljava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun int (Ljava/math/BigInteger;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun int$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborValueScope;ILtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborInteger;
+	public static synthetic fun int$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborValueScope;JLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborInteger;
+	public static synthetic fun int$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborValueScope;Ljava/math/BigInteger;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun map (Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public final fun map (Ltechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public final fun map (Ltechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public final fun map (Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public final fun map (Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public final fun map (Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZZLtechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public static synthetic fun map$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborValueScope;Ltechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public static synthetic fun map$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborValueScope;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public static synthetic fun map$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborValueScope;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public static synthetic fun map$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborValueScope;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZZLtechnology/westberg/kotlinx/cbor/CanonicalSortOrder;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public final fun rational (JJ)Ltechnology/westberg/kotlinx/cbor/model/CborArray;
+	public final fun rational (Ljava/math/BigInteger;Ljava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/model/CborArray;
+	public final synthetic fun tagChain-QwZRm1k ([J)Ltechnology/westberg/kotlinx/cbor/model/CborTag;
+	public final fun tagged (JLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun tagged-4PLdz1A (JLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun text (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/model/CborTextString;
+	public final fun text (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborTextString;
+	public static synthetic fun text$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborValueScope;Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborTextString;
+	public final synthetic fun uint-4PLdz1A (JLtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborInteger;
+	public static synthetic fun uint-4PLdz1A$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborValueScope;JLtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborInteger;
+	public final synthetic fun uint-qim9Vi0 (ILtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborInteger;
+	public static synthetic fun uint-qim9Vi0$default (Ltechnology/westberg/kotlinx/cbor/dsl/CborValueScope;ILtechnology/westberg/kotlinx/cbor/model/CborTag;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborInteger;
+	public final fun uri (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/model/CborTextString;
+	public final fun uri (Ljava/net/URI;)Ltechnology/westberg/kotlinx/cbor/model/CborTextString;
+}
+

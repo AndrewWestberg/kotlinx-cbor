@@ -1,11 +1,13 @@
 # kotlinx-cbor
 
-A high-performance, RFC 8949-compliant CBOR streaming and buffer codec for Kotlin and Java 21+, with an opt-in Cardano ledger and Plutus Data extension module.
+A high-performance, RFC 8949-compliant CBOR streaming and buffer codec for Kotlin and Java 21+, with idiomatic Kotlin DSLs and opt-in Cardano ledger and Plutus Data extension modules.
 
 ## Modules
 
 - **`kotlinx-cbor`** (`technology.westberg:kotlinx-cbor`): General-purpose RFC 8949 and RFC 8742 CBOR codec, pull parser, push generator, bounded async streaming (`CborBytePipe`, `CborChannel`), >2 GiB `LongByteBuffer` abstractions, canonical deterministic maps, and two-way Extended Diagnostic Notation (EDN). Contains zero Cardano-specific types.
+- **`kotlinx-cbor-dsl`** (`technology.westberg:kotlinx-cbor-dsl`): Idiomatic `@CborDsl` Kotlin builders (`cborMap`, `cborArray`, `cborTagged`, `cborEmbedded`), `key to value` and unary `+` ergonomics, semantic scalar factories (`hex`, `base64`, `dateTime`, `uri`, `bignum`, `rational`, `float16`, `float32`), and zero-AST streaming generation (`cborBytes`, `writeCbor`).
 - **`kotlinx-cbor-cardano`** (`technology.westberg:kotlinx-cbor-cardano`): Opt-in Cardano extension (`api` dependency on `:kotlinx-cbor`) providing era presets (`BYRON` through `DIJKSTRA`), `KeepRaw<T>`, `PlutusData`, Tag 258 `CborSet`, `CborOrderedMap`, Tag 30 intervals, and multi-era / Dijkstra / Leios / Peras ledger models.
+- **`kotlinx-cbor-cardano-dsl`** (`technology.westberg:kotlinx-cbor-cardano-dsl`): Idiomatic `@CardanoCborDsl` Kotlin builders (`plutusData`, `nativeScript`, `cardanoTxBody`) and era-aware wrapper helpers (`keepRaw`, `cborSet`, `unitInterval`, `nonNegativeInterval`, `positiveInterval`).
 
 ## Scope Boundaries
 
