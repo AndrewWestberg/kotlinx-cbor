@@ -63,12 +63,14 @@ fun versionFromSource(
 
 val junitVersion = versionFromSource(versionsSource, "JUNIT")
 val truthVersion = versionFromSource(versionsSource, "TRUTH")
+val snakeyamlEngineVersion = versionFromSource(versionsSource, "SNAKEYAML_ENGINE")
 
 ktlint {
     version.set(versionFromSource(versionsSource, "KTLINT"))
 }
 
 dependencies {
+    implementation(snakeyamlEngineVersion.map { "org.snakeyaml:snakeyaml-engine:$it" })
     testImplementation(kotlin("test"))
     testImplementation(junitVersion.map { "org.junit.jupiter:junit-jupiter:$it" })
     testImplementation(truthVersion.map { "com.google.truth:truth:$it" })

@@ -33,5 +33,11 @@ jobs:
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/master' }}
           cache-cleanup: on-success
-      - name: run ktlint
-        run: ./gradlew ktlintCheck :buildSrc:ktlintCheck -PisGithubActions --build-cache --configuration-cache
+      - name: Install ShellCheck
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y shellcheck
+          fi
+          shellcheck --version
+      - name: run ktlint and static script/workflow checks
+        run: ./gradlew ktlintCheck :buildSrc:ktlintCheck -PisGithubActions -PrequireShellcheck --build-cache --configuration-cache
