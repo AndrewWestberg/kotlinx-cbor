@@ -269,14 +269,30 @@ public class LongByteBuffer private constructor(
         return this
     }
 
-    @JvmSynthetic
-    internal fun put(
+    /**
+     * Copies [length] bytes from [src] starting at [offset] into this buffer starting at [position],
+     * advancing [position] by [length].
+     *
+     * @param src Source byte array.
+     * @param offset Starting index in [src] (defaults to `0`).
+     * @param length Number of bytes to copy from [src] (defaults to `src.size - offset`).
+     * @return This buffer instance.
+     * @throws IllegalArgumentException If `[offset, offset + length)` is out of bounds for [src].
+     * @throws UnsupportedOperationException If [isReadOnly] is `true`.
+     * @throws CborException If [remaining] is less than [length].
+     */
+    @JvmOverloads
+    @Throws(CborException::class)
+    public fun put(
         src: ByteArray,
-        offset: Int,
-        length: Int,
+        offset: Int = 0,
+        length: Int = src.size - offset,
     ): LongByteBuffer {
         require(offset >= 0 && length >= 0 && offset <= src.size - length) {
             "Slice (offset=$offset, length=$length) out of bounds for array of size ${src.size}"
+        }
+        if (memorySegment.isReadOnly) {
+            throw UnsupportedOperationException("LongByteBuffer is read-only")
         }
         if (length == 0) return this
         if (remaining() < length.toLong()) {

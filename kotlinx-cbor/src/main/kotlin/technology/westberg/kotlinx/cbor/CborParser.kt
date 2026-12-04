@@ -2527,6 +2527,200 @@ public class CborParser private constructor(
         return item
     }
 
+    @JvmSynthetic
+    internal fun readLazyRootFullSlice(lazyConfig: CborDecoderConfig): CborDataItem {
+        if (!tryEnsureWindowReadable()) {
+            val eofOffset = streamOffset
+            throw CborException(
+                message = "End of CBOR input at offset $eofOffset (unread=0, capacity=$sourceCapacity)",
+                offset = eofOffset,
+                containerPath = "$",
+            )
+        }
+        val item = readNextLazyItemSlice(lazyConfig = lazyConfig, unmodifiableMaps = false)
+        if (tryEnsureWindowReadable()) {
+            val offending = window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
+            throw CborException(
+                message = "Trailing bytes after CBOR data item at offset $streamOffset (${formatHexByte(offending)}) in $",
+                offset = streamOffset,
+                offendingByte = offending,
+                containerPath = "$",
+            )
+        }
+        return item
+    }
+
+    @JvmSynthetic
+    internal fun readNextLazyChildSliceOrNull(
+        lazyConfig: CborDecoderConfig,
+        unmodifiableMaps: Boolean,
+    ): CborDataItem? {
+        if (!tryEnsureWindowReadable()) return null
+        return readNextLazyItemSlice(lazyConfig = lazyConfig, unmodifiableMaps = unmodifiableMaps)
+    }
+
+    private fun readNextLazyItemSlice(
+        lazyConfig: CborDecoderConfig,
+        unmodifiableMaps: Boolean,
+    ): CborDataItem {
+        var tok = nextTokenBlocking() ?: failIncompleteOrTruncated(streamOffset, 0L)
+        var itemTag: CborTag? = null
+        while (tok == CborTokenType.TAG) {
+            itemTag = CborTag.trusted(rawArgument, itemTag, currentHeaderLen)
+            tok = nextTokenBlocking() ?: failIncompleteOrTruncated(streamOffset, 0L)
+        }
+        val bodyStart = windowPos - currentHeaderLen
+        val bodyHeaderLen = currentHeaderLen
+
+        if (tok == CborTokenType.UNSIGNED_INTEGER ||
+            tok == CborTokenType.NEGATIVE_INTEGER ||
+            tok == CborTokenType.SIMPLE_VALUE ||
+            tok == CborTokenType.FLOAT
+        ) {
+            return buildScalarItemFromCurrentLen(tok, itemTag, bodyHeaderLen).also {
+                it.markRawSliceLocked()
+            }
+        }
+
+        if (tok == CborTokenType.BYTE_STRING || tok == CborTokenType.TEXT_STRING) {
+            val itemParsedDepth = initialDepth + depth + enclosingTagDepth
+            if (!trySkipDefiniteStringInWindow()) {
+                failIncompleteOrTruncated(currentOffset, unreadCount = payloadBytesReadSoFar)
+            }
+            val bodyLen = (windowPos - bodyStart).toInt()
+            val heapArr = windowHeapArray
+            val wire: Any
+            val wireOff: Int
+            if (heapArr != null) {
+                wire = heapArr
+                wireOff = windowHeapBaseOffset + bodyStart.toInt()
+            } else {
+                wire = window
+                wireOff = bodyStart.toInt()
+            }
+            return if (tok == CborTokenType.BYTE_STRING) {
+                CborByteString.trustedSlice(itemTag, wire, wireOff, bodyLen).also {
+                    it.parsedDepth = itemParsedDepth
+                    it.markRawSliceLocked()
+                }
+            } else {
+                CborTextString.trustedSlice(itemTag, wire, wireOff, bodyLen).also {
+                    it.markRawSliceLocked()
+                }
+            }
+        }
+
+        val openIdx = depth - 1
+        val indefinite = stackIndefinite[openIdx]
+        val declaredLen = if (indefinite) -1L else stackRemaining[openIdx]
+        val containerParsedDepth = initialDepth + openIdx + enclosingTagDepth
+        skipChildrenBlocking()
+        val bodyLen = (windowPos - bodyStart).toInt()
+        val heapArr = windowHeapArray
+        val wire: Any
+        val wireOff: Int
+        if (heapArr != null) {
+            wire = heapArr
+            wireOff = windowHeapBaseOffset + bodyStart.toInt()
+        } else {
+            wire = window
+            wireOff = bodyStart.toInt()
+        }
+
+        return when (tok) {
+            CborTokenType.START_INDEFINITE_BYTE_STRING -> {
+                if (bodyLen == bodyHeaderLen + 1) {
+                    CborByteString.trustedSlice(itemTag, wire, wireOff, bodyLen, chunked = true, chunks = ArrayList(0)).also {
+                        it.parsedDepth = containerParsedDepth
+                        it.markRawSliceLocked()
+                    }
+                } else {
+                    val lazyChunks = LazySliceByteChunkList(wire, wireOff, bodyLen, bodyHeaderLen)
+                    CborByteString.trustedSlice(itemTag, wire, wireOff, bodyLen, chunked = true, chunks = lazyChunks).also {
+                        lazyChunks.owner = it
+                        it.parsedDepth = containerParsedDepth
+                        it.markRawSliceLocked()
+                    }
+                }
+            }
+            CborTokenType.START_INDEFINITE_TEXT_STRING -> {
+                if (bodyLen == bodyHeaderLen + 1) {
+                    CborTextString.trustedSlice(itemTag, wire, wireOff, bodyLen, chunked = true, chunks = ArrayList(0)).also {
+                        it.markRawSliceLocked()
+                    }
+                } else {
+                    val lazyChunks = LazySliceTextChunkList(wire, wireOff, bodyLen, bodyHeaderLen)
+                    CborTextString.trustedSlice(itemTag, wire, wireOff, bodyLen, chunked = true, chunks = lazyChunks).also {
+                        it.markRawSliceLocked()
+                    }
+                }
+            }
+            CborTokenType.START_ARRAY -> {
+                val knownCount =
+                    when {
+                        !indefinite -> declaredLen.toInt()
+                        bodyLen == bodyHeaderLen + 1 -> 0
+                        else -> -1
+                    }
+                val lazyList =
+                    LazySliceMutableList(
+                        wire = wire,
+                        wireOffset = wireOff,
+                        wireLength = bodyLen,
+                        headerLen = bodyHeaderLen,
+                        chunked = indefinite,
+                        knownCount = knownCount,
+                        config = lazyConfig,
+                        containerParsedDepth = containerParsedDepth,
+                        unmodifiableMaps = unmodifiableMaps,
+                    )
+                CborArray.trustedLazy(
+                    lazyItems = lazyList,
+                    tag = itemTag,
+                    cbor = wire,
+                    chunked = indefinite,
+                    wireOffset = wireOff,
+                    wireLength = bodyLen,
+                ).also {
+                    it.markRawSliceLocked()
+                }
+            }
+            CborTokenType.START_MAP -> {
+                val knownUniqueCount =
+                    when {
+                        !indefinite && declaredLen == 0L -> 0
+                        indefinite && bodyLen == bodyHeaderLen + 1 -> 0
+                        !indefinite && lazyConfig.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.REJECT -> declaredLen.toInt()
+                        else -> -1
+                    }
+                val lazyMap =
+                    LazySliceMutableMap(
+                        wire = wire,
+                        wireOffset = wireOff,
+                        wireLength = bodyLen,
+                        headerLen = bodyHeaderLen,
+                        chunked = indefinite,
+                        knownUniqueCount = knownUniqueCount,
+                        config = lazyConfig,
+                        containerParsedDepth = containerParsedDepth,
+                        unmodifiable = unmodifiableMaps,
+                    )
+                CborMap.trustedLazy(
+                    lazyItems = lazyMap,
+                    tag = itemTag,
+                    cbor = wire,
+                    chunked = indefinite,
+                    unmodifiable = unmodifiableMaps,
+                    wireOffset = wireOff,
+                    wireLength = bodyLen,
+                ).also {
+                    it.markRawSliceLocked()
+                }
+            }
+            else -> error("Unexpected token $tok while building lazy CBOR shell")
+        }
+    }
+
     /**
      * Materializes the complete [CborDataItem] (including any enclosing tags) starting at [currentToken].
      *
@@ -3149,21 +3343,23 @@ public class CborParser private constructor(
             when (cur.flags and technology.westberg.kotlinx.cbor.model.MAJOR_TYPE_MASK) {
                 2 -> {
                     val bs = cur as CborByteString
-                    bs.rebaseHeapSlice(compactBytes, offsetDelta)
-                    val chunks = bs.rawChunks
-                    if (chunks != null) {
-                        for (i in 0 until chunks.size) {
-                            chunks[i].rebaseHeapSlice(compactBytes, offsetDelta)
+                    if (bs.rebaseHeapSlice(compactBytes, offsetDelta)) {
+                        val chunks = bs.rawChunks
+                        if (chunks != null) {
+                            for (i in 0 until chunks.size) {
+                                chunks[i].rebaseHeapSlice(compactBytes, offsetDelta)
+                            }
                         }
                     }
                 }
                 3 -> {
                     val ts = cur as CborTextString
-                    ts.rebaseHeapSlice(compactBytes, offsetDelta)
-                    val chunks = ts.rawChunksOrNull
-                    if (chunks != null) {
-                        for (i in 0 until chunks.size) {
-                            chunks[i].rebaseHeapSlice(compactBytes, offsetDelta)
+                    if (ts.rebaseHeapSlice(compactBytes, offsetDelta)) {
+                        val chunks = ts.rawChunksOrNull
+                        if (chunks != null) {
+                            for (i in 0 until chunks.size) {
+                                chunks[i].rebaseHeapSlice(compactBytes, offsetDelta)
+                            }
                         }
                     }
                 }
@@ -3254,6 +3450,7 @@ public class CborParser private constructor(
         when (node) {
             is CborByteString -> {
                 val chunks = node.rawChunks ?: return
+                if (chunks is LazySliceByteChunkList && !chunks.isMaterialized) return
                 for (i in 0 until chunks.size) {
                     val ch = chunks[i]
                     if (ch.hasBackingWireSlice) pushMutableChild(ch)
@@ -3261,12 +3458,15 @@ public class CborParser private constructor(
             }
             is CborTextString -> {
                 val chunks = node.rawChunksOrNull ?: return
+                if (chunks is LazySliceTextChunkList && !chunks.isMaterialized) return
                 for (i in 0 until chunks.size) {
                     val ch = chunks[i]
                     if (ch.hasBackingWireSlice) pushMutableChild(ch)
                 }
             }
             is CborArray -> {
+                val lazy = node.lazyStorageOrNull()
+                if (lazy != null && !lazy.isMaterialized) return
                 val arr = node.rawArrayOrNull()
                 if (arr != null) {
                     for (i in arr.indices) {
@@ -3282,6 +3482,8 @@ public class CborParser private constructor(
                 }
             }
             is CborMap -> {
+                val lazy = node.lazyStorageOrNull()
+                if (lazy != null && !lazy.isMaterialized) return
                 val pairs = node.internalEntryPairs()
                 if (pairs != null) {
                     for (i in 0 until pairs.size) {
@@ -10871,6 +11073,703 @@ internal object CborSliceParsers {
                 )
             }
         }
+    }
+
+    private const val MAX_POOLED_LAZY_SCAN_STACK: Int = 32_768
+
+    private class LazyFastScanScratch {
+        var inUse: Boolean = false
+        var rem: LongArray = LongArray(64)
+        var kind: ByteArray = ByteArray(64)
+
+        fun push(
+            sp: Int,
+            remainingOrCount: Long,
+            containerKind: Int,
+        ): Int {
+            if (sp == rem.size) {
+                val newCap = rem.size * 2
+                rem = rem.copyOf(newCap)
+                kind = kind.copyOf(newCap)
+            }
+            rem[sp] = remainingOrCount
+            kind[sp] = containerKind.toByte()
+            return sp + 1
+        }
+
+        fun release() {
+            if (rem.size > MAX_POOLED_LAZY_SCAN_STACK) {
+                rem = LongArray(64)
+                kind = ByteArray(64)
+            }
+            inUse = false
+        }
+    }
+
+    private val LAZY_FAST_SCAN_POOL: ThreadLocal<LazyFastScanScratch> =
+        ThreadLocal.withInitial { LazyFastScanScratch() }
+
+    private fun acquireLazyFastScan(): LazyFastScanScratch {
+        val candidate = LAZY_FAST_SCAN_POOL.get()
+        val scratch = if (!candidate.inUse) candidate else LazyFastScanScratch()
+        scratch.inUse = true
+        return scratch
+    }
+
+    private fun readHeaderRawArg(
+        bytes: ByteArray,
+        posAfterInitial: Int,
+        end: Int,
+        ai: Int,
+    ): Long {
+        if (ai < 24) return ai.toLong()
+        return when (ai) {
+            24 -> {
+                if (posAfterInitial + 1 > end) return Long.MIN_VALUE
+                (bytes[posAfterInitial].toInt() and 0xff).toLong()
+            }
+            25 -> {
+                if (posAfterInitial + 2 > end) return Long.MIN_VALUE
+                (((bytes[posAfterInitial].toInt() and 0xff) shl 8) or (bytes[posAfterInitial + 1].toInt() and 0xff)).toLong()
+            }
+            26 -> {
+                if (posAfterInitial + 4 > end) return Long.MIN_VALUE
+                ((bytes[posAfterInitial].toLong() and 0xffL) shl 24) or
+                    ((bytes[posAfterInitial + 1].toLong() and 0xffL) shl 16) or
+                    ((bytes[posAfterInitial + 2].toLong() and 0xffL) shl 8) or
+                    (bytes[posAfterInitial + 3].toLong() and 0xffL)
+            }
+            27 -> {
+                if (posAfterInitial + 8 > end) return Long.MIN_VALUE
+                ((bytes[posAfterInitial].toLong() and 0xffL) shl 56) or
+                    ((bytes[posAfterInitial + 1].toLong() and 0xffL) shl 48) or
+                    ((bytes[posAfterInitial + 2].toLong() and 0xffL) shl 40) or
+                    ((bytes[posAfterInitial + 3].toLong() and 0xffL) shl 32) or
+                    ((bytes[posAfterInitial + 4].toLong() and 0xffL) shl 24) or
+                    ((bytes[posAfterInitial + 5].toLong() and 0xffL) shl 16) or
+                    ((bytes[posAfterInitial + 6].toLong() and 0xffL) shl 8) or
+                    (bytes[posAfterInitial + 7].toLong() and 0xffL)
+            }
+            else -> Long.MIN_VALUE
+        }
+    }
+
+    private fun extraArgBytes(ai: Int): Int =
+        when {
+            ai < 24 -> 0
+            ai == 24 -> 1
+            ai == 25 -> 2
+            ai == 26 -> 4
+            ai == 27 -> 8
+            else -> -1
+        }
+
+    private fun skipIndefiniteStringChunks(
+        bytes: ByteArray,
+        startPos: Int,
+        end: Int,
+        expectedMt: Int,
+        validateAscii: Boolean,
+        maxTotalBytes: Long,
+        maxChunks: Long,
+    ): Int {
+        var pos = startPos
+        var total = 0L
+        var chunks = 0L
+        while (true) {
+            if (pos >= end) return -1
+            val cb = bytes[pos++].toInt() and 0xff
+            if (cb == 0xff) return pos
+            if ((cb ushr 5) != expectedMt) return -1
+            chunks++
+            if (chunks > maxChunks) return -1
+            val cai = cb and 0x1f
+            val extra = extraArgBytes(cai)
+            if (extra < 0 || pos + extra > end) return -1
+            val clen =
+                if (cai == 27) {
+                    val raw = readHeaderRawArg(bytes, pos, end, 27)
+                    if (raw < 0L) return -1
+                    raw
+                } else {
+                    readHeaderRawArg(bytes, pos, end, cai)
+                }
+            pos += extra
+            if (clen > (end - pos).toLong()) return -1
+            total += clen
+            if (total < 0L || total > maxTotalBytes) return -1
+            val cEnd = pos + clen.toInt()
+            if (validateAscii) {
+                var i = pos
+                while (i < cEnd) {
+                    if (bytes[i] < 0) return -1
+                    i++
+                }
+            }
+            pos = cEnd
+        }
+    }
+
+    private fun tryFastDecodeLazyByteArray(
+        bytes: ByteArray,
+        offset: Int,
+        length: Int,
+        config: CborDecoderConfig,
+        initialDepth: Int,
+    ): CborDataItem? {
+        if (config.requirePreferredSerialization || config.requireCanonicalNaN || config.mapOrderValidation != null) {
+            return null
+        }
+        val constraints = config.streamConstraints
+        if (length <= 0 || length.toLong() > constraints.maxDocumentBytes) return null
+        val maxDepth = minOf(config.maxNestingDepth, constraints.maxNestingDepth)
+        val allowIndef = config.allowIndefiniteLength
+        val rejectDupMapKeys = config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.REJECT
+        val validateBignum = config.validateBignumTags
+
+        val end = offset + length
+        var pos = offset
+        var rootTag: CborTag? = null
+        var rootTagCount = 0
+
+        while (pos < end) {
+            val b = bytes[pos].toInt() and 0xff
+            if ((b ushr 5) != 6) break
+            val ai = b and 0x1f
+            val extra = extraArgBytes(ai)
+            if (extra < 0 || pos + 1 + extra >= end) return null
+            val rawTag =
+                if (ai == 27) {
+                    if (pos + 9 > end) return null
+                    ((bytes[pos + 1].toLong() and 0xffL) shl 56) or
+                        ((bytes[pos + 2].toLong() and 0xffL) shl 48) or
+                        ((bytes[pos + 3].toLong() and 0xffL) shl 40) or
+                        ((bytes[pos + 4].toLong() and 0xffL) shl 32) or
+                        ((bytes[pos + 5].toLong() and 0xffL) shl 24) or
+                        ((bytes[pos + 6].toLong() and 0xffL) shl 16) or
+                        ((bytes[pos + 7].toLong() and 0xffL) shl 8) or
+                        (bytes[pos + 8].toLong() and 0xffL)
+                } else {
+                    readHeaderRawArg(bytes, pos + 1, end, ai)
+                }
+            if (validateBignum && (rawTag == 2L || rawTag == 3L)) return null
+            rootTagCount++
+            if (initialDepth.toLong() + rootTagCount.toLong() > maxDepth.toLong()) return null
+            val hdrLen = 1 + extra
+            rootTag = CborTag.trusted(rawTag.toULong(), rootTag, hdrLen)
+            pos += hdrLen
+        }
+        if (pos >= end) return null
+
+        val bodyStart = pos
+        val rootByte = bytes[pos].toInt() and 0xff
+        val rootMt = rootByte ushr 5
+        if (rootMt != 4 && rootMt != 5) return null
+        val rootAi = rootByte and 0x1f
+        if (rootMt == 5 && rejectDupMapKeys && rootAi != 0) return null
+        if (initialDepth.toLong() + rootTagCount.toLong() + 1L > maxDepth.toLong()) return null
+
+        val maxCollectionLen = constraints.maxCollectionLength
+        val rootIndef: Boolean
+        val rootDeclaredLen: Long
+        val bodyHdrLen: Int
+        if (rootAi == 31) {
+            if (!allowIndef) return null
+            rootIndef = true
+            rootDeclaredLen = -1L
+            bodyHdrLen = 1
+        } else {
+            val extra = extraArgBytes(rootAi)
+            if (extra < 0 || pos + 1 + extra > end) return null
+            val raw = readHeaderRawArg(bytes, pos + 1, end, rootAi)
+            if (raw < 0L || raw > maxCollectionLen || raw > Int.MAX_VALUE.toLong()) return null
+            rootIndef = false
+            rootDeclaredLen = raw
+            bodyHdrLen = 1 + extra
+        }
+        pos += bodyHdrLen
+
+        if (!scanContainerBodyFast(
+                bytes = bytes,
+                startPos = pos,
+                end = end,
+                rootMt = rootMt,
+                rootIndef = rootIndef,
+                rootDeclaredLen = rootDeclaredLen,
+                baseDepth = initialDepth + rootTagCount,
+                maxDepth = maxDepth,
+                allowIndef = allowIndef,
+                rejectDupMapKeys = rejectDupMapKeys,
+                validateBignum = validateBignum,
+                constraints = constraints,
+            )
+        ) {
+            return null
+        }
+
+        val bodyLen = end - bodyStart
+        val containerParsedDepth = initialDepth + rootTagCount
+        return if (rootMt == 4) {
+            val knownCount =
+                when {
+                    !rootIndef -> rootDeclaredLen.toInt()
+                    bodyLen == bodyHdrLen + 1 -> 0
+                    else -> -1
+                }
+            val lazyList =
+                LazySliceMutableList(
+                    wire = bytes,
+                    wireOffset = bodyStart,
+                    wireLength = bodyLen,
+                    headerLen = bodyHdrLen,
+                    chunked = rootIndef,
+                    knownCount = knownCount,
+                    config = config,
+                    containerParsedDepth = containerParsedDepth,
+                    unmodifiableMaps = false,
+                )
+            CborArray.trustedLazy(
+                lazyItems = lazyList,
+                tag = rootTag,
+                cbor = bytes,
+                chunked = rootIndef,
+                wireOffset = bodyStart,
+                wireLength = bodyLen,
+            ).also { it.markRawSliceLocked() }
+        } else {
+            val knownUniqueCount =
+                when {
+                    !rootIndef && rootDeclaredLen == 0L -> 0
+                    rootIndef && bodyLen == bodyHdrLen + 1 -> 0
+                    !rootIndef && rejectDupMapKeys -> rootDeclaredLen.toInt()
+                    else -> -1
+                }
+            val lazyMap =
+                LazySliceMutableMap(
+                    wire = bytes,
+                    wireOffset = bodyStart,
+                    wireLength = bodyLen,
+                    headerLen = bodyHdrLen,
+                    chunked = rootIndef,
+                    knownUniqueCount = knownUniqueCount,
+                    config = config,
+                    containerParsedDepth = containerParsedDepth,
+                    unmodifiable = false,
+                )
+            CborMap.trustedLazy(
+                lazyItems = lazyMap,
+                tag = rootTag,
+                cbor = bytes,
+                chunked = rootIndef,
+                unmodifiable = false,
+                wireOffset = bodyStart,
+                wireLength = bodyLen,
+            ).also { it.markRawSliceLocked() }
+        }
+    }
+
+    private fun scanContainerBodyFast(
+        bytes: ByteArray,
+        startPos: Int,
+        end: Int,
+        rootMt: Int,
+        rootIndef: Boolean,
+        rootDeclaredLen: Long,
+        baseDepth: Int,
+        maxDepth: Int,
+        allowIndef: Boolean,
+        rejectDupMapKeys: Boolean,
+        validateBignum: Boolean,
+        constraints: CborStreamConstraints,
+    ): Boolean {
+        if (!rootIndef && rootDeclaredLen == 0L) {
+            return startPos == end
+        }
+        val maxCollectionLen = constraints.maxCollectionLength
+        val maxStrBytes = constraints.maxStringBytes
+        val maxChunks = constraints.maxChunks
+
+        val scratch = acquireLazyFastScan()
+        try {
+            var sp =
+                if (rootIndef) {
+                    scratch.push(0, 0L, if (rootMt == 4) 1 else 2)
+                } else {
+                    scratch.push(0, if (rootMt == 4) rootDeclaredLen else (rootDeclaredLen shl 1), 0)
+                }
+            var rem = scratch.rem
+            var kind = scratch.kind
+            var pos = startPos
+            var pendingTags = 0
+
+            while (sp > 0) {
+                while (sp > 0 && pendingTags == 0 && kind[sp - 1].toInt() == 0 && rem[sp - 1] == 0L) {
+                    sp--
+                }
+                if (sp == 0) break
+                if (pos >= end) return false
+                val b = bytes[pos++].toInt() and 0xff
+                if (b == 0xff) {
+                    if (pendingTags != 0) return false
+                    val k = kind[sp - 1].toInt()
+                    if (k == 1) {
+                        sp--
+                        continue
+                    }
+                    if (k == 2) {
+                        if ((rem[sp - 1] and 1L) != 0L) return false
+                        sp--
+                        continue
+                    }
+                    return false
+                }
+                if (pendingTags == 0) {
+                    val top = sp - 1
+                    val k = kind[top].toInt()
+                    if (k == 0) {
+                        rem[top] = rem[top] - 1L
+                    } else {
+                        val nextCount = rem[top] + 1L
+                        if (k == 1) {
+                            if (nextCount > maxCollectionLen) return false
+                        } else {
+                            if (((nextCount + 1L) ushr 1) > maxCollectionLen) return false
+                        }
+                        rem[top] = nextCount
+                    }
+                }
+                val mt = b ushr 5
+                val ai = b and 0x1f
+                when (mt) {
+                    0, 1 -> {
+                        pendingTags = 0
+                        val extra = extraArgBytes(ai)
+                        if (extra < 0 || pos + extra > end) return false
+                        pos += extra
+                    }
+                    2 -> {
+                        pendingTags = 0
+                        if (ai == 31) {
+                            if (!allowIndef || baseDepth.toLong() + sp.toLong() + 1L > maxDepth.toLong()) return false
+                            pos = skipIndefiniteStringChunks(bytes, pos, end, 2, false, maxStrBytes, maxChunks)
+                            if (pos < 0) return false
+                        } else {
+                            val extra = extraArgBytes(ai)
+                            if (extra < 0 || pos + extra > end) return false
+                            val slen = readHeaderRawArg(bytes, pos, end, ai)
+                            pos += extra
+                            if (slen < 0L || slen > maxStrBytes || slen > (end - pos).toLong()) return false
+                            pos += slen.toInt()
+                        }
+                    }
+                    3 -> {
+                        if (ai == 31) {
+                            if (!allowIndef || baseDepth.toLong() + sp.toLong() + 1L > maxDepth.toLong()) return false
+                            pos = skipIndefiniteStringChunks(bytes, pos, end, 3, true, maxStrBytes, maxChunks)
+                            if (pos < 0) return false
+                            pendingTags = 0
+                        } else {
+                            val extra = extraArgBytes(ai)
+                            if (extra < 0 || pos + extra > end) return false
+                            val tlen = readHeaderRawArg(bytes, pos, end, ai)
+                            pos += extra
+                            if (tlen < 0L || tlen > maxStrBytes || tlen > (end - pos).toLong()) return false
+                            val tEnd = pos + tlen.toInt()
+                            var i = pos
+                            while (i < tEnd) {
+                                if (bytes[i] < 0) return false
+                                i++
+                            }
+                            pendingTags = 0
+                            pos = tEnd
+                        }
+                    }
+                    4, 5 -> {
+                        if (mt == 5 && rejectDupMapKeys && ai != 0) return false
+                        if (baseDepth.toLong() + sp.toLong() + pendingTags.toLong() + 1L > maxDepth.toLong()) return false
+                        pendingTags = 0
+                        if (ai == 31) {
+                            if (!allowIndef) return false
+                            sp = scratch.push(sp, 0L, if (mt == 4) 1 else 2)
+                            rem = scratch.rem
+                            kind = scratch.kind
+                        } else {
+                            val extra = extraArgBytes(ai)
+                            if (extra < 0 || pos + extra > end) return false
+                            val cnt = readHeaderRawArg(bytes, pos, end, ai)
+                            pos += extra
+                            if (cnt < 0L || cnt > maxCollectionLen) return false
+                            if (mt == 4) {
+                                if (cnt > 0L) {
+                                    sp = scratch.push(sp, cnt, 0)
+                                    rem = scratch.rem
+                                    kind = scratch.kind
+                                }
+                            } else {
+                                if (cnt > (Long.MAX_VALUE ushr 1)) return false
+                                if (cnt > 0L) {
+                                    sp = scratch.push(sp, cnt shl 1, 0)
+                                    rem = scratch.rem
+                                    kind = scratch.kind
+                                }
+                            }
+                        }
+                    }
+                    6 -> {
+                        val extra = extraArgBytes(ai)
+                        if (extra < 0 || pos + extra >= end) return false
+                        val rawTag =
+                            if (ai == 27) {
+                                ((bytes[pos].toLong() and 0xffL) shl 56) or
+                                    ((bytes[pos + 1].toLong() and 0xffL) shl 48) or
+                                    ((bytes[pos + 2].toLong() and 0xffL) shl 40) or
+                                    ((bytes[pos + 3].toLong() and 0xffL) shl 32) or
+                                    ((bytes[pos + 4].toLong() and 0xffL) shl 24) or
+                                    ((bytes[pos + 5].toLong() and 0xffL) shl 16) or
+                                    ((bytes[pos + 6].toLong() and 0xffL) shl 8) or
+                                    (bytes[pos + 7].toLong() and 0xffL)
+                            } else {
+                                readHeaderRawArg(bytes, pos, end, ai)
+                            }
+                        pos += extra
+                        if (validateBignum && (rawTag == 2L || rawTag == 3L)) return false
+                        pendingTags++
+                        if (baseDepth.toLong() + sp.toLong() + pendingTags.toLong() > maxDepth.toLong()) return false
+                    }
+                    7 -> {
+                        pendingTags = 0
+                        when {
+                            ai < 24 -> {}
+                            ai == 24 -> {
+                                if (pos >= end) return false
+                                if ((bytes[pos++].toInt() and 0xff) < 32) return false
+                            }
+                            ai == 25 -> {
+                                if (pos + 2 > end) return false
+                                pos += 2
+                            }
+                            ai == 26 -> {
+                                if (pos + 4 > end) return false
+                                pos += 4
+                            }
+                            ai == 27 -> {
+                                if (pos + 8 > end) return false
+                                pos += 8
+                            }
+                            else -> return false
+                        }
+                    }
+                }
+            }
+            return pendingTags == 0 && pos == end
+        } finally {
+            scratch.release()
+        }
+    }
+
+    @JvmSynthetic
+    fun decodeLazyFullByteArray(
+        bytes: ByteArray,
+        offset: Int,
+        length: Int,
+        config: CborDecoderConfig,
+        initialDepth: Int = 0,
+    ): CborDataItem {
+        tryFastDecodeLazyByteArray(bytes, offset, length, config, initialDepth)?.let { return it }
+        val segment = MemorySegment.ofArray(bytes).asSlice(offset.toLong(), length.toLong())
+        return decodeLazyFullSegment(segment, config, initialDepth = initialDepth)
+    }
+
+    @JvmSynthetic
+    fun decodeLazyFullSegment(
+        segment: MemorySegment,
+        config: CborDecoderConfig,
+        initialDepth: Int = 0,
+    ): CborDataItem {
+        if (segment.byteSize() > Int.MAX_VALUE.toLong()) {
+            return withBorrowedSliceParser(segment, 0L, initialDepth, config) { parser ->
+                parser.readRootFullSliceWithPendingTag(null)
+            }.also { it.markRawSliceLocked() }
+        }
+        val validationConfig =
+            if (config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.REJECT &&
+                config.mapKeyTracking != MapKeyTracking.FULL
+            ) {
+                config.copy(mapKeyTracking = MapKeyTracking.FULL)
+            } else {
+                config
+            }
+        return withBorrowedSliceParser(segment, 0L, initialDepth, validationConfig) { parser ->
+            parser.readLazyRootFullSlice(lazyConfig = config)
+        }
+    }
+
+    @JvmSynthetic
+    fun decodeLazyFullBuffer(
+        buffer: LongByteBuffer,
+        config: CborDecoderConfig,
+        initialDepth: Int = 0,
+    ): CborDataItem {
+        val seg = buffer.asSlice()
+        val item = decodeLazyFullSegment(seg, config, initialDepth = initialDepth)
+        buffer.position(buffer.limit())
+        return item
+    }
+
+    private fun sliceChildrenSegment(
+        wire: Any,
+        wireOffset: Int,
+        wireLength: Int,
+        headerLen: Int,
+        chunked: Boolean,
+    ): MemorySegment {
+        val childrenStart = wireOffset + headerLen
+        val childrenLen = wireLength - headerLen - (if (chunked) 1 else 0)
+        return when (wire) {
+            is ByteArray -> MemorySegment.ofArray(wire).asSlice(childrenStart.toLong(), childrenLen.toLong())
+            is MemorySegment -> wire.asSlice(childrenStart.toLong(), childrenLen.toLong())
+            else -> error("Unsupported lazy CBOR wire backing ${wire.javaClass.name}")
+        }
+    }
+
+    @JvmSynthetic
+    fun materializeLazyArrayChildren(
+        wire: Any,
+        wireOffset: Int,
+        wireLength: Int,
+        headerLen: Int,
+        chunked: Boolean,
+        knownCount: Int,
+        config: CborDecoderConfig,
+        containerParsedDepth: Int,
+        unmodifiableMaps: Boolean,
+        owner: CborArray?,
+    ): ArrayList<CborDataItem> {
+        val childrenSeg = sliceChildrenSegment(wire, wireOffset, wireLength, headerLen, chunked)
+        val initialCap =
+            if (knownCount >= 0) {
+                minOf(knownCount, config.streamConstraints.maxPreallocationBytes)
+            } else {
+                8
+            }
+        val out = ArrayList<CborDataItem>(initialCap)
+        withBorrowedSliceParser(childrenSeg, 0L, containerParsedDepth + 1, SLICE_VALIDATION_CONFIG) { parser ->
+            while (true) {
+                val child = parser.readNextLazyChildSliceOrNull(config, unmodifiableMaps) ?: break
+                if (owner != null && child.canPropagateInvalidation()) {
+                    child.addCachedParent(owner)
+                }
+                out.add(child)
+            }
+        }
+        return out
+    }
+
+    @JvmSynthetic
+    fun materializeLazyMapEntries(
+        wire: Any,
+        wireOffset: Int,
+        wireLength: Int,
+        headerLen: Int,
+        chunked: Boolean,
+        knownUniqueCount: Int,
+        config: CborDecoderConfig,
+        containerParsedDepth: Int,
+        unmodifiableMaps: Boolean,
+        owner: CborMap?,
+    ): LinkedHashMap<CborDataItem, CborDataItem> {
+        val childrenSeg = sliceChildrenSegment(wire, wireOffset, wireLength, headerLen, chunked)
+        val initialCap =
+            if (knownUniqueCount >= 0) {
+                maxOf(4, minOf(knownUniqueCount * 2, config.streamConstraints.maxPreallocationBytes))
+            } else {
+                8
+            }
+        val out = LinkedHashMap<CborDataItem, CborDataItem>(initialCap)
+        val policy = config.duplicateMapKeyPolicy
+        val pairs = if (policy == DuplicateMapKeyPolicy.KEEP_ALL) ArrayList<Pair<CborDataItem, CborDataItem>>() else null
+        var sawDuplicates = false
+        val ownerMap = if (unmodifiableMaps) null else owner
+        withBorrowedSliceParser(childrenSeg, 0L, containerParsedDepth + 1, SLICE_VALIDATION_CONFIG) { parser ->
+            while (true) {
+                val key = parser.readNextLazyChildSliceOrNull(config, unmodifiableMaps) ?: break
+                val value =
+                    parser.readNextLazyChildSliceOrNull(config, unmodifiableMaps)
+                        ?: throw CborException("Truncated map value in lazy CBOR map slice")
+                when (policy) {
+                    DuplicateMapKeyPolicy.REJECT,
+                    DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST,
+                    -> {
+                        out[key] = value
+                        if (ownerMap != null) {
+                            if (key.canPropagateInvalidation()) key.addCachedParent(ownerMap)
+                            if (value.canPropagateInvalidation()) value.addCachedParent(ownerMap)
+                        }
+                    }
+                    DuplicateMapKeyPolicy.KEEP_FIRST -> {
+                        if (out.putIfAbsent(key, value) == null && ownerMap != null) {
+                            if (key.canPropagateInvalidation()) key.addCachedParent(ownerMap)
+                            if (value.canPropagateInvalidation()) value.addCachedParent(ownerMap)
+                        }
+                    }
+                    DuplicateMapKeyPolicy.KEEP_ALL -> {
+                        if (out.put(key, value) != null) {
+                            sawDuplicates = true
+                        }
+                        pairs!!.add(key to value)
+                        if (ownerMap != null) {
+                            if (key.canPropagateInvalidation()) key.addCachedParent(ownerMap)
+                            if (value.canPropagateInvalidation()) value.addCachedParent(ownerMap)
+                        }
+                    }
+                }
+            }
+        }
+        if (sawDuplicates && pairs != null && owner != null) {
+            owner.initLazyRawEntryPairs(pairs)
+        }
+        return out
+    }
+
+    @JvmSynthetic
+    fun materializeLazyByteChunks(
+        wire: Any,
+        wireOffset: Int,
+        wireLength: Int,
+        headerLen: Int,
+        owner: CborByteString?,
+    ): ArrayList<CborByteString> {
+        val childrenSeg = sliceChildrenSegment(wire, wireOffset, wireLength, headerLen, chunked = true)
+        val out = ArrayList<CborByteString>(4)
+        val childDepth = (owner?.parsedDepth ?: 0)
+        withBorrowedSliceParser(childrenSeg, 0L, childDepth, SLICE_VALIDATION_CONFIG) { parser ->
+            while (true) {
+                val chunk = (parser.readNextLazyChildSliceOrNull(SLICE_VALIDATION_CONFIG, false) ?: break) as CborByteString
+                if (owner != null && chunk.canPropagateInvalidation()) {
+                    chunk.addCachedParent(owner)
+                }
+                out.add(chunk)
+            }
+        }
+        return out
+    }
+
+    @JvmSynthetic
+    fun materializeLazyTextChunks(
+        wire: Any,
+        wireOffset: Int,
+        wireLength: Int,
+        headerLen: Int,
+    ): ArrayList<CborTextString> {
+        val childrenSeg = sliceChildrenSegment(wire, wireOffset, wireLength, headerLen, chunked = true)
+        val out = ArrayList<CborTextString>(4)
+        withBorrowedSliceParser(childrenSeg, 0L, 0, SLICE_VALIDATION_CONFIG) { parser ->
+            while (true) {
+                val chunk = (parser.readNextLazyChildSliceOrNull(SLICE_VALIDATION_CONFIG, false) ?: break) as CborTextString
+                out.add(chunk)
+            }
+        }
+        return out
     }
 }
 

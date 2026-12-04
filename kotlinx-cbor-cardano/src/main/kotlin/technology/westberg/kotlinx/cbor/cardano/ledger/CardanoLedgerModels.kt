@@ -1709,6 +1709,7 @@ public class CardanoTxBody private constructor(
             val map =
                 item as? CborMap
                     ?: throw CborException("$era transaction_body must be a CBOR map, got ${item.majorType}")
+            requireNoDuplicateMapEntriesForEra(map, era, "transaction_body")
             if (era < CardanoEra.DIJKSTRA) {
                 for (dijkstraKey in DIJKSTRA_ONLY_KEYS) {
                     if (map.containsKey(CborInteger(dijkstraKey))) {
@@ -3159,6 +3160,7 @@ public object CardanoTransactionReader {
         val auxMapItem =
             blockArr[3] as? CborMap
                 ?: throw CborException("$era Block.auxiliaryDataSet expected CBOR map, got ${blockArr[3].majorType}")
+        requireNoDuplicateMapEntriesForEra(auxMapItem, era, "Block.auxiliaryDataSet")
         val auxByTxIndex = HashMap<Int, KeepRaw<CardanoAuxiliaryData>>(auxMapItem.size)
         for ((keyItem, auxItem) in auxMapItem) {
             val txIdxLong = requireUint(keyItem, "$era Block.auxiliaryDataSet.txIndex")
@@ -3429,5 +3431,18 @@ internal fun checkHashSize(
 ) {
     if (bytes.size != expectedSize) {
         throw CborException("$context expected $expectedSize bytes, got ${bytes.size}")
+    }
+}
+
+@JvmSynthetic
+internal fun requireNoDuplicateMapEntriesForEra(
+    map: CborMap,
+    era: CardanoEra,
+    context: String,
+) {
+    if (era.decoderConfig.duplicateMapKeyPolicy == technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy.REJECT &&
+        map.entryPairs.size != map.size
+    ) {
+        throw CborException("Duplicate map key in $era $context")
     }
 }

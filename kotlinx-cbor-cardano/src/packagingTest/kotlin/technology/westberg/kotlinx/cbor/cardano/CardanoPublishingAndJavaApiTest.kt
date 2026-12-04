@@ -283,6 +283,62 @@ class CardanoPublishingAndJavaApiTest {
                     if (!Arrays.equals(encodedDatum, rawDatum.rawBytes())) {
                         throw new AssertionError("KeepRaw slice mismatch");
                     }
+                    KeepRaw<PlutusData> codecKeepRaw = PlutusData.decodeKeepRaw(encodedDatum, CardanoEra.DIJKSTRA);
+                    KeepRaw<PlutusData> codecTag24 = PlutusData.decodeTag24(
+                        Cbor.DEFAULT.encodeToByteArray(KeepRaw.encodeTag24(encodedDatum)),
+                        CardanoEra.DIJKSTRA
+                    );
+                    KeepRaw<PlutusData> viaPlutusCodec = KeepRaw.decodeFull(
+                        encodedDatum,
+                        PlutusData.codecFor(CardanoEra.DIJKSTRA)
+                    );
+                    KeepRaw<PlutusData> wrappedPlutus = KeepRaw.of(datum, CardanoEra.DIJKSTRA, PlutusData.CODEC);
+                    if (!datum.equals(codecKeepRaw.getValue()) ||
+                        !datum.equals(codecTag24.getValue()) ||
+                        !datum.equals(viaPlutusCodec.getValue()) ||
+                        !Arrays.equals(encodedDatum, wrappedPlutus.rawBytes())) {
+                        throw new AssertionError("PlutusData.CODEC / decodeKeepRaw / decodeTag24 failed in Java");
+                    }
+                    try (technology.westberg.kotlinx.cbor.CborGenerator rawGen =
+                        new technology.westberg.kotlinx.cbor.CborGenerator(CardanoEra.DIJKSTRA.getEncoderConfig())) {
+                        codecKeepRaw.writeToBlocking(rawGen);
+                        if (!Arrays.equals(encodedDatum, rawGen.toByteArray())) {
+                            throw new AssertionError("KeepRaw.writeToBlocking failed in Java");
+                        }
+                    }
+
+                    CardanoNativeScript nativeScript = new CardanoNativeScript.All(List.of(
+                        new CardanoNativeScript.PubKey(new byte[28]),
+                        new CardanoNativeScript.RequireGuard(new CardanoCredential.KeyHash(new byte[28]))
+                    ));
+                    byte[] scriptBytes = nativeScript.encodeToByteArray();
+                    LongByteBuffer scriptBuf = nativeScript.encode(null);
+                    CardanoNativeScript decodedScript = CardanoNativeScript.decode(scriptBytes, CardanoEra.DIJKSTRA);
+                    KeepRaw<CardanoNativeScript> rawScript = CardanoNativeScript.decodeKeepRaw(scriptBytes, CardanoEra.DIJKSTRA);
+                    KeepRaw<CardanoNativeScript> codecScript = KeepRaw.decodeFull(
+                        scriptBytes,
+                        CardanoNativeScript.codecFor(CardanoEra.DIJKSTRA)
+                    );
+                    KeepRaw<CardanoNativeScript> wrappedScript = KeepRaw.of(
+                        nativeScript,
+                        CardanoEra.DIJKSTRA,
+                        CardanoNativeScript.CODEC
+                    );
+                    try (technology.westberg.kotlinx.cbor.CborGenerator scriptGen =
+                        new technology.westberg.kotlinx.cbor.CborGenerator(CardanoEra.DIJKSTRA.getEncoderConfig())) {
+                        nativeScript.writeToBlocking(scriptGen);
+                        if (!Arrays.equals(scriptBytes, scriptGen.toByteArray())) {
+                            throw new AssertionError("CardanoNativeScript.writeToBlocking mismatch in Java");
+                        }
+                    }
+                    if (!nativeScript.equals(decodedScript) ||
+                        !nativeScript.equals(rawScript.getValue()) ||
+                        !nativeScript.equals(codecScript.getValue()) ||
+                        !Arrays.equals(scriptBytes, scriptBuf.toByteArray()) ||
+                        !Arrays.equals(scriptBytes, wrappedScript.rawBytes()) ||
+                        !Arrays.equals(scriptBytes, CardanoCbor.DIJKSTRA.encodeToByteArray(nativeScript.toDataItem()))) {
+                        throw new AssertionError("CardanoNativeScript direct codecs failed in Java");
+                    }
 
                     KeepRaw<String> slice1 = KeepRaw.unsafeFromRawBytes("a", new byte[] {1, 2});
                     KeepRaw<String> slice2 = KeepRaw.unsafeFromRawBytes("b", new byte[] {5, 6, 7});

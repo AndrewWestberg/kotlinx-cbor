@@ -68,6 +68,18 @@ public final class technology/westberg/kotlinx/cbor/Cbor {
 	public static synthetic fun decodeFull$default (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
 	public static synthetic fun decodeFull$default ([BIILtechnology/westberg/kotlinx/cbor/CborDecoderConfig;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
 	public static synthetic fun decodeFull$default ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static final fun decodeLazyFull (Ljava/nio/ByteBuffer;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static final fun decodeLazyFull (Ljava/nio/ByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static final fun decodeLazyFull (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static final fun decodeLazyFull (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static final fun decodeLazyFull ([B)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static final fun decodeLazyFull ([BII)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static final fun decodeLazyFull ([BIILtechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static final fun decodeLazyFull ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun decodeLazyFull$default (Ljava/nio/ByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun decodeLazyFull$default (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun decodeLazyFull$default ([BIILtechnology/westberg/kotlinx/cbor/CborDecoderConfig;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun decodeLazyFull$default ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
 	public static final fun decodeSequence (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ljava/util/List;
 	public static final fun decodeSequence (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ljava/util/List;
 	public static final fun decodeSequence ([B)Ljava/util/List;
@@ -264,6 +276,10 @@ public final class technology/westberg/kotlinx/cbor/CborCodec {
 	public final fun decodeFull (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
 	public final fun decodeFull ([B)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
 	public final fun decodeFull ([BII)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun decodeLazyFull (Ljava/nio/ByteBuffer;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun decodeLazyFull (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun decodeLazyFull ([B)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun decodeLazyFull ([BII)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
 	public final fun decodeSequence (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ljava/util/List;
 	public final fun decodeSequence ([B)Ljava/util/List;
 	public final fun detachRawSlice (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
@@ -834,6 +850,10 @@ public final class technology/westberg/kotlinx/cbor/buffer/LongByteBuffer {
 	public final fun position (J)J
 	public final fun put (B)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;
 	public final fun put (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;
+	public final fun put ([B)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;
+	public final fun put ([BI)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;
+	public final fun put ([BII)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;
+	public static synthetic fun put$default (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;[BIIILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;
 	public final fun putInt (I)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;
 	public final fun putLong (J)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;
 	public final fun putShort (S)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;

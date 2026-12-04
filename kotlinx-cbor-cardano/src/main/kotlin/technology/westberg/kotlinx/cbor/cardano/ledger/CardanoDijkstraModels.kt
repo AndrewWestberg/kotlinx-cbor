@@ -3,12 +3,19 @@ package technology.westberg.kotlinx.cbor.cardano.ledger
 import technology.westberg.kotlinx.cbor.Cbor
 import technology.westberg.kotlinx.cbor.CborDecoderConfig
 import technology.westberg.kotlinx.cbor.CborException
+import technology.westberg.kotlinx.cbor.CborGenerator
+import technology.westberg.kotlinx.cbor.CborParser
+import technology.westberg.kotlinx.cbor.CborStreamConstraints
+import technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy
+import technology.westberg.kotlinx.cbor.MapKeyTracking
 import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer
 import technology.westberg.kotlinx.cbor.cardano.CardanoEra
+import technology.westberg.kotlinx.cbor.cardano.CborItemCodec
 import technology.westberg.kotlinx.cbor.cardano.CborOrderedMap
 import technology.westberg.kotlinx.cbor.cardano.CborSet
 import technology.westberg.kotlinx.cbor.cardano.KeepRaw
 import technology.westberg.kotlinx.cbor.cardano.PlutusData
+import technology.westberg.kotlinx.cbor.cardano.StreamingCborItemCodec
 import technology.westberg.kotlinx.cbor.cardano.UnitInterval
 import technology.westberg.kotlinx.cbor.model.CborArray
 import technology.westberg.kotlinx.cbor.model.CborByteString
@@ -390,12 +397,15 @@ public sealed class CardanoCredential {
      */
     public abstract fun hash(): ByteArray
 
+    @JvmSynthetic
+    internal abstract fun internalHashBytes(): ByteArray
+
     /**
      * Returns the lowercase hexadecimal encoding of the 28-byte credential hash.
      *
      * @return 56-character lowercase hexadecimal hash string.
      */
-    public fun hashHex(): String = hash().toHexString()
+    public fun hashHex(): String = internalHashBytes().toHexString()
 
     /**
      * Converts this credential into its canonical 2-element CBOR array `[tag, hash28]`.
@@ -412,109 +422,131 @@ public sealed class CardanoCredential {
 
     /**
      * Verification key hash credential `[0, addr_keyhash]`.
-     *
-     * @constructor Creates a key-hash credential from a 28-byte `addr_keyhash`.
-     * @param hash 28-byte verification key hash (defensively copied).
-     * @throws CborException If `hash.size != 28`.
      */
-    public class KeyHash
+    public class KeyHash private constructor(
+        private val hashBytes: ByteArray,
+        @Suppress("UNUSED_PARAMETER")
+        trustedMarker: Boolean,
+    ) : CardanoCredential() {
+        /**
+         * Creates a key-hash credential from a 28-byte `addr_keyhash`.
+         *
+         * @param hash 28-byte verification key hash (defensively copied).
+         * @throws CborException If `hash.size != 28`.
+         */
         @Throws(CborException::class)
-        constructor(
-            hash: ByteArray,
-        ) : CardanoCredential() {
-            private val hashBytes = hash.copyOf()
+        public constructor(hash: ByteArray) : this(hash.copyOf(), true)
 
-            init {
-                checkHashSize(hashBytes, 28, "CardanoCredential.KeyHash")
-            }
-
-            /** Always returns `0` (`addr_keyhash` discriminator). */
-            override val tag: Int
-                get() = 0
-
-            /**
-             * Returns a defensive copy of the 28-byte verification key hash.
-             *
-             * @return Fresh copy of the 28-byte key hash.
-             */
-            override fun hash(): ByteArray = hashBytes.copyOf()
-
-            /**
-             * Compares this key-hash credential to [other] by [hash] byte content.
-             *
-             * @param other Object to compare against.
-             * @return `true` if [other] is a [KeyHash] with identical 28-byte hash contents, or `false` otherwise.
-             */
-            override fun equals(other: Any?): Boolean =
-                this === other || (other is KeyHash && hashBytes.contentEquals(other.hashBytes))
-
-            /**
-             * Computes a hash code consistent with [equals] over the key-hash discriminator and 28-byte hash content.
-             *
-             * @return Hash code for this [KeyHash].
-             */
-            override fun hashCode(): Int = 31 * 0 + hashBytes.contentHashCode()
-
-            /**
-             * Returns a string representation containing the lowercase hex [hashHex].
-             *
-             * @return Human-readable representation of this [KeyHash].
-             */
-            override fun toString(): String = "CardanoCredential.KeyHash(${hashBytes.toHexString()})"
+        init {
+            checkHashSize(hashBytes, 28, "CardanoCredential.KeyHash")
         }
+
+        /** Always returns `0` (`addr_keyhash` discriminator). */
+        override val tag: Int
+            get() = 0
+
+        /**
+         * Returns a defensive copy of the 28-byte verification key hash.
+         *
+         * @return Fresh copy of the 28-byte key hash.
+         */
+        override fun hash(): ByteArray = hashBytes.copyOf()
+
+        @JvmSynthetic
+        override fun internalHashBytes(): ByteArray = hashBytes
+
+        /**
+         * Compares this key-hash credential to [other] by [hash] byte content.
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is a [KeyHash] with identical 28-byte hash contents, or `false` otherwise.
+         */
+        override fun equals(other: Any?): Boolean =
+            this === other || (other is KeyHash && hashBytes.contentEquals(other.hashBytes))
+
+        /**
+         * Computes a hash code consistent with [equals] over the key-hash discriminator and 28-byte hash content.
+         *
+         * @return Hash code for this [KeyHash].
+         */
+        override fun hashCode(): Int = 31 * 0 + hashBytes.contentHashCode()
+
+        /**
+         * Returns a string representation containing the lowercase hex [hashHex].
+         *
+         * @return Human-readable representation of this [KeyHash].
+         */
+        override fun toString(): String = "CardanoCredential.KeyHash(${hashBytes.toHexString()})"
+
+        internal companion object {
+            @JvmSynthetic
+            internal fun trusted(ownedHash: ByteArray): KeyHash = KeyHash(ownedHash, true)
+        }
+    }
 
     /**
      * Script hash credential `[1, script_hash]`.
-     *
-     * @constructor Creates a script-hash credential from a 28-byte `script_hash`.
-     * @param hash 28-byte script hash (defensively copied).
-     * @throws CborException If `hash.size != 28`.
      */
-    public class ScriptHash
+    public class ScriptHash private constructor(
+        private val hashBytes: ByteArray,
+        @Suppress("UNUSED_PARAMETER")
+        trustedMarker: Boolean,
+    ) : CardanoCredential() {
+        /**
+         * Creates a script-hash credential from a 28-byte `script_hash`.
+         *
+         * @param hash 28-byte script hash (defensively copied).
+         * @throws CborException If `hash.size != 28`.
+         */
         @Throws(CborException::class)
-        constructor(
-            hash: ByteArray,
-        ) : CardanoCredential() {
-            private val hashBytes = hash.copyOf()
+        public constructor(hash: ByteArray) : this(hash.copyOf(), true)
 
-            init {
-                checkHashSize(hashBytes, 28, "CardanoCredential.ScriptHash")
-            }
-
-            /** Always returns `1` (`script_hash` discriminator). */
-            override val tag: Int
-                get() = 1
-
-            /**
-             * Returns a defensive copy of the 28-byte script hash.
-             *
-             * @return Fresh copy of the 28-byte script hash.
-             */
-            override fun hash(): ByteArray = hashBytes.copyOf()
-
-            /**
-             * Compares this script-hash credential to [other] by [hash] byte content.
-             *
-             * @param other Object to compare against.
-             * @return `true` if [other] is a [ScriptHash] with identical 28-byte hash contents, or `false` otherwise.
-             */
-            override fun equals(other: Any?): Boolean =
-                this === other || (other is ScriptHash && hashBytes.contentEquals(other.hashBytes))
-
-            /**
-             * Computes a hash code consistent with [equals] over the script-hash discriminator and 28-byte hash content.
-             *
-             * @return Hash code for this [ScriptHash].
-             */
-            override fun hashCode(): Int = 31 * 1 + hashBytes.contentHashCode()
-
-            /**
-             * Returns a string representation containing the lowercase hex [hashHex].
-             *
-             * @return Human-readable representation of this [ScriptHash].
-             */
-            override fun toString(): String = "CardanoCredential.ScriptHash(${hashBytes.toHexString()})"
+        init {
+            checkHashSize(hashBytes, 28, "CardanoCredential.ScriptHash")
         }
+
+        /** Always returns `1` (`script_hash` discriminator). */
+        override val tag: Int
+            get() = 1
+
+        /**
+         * Returns a defensive copy of the 28-byte script hash.
+         *
+         * @return Fresh copy of the 28-byte script hash.
+         */
+        override fun hash(): ByteArray = hashBytes.copyOf()
+
+        @JvmSynthetic
+        override fun internalHashBytes(): ByteArray = hashBytes
+
+        /**
+         * Compares this script-hash credential to [other] by [hash] byte content.
+         *
+         * @param other Object to compare against.
+         * @return `true` if [other] is a [ScriptHash] with identical 28-byte hash contents, or `false` otherwise.
+         */
+        override fun equals(other: Any?): Boolean =
+            this === other || (other is ScriptHash && hashBytes.contentEquals(other.hashBytes))
+
+        /**
+         * Computes a hash code consistent with [equals] over the script-hash discriminator and 28-byte hash content.
+         *
+         * @return Hash code for this [ScriptHash].
+         */
+        override fun hashCode(): Int = 31 * 1 + hashBytes.contentHashCode()
+
+        /**
+         * Returns a string representation containing the lowercase hex [hashHex].
+         *
+         * @return Human-readable representation of this [ScriptHash].
+         */
+        override fun toString(): String = "CardanoCredential.ScriptHash(${hashBytes.toHexString()})"
+
+        internal companion object {
+            @JvmSynthetic
+            internal fun trusted(ownedHash: ByteArray): ScriptHash = ScriptHash(ownedHash, true)
+        }
+    }
 
     /** Factory and decoding helpers for [CardanoCredential]. */
     public companion object {
@@ -530,8 +562,8 @@ public sealed class CardanoCredential {
         public fun fromDataItem(item: CborDataItem): CardanoCredential {
             val arr = requireArray(item, "CardanoCredential", minSize = 2, maxSize = 2)
             return when (val kind = requireUint(arr[0], "CardanoCredential.kind").toInt()) {
-                0 -> KeyHash(requireBytes(arr[1], "CardanoCredential.addrKeyHash", expectedSize = 28))
-                1 -> ScriptHash(requireBytes(arr[1], "CardanoCredential.scriptHash", expectedSize = 28))
+                0 -> KeyHash.trusted(requireBytes(arr[1], "CardanoCredential.addrKeyHash", expectedSize = 28))
+                1 -> ScriptHash.trusted(requireBytes(arr[1], "CardanoCredential.scriptHash", expectedSize = 28))
                 else -> throw CborException("Invalid CardanoCredential kind $kind (expected 0 or 1)")
             }
         }
@@ -898,11 +930,65 @@ public enum class PlutusLanguage(
  */
 public sealed class CardanoNativeScript {
     /**
-     * Converts this native script AST into its canonical CBOR array representation.
+     * Converts this native script AST into a slice-locked lazy CBOR array backed by exact canonical wire bytes.
      *
-     * @return CBOR array representing this native script.
+     * Child `CborDataItem` nodes materialize on demand only if inspected or mutated, allowing
+     * [Cbor][technology.westberg.kotlinx.cbor.Cbor] and [CardanoCbor][technology.westberg.kotlinx.cbor.cardano.CardanoCbor]
+     * encoders to splice the raw wire bytes directly without intermediate AST allocation.
+     *
+     * @return Slice-locked CBOR array representing this native script.
      */
     public abstract fun toDataItem(): CborArray
+
+    /**
+     * Encodes this [CardanoNativeScript] directly to canonical CBOR bytes using an exact-length two-pass
+     * iterative writer without allocating intermediate [CborArray] trees or cloning 28-byte hashes.
+     *
+     * @return Canonical CBOR-encoded native script byte array.
+     * @throws CborException If the encoded payload exceeds `Int.MAX_VALUE` bytes.
+     */
+    @Throws(CborException::class)
+    public fun encodeToByteArray(): ByteArray = encodeNativeScriptToByteArray(this)
+
+    /**
+     * Encodes this [CardanoNativeScript] directly into [buffer] without flipping its cursor, or allocates a
+     * new readable [LongByteBuffer] when [buffer] is `null`.
+     *
+     * Uses an exact-length two-pass iterative writer without allocating intermediate [CborArray] trees or
+     * cloning 28-byte hashes.
+     *
+     * @param buffer Optional destination buffer to append to, or `null` to allocate a new readable buffer.
+     * @return Destination [buffer] (with advanced position) or newly allocated readable [LongByteBuffer].
+     * @throws UnsupportedOperationException If [buffer] is read-only.
+     * @throws CborException If [buffer] has insufficient remaining space.
+     */
+    @JvmOverloads
+    @Throws(CborException::class)
+    public fun encode(buffer: LongByteBuffer? = null): LongByteBuffer = encodeNativeScriptToBuffer(this, buffer)
+
+    /**
+     * Synchronously streams this [CardanoNativeScript] directly into [generator] iteratively without
+     * allocating intermediate [CborArray] trees or cloning 28-byte hashes.
+     *
+     * @param generator Destination streaming CBOR generator.
+     * @throws CborException If writing CBOR tokens fails.
+     */
+    @Throws(CborException::class)
+    public fun writeToBlocking(generator: CborGenerator) {
+        writeNativeScriptBlockingIterative(this, generator)
+    }
+
+    /**
+     * Streams this [CardanoNativeScript] directly into [generator] iteratively without allocating
+     * intermediate [CborArray] trees or cloning 28-byte hashes.
+     *
+     * @param generator Destination streaming CBOR generator.
+     * @throws CborException If writing CBOR tokens fails.
+     */
+    @Throws(CborException::class)
+    public suspend fun writeTo(generator: CborGenerator) {
+        writeNativeScriptSuspendIterative(this, generator)
+    }
 
     /**
      * Signature requirement script `script_pubkey = (0, addr_keyhash)`.
@@ -932,13 +1018,15 @@ public sealed class CardanoNativeScript {
          */
         public fun keyHash(): ByteArray = hashBytes.copyOf()
 
+        @JvmSynthetic
+        internal fun internalKeyHashBytes(): ByteArray = hashBytes
+
         /**
-         * Converts this script to `[0, keyHash]`.
+         * Converts this script to a slice-locked `[0, keyHash]` CBOR array.
          *
-         * @return 2-element CBOR array representing `script_pubkey`.
+         * @return 2-element slice-locked CBOR array representing `script_pubkey`.
          */
-        override fun toDataItem(): CborArray =
-            CborArray(mutableListOf(CborInteger(0), CborByteString(LongByteBuffer.wrap(hashBytes.copyOf()))))
+        override fun toDataItem(): CborArray = toSliceLockedDataItem(this)
 
         /**
          * Compares this `script_pubkey` node to [other] by `keyHash` byte content.
@@ -980,11 +1068,11 @@ public sealed class CardanoNativeScript {
         public constructor(scripts: List<CardanoNativeScript>) : this(scripts.toList(), true)
 
         /**
-         * Iteratively converts this `script_all` AST into `[1, [ * native_script ]]`.
+         * Iteratively converts this `script_all` AST into a slice-locked `[1, [ * native_script ]]` CBOR array.
          *
-         * @return CBOR array representing `script_all`.
+         * @return Slice-locked CBOR array representing `script_all`.
          */
-        override fun toDataItem(): CborArray = encodeNativeScriptIterative(this)
+        override fun toDataItem(): CborArray = toSliceLockedDataItem(this)
 
         /**
          * Iteratively compares this `script_all` AST to [other] for structural equality over `scripts`.
@@ -1026,11 +1114,11 @@ public sealed class CardanoNativeScript {
         public constructor(scripts: List<CardanoNativeScript>) : this(scripts.toList(), true)
 
         /**
-         * Iteratively converts this `script_any` AST into `[2, [ * native_script ]]`.
+         * Iteratively converts this `script_any` AST into a slice-locked `[2, [ * native_script ]]` CBOR array.
          *
-         * @return CBOR array representing `script_any`.
+         * @return Slice-locked CBOR array representing `script_any`.
          */
-        override fun toDataItem(): CborArray = encodeNativeScriptIterative(this)
+        override fun toDataItem(): CborArray = toSliceLockedDataItem(this)
 
         /**
          * Iteratively compares this `script_any` AST to [other] for structural equality over `scripts`.
@@ -1079,11 +1167,11 @@ public sealed class CardanoNativeScript {
         ) : this(requiredCount, scripts.toList(), true)
 
         /**
-         * Iteratively converts this `script_n_of_k` AST into `[3, requiredCount, [ * native_script ]]`.
+         * Iteratively converts this `script_n_of_k` AST into a slice-locked `[3, requiredCount, [ * native_script ]]` CBOR array.
          *
-         * @return CBOR array representing `script_n_of_k`.
+         * @return Slice-locked CBOR array representing `script_n_of_k`.
          */
-        override fun toDataItem(): CborArray = encodeNativeScriptIterative(this)
+        override fun toDataItem(): CborArray = toSliceLockedDataItem(this)
 
         /**
          * Iteratively compares this `script_n_of_k` AST to [other] by [requiredCount] and child [scripts].
@@ -1125,11 +1213,11 @@ public sealed class CardanoNativeScript {
             get() = slot.toULong()
 
         /**
-         * Converts this timelock script to `[4, slotU64]`.
+         * Converts this timelock script to a slice-locked `[4, slotU64]` CBOR array.
          *
-         * @return 2-element CBOR array representing `script_invalid_before`.
+         * @return 2-element slice-locked CBOR array representing `script_invalid_before`.
          */
-        override fun toDataItem(): CborArray = CborArray(mutableListOf(CborInteger(4), CborInteger(slotU64)))
+        override fun toDataItem(): CborArray = toSliceLockedDataItem(this)
 
         /**
          * Compares this `script_invalid_before` timelock to [other] by [slot].
@@ -1177,11 +1265,11 @@ public sealed class CardanoNativeScript {
             get() = slot.toULong()
 
         /**
-         * Converts this timelock script to `[5, slotU64]`.
+         * Converts this timelock script to a slice-locked `[5, slotU64]` CBOR array.
          *
-         * @return 2-element CBOR array representing `script_invalid_hereafter`.
+         * @return 2-element slice-locked CBOR array representing `script_invalid_hereafter`.
          */
-        override fun toDataItem(): CborArray = CborArray(mutableListOf(CborInteger(5), CborInteger(slotU64)))
+        override fun toDataItem(): CborArray = toSliceLockedDataItem(this)
 
         /**
          * Compares this `script_invalid_hereafter` timelock to [other] by [slot].
@@ -1224,11 +1312,11 @@ public sealed class CardanoNativeScript {
         public val credential: CardanoCredential,
     ) : CardanoNativeScript() {
         /**
-         * Converts this guard script to `[6, credential]`.
+         * Converts this guard script to a slice-locked `[6, credential]` CBOR array.
          *
-         * @return 2-element CBOR array representing `script_require_guard`.
+         * @return 2-element slice-locked CBOR array representing `script_require_guard`.
          */
-        override fun toDataItem(): CborArray = CborArray(mutableListOf(CborInteger(6), credential.toDataItem()))
+        override fun toDataItem(): CborArray = toSliceLockedDataItem(this)
 
         /**
          * Compares this `script_require_guard` node to [other] by [credential].
@@ -1246,21 +1334,72 @@ public sealed class CardanoNativeScript {
         override fun hashCode(): Int = 31 * 6 + credential.hashCode()
     }
 
-    /** Factory and iterative decoding helpers for [CardanoNativeScript]. */
+    /** Factory, streaming codecs, and iterative decoding helpers for [CardanoNativeScript]. */
     public companion object {
+        private const val MAX_POOLED_ENCODE_STACK: Int = 16_384
+        private const val BUFFER_STAGE_BYTES: Int = 4096
+
+        private val NATIVE_SCRIPT_LAZY_DATA_ITEM_CONFIG: CborDecoderConfig =
+            CborDecoderConfig(
+                duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_ALL,
+                allowIndefiniteLength = true,
+                validateBignumTags = false,
+                maxNestingDepth = Int.MAX_VALUE,
+                mapKeyTracking = MapKeyTracking.NONE,
+                streamConstraints = CborStreamConstraints.UNBOUNDED,
+            )
+
+        private class NativeScriptStreamingCodec(
+            private val boundEra: CardanoEra?,
+        ) : StreamingCborItemCodec<CardanoNativeScript> {
+            override fun decode(item: CborDataItem): CardanoNativeScript =
+                fromDataItem(item, boundEra ?: CardanoEra.DIJKSTRA)
+
+            override fun encode(value: CardanoNativeScript): CborDataItem = value.toDataItem()
+
+            override fun streamingDecoderConfig(
+                base: CborDecoderConfig,
+                maxMessageBytes: Long,
+            ): CborDecoderConfig = KeepRaw.constrainMaxMessageBytes(base, maxMessageBytes)
+
+            override fun readStreamingBlocking(
+                parser: CborParser,
+                eraOverride: CardanoEra?,
+            ): CardanoNativeScript = readFromBlocking(parser, boundEra ?: eraOverride ?: CardanoEra.DIJKSTRA)
+
+            override fun encodeDirectToByteArray(
+                value: CardanoNativeScript,
+                era: CardanoEra,
+            ): ByteArray = value.encodeToByteArray()
+        }
+
+        private val ERA_CODECS: Array<CborItemCodec<CardanoNativeScript>> =
+            Array(CardanoEra.entries.size) { ordinal -> NativeScriptStreamingCodec(CardanoEra.entries[ordinal]) }
+
+        /**
+         * Shared streaming [CborItemCodec] for [CardanoNativeScript] that decodes tokens directly via
+         * [CborParser] (honoring the caller's era when dispatched through [KeepRaw] or
+         * [CardanoCbor][technology.westberg.kotlinx.cbor.cardano.CardanoCbor] and defaulting to
+         * [CardanoEra.DIJKSTRA] otherwise) and encodes canonical wire bytes directly without intermediate
+         * [CborArray] allocation.
+         */
+        @JvmField
+        public val CODEC: CborItemCodec<CardanoNativeScript> = NativeScriptStreamingCodec(null)
+
+        /**
+         * Returns a streaming [CborItemCodec] for [CardanoNativeScript] bound to [era].
+         *
+         * @param era Target Cardano ledger era governing variant availability (such as tag `6` [RequireGuard]).
+         * @return Preallocated streaming [CborItemCodec] for [CardanoNativeScript].
+         */
+        @JvmStatic
+        public fun codecFor(era: CardanoEra): CborItemCodec<CardanoNativeScript> = ERA_CODECS[era.ordinal]
+
         private class DecodeFrame(
             val kind: Int,
             val requiredCount: Long,
             val rawChildren: CborArray,
             val decodedChildren: ArrayList<CardanoNativeScript>,
-            var nextIndex: Int = 0,
-        )
-
-        private class EncodeFrame(
-            val kind: Int,
-            val requiredCount: Long,
-            val children: List<CardanoNativeScript>,
-            val encodedChildren: MutableList<CborDataItem>,
             var nextIndex: Int = 0,
         )
 
@@ -1271,6 +1410,394 @@ public sealed class CardanoNativeScript {
             var nextIndex: Int = 0,
             var listHash: Int = 1,
         )
+
+        private class NativeScriptEncodeScratch {
+            var inUse: Boolean = false
+            var lists: Array<List<CardanoNativeScript>?> = arrayOfNulls(64)
+            var nextIndices: IntArray = IntArray(64)
+            val stageBuf: ByteArray = ByteArray(BUFFER_STAGE_BYTES)
+
+            fun push(
+                depth: Int,
+                children: List<CardanoNativeScript>,
+                nextIndex: Int,
+            ): Int {
+                if (depth == lists.size) {
+                    val newCap = lists.size * 2
+                    lists = lists.copyOf(newCap)
+                    nextIndices = nextIndices.copyOf(newCap)
+                }
+                lists[depth] = children
+                nextIndices[depth] = nextIndex
+                return depth + 1
+            }
+
+            fun release(usedDepth: Int) {
+                if (usedDepth > 0) {
+                    java.util.Arrays.fill(lists, 0, usedDepth, null)
+                }
+                if (lists.size > MAX_POOLED_ENCODE_STACK) {
+                    lists = arrayOfNulls(64)
+                    nextIndices = IntArray(64)
+                }
+                inUse = false
+            }
+        }
+
+        private val ENCODE_SCRATCH_POOL: ThreadLocal<NativeScriptEncodeScratch> =
+            ThreadLocal.withInitial { NativeScriptEncodeScratch() }
+
+        private fun acquireEncodeScratch(): NativeScriptEncodeScratch {
+            val candidate = ENCODE_SCRATCH_POOL.get()
+            val scratch = if (!candidate.inUse) candidate else NativeScriptEncodeScratch()
+            scratch.inUse = true
+            return scratch
+        }
+
+        /**
+         * Decodes a complete `native_script` payload directly from [bytes] via [CborParser] under [era] rules
+         * without allocating intermediate [CborArray] trees.
+         *
+         * @param bytes Complete CBOR-encoded `native_script` bytes.
+         * @param era Target ledger era governing variant availability (defaults to [CardanoEra.DIJKSTRA]).
+         * @return Decoded [CardanoNativeScript].
+         * @throws CborException If [bytes] is malformed, has trailing bytes, exceeds limits, or violates [era] rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decode(
+            bytes: ByteArray,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): CardanoNativeScript = CardanoStreamDecoders.decodeNativeScriptBytes(bytes, era)
+
+        /**
+         * Decodes a complete `native_script` payload directly from [bytes] under explicit [config], [era],
+         * and [maxMessageBytes].
+         *
+         * @param bytes Complete CBOR-encoded `native_script` bytes.
+         * @param config Custom [CborDecoderConfig] governing CBOR token parsing.
+         * @param era Target ledger era governing variant availability (defaults to [CardanoEra.DIJKSTRA]).
+         * @param maxMessageBytes Maximum permitted message size in bytes (must be `>= 0`).
+         * @return Decoded [CardanoNativeScript].
+         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
+         * @throws CborException If [bytes] exceeds [maxMessageBytes], is malformed, has trailing bytes, or violates [era] rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decode(
+            bytes: ByteArray,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): CardanoNativeScript = CardanoStreamDecoders.decodeNativeScriptBytes(bytes, era, config, maxMessageBytes)
+
+        /**
+         * Decodes a complete `native_script` payload directly from [buffer] under [era] rules, advancing
+         * `buffer.position()` to `buffer.limit()` and restoring the cursor on failure.
+         *
+         * @param buffer Readable buffer containing a complete CBOR-encoded `native_script`.
+         * @param era Target ledger era governing variant availability (defaults to [CardanoEra.DIJKSTRA]).
+         * @return Decoded [CardanoNativeScript].
+         * @throws CborException If [buffer] is malformed, has trailing bytes, exceeds limits, or violates [era] rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decode(
+            buffer: LongByteBuffer,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): CardanoNativeScript = CardanoStreamDecoders.decodeNativeScriptBuffer(buffer, era)
+
+        /**
+         * Decodes a complete `native_script` payload directly from [buffer] under explicit [config], [era],
+         * and [maxMessageBytes], advancing `buffer.position()` to `buffer.limit()` and restoring the cursor on failure.
+         *
+         * @param buffer Readable buffer containing a complete CBOR-encoded `native_script`.
+         * @param config Custom [CborDecoderConfig] governing CBOR token parsing.
+         * @param era Target ledger era governing variant availability (defaults to [CardanoEra.DIJKSTRA]).
+         * @param maxMessageBytes Maximum permitted message size in bytes (must be `>= 0`).
+         * @return Decoded [CardanoNativeScript].
+         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
+         * @throws CborException If [buffer] exceeds [maxMessageBytes], is malformed, has trailing bytes, or violates [era] rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decode(
+            buffer: LongByteBuffer,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): CardanoNativeScript = CardanoStreamDecoders.decodeNativeScriptBuffer(buffer, era, config, maxMessageBytes)
+
+        /**
+         * Decodes the first `native_script` item from [bytes] under [era] rules, ignoring trailing bytes.
+         *
+         * @param bytes CBOR bytes starting with an encoded `native_script`.
+         * @param era Target ledger era governing variant availability (defaults to [CardanoEra.DIJKSTRA]).
+         * @return Decoded [CardanoNativeScript].
+         * @throws CborException If the leading item is malformed, exceeds limits, or violates [era] rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirst(
+            bytes: ByteArray,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): CardanoNativeScript = CardanoStreamDecoders.decodeNativeScriptBytes(bytes, era, requireFullInput = false)
+
+        /**
+         * Decodes the first `native_script` item from [bytes] under explicit [config], [era], and [maxMessageBytes],
+         * ignoring trailing bytes.
+         *
+         * @param bytes CBOR bytes starting with an encoded `native_script`.
+         * @param config Custom [CborDecoderConfig] governing CBOR token parsing.
+         * @param era Target ledger era governing variant availability (defaults to [CardanoEra.DIJKSTRA]).
+         * @param maxMessageBytes Maximum permitted item size in bytes (must be `>= 0`).
+         * @return Decoded [CardanoNativeScript].
+         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
+         * @throws CborException If the leading item exceeds [maxMessageBytes], is malformed, or violates [era] rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirst(
+            bytes: ByteArray,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): CardanoNativeScript =
+            CardanoStreamDecoders.decodeNativeScriptBytes(bytes, era, config, maxMessageBytes, requireFullInput = false)
+
+        /**
+         * Decodes the first `native_script` item from [buffer] under [era] rules, advancing `buffer.position()`
+         * past the consumed script while leaving trailing bytes unread.
+         *
+         * @param buffer Readable buffer starting with an encoded `native_script`.
+         * @param era Target ledger era governing variant availability (defaults to [CardanoEra.DIJKSTRA]).
+         * @return Decoded [CardanoNativeScript].
+         * @throws CborException If the leading item is malformed, exceeds limits, or violates [era] rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirst(
+            buffer: LongByteBuffer,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): CardanoNativeScript = CardanoStreamDecoders.decodeNativeScriptBuffer(buffer, era, requireFullInput = false)
+
+        /**
+         * Decodes the first `native_script` item from [buffer] under explicit [config], [era], and [maxMessageBytes],
+         * advancing `buffer.position()` past the consumed script while leaving trailing bytes unread.
+         *
+         * @param buffer Readable buffer starting with an encoded `native_script`.
+         * @param config Custom [CborDecoderConfig] governing CBOR token parsing.
+         * @param era Target ledger era governing variant availability (defaults to [CardanoEra.DIJKSTRA]).
+         * @param maxMessageBytes Maximum permitted item size in bytes (must be `>= 0`).
+         * @return Decoded [CardanoNativeScript].
+         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
+         * @throws CborException If the leading item exceeds [maxMessageBytes], is malformed, or violates [era] rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirst(
+            buffer: LongByteBuffer,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): CardanoNativeScript =
+            CardanoStreamDecoders.decodeNativeScriptBuffer(buffer, era, config, maxMessageBytes, requireFullInput = false)
+
+        /**
+         * Decodes a complete `native_script` payload from [bytes] under [era] rules while retaining the exact
+         * wire slice in [KeepRaw].
+         *
+         * @param bytes Complete CBOR-encoded `native_script` bytes.
+         * @param era Target ledger era governing variant availability (defaults to [CardanoEra.DIJKSTRA]).
+         * @return [KeepRaw] holding the decoded [CardanoNativeScript] and a defensive copy of [bytes].
+         * @throws CborException If [bytes] is malformed, has trailing bytes, exceeds limits, or violates [era] rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeKeepRaw(
+            bytes: ByteArray,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): KeepRaw<CardanoNativeScript> = KeepRaw.decodeFull(bytes, era, codecFor(era))
+
+        /**
+         * Decodes a complete `native_script` payload from [bytes] under explicit [config], [era], and
+         * [maxMessageBytes], retaining the exact wire slice in [KeepRaw].
+         *
+         * @param bytes Complete CBOR-encoded `native_script` bytes.
+         * @param config Custom [CborDecoderConfig] governing CBOR token parsing.
+         * @param era Target ledger era governing variant availability (defaults to [CardanoEra.DIJKSTRA]).
+         * @param maxMessageBytes Maximum permitted payload size in bytes (must be `>= 0`).
+         * @return [KeepRaw] holding the decoded [CardanoNativeScript] and a defensive copy of [bytes].
+         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
+         * @throws CborException If [bytes] exceeds [maxMessageBytes], is malformed, has trailing bytes, or violates [era] rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeKeepRaw(
+            bytes: ByteArray,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<CardanoNativeScript> = KeepRaw.decodeFull(bytes, config, maxMessageBytes, codecFor(era))
+
+        /**
+         * Decodes a complete `native_script` payload from [buffer] under [era] rules while retaining the exact
+         * consumed wire slice in [KeepRaw].
+         *
+         * @param buffer Readable buffer containing a complete CBOR-encoded `native_script`.
+         * @param era Target ledger era governing variant availability (defaults to [CardanoEra.DIJKSTRA]).
+         * @return [KeepRaw] holding the decoded [CardanoNativeScript] and the consumed wire bytes.
+         * @throws CborException If [buffer] is malformed, has trailing bytes, exceeds limits or `Int.MAX_VALUE`, or violates [era] rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeKeepRaw(
+            buffer: LongByteBuffer,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): KeepRaw<CardanoNativeScript> = KeepRaw.decodeFull(buffer, era, codecFor(era))
+
+        /**
+         * Decodes a complete `native_script` payload from [buffer] under explicit [config], [era], and
+         * [maxMessageBytes], retaining the exact consumed wire slice in [KeepRaw].
+         *
+         * @param buffer Readable buffer containing a complete CBOR-encoded `native_script`.
+         * @param config Custom [CborDecoderConfig] governing CBOR token parsing.
+         * @param era Target ledger era governing variant availability (defaults to [CardanoEra.DIJKSTRA]).
+         * @param maxMessageBytes Maximum permitted payload size in bytes (must be `>= 0`).
+         * @return [KeepRaw] holding the decoded [CardanoNativeScript] and the consumed wire bytes.
+         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
+         * @throws CborException If [buffer] exceeds [maxMessageBytes] or `Int.MAX_VALUE`, is malformed, has trailing bytes, or violates [era] rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeKeepRaw(
+            buffer: LongByteBuffer,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<CardanoNativeScript> = KeepRaw.decodeFull(buffer, config, maxMessageBytes, codecFor(era))
+
+        /**
+         * Decodes the first `native_script` item from [bytes] under [era] rules, ignoring trailing bytes and
+         * retaining the consumed prefix in [KeepRaw].
+         *
+         * @param bytes CBOR bytes starting with an encoded `native_script`.
+         * @param era Target ledger era governing variant availability (defaults to [CardanoEra.DIJKSTRA]).
+         * @return [KeepRaw] holding the decoded [CardanoNativeScript] and the consumed wire prefix.
+         * @throws CborException If the leading item is malformed, exceeds limits, or violates [era] rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirstKeepRaw(
+            bytes: ByteArray,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): KeepRaw<CardanoNativeScript> = KeepRaw.decodeFirst(bytes, era, codecFor(era))
+
+        /**
+         * Decodes the first `native_script` item from [bytes] under explicit [config], [era], and [maxMessageBytes],
+         * ignoring trailing bytes and retaining the consumed prefix in [KeepRaw].
+         *
+         * @param bytes CBOR bytes starting with an encoded `native_script`.
+         * @param config Custom [CborDecoderConfig] governing CBOR token parsing.
+         * @param era Target ledger era governing variant availability (defaults to [CardanoEra.DIJKSTRA]).
+         * @param maxMessageBytes Maximum permitted item size in bytes (must be `>= 0`).
+         * @return [KeepRaw] holding the decoded [CardanoNativeScript] and the consumed wire prefix.
+         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
+         * @throws CborException If the leading item exceeds [maxMessageBytes] or `Int.MAX_VALUE`, is malformed, or violates [era] rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirstKeepRaw(
+            bytes: ByteArray,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<CardanoNativeScript> = KeepRaw.decodeFirst(bytes, config, maxMessageBytes, codecFor(era))
+
+        /**
+         * Decodes the first `native_script` item from [buffer] under [era] rules, advancing `buffer.position()`
+         * past the consumed script and retaining the consumed slice in [KeepRaw].
+         *
+         * @param buffer Readable buffer starting with an encoded `native_script`.
+         * @param era Target ledger era governing variant availability (defaults to [CardanoEra.DIJKSTRA]).
+         * @return [KeepRaw] holding the decoded [CardanoNativeScript] and the consumed wire slice.
+         * @throws CborException If the leading item is malformed, exceeds limits or `Int.MAX_VALUE`, or violates [era] rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirstKeepRaw(
+            buffer: LongByteBuffer,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): KeepRaw<CardanoNativeScript> = KeepRaw.decodeFirst(buffer, era, codecFor(era))
+
+        /**
+         * Decodes the first `native_script` item from [buffer] under explicit [config], [era], and [maxMessageBytes],
+         * advancing `buffer.position()` past the consumed script and retaining the consumed slice in [KeepRaw].
+         *
+         * @param buffer Readable buffer starting with an encoded `native_script`.
+         * @param config Custom [CborDecoderConfig] governing CBOR token parsing.
+         * @param era Target ledger era governing variant availability (defaults to [CardanoEra.DIJKSTRA]).
+         * @param maxMessageBytes Maximum permitted item size in bytes (must be `>= 0`).
+         * @return [KeepRaw] holding the decoded [CardanoNativeScript] and the consumed wire slice.
+         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
+         * @throws CborException If the leading item exceeds [maxMessageBytes] or `Int.MAX_VALUE`, is malformed, or violates [era] rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirstKeepRaw(
+            buffer: LongByteBuffer,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<CardanoNativeScript> = KeepRaw.decodeFirst(buffer, config, maxMessageBytes, codecFor(era))
+
+        /**
+         * Synchronously reads the next [CardanoNativeScript] item from [parser] as a streaming token sequence
+         * under [era] rules without building intermediate [CborArray] trees.
+         *
+         * @param parser Streaming CBOR token parser positioned before a `native_script` item.
+         * @param era Target ledger era governing variant availability (defaults to [CardanoEra.DIJKSTRA]).
+         * @return Decoded [CardanoNativeScript].
+         * @throws CborException If the token stream is empty, truncated, malformed, or violates [era] rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun readFromBlocking(
+            parser: CborParser,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): CardanoNativeScript = CardanoStreamDecoders.readNativeScriptFromBlocking(parser, era)
+
+        /**
+         * Reads the next [CardanoNativeScript] item from [parser] as a streaming token sequence under [era]
+         * rules without building intermediate [CborArray] trees.
+         *
+         * @param parser Streaming CBOR token parser positioned before a `native_script` item.
+         * @param era Target ledger era governing variant availability (defaults to [CardanoEra.DIJKSTRA]).
+         * @return Decoded [CardanoNativeScript].
+         * @throws CborException If the token stream is empty, truncated, malformed, or violates [era] rules.
+         */
+        @Throws(CborException::class)
+        public suspend fun readFrom(
+            parser: CborParser,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): CardanoNativeScript = CardanoStreamDecoders.readNativeScriptFromSuspend(parser, era)
 
         /**
          * Iteratively decodes a `native_script` [CborDataItem] under [era] rules without recursion stack overflow.
@@ -1289,6 +1816,10 @@ public sealed class CardanoNativeScript {
             item: CborDataItem,
             era: CardanoEra = CardanoEra.DIJKSTRA,
         ): CardanoNativeScript {
+            if (Cbor.isRawSliceLocked(item)) {
+                val raw = Cbor.encodeToByteArray(item)
+                return decode(raw, NATIVE_SCRIPT_LAZY_DATA_ITEM_CONFIG, era, Long.MAX_VALUE)
+            }
             val stack = ArrayDeque<DecodeFrame>()
             var current: CborDataItem = item
             while (true) {
@@ -1298,13 +1829,13 @@ public sealed class CardanoNativeScript {
                     when (tag) {
                         0 -> {
                             requireArity(arr, 2, "script_pubkey")
-                            PubKey(requireBytes(arr[1], "script_pubkey.addrKeyHash", expectedSize = 28))
+                            PubKey.trusted(requireBytes(arr[1], "script_pubkey.addrKeyHash", expectedSize = 28))
                         }
                         1 -> {
                             requireArity(arr, 2, "script_all")
                             val rawChildren = requireArray(arr[1], "script_all.scripts")
                             if (rawChildren.isEmpty()) {
-                                All(emptyList())
+                                All.trusted(emptyList())
                             } else {
                                 stack.addLast(DecodeFrame(1, 0L, rawChildren, ArrayList(rawChildren.size), nextIndex = 1))
                                 current = rawChildren[0]
@@ -1315,7 +1846,7 @@ public sealed class CardanoNativeScript {
                             requireArity(arr, 2, "script_any")
                             val rawChildren = requireArray(arr[1], "script_any.scripts")
                             if (rawChildren.isEmpty()) {
-                                AnyScript(emptyList())
+                                AnyScript.trusted(emptyList())
                             } else {
                                 stack.addLast(DecodeFrame(2, 0L, rawChildren, ArrayList(rawChildren.size), nextIndex = 1))
                                 current = rawChildren[0]
@@ -1331,7 +1862,7 @@ public sealed class CardanoNativeScript {
                             }
                             val rawChildren = requireArray(arr[2], "script_n_of_k.scripts")
                             if (rawChildren.isEmpty()) {
-                                NOfK(nVal.toLong(), emptyList())
+                                NOfK.trusted(nVal.toLong(), emptyList())
                             } else {
                                 stack.addLast(DecodeFrame(3, nVal.toLong(), rawChildren, ArrayList(rawChildren.size), nextIndex = 1))
                                 current = rawChildren[0]
@@ -1367,79 +1898,553 @@ public sealed class CardanoNativeScript {
                     stack.removeLast()
                     completed =
                         when (parent.kind) {
-                            1 -> All(parent.decodedChildren)
-                            2 -> AnyScript(parent.decodedChildren)
-                            else -> NOfK(parent.requiredCount, parent.decodedChildren)
+                            1 -> All.trusted(parent.decodedChildren)
+                            2 -> AnyScript.trusted(parent.decodedChildren)
+                            else -> NOfK.trusted(parent.requiredCount, parent.decodedChildren)
                         }
                 }
             }
         }
 
         @JvmSynthetic
-        internal fun encodeNativeScriptIterative(root: CardanoNativeScript): CborArray {
-            val stack = ArrayDeque<EncodeFrame>()
+        internal fun toSliceLockedDataItem(root: CardanoNativeScript): CborArray =
+            Cbor.decodeLazyFull(encodeNativeScriptToByteArray(root), NATIVE_SCRIPT_LAZY_DATA_ITEM_CONFIG) as CborArray
+
+        @JvmSynthetic
+        internal fun encodeNativeScriptToByteArray(root: CardanoNativeScript): ByteArray {
+            val scratch = acquireEncodeScratch()
+            var maxDepthUsed = 0
+            try {
+                val totalLong = computeEncodedLengthIterative(root, scratch).also { maxDepthUsed = it.second }.first
+                if (totalLong > Int.MAX_VALUE.toLong()) {
+                    throw CborException("Encoded CardanoNativeScript length ($totalLong bytes) exceeds ByteArray capacity (${Int.MAX_VALUE})")
+                }
+                val out = ByteArray(totalLong.toInt())
+                val writtenDepth = writeEncodedBytesIterative(root, out, scratch)
+                if (writtenDepth > maxDepthUsed) maxDepthUsed = writtenDepth
+                return out
+            } finally {
+                scratch.release(maxDepthUsed)
+            }
+        }
+
+        @JvmSynthetic
+        internal fun encodeNativeScriptToBuffer(
+            root: CardanoNativeScript,
+            buffer: LongByteBuffer?,
+        ): LongByteBuffer {
+            if (buffer == null) {
+                return LongByteBuffer.wrap(encodeNativeScriptToByteArray(root))
+            }
+            if (buffer.isReadOnly) {
+                throw UnsupportedOperationException("Target LongByteBuffer is read-only")
+            }
+            val scratch = acquireEncodeScratch()
+            var maxDepthUsed = 0
+            try {
+                val (totalBytes, lenDepth) = computeEncodedLengthIterative(root, scratch)
+                maxDepthUsed = lenDepth
+                if (buffer.remaining() < totalBytes) {
+                    throw CborException(
+                        "Insufficient space in destination LongByteBuffer for CardanoNativeScript: need $totalBytes bytes, remaining ${buffer.remaining()}",
+                    )
+                }
+                val streamDepth = streamEncodedBytesToBufferIterative(root, buffer, scratch)
+                if (streamDepth > maxDepthUsed) maxDepthUsed = streamDepth
+                return buffer
+            } finally {
+                scratch.release(maxDepthUsed)
+            }
+        }
+
+        private fun computeEncodedLengthIterative(
+            root: CardanoNativeScript,
+            scratch: NativeScriptEncodeScratch,
+        ): Pair<Long, Int> {
+            var total = 0L
+            var depth = 0
+            var maxDepth = 0
             var current: CardanoNativeScript = root
             while (true) {
-                var completed: CborArray =
+                val children: List<CardanoNativeScript>? =
                     when (current) {
+                        is PubKey -> {
+                            total += 32L
+                            null
+                        }
+                        is RequireGuard -> {
+                            total += 34L
+                            null
+                        }
+                        is InvalidBefore -> {
+                            total += 2L + cborUintSize(current.slot)
+                            null
+                        }
+                        is InvalidHereafter -> {
+                            total += 2L + cborUintSize(current.slot)
+                            null
+                        }
                         is All -> {
-                            if (current.scripts.isEmpty()) {
-                                CborArray(mutableListOf(CborInteger(1), CborArray()))
+                            val list = current.scripts
+                            total += 2L + cborUintSize(list.size.toLong())
+                            list
+                        }
+                        is AnyScript -> {
+                            val list = current.scripts
+                            total += 2L + cborUintSize(list.size.toLong())
+                            list
+                        }
+                        is NOfK -> {
+                            val list = current.scripts
+                            total += 2L + cborInt64Size(current.requiredCount) + cborUintSize(list.size.toLong())
+                            list
+                        }
+                    }
+                if (children != null && children.isNotEmpty()) {
+                    if (children.size > 1) {
+                        depth = scratch.push(depth, children, 1)
+                        if (depth > maxDepth) maxDepth = depth
+                    }
+                    current = children[0]
+                    continue
+                }
+                if (depth == 0) return total to maxDepth
+                val top = depth - 1
+                val parentList = scratch.lists[top]!!
+                val nextIdx = scratch.nextIndices[top]
+                current = parentList[nextIdx]
+                if (nextIdx + 1 < parentList.size) {
+                    scratch.nextIndices[top] = nextIdx + 1
+                } else {
+                    scratch.lists[top] = null
+                    depth = top
+                }
+            }
+        }
+
+        private fun writeEncodedBytesIterative(
+            root: CardanoNativeScript,
+            out: ByteArray,
+            scratch: NativeScriptEncodeScratch,
+        ): Int {
+            var pos = 0
+            var depth = 0
+            var maxDepth = 0
+            var current: CardanoNativeScript = root
+            while (true) {
+                pos = writeNodeBytesStep(current, out, pos)
+                val children = nodeChildrenOrNull(current)
+                if (children != null && children.isNotEmpty()) {
+                    if (children.size > 1) {
+                        depth = scratch.push(depth, children, 1)
+                        if (depth > maxDepth) maxDepth = depth
+                    }
+                    current = children[0]
+                    continue
+                }
+                if (depth == 0) return maxDepth
+                val top = depth - 1
+                val parentList = scratch.lists[top]!!
+                val nextIdx = scratch.nextIndices[top]
+                current = parentList[nextIdx]
+                if (nextIdx + 1 < parentList.size) {
+                    scratch.nextIndices[top] = nextIdx + 1
+                } else {
+                    scratch.lists[top] = null
+                    depth = top
+                }
+            }
+        }
+
+        private fun streamEncodedBytesToBufferIterative(
+            root: CardanoNativeScript,
+            buffer: LongByteBuffer,
+            scratch: NativeScriptEncodeScratch,
+        ): Int {
+            val stage = scratch.stageBuf
+            var stagePos = 0
+            var depth = 0
+            var maxDepth = 0
+            var current: CardanoNativeScript = root
+            while (true) {
+                if (stagePos > stage.size - 64) {
+                    buffer.put(stage, 0, stagePos)
+                    stagePos = 0
+                }
+                stagePos = writeNodeBytesStep(current, stage, stagePos)
+                val children = nodeChildrenOrNull(current)
+                if (children != null && children.isNotEmpty()) {
+                    if (children.size > 1) {
+                        depth = scratch.push(depth, children, 1)
+                        if (depth > maxDepth) maxDepth = depth
+                    }
+                    current = children[0]
+                    continue
+                }
+                if (depth == 0) {
+                    if (stagePos > 0) {
+                        buffer.put(stage, 0, stagePos)
+                    }
+                    return maxDepth
+                }
+                val top = depth - 1
+                val parentList = scratch.lists[top]!!
+                val nextIdx = scratch.nextIndices[top]
+                current = parentList[nextIdx]
+                if (nextIdx + 1 < parentList.size) {
+                    scratch.nextIndices[top] = nextIdx + 1
+                } else {
+                    scratch.lists[top] = null
+                    depth = top
+                }
+            }
+        }
+
+        private fun nodeChildrenOrNull(node: CardanoNativeScript): List<CardanoNativeScript>? =
+            when (node) {
+                is All -> node.scripts
+                is AnyScript -> node.scripts
+                is NOfK -> node.scripts
+                else -> null
+            }
+
+        private fun writeNodeBytesStep(
+            node: CardanoNativeScript,
+            out: ByteArray,
+            pos: Int,
+        ): Int =
+            when (node) {
+                is PubKey -> {
+                    out[pos] = 0x82.toByte()
+                    out[pos + 1] = 0x00
+                    out[pos + 2] = 0x58
+                    out[pos + 3] = 0x1c
+                    System.arraycopy(node.internalKeyHashBytes(), 0, out, pos + 4, 28)
+                    pos + 32
+                }
+                is RequireGuard -> {
+                    val cred = node.credential
+                    out[pos] = 0x82.toByte()
+                    out[pos + 1] = 0x06
+                    out[pos + 2] = 0x82.toByte()
+                    out[pos + 3] = cred.tag.toByte()
+                    out[pos + 4] = 0x58
+                    out[pos + 5] = 0x1c
+                    System.arraycopy(cred.internalHashBytes(), 0, out, pos + 6, 28)
+                    pos + 34
+                }
+                is InvalidBefore -> {
+                    out[pos] = 0x82.toByte()
+                    out[pos + 1] = 0x04
+                    putCborHeader(out, pos + 2, 0x00, node.slot)
+                }
+                is InvalidHereafter -> {
+                    out[pos] = 0x82.toByte()
+                    out[pos + 1] = 0x05
+                    putCborHeader(out, pos + 2, 0x00, node.slot)
+                }
+                is All -> {
+                    out[pos] = 0x82.toByte()
+                    out[pos + 1] = 0x01
+                    putCborHeader(out, pos + 2, 0x80, node.scripts.size.toLong())
+                }
+                is AnyScript -> {
+                    out[pos] = 0x82.toByte()
+                    out[pos + 1] = 0x02
+                    putCborHeader(out, pos + 2, 0x80, node.scripts.size.toLong())
+                }
+                is NOfK -> {
+                    out[pos] = 0x83.toByte()
+                    out[pos + 1] = 0x03
+                    val afterReq = putCborInt64(out, pos + 2, node.requiredCount)
+                    putCborHeader(out, afterReq, 0x80, node.scripts.size.toLong())
+                }
+            }
+
+        private fun cborUintSize(unsignedBits: Long): Int =
+            when {
+                unsignedBits < 0L -> 9
+                unsignedBits < 24L -> 1
+                unsignedBits <= 0xffL -> 2
+                unsignedBits <= 0xffffL -> 3
+                unsignedBits <= 0xffff_ffffL -> 5
+                else -> 9
+            }
+
+        private fun cborInt64Size(value: Long): Int =
+            if (value >= 0L) cborUintSize(value) else cborUintSize(value.inv())
+
+        private fun putCborInt64(
+            out: ByteArray,
+            pos: Int,
+            value: Long,
+        ): Int =
+            if (value >= 0L) {
+                putCborHeader(out, pos, 0x00, value)
+            } else {
+                putCborHeader(out, pos, 0x20, value.inv())
+            }
+
+        private fun putCborHeader(
+            out: ByteArray,
+            pos: Int,
+            majorBits: Int,
+            unsignedBits: Long,
+        ): Int =
+            when {
+                unsignedBits in 0L..23L -> {
+                    out[pos] = (majorBits or unsignedBits.toInt()).toByte()
+                    pos + 1
+                }
+                unsignedBits in 24L..0xffL -> {
+                    out[pos] = (majorBits or 24).toByte()
+                    out[pos + 1] = unsignedBits.toByte()
+                    pos + 2
+                }
+                unsignedBits in 0x100L..0xffffL -> {
+                    out[pos] = (majorBits or 25).toByte()
+                    val v = unsignedBits.toInt()
+                    out[pos + 1] = (v ushr 8).toByte()
+                    out[pos + 2] = v.toByte()
+                    pos + 3
+                }
+                unsignedBits in 0x1_0000L..0xffff_ffffL -> {
+                    out[pos] = (majorBits or 26).toByte()
+                    val v = unsignedBits.toInt()
+                    out[pos + 1] = (v ushr 24).toByte()
+                    out[pos + 2] = (v ushr 16).toByte()
+                    out[pos + 3] = (v ushr 8).toByte()
+                    out[pos + 4] = v.toByte()
+                    pos + 5
+                }
+                else -> {
+                    out[pos] = (majorBits or 27).toByte()
+                    out[pos + 1] = (unsignedBits ushr 56).toByte()
+                    out[pos + 2] = (unsignedBits ushr 48).toByte()
+                    out[pos + 3] = (unsignedBits ushr 40).toByte()
+                    out[pos + 4] = (unsignedBits ushr 32).toByte()
+                    out[pos + 5] = (unsignedBits ushr 24).toByte()
+                    out[pos + 6] = (unsignedBits ushr 16).toByte()
+                    out[pos + 7] = (unsignedBits ushr 8).toByte()
+                    out[pos + 8] = unsignedBits.toByte()
+                    pos + 9
+                }
+            }
+
+        private fun writeNativeScriptBlockingIterative(
+            root: CardanoNativeScript,
+            generator: CborGenerator,
+        ) {
+            val scratch = acquireEncodeScratch()
+            var depth = 0
+            var maxDepth = 0
+            try {
+                var current: CardanoNativeScript = root
+                while (true) {
+                    val children: List<CardanoNativeScript>? =
+                        when (current) {
+                            is PubKey -> {
+                                generator.writeStartArrayBlocking(2L)
+                                generator.writeIntBlocking(0)
+                                generator.writeByteStringBlocking(current.internalKeyHashBytes())
+                                generator.writeEndArrayBlocking()
+                                null
+                            }
+                            is RequireGuard -> {
+                                val cred = current.credential
+                                generator.writeStartArrayBlocking(2L)
+                                generator.writeIntBlocking(6)
+                                generator.writeStartArrayBlocking(2L)
+                                generator.writeIntBlocking(cred.tag)
+                                generator.writeByteStringBlocking(cred.internalHashBytes())
+                                generator.writeEndArrayBlocking()
+                                generator.writeEndArrayBlocking()
+                                null
+                            }
+                            is InvalidBefore -> {
+                                generator.writeStartArrayBlocking(2L)
+                                generator.writeIntBlocking(4)
+                                generator.writeUnsignedLongBlocking(current.slot)
+                                generator.writeEndArrayBlocking()
+                                null
+                            }
+                            is InvalidHereafter -> {
+                                generator.writeStartArrayBlocking(2L)
+                                generator.writeIntBlocking(5)
+                                generator.writeUnsignedLongBlocking(current.slot)
+                                generator.writeEndArrayBlocking()
+                                null
+                            }
+                            is All -> {
+                                val list = current.scripts
+                                generator.writeStartArrayBlocking(2L)
+                                generator.writeIntBlocking(1)
+                                generator.writeStartArrayBlocking(list.size.toLong())
+                                if (list.isEmpty()) {
+                                    generator.writeEndArrayBlocking()
+                                    generator.writeEndArrayBlocking()
+                                    null
+                                } else {
+                                    list
+                                }
+                            }
+                            is AnyScript -> {
+                                val list = current.scripts
+                                generator.writeStartArrayBlocking(2L)
+                                generator.writeIntBlocking(2)
+                                generator.writeStartArrayBlocking(list.size.toLong())
+                                if (list.isEmpty()) {
+                                    generator.writeEndArrayBlocking()
+                                    generator.writeEndArrayBlocking()
+                                    null
+                                } else {
+                                    list
+                                }
+                            }
+                            is NOfK -> {
+                                val list = current.scripts
+                                generator.writeStartArrayBlocking(3L)
+                                generator.writeIntBlocking(3)
+                                generator.writeLongBlocking(current.requiredCount)
+                                generator.writeStartArrayBlocking(list.size.toLong())
+                                if (list.isEmpty()) {
+                                    generator.writeEndArrayBlocking()
+                                    generator.writeEndArrayBlocking()
+                                    null
+                                } else {
+                                    list
+                                }
+                            }
+                        }
+                    if (children != null) {
+                        depth = scratch.push(depth, children, 1)
+                        if (depth > maxDepth) maxDepth = depth
+                        current = children[0]
+                        continue
+                    }
+                    while (true) {
+                        if (depth == 0) return
+                        val top = depth - 1
+                        val parentList = scratch.lists[top]!!
+                        val nextIdx = scratch.nextIndices[top]
+                        if (nextIdx < parentList.size) {
+                            scratch.nextIndices[top] = nextIdx + 1
+                            current = parentList[nextIdx]
+                            break
+                        }
+                        scratch.lists[top] = null
+                        depth = top
+                        generator.writeEndArrayBlocking()
+                        generator.writeEndArrayBlocking()
+                    }
+                }
+            } finally {
+                scratch.release(maxDepth)
+            }
+        }
+
+        private suspend fun writeNativeScriptSuspendIterative(
+            root: CardanoNativeScript,
+            generator: CborGenerator,
+        ) {
+            val scratch = NativeScriptEncodeScratch()
+            var depth = 0
+            var current: CardanoNativeScript = root
+            while (true) {
+                val children: List<CardanoNativeScript>? =
+                    when (current) {
+                        is PubKey -> {
+                            generator.writeStartArray(2L)
+                            generator.writeInt(0)
+                            generator.writeByteString(current.internalKeyHashBytes())
+                            generator.writeEndArray()
+                            null
+                        }
+                        is RequireGuard -> {
+                            val cred = current.credential
+                            generator.writeStartArray(2L)
+                            generator.writeInt(6)
+                            generator.writeStartArray(2L)
+                            generator.writeInt(cred.tag)
+                            generator.writeByteString(cred.internalHashBytes())
+                            generator.writeEndArray()
+                            generator.writeEndArray()
+                            null
+                        }
+                        is InvalidBefore -> {
+                            generator.writeStartArray(2L)
+                            generator.writeInt(4)
+                            generator.writeUnsignedLong(current.slot)
+                            generator.writeEndArray()
+                            null
+                        }
+                        is InvalidHereafter -> {
+                            generator.writeStartArray(2L)
+                            generator.writeInt(5)
+                            generator.writeUnsignedLong(current.slot)
+                            generator.writeEndArray()
+                            null
+                        }
+                        is All -> {
+                            val list = current.scripts
+                            generator.writeStartArray(2L)
+                            generator.writeInt(1)
+                            generator.writeStartArray(list.size.toLong())
+                            if (list.isEmpty()) {
+                                generator.writeEndArray()
+                                generator.writeEndArray()
+                                null
                             } else {
-                                stack.addLast(EncodeFrame(1, 0L, current.scripts, ArrayList(current.scripts.size), nextIndex = 1))
-                                current = current.scripts[0]
-                                continue
+                                list
                             }
                         }
                         is AnyScript -> {
-                            if (current.scripts.isEmpty()) {
-                                CborArray(mutableListOf(CborInteger(2), CborArray()))
+                            val list = current.scripts
+                            generator.writeStartArray(2L)
+                            generator.writeInt(2)
+                            generator.writeStartArray(list.size.toLong())
+                            if (list.isEmpty()) {
+                                generator.writeEndArray()
+                                generator.writeEndArray()
+                                null
                             } else {
-                                stack.addLast(EncodeFrame(2, 0L, current.scripts, ArrayList(current.scripts.size), nextIndex = 1))
-                                current = current.scripts[0]
-                                continue
+                                list
                             }
                         }
                         is NOfK -> {
-                            if (current.scripts.isEmpty()) {
-                                CborArray(mutableListOf(CborInteger(3), CborInteger(current.requiredCount), CborArray()))
+                            val list = current.scripts
+                            generator.writeStartArray(3L)
+                            generator.writeInt(3)
+                            generator.writeLong(current.requiredCount)
+                            generator.writeStartArray(list.size.toLong())
+                            if (list.isEmpty()) {
+                                generator.writeEndArray()
+                                generator.writeEndArray()
+                                null
                             } else {
-                                stack.addLast(
-                                    EncodeFrame(3, current.requiredCount, current.scripts, ArrayList(current.scripts.size), nextIndex = 1),
-                                )
-                                current = current.scripts[0]
-                                continue
+                                list
                             }
                         }
-                        is PubKey,
-                        is InvalidBefore,
-                        is InvalidHereafter,
-                        is RequireGuard,
-                        -> current.toDataItem()
                     }
-
+                if (children != null) {
+                    depth = scratch.push(depth, children, 1)
+                    current = children[0]
+                    continue
+                }
                 while (true) {
-                    if (stack.isEmpty()) return completed
-                    val parent = stack.last()
-                    parent.encodedChildren.add(completed)
-                    if (parent.nextIndex < parent.children.size) {
-                        current = parent.children[parent.nextIndex++]
+                    if (depth == 0) return
+                    val top = depth - 1
+                    val parentList = scratch.lists[top]!!
+                    val nextIdx = scratch.nextIndices[top]
+                    if (nextIdx < parentList.size) {
+                        scratch.nextIndices[top] = nextIdx + 1
+                        current = parentList[nextIdx]
                         break
                     }
-                    stack.removeLast()
-                    completed =
-                        when (parent.kind) {
-                            1 -> CborArray(mutableListOf(CborInteger(1), CborArray(parent.encodedChildren)))
-                            2 -> CborArray(mutableListOf(CborInteger(2), CborArray(parent.encodedChildren)))
-                            else ->
-                                CborArray(
-                                    mutableListOf(
-                                        CborInteger(3),
-                                        CborInteger(parent.requiredCount),
-                                        CborArray(parent.encodedChildren),
-                                    ),
-                                )
-                        }
+                    scratch.lists[top] = null
+                    depth = top
+                    generator.writeEndArray()
+                    generator.writeEndArray()
                 }
             }
         }
@@ -1851,6 +2856,7 @@ public data class CardanoRedeemer(
                     if (era < CardanoEra.CONWAY) {
                         throw CborException("Map-encoded redeemers require CONWAY or DIJKSTRA era, got $era")
                     }
+                    requireNoDuplicateMapEntriesForEra(item, era, "redeemers")
                     if (item.isEmpty()) {
                         throw CborException("$era redeemers map must be non-empty")
                     }
@@ -2215,6 +3221,7 @@ public class CardanoWitnessSet
                 val map =
                     item as? CborMap
                         ?: throw CborException("$era transaction_witness_set must be a CBOR map, got ${item.majorType}")
+                requireNoDuplicateMapEntriesForEra(map, era, "transaction_witness_set")
                 val enforceNonEmpty = era >= CardanoEra.CONWAY
 
                 val vkeyWitsCount =
@@ -2405,9 +3412,11 @@ public class CardanoAuxiliaryData
                         throw CborException("Unexpected CBOR tag on auxiliary_data: $tag (expected #6.259)")
                     }
                     val map = item as? CborMap ?: throw CborException("auxiliary_data_map (#6.259) must wrap a CBOR map")
+                    requireNoDuplicateMapEntriesForEra(map, era, "auxiliary_data_map")
                     val meta =
                         map[CborInteger(0)]?.let {
                             val rawMeta = it as? CborMap ?: throw CborException("auxiliary_data_map.metadata must be a map")
+                            requireNoDuplicateMapEntriesForEra(rawMeta, era, "auxiliary_data_map.metadata")
                             Cbor.detachRawSlice(rawMeta)
                         }
                     val native =
@@ -2429,7 +3438,10 @@ public class CardanoAuxiliaryData
                     return CardanoAuxiliaryData(meta, native, v1, v2, v3, v4)
                 }
                 return when (item) {
-                    is CborMap -> CardanoAuxiliaryData(metadata = Cbor.detachRawSlice(item))
+                    is CborMap -> {
+                        requireNoDuplicateMapEntriesForEra(item, era, "auxiliary_data.metadata")
+                        CardanoAuxiliaryData(metadata = Cbor.detachRawSlice(item))
+                    }
                     is CborArray -> {
                         val arr = requireArray(item, "auxiliary_data_array", minSize = 2, maxSize = 2)
                         val meta =
@@ -2437,6 +3449,7 @@ public class CardanoAuxiliaryData
                                 null
                             } else {
                                 val rawMeta = arr[0] as? CborMap ?: throw CborException("auxiliary_data_array[0] must be metadata map or nil")
+                                requireNoDuplicateMapEntriesForEra(rawMeta, era, "auxiliary_data_array.metadata")
                                 Cbor.detachRawSlice(rawMeta)
                             }
                         val native = requireArray(arr[1], "auxiliary_data_array[1]").map { CardanoNativeScript.fromDataItem(it, era) }
@@ -2709,6 +3722,7 @@ public class DijkstraSubTxBody private constructor(
             val map =
                 item as? CborMap
                     ?: throw CborException("Dijkstra sub_transaction_body must be a CBOR map, got ${item.majorType}")
+            requireNoDuplicateMapEntriesForEra(map, CardanoEra.DIJKSTRA, "sub_transaction_body")
             for (forbiddenKey in FORBIDDEN_TOP_LEVEL_KEYS) {
                 if (map.containsKey(CborInteger(forbiddenKey))) {
                     throw CborException("Dijkstra sub_transaction_body forbids top-level key $forbiddenKey")
@@ -3672,7 +4686,7 @@ internal fun decodeDijkstraGuards(
                     throw CborException("Dijkstra guards cannot mix raw addr_keyhash byte strings and credential tuples")
                 }
                 val hashBytes = requireBytes(elem, "guards.addrKeyHash", expectedSize = 28)
-                credSet.add(CardanoCredential.KeyHash(hashBytes))
+                credSet.add(CardanoCredential.KeyHash.trusted(hashBytes))
                 hashBytes.toHexString()
             }
         CborSet.create(credSet, hasTag258 = keyHashes.hasTag258) to keyHashes
@@ -3685,6 +4699,7 @@ internal fun decodeRequiredTopLevelGuards(
     era: CardanoEra,
 ): Map<CardanoCredential, PlutusData?> {
     val map = item as? CborMap ?: throw CborException("required_top_level_guards must be a CBOR map, got ${item.majorType}")
+    requireNoDuplicateMapEntriesForEra(map, era, "required_top_level_guards")
     if (map.isEmpty()) {
         throw CborException("Dijkstra required_top_level_guards ({+ credential => plutus_data / nil}) must be non-empty")
     }
@@ -3702,6 +4717,7 @@ internal fun decodeRequiredTopLevelGuards(
 @JvmSynthetic
 internal fun decodeDirectDeposits(item: CborDataItem): Map<String, BigInteger> {
     val map = item as? CborMap ?: throw CborException("direct_deposits must be a CBOR map, got ${item.majorType}")
+    requireNoDuplicateMapEntriesForEra(map, CardanoEra.DIJKSTRA, "direct_deposits")
     if (map.isEmpty()) {
         throw CborException("Dijkstra direct_deposits ({+ reward_account => coin}) must be non-empty")
     }
@@ -3722,6 +4738,7 @@ internal fun decodeAccountBalanceIntervals(
     context: String,
 ): Map<String, AccountBalanceInterval> {
     val map = item as? CborMap ?: throw CborException("$context must be a CBOR map, got ${item.majorType}")
+    requireNoDuplicateMapEntriesForEra(map, CardanoEra.DIJKSTRA, context)
     if (map.isEmpty()) {
         throw CborException("Dijkstra $context ({+ reward_account => account_balance_interval}) must be non-empty")
     }

@@ -110,9 +110,14 @@ public class CborMap
             offset: Int,
             length: Int,
         ) {
-            rawWire = sanitizeRawWire(wire)
+            val sanitized = sanitizeRawWire(wire)
+            rawWire = sanitized
             wireOffset = offset
             wireLength = length
+            val lazy = rawStorage as? LazySliceMutableMap
+            if (lazy != null && !lazy.isMaterialized && sanitized != null) {
+                lazy.rebaseRawWire(sanitized, offset, length)
+            }
         }
 
         @JvmSynthetic
@@ -123,6 +128,11 @@ public class CborMap
             if (rawWire === wire || rawWire == null) return false
             rawWire = wire
             wireOffset += offsetDelta
+            val lazy = rawStorage as? LazySliceMutableMap
+            if (lazy != null && !lazy.isMaterialized) {
+                lazy.rebaseHeapSlice(wire, offsetDelta)
+                return false
+            }
             return true
         }
 
@@ -324,9 +334,24 @@ public class CborMap
             }
         }
 
+        @JvmSynthetic
+        internal fun initLazyRawEntryPairs(pairs: MutableList<Pair<CborDataItem, CborDataItem>>) {
+            @Suppress("UNCHECKED_CAST")
+            val finalPairs =
+                if (isUnmodifiable) {
+                    java.util.Collections.unmodifiableList(pairs) as MutableList<Pair<CborDataItem, CborDataItem>>
+                } else {
+                    pairs
+                }
+            setRawEntryPairs(finalPairs)
+        }
+
         @Suppress("UNCHECKED_CAST")
         @JvmSynthetic
         internal fun flatKvsOrNull(): Array<CborDataItem>? = rawStorage as? Array<CborDataItem>
+
+        @JvmSynthetic
+        internal fun lazyStorageOrNull(): LazySliceMutableMap? = rawStorage as? LazySliceMutableMap
 
         @Suppress("UNCHECKED_CAST")
         @JvmSynthetic
@@ -398,6 +423,7 @@ public class CborMap
          */
         public val entryPairs: List<Pair<CborDataItem, CborDataItem>>
             get() {
+                (rawStorage as? LazySliceMutableMap)?.ensureMaterialized()
                 val pairs = rawEntryPairsOrNull()
                 if (pairs != null) return pairs.toList()
                 ensureFlowMaterialized()
@@ -415,7 +441,10 @@ public class CborMap
             }
 
         @JvmSynthetic
-        internal fun internalEntryPairs(): List<Pair<CborDataItem, CborDataItem>>? = rawEntryPairsOrNull()
+        internal fun internalEntryPairs(): List<Pair<CborDataItem, CborDataItem>>? {
+            (rawStorage as? LazySliceMutableMap)?.ensureMaterialized()
+            return rawEntryPairsOrNull()
+        }
 
         @get:JvmSynthetic
         @set:JvmSynthetic
@@ -424,6 +453,10 @@ public class CborMap
         override val additionalInfo: AdditionalInfo
             get() {
                 if (chunked) return AdditionalInfo.INDEFINITE
+                val lazy = rawStorage as? LazySliceMutableMap
+                if (lazy != null && lazy.mayContainDuplicatePairs) {
+                    lazy.ensureMaterialized()
+                }
                 val count = rawEntryPairsOrNull()?.size ?: rawSize()
                 return AdditionalInfo.ofWidthIndicator(headerWidthIndicator.toInt(), count.toULong())
             }
@@ -431,6 +464,7 @@ public class CborMap
         @JvmSynthetic
         override fun encodedSize(): ULong =
             encodedItemSize {
+                (rawStorage as? LazySliceMutableMap)?.ensureMaterialized()
                 val pairs = rawEntryPairsOrNull()
                 val entriesBytes =
                     if (pairs != null) {
@@ -465,6 +499,7 @@ public class CborMap
         @Throws(CborException::class)
         override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer =
             encodeItem(buffer) { buf ->
+                (rawStorage as? LazySliceMutableMap)?.ensureMaterialized()
                 val pairs = rawEntryPairsOrNull()
                 if (chunked) {
                     writeIndefinite(buf) {
@@ -542,6 +577,7 @@ public class CborMap
 
         @JvmSynthetic
         internal fun copyWithTag(newTag: CborTag?): CborMap {
+            (rawStorage as? LazySliceMutableMap)?.ensureMaterialized()
             val slice = rawWire
             val pairs = rawEntryPairsOrNull()
             val flow = chunkWriterFlowOrNull()
@@ -5918,6 +5954,33 @@ public class CborMap
                     skipRegisterCachedSubtree = skipRegisterCachedSubtree,
                 )
             }
+
+            @JvmSynthetic
+            internal fun trustedLazy(
+                lazyItems: LazySliceMutableMap,
+                tag: CborTag?,
+                cbor: Any,
+                chunked: Boolean,
+                preserveEntryOrder: Boolean = false,
+                unmodifiable: Boolean = false,
+                wireOffset: Int = 0,
+                wireLength: Int = -1,
+            ): CborMap =
+                CborMap(
+                    rawStorage = lazyItems,
+                    tag = tag,
+                    rawSlice = cbor,
+                    rawWireOffset = wireOffset,
+                    rawWireLength = wireLength,
+                    chunked = chunked,
+                    chunkWriterFlow = null,
+                    trustedSlice = true,
+                    rawEntryPairs = null,
+                    preserveEntryOrder = preserveEntryOrder,
+                    exclusiveRawItems = !unmodifiable,
+                    unmodifiable = unmodifiable,
+                    skipRegisterCachedSubtree = true,
+                ).also { lazyItems.owner = it }
 
             @JvmSynthetic
             internal fun trustedSmallUnmodifiable(

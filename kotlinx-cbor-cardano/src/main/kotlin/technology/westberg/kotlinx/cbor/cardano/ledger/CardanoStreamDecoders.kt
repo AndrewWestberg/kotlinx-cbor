@@ -3587,6 +3587,15 @@ internal object CardanoStreamDecoders {
             return if (idx >= 0) valueAt(idx) else null
         }
 
+        protected val mapDecodeConfig: CborDecoderConfig
+            get() = decodeConfig
+
+        protected fun backingBytesOrNull(): ByteArray? = backingBytes
+
+        internal fun hasMaterializedValues(): Boolean = decodedValues != null
+
+        protected open fun fastRawEqualsSameType(other: AbstractLazyRawFieldsMap): Boolean? = null
+
         protected abstract fun indexOfKey(key: Long): Int
 
         protected abstract fun keyAt(index: Int): Long
@@ -3675,6 +3684,12 @@ internal object CardanoStreamDecoders {
                 val spanB = other.packedSpanAt(otherIndex)
                 val offB = (spanB ushr 32).toInt()
                 val lenB = spanB.toInt()
+                if (lenA == lenB &&
+                    decodeConfig.duplicateMapKeyPolicy == other.decodeConfig.duplicateMapKeyPolicy &&
+                    Arrays.equals(srcA, offA, offA + lenA, srcB, offB, offB + lenB)
+                ) {
+                    return true
+                }
                 return rawSlicesSemanticallyEqual(srcA, offA, lenA, decodeConfig, srcB, offB, lenB, other.decodeConfig)
             }
             if (srcA == null && srcB == null) {
@@ -3728,6 +3743,8 @@ internal object CardanoStreamDecoders {
                 if (hashCached && other.hashCached && cachedHashCode != other.cachedHashCode) {
                     return false
                 }
+                val fastRaw = fastRawEqualsSameType(other)
+                if (fastRaw != null) return fastRaw
                 for (i in 0 until total) {
                     val otherIdx = other.indexOfKey(keyAt(i))
                     if (otherIdx < 0) return false
@@ -3826,6 +3843,31 @@ internal object CardanoStreamDecoders {
             val base = index * 3
             return (triples[base + 1].toLong() shl 32) or (triples[base + 2].toLong() and 0xffffffffL)
         }
+
+        override fun fastRawEqualsSameType(other: AbstractLazyRawFieldsMap): Boolean? {
+            if (other !is CompactIntLazyRawFieldsMap) return null
+            if (hasMaterializedValues() || other.hasMaterializedValues()) return null
+            if (mapDecodeConfig.duplicateMapKeyPolicy != other.mapDecodeConfig.duplicateMapKeyPolicy) return null
+            val srcA = backingBytesOrNull() ?: return null
+            val srcB = other.backingBytesOrNull() ?: return null
+            if (srcA === srcB && Arrays.equals(triples, other.triples)) {
+                return true
+            }
+            val otherTriples = other.triples
+            var base = 0
+            while (base < triples.size) {
+                if (triples[base] != otherTriples[base]) return null
+                val len = triples[base + 2]
+                if (len != otherTriples[base + 2]) return null
+                val offA = triples[base + 1]
+                val offB = otherTriples[base + 1]
+                if (!Arrays.equals(srcA, offA, offA + len, srcB, offB, offB + len)) {
+                    return null
+                }
+                base += 3
+            }
+            return true
+        }
     }
 
     /**
@@ -3863,6 +3905,37 @@ internal object CardanoStreamDecoders {
         override fun keyAt(index: Int): Long = fieldKeys[index]
 
         override fun packedSpanAt(index: Int): Long = spans[index]
+
+        override fun fastRawEqualsSameType(other: AbstractLazyRawFieldsMap): Boolean? {
+            if (other !is LazyDetachedRawFieldsMap) return null
+            if (hasMaterializedValues() || other.hasMaterializedValues()) return null
+            if (mapDecodeConfig.duplicateMapKeyPolicy != other.mapDecodeConfig.duplicateMapKeyPolicy) return null
+            val srcA = backingBytesOrNull() ?: return null
+            val srcB = other.backingBytesOrNull() ?: return null
+            if (!Arrays.equals(fieldKeys, other.fieldKeys)) return null
+            if (srcA === srcB && Arrays.equals(spans, other.spans)) {
+                return true
+            }
+            val otherSpans = other.spans
+            for (i in spans.indices) {
+                val spanA = spans[i]
+                val spanB = otherSpans[i]
+                val lenA = spanA.toInt()
+                if (lenA != spanB.toInt()) return null
+                val offA = (spanA ushr 32).toInt()
+                val offB = (spanB ushr 32).toInt()
+                if (!Arrays.equals(srcA, offA, offA + lenA, srcB, offB, offB + lenA)) {
+                    return null
+                }
+            }
+            return true
+        }
+    }
+
+    @JvmSynthetic
+    internal fun isRawFieldsUnmaterialized(map: Map<Long, CborDataItem>): Boolean {
+        val lazyMap = map as? AbstractLazyRawFieldsMap ?: return false
+        return !lazyMap.hasMaterializedValues()
     }
 
     // =========================================================================
@@ -5446,14 +5519,15 @@ internal object CardanoStreamDecoders {
                     throw CborException("Legacy TxOutput array expects 2 or 3 elements, got ${item.size}")
                 }
                 val addr = requireBytes(item[0], "TxOutput.address")
-                val (coin, multiAsset) = extractDetachedAmount(item[1])
+                val (coin, multiAsset) = extractDetachedAmount(item[1], era)
                 val datum = if (item.size == 3) DatumOption.Hash.trusted(requireBytes(item[2], "TxOutput.datumHash", 32)) else null
                 CardanoTxOutput.trusted(addr, coin, datum, null, multiAsset, emptyMap())
             }
             is CborMap -> {
+                requireNoDuplicateMapEntriesForEra(item, era, "transaction_output")
                 val addrItem = item[CborInteger(0)] ?: throw CborException("Post-Alonzo TxOutput missing key 0 (address)")
                 val valItem = item[CborInteger(1)] ?: throw CborException("Post-Alonzo TxOutput missing key 1 (amount)")
-                val (coin, multiAsset) = extractDetachedAmount(valItem)
+                val (coin, multiAsset) = extractDetachedAmount(valItem, era)
                 val entryConfig = KeepRaw.reduceNestingDepth(config, 1)
                 val datum = item[CborInteger(2)]?.let { decodeDatumOptionSinglePass(it, era, entryConfig) }
                 val scriptRef =
@@ -5527,7 +5601,10 @@ internal object CardanoStreamDecoders {
     }
 
     @JvmSynthetic
-    internal fun extractDetachedAmount(valueItem: CborDataItem): Pair<Long, CborMap?> =
+    internal fun extractDetachedAmount(
+        valueItem: CborDataItem,
+        era: CardanoEra? = null,
+    ): Pair<Long, CborMap?> =
         when (valueItem) {
             is CborInteger -> requireUint(valueItem, "TxOutput.lovelace") to null
             is CborArray -> {
@@ -5538,6 +5615,9 @@ internal object CardanoStreamDecoders {
                 val rawMultiAsset =
                     valueItem[1] as? CborMap
                         ?: throw CborException("Multi-asset value[1] expected CBOR map, got ${valueItem[1].majorType}")
+                if (era != null) {
+                    requireNoDuplicateMapEntriesForEra(rawMultiAsset, era, "TxOutput.multiasset")
+                }
                 coin to Cbor.detachRawSliceUnmodifiable(rawMultiAsset)
             }
             else -> throw CborException("Invalid TxOutput value item: ${valueItem.majorType}")
@@ -6258,6 +6338,276 @@ internal object CardanoStreamDecoders {
         }
     }
 
+    @JvmSynthetic
+    internal fun decodeNativeScriptBytes(
+        bytes: ByteArray,
+        era: CardanoEra,
+        config: CborDecoderConfig = era.readerDecoderConfig,
+        maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        requireFullInput: Boolean = true,
+    ): CardanoNativeScript =
+        executeBytesDecode(bytes, requireFullInput, maxMessageBytes, "$era CardanoNativeScript") { source, offset, len, consumed ->
+            decodeNativeScriptSlice(source, offset, len, era, config, maxMessageBytes, requireFullInput, consumed)
+        }
+
+    @JvmSynthetic
+    internal fun decodeNativeScriptBuffer(
+        buffer: LongByteBuffer,
+        era: CardanoEra,
+        config: CborDecoderConfig = era.readerDecoderConfig,
+        maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        requireFullInput: Boolean = true,
+    ): CardanoNativeScript =
+        executeBufferDecode(buffer, requireFullInput, maxMessageBytes, "$era CardanoNativeScript") { source, offset, len, consumed ->
+            decodeNativeScriptSlice(source, offset, len, era, config, maxMessageBytes, requireFullInput, consumed)
+        }
+
+    private fun decodeNativeScriptSlice(
+        source: CardanoByteSource,
+        offset: Long,
+        length: Long,
+        era: CardanoEra,
+        config: CborDecoderConfig,
+        maxMessageBytes: Long,
+        requireFullInput: Boolean,
+        consumedOut: ConsumedHolder,
+    ): CardanoNativeScript {
+        val effectiveConfig = KeepRaw.constrainMaxMessageBytes(config, maxMessageBytes)
+        return withBorrowedSourceParser(source, offset, length, effectiveConfig) { parser ->
+            parser.nextTokenBlocking() ?: throw CborException("Empty $era CardanoNativeScript", offset = 0L)
+            val script = streamNativeScriptAtCurrentToken(parser, era)
+            val scriptLen = parser.streamOffset
+            if (requireFullInput) {
+                requireNoTrailingTokens(parser, "$era CardanoNativeScript")
+            }
+            consumedOut.bytesConsumed = scriptLen
+            script
+        }
+    }
+
+    @JvmSynthetic
+    internal fun readNativeScriptFromBlocking(
+        parser: CborParser,
+        era: CardanoEra,
+    ): CardanoNativeScript {
+        parser.nextTokenBlocking() ?: throw CborException("Empty $era CardanoNativeScript", offset = parser.streamOffset)
+        return streamNativeScriptAtCurrentToken(parser, era)
+    }
+
+    @JvmSynthetic
+    internal suspend fun readNativeScriptFromSuspend(
+        parser: CborParser,
+        era: CardanoEra,
+    ): CardanoNativeScript {
+        parser.nextToken() ?: throw CborException("Empty $era CardanoNativeScript", offset = parser.streamOffset)
+        val scratch = NativeScriptScratch()
+        var stackDepth = 0
+        while (true) {
+            var curTok = parser.currentToken ?: throw CborException("Missing CardanoNativeScript")
+            while (curTok == CborTokenType.TAG) {
+                curTok = parser.nextToken() ?: throw CborException("Truncated tagged CardanoNativeScript")
+            }
+            if (curTok != CborTokenType.START_ARRAY) {
+                throw CborException("CardanoNativeScript expected CBOR array, got $curTok")
+            }
+            val outerIndef = parser.isCurrentIndefinite
+            val outerExpected = parser.currentLength
+            if (!outerIndef && (outerExpected < 2L || outerExpected > 3L)) {
+                throw CborException("CardanoNativeScript expected array size in 2..3, got $outerExpected")
+            }
+
+            val tagTok = parser.nextToken() ?: throw CborException("Truncated CardanoNativeScript.tag")
+            if (tagTok != CborTokenType.UNSIGNED_INTEGER || parser.hasCurrentTag) {
+                throw CborException("CardanoNativeScript.tag expected untagged unsigned integer, got $tagTok")
+            }
+            val tagU64 = parser.ulongValue
+            if (tagU64 > 6uL) {
+                throw CborException("Invalid CardanoNativeScript tag $tagU64")
+            }
+            val tag = tagU64.toInt()
+
+            var completed: CardanoNativeScript =
+                when (tag) {
+                    0 -> {
+                        if (!outerIndef && outerExpected != 2L) {
+                            throw CborException("script_pubkey expected 2 elements, got $outerExpected")
+                        }
+                        parser.nextToken() ?: throw CborException("Truncated script_pubkey.addrKeyHash")
+                        val keyHash = readBytesAtCurrentTokenSuspend(parser, "script_pubkey.addrKeyHash", expectedSize = 28)
+                        requireArrayEndSuspend(parser, "script_pubkey", 2)
+                        CardanoNativeScript.PubKey.trusted(keyHash)
+                    }
+                    1, 2 -> {
+                        val ctx = if (tag == 1) "script_all" else "script_any"
+                        if (!outerIndef && outerExpected != 2L) {
+                            throw CborException("$ctx expected 2 elements, got $outerExpected")
+                        }
+                        var childrenTok = parser.nextToken() ?: throw CborException("Truncated $ctx.scripts")
+                        while (childrenTok == CborTokenType.TAG) {
+                            childrenTok = parser.nextToken() ?: throw CborException("Truncated $ctx.scripts")
+                        }
+                        if (childrenTok != CborTokenType.START_ARRAY) {
+                            throw CborException("$ctx.scripts expected CBOR array, got $childrenTok")
+                        }
+                        val firstChildTok = parser.nextToken() ?: throw CborException("Truncated $ctx.scripts")
+                        if (firstChildTok == CborTokenType.END_ARRAY) {
+                            requireArrayEndSuspend(parser, ctx, 2)
+                            if (tag == 1) {
+                                CardanoNativeScript.All.trusted(emptyList())
+                            } else {
+                                CardanoNativeScript.AnyScript.trusted(emptyList())
+                            }
+                        } else {
+                            stackDepth = scratch.pushFrame(stackDepth, tag)
+                            continue
+                        }
+                    }
+                    3 -> {
+                        if (!outerIndef && outerExpected != 3L) {
+                            throw CborException("script_n_of_k expected 3 elements, got $outerExpected")
+                        }
+                        var nTok = parser.nextToken() ?: throw CborException("Truncated script_n_of_k.n")
+                        while (nTok == CborTokenType.TAG) {
+                            nTok = parser.nextToken() ?: throw CborException("Truncated script_n_of_k.n")
+                        }
+                        if (nTok != CborTokenType.UNSIGNED_INTEGER && nTok != CborTokenType.NEGATIVE_INTEGER) {
+                            throw CborException("script_n_of_k.n must be int64, got $nTok")
+                        }
+                        val nVal = parser.longValue
+                        var childrenTok = parser.nextToken() ?: throw CborException("Truncated script_n_of_k.scripts")
+                        while (childrenTok == CborTokenType.TAG) {
+                            childrenTok = parser.nextToken() ?: throw CborException("Truncated script_n_of_k.scripts")
+                        }
+                        if (childrenTok != CborTokenType.START_ARRAY) {
+                            throw CborException("script_n_of_k.scripts expected CBOR array, got $childrenTok")
+                        }
+                        val firstChildTok = parser.nextToken() ?: throw CborException("Truncated script_n_of_k.scripts")
+                        if (firstChildTok == CborTokenType.END_ARRAY) {
+                            requireArrayEndSuspend(parser, "script_n_of_k", 3)
+                            CardanoNativeScript.NOfK.trusted(nVal, emptyList())
+                        } else {
+                            stackDepth = scratch.pushFrame(stackDepth, 3, nVal)
+                            continue
+                        }
+                    }
+                    4 -> {
+                        if (!outerIndef && outerExpected != 2L) {
+                            throw CborException("script_invalid_before expected 2 elements, got $outerExpected")
+                        }
+                        val slotTok = parser.nextToken() ?: throw CborException("Truncated script_invalid_before.slot")
+                        if (slotTok != CborTokenType.UNSIGNED_INTEGER || parser.hasCurrentTag) {
+                            throw CborException("script_invalid_before.slot expected untagged uint64, got $slotTok")
+                        }
+                        val slot = parser.ulongValue.toLong()
+                        requireArrayEndSuspend(parser, "script_invalid_before", 2)
+                        CardanoNativeScript.InvalidBefore(slot)
+                    }
+                    5 -> {
+                        if (!outerIndef && outerExpected != 2L) {
+                            throw CborException("script_invalid_hereafter expected 2 elements, got $outerExpected")
+                        }
+                        val slotTok = parser.nextToken() ?: throw CborException("Truncated script_invalid_hereafter.slot")
+                        if (slotTok != CborTokenType.UNSIGNED_INTEGER || parser.hasCurrentTag) {
+                            throw CborException("script_invalid_hereafter.slot expected untagged uint64, got $slotTok")
+                        }
+                        val slot = parser.ulongValue.toLong()
+                        requireArrayEndSuspend(parser, "script_invalid_hereafter", 2)
+                        CardanoNativeScript.InvalidHereafter(slot)
+                    }
+                    else -> {
+                        if (era < CardanoEra.DIJKSTRA) {
+                            throw CborException("script_require_guard (tag 6) requires DIJKSTRA era, got $era")
+                        }
+                        if (!outerIndef && outerExpected != 2L) {
+                            throw CborException("script_require_guard expected 2 elements, got $outerExpected")
+                        }
+                        val credTok = parser.nextToken() ?: throw CborException("Truncated script_require_guard.credential")
+                        if (credTok != CborTokenType.START_ARRAY || parser.hasCurrentTag || (!parser.isCurrentIndefinite && parser.currentLength != 2L)) {
+                            throw CborException("CardanoCredential expected 2-element untagged CBOR array, got $credTok")
+                        }
+                        val cTagTok = parser.nextToken() ?: throw CborException("Truncated CardanoCredential.tag")
+                        if (cTagTok != CborTokenType.UNSIGNED_INTEGER || parser.hasCurrentTag) {
+                            throw CborException("CardanoCredential.tag expected untagged uint, got $cTagTok")
+                        }
+                        val credTag = parser.ulongValue
+                        if (credTag > 1uL) {
+                            throw CborException("Invalid CardanoCredential tag $credTag (expected 0 or 1)")
+                        }
+                        parser.nextToken() ?: throw CborException("Truncated CardanoCredential.hash")
+                        val hash = readBytesAtCurrentTokenSuspend(parser, "CardanoCredential.hash", expectedSize = 28)
+                        requireArrayEndSuspend(parser, "CardanoCredential", 2)
+                        requireArrayEndSuspend(parser, "script_require_guard", 2)
+                        val cred =
+                            if (credTag == 0uL) {
+                                CardanoCredential.KeyHash.trusted(hash)
+                            } else {
+                                CardanoCredential.ScriptHash.trusted(hash)
+                            }
+                        CardanoNativeScript.RequireGuard(cred)
+                    }
+                }
+
+            while (true) {
+                if (stackDepth == 0) return completed
+                val topIdx = stackDepth - 1
+                scratch.pushChild(completed)
+                val nextChildOrEnd =
+                    parser.nextToken()
+                        ?: throw CborException("Truncated native_script children", offset = parser.streamOffset)
+                if (nextChildOrEnd != CborTokenType.END_ARRAY) {
+                    break
+                }
+                val kind = scratch.frameKinds[topIdx]
+                val childStart = scratch.frameChildStarts[topIdx]
+                val outerArity = if (kind == 3) 3 else 2
+                requireArrayEndSuspend(parser, "CardanoNativeScript", outerArity)
+                stackDepth = topIdx
+                val ownedChildren = scratch.popChildrenList(childStart)
+                completed =
+                    when (kind) {
+                        1 -> CardanoNativeScript.All.trusted(ownedChildren)
+                        2 -> CardanoNativeScript.AnyScript.trusted(ownedChildren)
+                        else -> CardanoNativeScript.NOfK.trusted(scratch.frameRequiredCounts[topIdx], ownedChildren)
+                    }
+            }
+        }
+    }
+
+    private suspend fun readBytesAtCurrentTokenSuspend(
+        parser: CborParser,
+        context: String,
+        expectedSize: Int? = null,
+    ): ByteArray {
+        var cur = parser.currentToken ?: throw CborException("Missing $context")
+        while (cur == CborTokenType.TAG) {
+            cur = parser.nextToken() ?: throw CborException("Truncated $context")
+        }
+        if (cur != CborTokenType.BYTE_STRING && cur != CborTokenType.START_INDEFINITE_BYTE_STRING) {
+            throw CborException("$context expected CBOR byte string, got $cur")
+        }
+        if (expectedSize != null && cur == CborTokenType.BYTE_STRING && parser.currentLength != expectedSize.toLong()) {
+            val actual = parser.currentLength
+            parser.skipChildren()
+            throw CborException("$context expected $expectedSize bytes, got $actual")
+        }
+        val out = parser.readBytes()
+        if (expectedSize != null) {
+            checkHashSize(out, expectedSize, context)
+        }
+        return out
+    }
+
+    private suspend fun requireArrayEndSuspend(
+        parser: CborParser,
+        context: String,
+        expectedElements: Int,
+    ) {
+        val endTok = parser.nextToken() ?: throw CborException("Truncated $context", offset = parser.streamOffset)
+        if (endTok != CborTokenType.END_ARRAY) {
+            throw CborException("$context expected $expectedElements elements before END_ARRAY, got extra token $endTok")
+        }
+    }
+
     private fun acquireNativeScriptScratch(): NativeScriptScratch {
         val candidate = NATIVE_SCRIPT_SCRATCH_POOL.get()
         val scratch = if (!candidate.inUse) candidate else NativeScriptScratch()
@@ -6274,8 +6624,8 @@ internal object CardanoStreamDecoders {
         val hash = readBytesAtCurrentToken(parser, "CardanoCredential.hash", expectedSize = 28)
         requireArrayEnd(parser, "CardanoCredential", 2)
         return when (credTag) {
-            0 -> CardanoCredential.KeyHash(hash)
-            1 -> CardanoCredential.ScriptHash(hash)
+            0 -> CardanoCredential.KeyHash.trusted(hash)
+            1 -> CardanoCredential.ScriptHash.trusted(hash)
             else -> throw CborException("Invalid CardanoCredential tag $credTag (expected 0 or 1)")
         }
     }

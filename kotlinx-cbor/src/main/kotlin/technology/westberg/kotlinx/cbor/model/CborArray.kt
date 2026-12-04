@@ -160,9 +160,14 @@ public class CborArray
             offset: Int,
             length: Int,
         ) {
-            rawWire = sanitizeRawWire(wire)
+            val sanitized = sanitizeRawWire(wire)
+            rawWire = sanitized
             wireOffset = offset
             wireLength = length
+            val lazy = rawStorage as? LazySliceMutableList
+            if (lazy != null && !lazy.isMaterialized && sanitized != null) {
+                lazy.rebaseRawWire(sanitized, offset, length)
+            }
         }
 
         @JvmSynthetic
@@ -173,6 +178,11 @@ public class CborArray
             if (rawWire === wire || rawWire == null) return false
             rawWire = wire
             wireOffset += offsetDelta
+            val lazy = rawStorage as? LazySliceMutableList
+            if (lazy != null && !lazy.isMaterialized) {
+                lazy.rebaseHeapSlice(wire, offsetDelta)
+                return false
+            }
             return true
         }
 
@@ -269,6 +279,9 @@ public class CborArray
         @Suppress("UNCHECKED_CAST")
         @JvmSynthetic
         internal fun rawArrayOrNull(): Array<CborDataItem>? = rawStorage as? Array<CborDataItem>
+
+        @JvmSynthetic
+        internal fun lazyStorageOrNull(): LazySliceMutableList? = rawStorage as? LazySliceMutableList
 
         @Suppress("UNCHECKED_CAST")
         @JvmSynthetic
@@ -1713,6 +1726,29 @@ public class CborArray
                     preserveIndefiniteFraming = preserveIndefiniteFraming,
                     skipRegisterCachedSubtree = skipRegisterCachedSubtree,
                 )
+
+            @JvmSynthetic
+            internal fun trustedLazy(
+                lazyItems: LazySliceMutableList,
+                tag: CborTag?,
+                cbor: Any,
+                chunked: Boolean,
+                preserveIndefiniteFraming: Boolean = false,
+                wireOffset: Int = 0,
+                wireLength: Int = -1,
+            ): CborArray =
+                CborArray(
+                    rawStorage = lazyItems,
+                    tag = tag,
+                    rawSlice = cbor,
+                    rawWireOffset = wireOffset,
+                    rawWireLength = wireLength,
+                    chunked = chunked,
+                    chunkWriterFlow = null,
+                    trustedSlice = true,
+                    preserveIndefiniteFraming = preserveIndefiniteFraming,
+                    skipRegisterCachedSubtree = true,
+                ).also { lazyItems.owner = it }
         }
     }
 

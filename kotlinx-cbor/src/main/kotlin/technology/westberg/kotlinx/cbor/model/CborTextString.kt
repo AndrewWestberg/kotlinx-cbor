@@ -116,12 +116,19 @@ public class CborTextString
             offset: Int,
             length: Int,
         ) {
-            rawWire = sanitizeRawWire(wire)
+            val sanitized = sanitizeRawWire(wire)
+            rawWire = sanitized
             wireOffset = offset
             wireLength = length
             when (val s = payloadState) {
                 is LongByteBuffer -> payloadState = null
-                is TextStringChunkState -> s.cachedBuffer = null
+                is TextStringChunkState -> {
+                    s.cachedBuffer = null
+                    val lazy = s.chunks as? LazySliceTextChunkList
+                    if (lazy != null && !lazy.isMaterialized && sanitized != null) {
+                        lazy.rebaseRawWire(sanitized, offset, length)
+                    }
+                }
             }
         }
 
@@ -129,15 +136,22 @@ public class CborTextString
         internal fun rebaseHeapSlice(
             wire: ByteArray,
             offsetDelta: Int,
-        ) {
-            if (rawWire !== wire && rawWire != null) {
-                rawWire = wire
-                wireOffset += offsetDelta
-                when (val s = payloadState) {
-                    is LongByteBuffer -> payloadState = null
-                    is TextStringChunkState -> s.cachedBuffer = null
+        ): Boolean {
+            if (rawWire === wire || rawWire == null) return false
+            rawWire = wire
+            wireOffset += offsetDelta
+            when (val s = payloadState) {
+                is LongByteBuffer -> payloadState = null
+                is TextStringChunkState -> {
+                    s.cachedBuffer = null
+                    val lazy = s.chunks as? LazySliceTextChunkList
+                    if (lazy != null && !lazy.isMaterialized) {
+                        lazy.rebaseHeapSlice(wire, offsetDelta)
+                        return false
+                    }
                 }
             }
+            return true
         }
 
         @JvmSynthetic

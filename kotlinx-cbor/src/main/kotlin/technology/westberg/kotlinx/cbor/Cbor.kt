@@ -92,6 +92,68 @@ public class CborCodec
         public fun decodeFull(buffer: ByteBuffer): CborDataItem = Cbor.decodeFull(buffer, decoderConfig)
 
         /**
+         * Validates a single CBOR data item in [bytes] under [decoderConfig], rejects trailing bytes, and returns a
+         * slice-locked root [CborDataItem] (`Cbor.isRawSliceLocked(item) == true`) without eagerly materializing child nodes.
+         *
+         * Container children are materialized lazily one level at a time only if elements or entries are inspected or mutated,
+         * and mutating any descendant unlocks/invalidates only the mutated ancestor path.
+         *
+         * @param bytes Complete CBOR wire payload.
+         * @return The slice-locked root [CborDataItem].
+         * @throws CborException If the input is empty, malformed, violates [decoderConfig], or has trailing bytes.
+         */
+        @Throws(CborException::class)
+        public fun decodeLazyFull(bytes: ByteArray): CborDataItem = Cbor.decodeLazyFull(bytes, 0, bytes.size, decoderConfig)
+
+        /**
+         * Validates a single CBOR data item in a slice of [bytes] under [decoderConfig], rejects trailing bytes, and returns a
+         * slice-locked root [CborDataItem] (`Cbor.isRawSliceLocked(item) == true`) without eagerly materializing child nodes.
+         *
+         * Reads exactly [length] bytes starting at [offset]. Container children are materialized lazily one level at a time
+         * only if elements or entries are inspected or mutated, and mutating any descendant unlocks/invalidates only the mutated
+         * ancestor path.
+         *
+         * @param bytes Backing byte array containing the CBOR payload.
+         * @param offset Inclusive starting index within [bytes].
+         * @param length Number of bytes to decode.
+         * @return The slice-locked root [CborDataItem].
+         * @throws IllegalArgumentException If [offset] and [length] are out of bounds for [bytes].
+         * @throws CborException If the slice is empty, malformed, violates [decoderConfig], or has trailing bytes.
+         */
+        @Throws(CborException::class)
+        public fun decodeLazyFull(
+            bytes: ByteArray,
+            offset: Int,
+            length: Int,
+        ): CborDataItem = Cbor.decodeLazyFull(bytes, offset, length, decoderConfig)
+
+        /**
+         * Validates a single CBOR data item in the remaining bytes of [buffer] under [decoderConfig], rejects trailing bytes,
+         * and returns a slice-locked root [CborDataItem] (`Cbor.isRawSliceLocked(item) == true`) without eagerly materializing child nodes.
+         *
+         * On success, advances `buffer.position` to `buffer.limit`.
+         *
+         * @param buffer Buffer whose remaining bytes (`position` to `limit`) contain one CBOR item.
+         * @return The slice-locked root [CborDataItem].
+         * @throws CborException If the remaining bytes are empty, malformed, violate [decoderConfig], or have trailing bytes.
+         */
+        @Throws(CborException::class)
+        public fun decodeLazyFull(buffer: LongByteBuffer): CborDataItem = Cbor.decodeLazyFull(buffer, decoderConfig)
+
+        /**
+         * Validates a single CBOR data item in the remaining bytes of [buffer] under [decoderConfig], rejects trailing bytes,
+         * and returns a slice-locked root [CborDataItem] (`Cbor.isRawSliceLocked(item) == true`) without eagerly materializing child nodes.
+         *
+         * On success, advances `buffer.position()` to `buffer.limit()`.
+         *
+         * @param buffer Buffer whose remaining bytes contain one CBOR item.
+         * @return The slice-locked root [CborDataItem].
+         * @throws CborException If the remaining bytes are empty, malformed, violate [decoderConfig], or have trailing bytes.
+         */
+        @Throws(CborException::class)
+        public fun decodeLazyFull(buffer: ByteBuffer): CborDataItem = Cbor.decodeLazyFull(buffer, decoderConfig)
+
+        /**
          * Decodes the first CBOR data item from a slice of [bytes] without rejecting trailing bytes.
          *
          * Reads from [offset] for up to [length] bytes and returns both the decoded item and the exact byte count consumed.
@@ -627,6 +689,98 @@ public object Cbor {
                 containerPath = "$",
             )
         }
+        buffer.position(buffer.limit())
+        return item
+    }
+
+    /**
+     * Validates a single CBOR data item in [bytes] under [config], rejects trailing bytes, and returns a
+     * slice-locked root [CborDataItem] ([isRawSliceLocked] `== true`) without eagerly materializing child nodes.
+     *
+     * Container children are materialized lazily one container level at a time only when callers read or mutate elements,
+     * locking untouched child slices and linking parent invalidation so mutating a child unlocks only its ancestor path.
+     *
+     * @param bytes Complete CBOR wire payload.
+     * @param config Decoder configuration controlling validation and resource bounds.
+     * @return The slice-locked root [CborDataItem].
+     * @throws CborException If [bytes] is empty, malformed, violates [config], or has trailing bytes.
+     */
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    public fun decodeLazyFull(
+        bytes: ByteArray,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+    ): CborDataItem = decodeLazyFull(bytes, 0, bytes.size, config)
+
+    /**
+     * Validates a single CBOR data item in a slice of [bytes] under [config], rejects trailing bytes, and returns a
+     * slice-locked root [CborDataItem] ([isRawSliceLocked] `== true`) without eagerly materializing child nodes.
+     *
+     * Reads exactly [length] bytes starting at [offset]. Container children are materialized lazily one container level at a time
+     * only when callers read or mutate elements, locking untouched child slices and linking parent invalidation so mutating a child
+     * unlocks only its ancestor path.
+     *
+     * @param bytes Backing byte array containing the CBOR payload.
+     * @param offset Inclusive starting index within [bytes].
+     * @param length Number of bytes to decode.
+     * @param config Decoder configuration controlling validation and resource bounds.
+     * @return The slice-locked root [CborDataItem].
+     * @throws IllegalArgumentException If [offset] and [length] are out of bounds for [bytes].
+     * @throws CborException If the slice is empty, malformed, violates [config], or has trailing bytes.
+     */
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    public fun decodeLazyFull(
+        bytes: ByteArray,
+        offset: Int,
+        length: Int,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+    ): CborDataItem {
+        validateArrayBounds(bytes.size, offset, length)
+        return CborSliceParsers.decodeLazyFullByteArray(bytes, offset, length, config, initialDepth = 0)
+    }
+
+    /**
+     * Validates a single CBOR data item in the remaining bytes of [buffer] under [config], rejects trailing bytes, and returns a
+     * slice-locked root [CborDataItem] ([isRawSliceLocked] `== true`) without eagerly materializing child nodes.
+     *
+     * On success, advances `buffer.position` to `buffer.limit`.
+     *
+     * @param buffer Buffer whose remaining bytes contain one CBOR item.
+     * @param config Decoder configuration controlling validation and resource bounds.
+     * @return The slice-locked root [CborDataItem].
+     * @throws CborException If the remaining bytes are empty, malformed, violate [config], or have trailing bytes.
+     */
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    public fun decodeLazyFull(
+        buffer: LongByteBuffer,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+    ): CborDataItem = CborSliceParsers.decodeLazyFullBuffer(buffer, config, initialDepth = 0)
+
+    /**
+     * Validates a single CBOR data item in the remaining bytes of [buffer] under [config], rejects trailing bytes, and returns a
+     * slice-locked root [CborDataItem] ([isRawSliceLocked] `== true`) without eagerly materializing child nodes.
+     *
+     * On success, advances `buffer.position()` to `buffer.limit()`.
+     *
+     * @param buffer Buffer whose remaining bytes contain one CBOR item.
+     * @param config Decoder configuration controlling validation and resource bounds.
+     * @return The slice-locked root [CborDataItem].
+     * @throws CborException If the remaining bytes are empty, malformed, violate [config], or have trailing bytes.
+     */
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    public fun decodeLazyFull(
+        buffer: ByteBuffer,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+    ): CborDataItem {
+        val slice = MemorySegment.ofBuffer(buffer)
+        val item = CborSliceParsers.decodeLazyFullSegment(slice, config, initialDepth = 0)
         buffer.position(buffer.limit())
         return item
     }
@@ -1526,9 +1680,14 @@ private fun <T : CborDataItem> detachDataItemTree(
     fun isLeaf(item: CborDataItem): Boolean =
         when (item) {
             is CborInteger, is CborSimpleValue, is CborFloat -> true
-            is CborByteString -> !item.chunked && item.rawChunks == null
-            is CborTextString -> !item.chunked
-            is CborArray, is CborMap -> false
+            is CborByteString ->
+                (!item.chunked && item.rawChunks == null) ||
+                    (item.rawChunks as? LazySliceByteChunkList)?.isMaterialized == false
+            is CborTextString ->
+                !item.chunked ||
+                    (item.rawChunksOrNull as? LazySliceTextChunkList)?.isMaterialized == false
+            is CborArray -> item.lazyStorageOrNull()?.isMaterialized == false
+            is CborMap -> item.lazyStorageOrNull()?.isMaterialized == false
         }
 
     fun finishFlags(
@@ -1577,24 +1736,88 @@ private fun <T : CborDataItem> detachDataItemTree(
                 }
                 is CborFloat -> CborFloat.trustedWithWidthCode(item.value, item.type, newTag, item.wireWidthCode)
                 is CborByteString -> {
-                    detachNonScalarWire(item)
-                    val w = detachedWireObj
-                    if (w != null) {
-                        CborByteString.trustedSlice(newTag, w, detachedWireOff, detachedWireLen)
+                    val lazyChunks = item.rawChunks as? LazySliceByteChunkList
+                    if (lazyChunks != null && !lazyChunks.isMaterialized) {
+                        detachNonScalarWire(item)
+                        val w = detachedWireObj!!
+                        val copyLazy = lazyChunks.copyForDetachedWire(w, detachedWireOff, detachedWireLen)
+                        CborByteString.trustedSlice(
+                            newTag,
+                            w,
+                            detachedWireOff,
+                            detachedWireLen,
+                            chunked = true,
+                            chunks = copyLazy,
+                        ).also {
+                            copyLazy.owner = it
+                        }
                     } else {
-                        CborByteString.fromOwnedBuffer(LongByteBuffer.wrap(item.toByteArray()), tag = newTag)
+                        detachNonScalarWire(item)
+                        val w = detachedWireObj
+                        if (w != null) {
+                            CborByteString.trustedSlice(newTag, w, detachedWireOff, detachedWireLen)
+                        } else {
+                            CborByteString.fromOwnedBuffer(LongByteBuffer.wrap(item.toByteArray()), tag = newTag)
+                        }
                     }
                 }
                 is CborTextString -> {
-                    detachNonScalarWire(item)
-                    val w = detachedWireObj
-                    if (w != null) {
-                        CborTextString.trustedSlice(newTag, w, detachedWireOff, detachedWireLen, value = item.cachedValueOrNull())
+                    val lazyChunks = item.rawChunksOrNull as? LazySliceTextChunkList
+                    if (lazyChunks != null && !lazyChunks.isMaterialized) {
+                        detachNonScalarWire(item)
+                        val w = detachedWireObj!!
+                        val copyLazy = lazyChunks.copyForDetachedWire(w, detachedWireOff, detachedWireLen)
+                        CborTextString.trustedSlice(
+                            newTag,
+                            w,
+                            detachedWireOff,
+                            detachedWireLen,
+                            chunked = true,
+                            chunks = copyLazy,
+                            value = item.cachedValueOrNull(),
+                        )
                     } else {
-                        CborTextString(item.value, tag = newTag)
+                        detachNonScalarWire(item)
+                        val w = detachedWireObj
+                        if (w != null) {
+                            CborTextString.trustedSlice(newTag, w, detachedWireOff, detachedWireLen, value = item.cachedValueOrNull())
+                        } else {
+                            CborTextString(item.value, tag = newTag)
+                        }
                     }
                 }
-                else -> error("Expected leaf CborDataItem, got ${item.javaClass.simpleName}")
+                is CborArray -> {
+                    val lazy = item.lazyStorageOrNull()!!
+                    detachNonScalarWire(item)
+                    val w = detachedWireObj!!
+                    val copyLazy = lazy.copyForDetachedWire(w, detachedWireOff, detachedWireLen, unmodifiableMaps)
+                    CborArray.trustedLazy(
+                        lazyItems = copyLazy,
+                        tag = newTag,
+                        cbor = w,
+                        chunked = item.chunked,
+                        preserveIndefiniteFraming = item.preserveIndefiniteFraming,
+                        wireOffset = detachedWireOff,
+                        wireLength = detachedWireLen,
+                    )
+                }
+                is CborMap -> {
+                    val lazy = item.lazyStorageOrNull()!!
+                    detachNonScalarWire(item)
+                    val w = detachedWireObj!!
+                    val effectiveUnmodifiable = unmodifiableMaps || item.isUnmodifiable
+                    val copyLazy = lazy.copyForDetachedWire(w, detachedWireOff, detachedWireLen, effectiveUnmodifiable)
+                    CborMap.trustedLazy(
+                        lazyItems = copyLazy,
+                        tag = newTag,
+                        cbor = w,
+                        chunked = item.chunked,
+                        preserveEntryOrder = item.preserveEntryOrder,
+                        unmodifiable = effectiveUnmodifiable,
+                        wireOffset = detachedWireOff,
+                        wireLength = detachedWireLen,
+                    )
+                }
             }
         return finishFlags(item, cloned)
     }
@@ -2156,13 +2379,14 @@ internal fun validatePlainCborMapUniqueKeys(
     seenScratch: HashSet<CborDataItem>? = null,
 ) {
     if (map.hasVerifiedPlainKeys(normalizeBignums, canonicalizeNaN)) return
-    val backing =
+    val rawBacking =
         if (entries is CborMap) {
             entries.ensureMaterializedForRead()
             entries.mapStorageOrNull() ?: entries
         } else {
             entries
         }
+    val backing = (rawBacking as? LazySliceMutableMap)?.ensureMaterialized() ?: rawBacking
     if (backing is CanonicalMap && backing.isCleanForPlainUniqueKeys(canonicalizeNaN)) return
     val size = backing.size
     if (size == 0) {
@@ -2274,13 +2498,14 @@ internal fun validatePlainMapUniqueKeys(
     canonicalizeNaN: Boolean = false,
     seenScratch: HashSet<CborDataItem>? = null,
 ) {
-    val backing =
+    val rawBacking =
         if (entries is CborMap) {
             entries.ensureMaterializedForRead()
             entries.mapStorageOrNull() ?: entries
         } else {
             entries
         }
+    val backing = (rawBacking as? LazySliceMutableMap)?.ensureMaterialized() ?: rawBacking
     if (backing is CanonicalMap && backing.isCleanForPlainUniqueKeys(canonicalizeNaN)) return
     val size = backing.size
     if (size <= 1) {

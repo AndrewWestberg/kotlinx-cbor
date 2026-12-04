@@ -39,6 +39,7 @@ public class CardanoCbor
     ) {
         private val effectiveDecoderConfig: CborDecoderConfig =
             KeepRaw.constrainMaxMessageBytes(decoderConfig, maxMessageBytes)
+        private val usesEraDefaultDecoderPolicy: Boolean = decoderConfig === era.decoderConfig
         private val strictNoDupDecoderConfig: CborDecoderConfig =
             effectiveDecoderConfig.copy(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT)
         private val cbor: CborCodec = Cbor(effectiveDecoderConfig, encoderConfig)
@@ -329,7 +330,15 @@ public class CardanoCbor
         public fun <T> decodeKeepRaw(
             bytes: ByteArray,
             decoder: CborItemDecoder<T>,
-        ): KeepRaw<T> = KeepRaw.decodeFull(bytes, effectiveDecoderConfig, maxMessageBytes, decoder)
+        ): KeepRaw<T> =
+            KeepRaw.decodeFullInternal(
+                bytes = bytes,
+                config = effectiveDecoderConfig,
+                maxMessageBytes = maxMessageBytes,
+                eraOverride = era,
+                eraDefaulted = usesEraDefaultDecoderPolicy,
+                decoder = decoder,
+            )
 
         /**
          * Decodes a complete CBOR item from [buffer] via [decoder] while retaining the exact consumed wire slice in a [KeepRaw].
@@ -346,7 +355,15 @@ public class CardanoCbor
         public fun <T> decodeKeepRaw(
             buffer: LongByteBuffer,
             decoder: CborItemDecoder<T>,
-        ): KeepRaw<T> = KeepRaw.decodeFull(buffer, effectiveDecoderConfig, maxMessageBytes, decoder)
+        ): KeepRaw<T> =
+            KeepRaw.decodeFullInternal(
+                buffer = buffer,
+                config = effectiveDecoderConfig,
+                maxMessageBytes = maxMessageBytes,
+                eraOverride = era,
+                eraDefaulted = usesEraDefaultDecoderPolicy,
+                decoder = decoder,
+            )
 
         /**
          * Decodes the first CBOR item from [bytes] via [decoder] while retaining the consumed byte prefix in a [KeepRaw].
@@ -363,7 +380,15 @@ public class CardanoCbor
         public fun <T> decodeFirstKeepRaw(
             bytes: ByteArray,
             decoder: CborItemDecoder<T>,
-        ): KeepRaw<T> = KeepRaw.decodeFirst(bytes, effectiveDecoderConfig, maxMessageBytes, decoder)
+        ): KeepRaw<T> =
+            KeepRaw.decodeFirstInternal(
+                bytes = bytes,
+                config = effectiveDecoderConfig,
+                maxMessageBytes = maxMessageBytes,
+                eraOverride = era,
+                eraDefaulted = usesEraDefaultDecoderPolicy,
+                decoder = decoder,
+            )
 
         /**
          * Decodes the first CBOR item from [buffer] via [decoder] while retaining the consumed wire slice in a [KeepRaw].
@@ -380,7 +405,15 @@ public class CardanoCbor
         public fun <T> decodeFirstKeepRaw(
             buffer: LongByteBuffer,
             decoder: CborItemDecoder<T>,
-        ): KeepRaw<T> = KeepRaw.decodeFirst(buffer, effectiveDecoderConfig, maxMessageBytes, decoder)
+        ): KeepRaw<T> =
+            KeepRaw.decodeFirstInternal(
+                buffer = buffer,
+                config = effectiveDecoderConfig,
+                maxMessageBytes = maxMessageBytes,
+                eraOverride = era,
+                eraDefaulted = usesEraDefaultDecoderPolicy,
+                decoder = decoder,
+            )
 
         /**
          * Decodes a complete CBOR Tag 24 (`#6.24(bstr .cbor T)`) embedded CBOR item from [bytes], retaining
@@ -398,7 +431,15 @@ public class CardanoCbor
         public fun <T> decodeTag24(
             bytes: ByteArray,
             decoder: CborItemDecoder<T>,
-        ): KeepRaw<T> = KeepRaw.decodeTag24(bytes, effectiveDecoderConfig, era, maxMessageBytes, decoder)
+        ): KeepRaw<T> =
+            KeepRaw.decodeTag24Internal(
+                bytes = bytes,
+                config = effectiveDecoderConfig,
+                era = era,
+                maxMessageBytes = maxMessageBytes,
+                eraDefaulted = usesEraDefaultDecoderPolicy,
+                decoder = decoder,
+            )
 
         /**
          * Decodes a complete CBOR Tag 24 (`#6.24(bstr .cbor T)`) embedded CBOR item from [buffer], retaining
@@ -417,7 +458,15 @@ public class CardanoCbor
         public fun <T> decodeTag24(
             buffer: LongByteBuffer,
             decoder: CborItemDecoder<T>,
-        ): KeepRaw<T> = KeepRaw.decodeTag24(buffer, effectiveDecoderConfig, era, maxMessageBytes, decoder)
+        ): KeepRaw<T> =
+            KeepRaw.decodeTag24Internal(
+                buffer = buffer,
+                config = effectiveDecoderConfig,
+                era = era,
+                maxMessageBytes = maxMessageBytes,
+                eraDefaulted = usesEraDefaultDecoderPolicy,
+                decoder = decoder,
+            )
 
         /**
          * Decodes the first CBOR Tag 24 (`#6.24(bstr .cbor T)`) item from [bytes], ignoring trailing bytes and
@@ -435,7 +484,15 @@ public class CardanoCbor
         public fun <T> decodeFirstTag24(
             bytes: ByteArray,
             decoder: CborItemDecoder<T>,
-        ): KeepRaw<T> = KeepRaw.decodeFirstTag24(bytes, effectiveDecoderConfig, era, maxMessageBytes, decoder)
+        ): KeepRaw<T> =
+            KeepRaw.decodeFirstTag24Internal(
+                bytes = bytes,
+                config = effectiveDecoderConfig,
+                era = era,
+                maxMessageBytes = maxMessageBytes,
+                eraDefaulted = usesEraDefaultDecoderPolicy,
+                decoder = decoder,
+            )
 
         /**
          * Decodes the first CBOR Tag 24 (`#6.24(bstr .cbor T)`) item from [buffer], advancing `buffer.position()`
@@ -454,7 +511,15 @@ public class CardanoCbor
         public fun <T> decodeFirstTag24(
             buffer: LongByteBuffer,
             decoder: CborItemDecoder<T>,
-        ): KeepRaw<T> = KeepRaw.decodeFirstTag24(buffer, effectiveDecoderConfig, era, maxMessageBytes, decoder)
+        ): KeepRaw<T> =
+            KeepRaw.decodeFirstTag24Internal(
+                buffer = buffer,
+                config = effectiveDecoderConfig,
+                era = era,
+                maxMessageBytes = maxMessageBytes,
+                eraDefaulted = usesEraDefaultDecoderPolicy,
+                decoder = decoder,
+            )
 
         /**
          * Appends the verbatim retained wire bytes of [item] into [buffer] without flipping its cursor
