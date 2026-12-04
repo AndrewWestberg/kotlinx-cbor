@@ -3034,50 +3034,8 @@ public object CardanoTransactionReader {
      */
     @JvmStatic
     @Throws(CborException::class)
-    public fun fromBlockDataItem(item: CborDataItem): List<CardanoTransaction> {
-        val root =
-            if (item.tag?.ulongValue == CborTag.ENCODED_CBOR.toULong()) {
-                unwrapTag24IfPresent(item, CardanoEra.BYRON, CardanoEra.BYRON.readerDecoderConfig)
-            } else {
-                item
-            }
-        val arr = requireArray(root, "CardanoBlock")
-        if (arr.size == 2 && arr[0] is CborInteger) {
-            val tagU64 = requireUintULong(arr[0], "CardanoBlock.hfcTag")
-            if (arr[1].tag?.ulongValue == CborTag.ENCODED_CBOR.toULong()) {
-                val outerEraOrNull = if (tagU64 <= 8uL) CardanoEra.fromHfcBlockTag(tagU64.toInt()) else null
-                if (outerEraOrNull == null && tagU64 != 4uL) {
-                    parseHfcTagEra(arr[0], "CardanoBlock.hfcTag")
-                }
-                val probeEra = outerEraOrNull?.takeIf { it != CardanoEra.CONWAY } ?: CardanoEra.BYRON
-                val inner = unwrapTag24IfPresent(arr[1], probeEra, probeEra.readerDecoderConfig)
-                if (inner is CborArray && inner.tag == null && inner.size == 2 && inner[0] is CborInteger) {
-                    return fromBlockDataItem(inner)
-                }
-                val tagEra = outerEraOrNull ?: parseHfcTagEra(arr[0], "CardanoBlock.hfcTag")
-                if (tagEra == CardanoEra.BYRON) {
-                    throw CborException("Byron blocks are not supported by CardanoTransactionReader")
-                }
-                if (tagEra == CardanoEra.CONWAY && (arr[1] as? CborByteString)?.chunked == true) {
-                    throw CborException("Conway embedded CBOR (#6.24) requires a definite-length byte string")
-                }
-                return decodeUnwrappedBlockTransactions(inner, tagEra)
-            }
-            val tagEra = parseHfcTagEra(arr[0], "CardanoBlock.hfcTag")
-            if (tagEra == CardanoEra.BYRON) {
-                throw CborException("Byron blocks are not supported by CardanoTransactionReader")
-            }
-            return decodeUnwrappedBlockTransactions(arr[1], tagEra)
-        }
-        val inferredEra =
-            when (arr.size) {
-                2 -> CardanoEra.DIJKSTRA
-                4 -> CardanoEra.SHELLEY
-                5 -> CardanoEra.CONWAY
-                else -> throw CborException("Unsupported unwrapped Cardano block arity: ${arr.size}")
-            }
-        return decodeUnwrappedBlockTransactions(arr, inferredEra)
-    }
+    public fun fromBlockDataItem(item: CborDataItem): List<CardanoTransaction> =
+        fromBlockDataItemIterative(item, expectedEra = null, explicitConfig = null)
 
     /**
      * Decodes all transactions from a parsed Shelley through Dijkstra block [CborDataItem] (or matching HFC
@@ -3097,51 +3055,132 @@ public object CardanoTransactionReader {
     public fun fromBlockDataItem(
         item: CborDataItem,
         era: CardanoEra,
-    ): List<CardanoTransaction> = fromBlockDataItem(item, era, era.readerDecoderConfig)
+    ): List<CardanoTransaction> = fromBlockDataItemIterative(item, expectedEra = era, explicitConfig = era.readerDecoderConfig)
 
-    private fun fromBlockDataItem(
+    private fun fromBlockDataItemIterative(
         item: CborDataItem,
-        era: CardanoEra,
-        config: CborDecoderConfig,
+        expectedEra: CardanoEra?,
+        explicitConfig: CborDecoderConfig?,
     ): List<CardanoTransaction> {
-        if (era == CardanoEra.BYRON) {
+        if (expectedEra == CardanoEra.BYRON) {
             throw CborException("Byron blocks are not supported by CardanoTransactionReader")
         }
-        val root =
-            if (item.tag?.ulongValue == CborTag.ENCODED_CBOR.toULong()) {
-                unwrapTag24IfPresent(item, era, config)
-            } else {
-                item
+        var currentItem = item
+        var accumulatedDepth = 0
+        var unwrappedEnvelopes = 0
+        var sawChunkedTag24 = false
+
+        while (true) {
+            if (currentItem.tag?.ulongValue == CborTag.ENCODED_CBOR.toULong()) {
+                val nextDepth = accumulatedDepth + 1
+                val probeEra = expectedEra ?: CardanoEra.BYRON
+                val baseConfig = explicitConfig ?: probeEra.readerDecoderConfig
+                val stepConfig = KeepRaw.reduceNestingDepth(baseConfig, nextDepth)
+                unwrappedEnvelopes++
+                if (unwrappedEnvelopes > MAX_BLOCK_TAG24_ENVELOPES) {
+                    throw CborException(
+                        "Maximum nested CBOR Tag 24 (#6.24) block envelopes ($MAX_BLOCK_TAG24_ENVELOPES) exceeded",
+                    )
+                }
+                if ((currentItem as? CborByteString)?.chunked == true) {
+                    if (expectedEra?.requireDefiniteTag24Bytes == true || explicitConfig?.allowIndefiniteLength == false) {
+                        throw CborException(
+                            if (explicitConfig?.allowIndefiniteLength == false) {
+                                "Indefinite-length CBOR Tag 24 (#6.24) byte string is not allowed when allowIndefiniteLength=false"
+                            } else {
+                                "$expectedEra embedded CBOR (#6.24) requires a definite-length byte string"
+                            },
+                        )
+                    }
+                    sawChunkedTag24 = true
+                }
+                currentItem = unwrapTag24IfPresent(currentItem, probeEra, stepConfig)
+                accumulatedDepth = nextDepth
+                continue
             }
-        val arr = requireArray(root, "$era Block")
-        if (arr.size == 2 && arr[0] is CborInteger) {
-            val tagU64 = requireUintULong(arr[0], "CardanoBlock.hfcTag")
-            if (arr[1].tag?.ulongValue == CborTag.ENCODED_CBOR.toULong()) {
-                val outerEraOrNull = if (tagU64 <= 8uL) CardanoEra.fromHfcBlockTag(tagU64.toInt()) else null
-                if (outerEraOrNull == null && tagU64 != 4uL) {
-                    parseHfcTagEra(arr[0], "CardanoBlock.hfcTag")
-                }
-                val probeEra = if (tagU64 == 4uL && era != CardanoEra.ALONZO) CardanoEra.BYRON else era
-                val inner = unwrapTag24IfPresent(arr[1], probeEra, config)
-                if (inner is CborArray && inner.tag == null && inner.size == 2 && inner[0] is CborInteger) {
-                    return fromBlockDataItem(inner, era, config)
-                }
-                val tagEra = outerEraOrNull ?: parseHfcTagEra(arr[0], "CardanoBlock.hfcTag")
-                if (tagEra != era) {
-                    throw CborException("Expected $era HFC block wrapper, got $tagEra")
-                }
-                if (era == CardanoEra.CONWAY && (arr[1] as? CborByteString)?.chunked == true) {
-                    throw CborException("Conway embedded CBOR (#6.24) requires a definite-length byte string")
-                }
-                return decodeUnwrappedBlockTransactions(inner, era)
+
+            if (currentItem.tag != null) {
+                throw CborException("Unexpected CBOR tag #${currentItem.tag!!.ulongValue} on CardanoBlock")
             }
-            val tagEra = parseHfcTagEra(arr[0], "CardanoBlock.hfcTag")
-            if (tagEra != era) {
-                throw CborException("Expected $era HFC block wrapper, got $tagEra")
+            val blockContext = if (expectedEra != null) "$expectedEra Block" else "CardanoBlock"
+            val arr = requireArray(currentItem, blockContext)
+            if (arr.size == 2 && arr[0] is CborInteger) {
+                val tagU64 = requireUintULong(arr[0], "CardanoBlock.hfcTag")
+                if (arr[1].tag?.ulongValue == CborTag.ENCODED_CBOR.toULong()) {
+                    val outerEraOrNull = if (tagU64 <= 8uL) CardanoEra.fromHfcBlockTag(tagU64.toInt()) else null
+                    if (outerEraOrNull == null && tagU64 != 4uL) {
+                        parseHfcTagEra(arr[0], "CardanoBlock.hfcTag")
+                    }
+                    val nextDepth = accumulatedDepth + 2
+                    val probeEra =
+                        if (expectedEra != null) {
+                            if (tagU64 == 4uL && expectedEra != CardanoEra.MARY) CardanoEra.BYRON else expectedEra
+                        } else {
+                            outerEraOrNull?.takeIf { it != CardanoEra.CONWAY } ?: CardanoEra.BYRON
+                        }
+                    val baseConfig = explicitConfig ?: probeEra.readerDecoderConfig
+                    val stepConfig = KeepRaw.reduceNestingDepth(baseConfig, nextDepth)
+                    unwrappedEnvelopes++
+                    if (unwrappedEnvelopes > MAX_BLOCK_TAG24_ENVELOPES) {
+                        throw CborException(
+                            "Maximum nested CBOR Tag 24 (#6.24) block envelopes ($MAX_BLOCK_TAG24_ENVELOPES) exceeded",
+                        )
+                    }
+                    if ((arr[1] as? CborByteString)?.chunked == true) {
+                        if (expectedEra?.requireDefiniteTag24Bytes == true || explicitConfig?.allowIndefiniteLength == false) {
+                            throw CborException(
+                                if (explicitConfig?.allowIndefiniteLength == false) {
+                                    "Indefinite-length CBOR Tag 24 (#6.24) byte string is not allowed when allowIndefiniteLength=false"
+                                } else {
+                                    "$expectedEra embedded CBOR (#6.24) requires a definite-length byte string"
+                                },
+                            )
+                        }
+                        sawChunkedTag24 = true
+                    }
+                    val inner = unwrapTag24IfPresent(arr[1], probeEra, stepConfig)
+                    accumulatedDepth = nextDepth
+                    if (inner is CborArray && inner.tag == null && inner.size == 2 && inner[0] is CborInteger) {
+                        currentItem = inner
+                        continue
+                    }
+                    val tagEra = outerEraOrNull ?: parseHfcTagEra(arr[0], "CardanoBlock.hfcTag")
+                    if (tagEra == CardanoEra.BYRON) {
+                        throw CborException("Byron blocks are not supported by CardanoTransactionReader")
+                    }
+                    if (expectedEra != null && tagEra != expectedEra) {
+                        throw CborException("Expected $expectedEra HFC block wrapper, got $tagEra")
+                    }
+                    if (tagEra.requireDefiniteTag24Bytes && sawChunkedTag24) {
+                        throw CborException("$tagEra embedded CBOR (#6.24) requires a definite-length byte string")
+                    }
+                    return decodeUnwrappedBlockTransactions(inner, expectedEra ?: tagEra)
+                }
+                val tagEra = parseHfcTagEra(arr[0], "CardanoBlock.hfcTag")
+                if (tagEra == CardanoEra.BYRON) {
+                    throw CborException("Byron blocks are not supported by CardanoTransactionReader")
+                }
+                if (expectedEra != null && tagEra != expectedEra) {
+                    throw CborException("Expected $expectedEra HFC block wrapper, got $tagEra")
+                }
+                if (tagEra.requireDefiniteTag24Bytes && sawChunkedTag24) {
+                    throw CborException("$tagEra embedded CBOR (#6.24) requires a definite-length byte string")
+                }
+                return decodeUnwrappedBlockTransactions(arr[1], expectedEra ?: tagEra)
             }
-            return decodeUnwrappedBlockTransactions(arr[1], era)
+            val resolvedEra =
+                expectedEra
+                    ?: when (arr.size) {
+                        2 -> CardanoEra.DIJKSTRA
+                        4 -> CardanoEra.SHELLEY
+                        5 -> CardanoEra.CONWAY
+                        else -> throw CborException("Unsupported unwrapped Cardano block arity: ${arr.size}")
+                    }
+            if (resolvedEra.requireDefiniteTag24Bytes && sawChunkedTag24) {
+                throw CborException("$resolvedEra embedded CBOR (#6.24) requires a definite-length byte string")
+            }
+            return decodeUnwrappedBlockTransactions(arr, resolvedEra)
         }
-        return decodeUnwrappedBlockTransactions(arr, era)
     }
 
     private fun decodeUnwrappedBlockTransactions(
