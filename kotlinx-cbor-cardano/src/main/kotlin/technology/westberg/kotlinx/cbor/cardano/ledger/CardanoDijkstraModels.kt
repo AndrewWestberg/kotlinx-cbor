@@ -561,10 +561,9 @@ public sealed class CardanoCredential {
         @Throws(CborException::class)
         public fun fromDataItem(item: CborDataItem): CardanoCredential {
             val arr = requireArray(item, "CardanoCredential", minSize = 2, maxSize = 2)
-            return when (val kind = requireUint(arr[0], "CardanoCredential.kind").toInt()) {
+            return when (requireBoundedInt(arr[0], 0, 1, "CardanoCredential.kind")) {
                 0 -> KeyHash.trusted(requireBytes(arr[1], "CardanoCredential.addrKeyHash", expectedSize = 28))
-                1 -> ScriptHash.trusted(requireBytes(arr[1], "CardanoCredential.scriptHash", expectedSize = 28))
-                else -> throw CborException("Invalid CardanoCredential kind $kind (expected 0 or 1)")
+                else -> ScriptHash.trusted(requireBytes(arr[1], "CardanoCredential.scriptHash", expectedSize = 28))
             }
         }
     }
@@ -1201,19 +1200,46 @@ public sealed class CardanoNativeScript {
     /**
      * Timelock lower-bound script `script_invalid_before = (4, slot)`.
      *
-     * @constructor Creates a `script_invalid_before` timelock from raw 64-bit [slot] bits.
-     * @property slot Signed 64-bit representation of the slot bound (use [slotU64] for full unsigned `uint64` range).
+     * @constructor Creates a `script_invalid_before` timelock from raw 64-bit `slot` bits (two's-complement unsigned `uint64`).
+     * @property slot Raw 64-bit representation of the slot bound (use [slotValue] or [slotU64] for full unsigned `0..2^64 - 1` access,
+     * or [slotExactLong] for checked signed `Long` extraction).
      */
     public class InvalidBefore(
         public val slot: Long,
     ) : CardanoNativeScript() {
+        /**
+         * Creates a `script_invalid_before` timelock from a validated unsigned 64-bit `slot` (`0` through `2^64 - 1`).
+         *
+         * @param slot Unsigned 64-bit lower slot bound (`0` through `2^64 - 1`).
+         * @throws CborException If `slot` is negative or exceeds `2^64 - 1`.
+         */
+        @Throws(CborException::class)
+        public constructor(slot: BigInteger) : this(
+            validateUint64BigInt(slot, "CardanoNativeScript.InvalidBefore.slot").toLong(),
+        )
+
+        /** Lossless unsigned 64-bit [BigInteger] view of [slot] spanning `0` through `2^64 - 1`. */
+        public val slotValue: BigInteger
+            get() = ulongToBigInteger(slotU64)
+
         /** Unsigned 64-bit view of [slot] spanning `0` through `2^64 - 1`. */
         @get:JvmName("getSlotU64")
         public val slotU64: ULong
             get() = slot.toULong()
 
         /**
+         * Returns the unsigned slot bound as a non-negative signed [Long] when it fits in `0..Long.MAX_VALUE`.
+         *
+         * @return Exact non-negative `Long` slot bound.
+         * @throws CborException If the unsigned slot exceeds `Long.MAX_VALUE`.
+         */
+        @Throws(CborException::class)
+        public fun slotExactLong(): Long = uint64ExactLong(slotValue, "CardanoNativeScript.InvalidBefore.slot")
+
+        /**
          * Converts this timelock script to a slice-locked `[4, slotU64]` CBOR array.
+         *
+         * Always encodes the slot using CBOR major type `0` (`POSITIVE_INTEGER`) across `0..2^64 - 1`.
          *
          * @return 2-element slice-locked CBOR array representing `script_invalid_before`.
          */
@@ -1253,19 +1279,46 @@ public sealed class CardanoNativeScript {
     /**
      * Timelock upper-bound script `script_invalid_hereafter = (5, slot)`.
      *
-     * @constructor Creates a `script_invalid_hereafter` timelock from raw 64-bit [slot] bits.
-     * @property slot Signed 64-bit representation of the slot bound (use [slotU64] for full unsigned `uint64` range).
+     * @constructor Creates a `script_invalid_hereafter` timelock from raw 64-bit `slot` bits (two's-complement unsigned `uint64`).
+     * @property slot Raw 64-bit representation of the slot bound (use [slotValue] or [slotU64] for full unsigned `0..2^64 - 1` access,
+     * or [slotExactLong] for checked signed `Long` extraction).
      */
     public class InvalidHereafter(
         public val slot: Long,
     ) : CardanoNativeScript() {
+        /**
+         * Creates a `script_invalid_hereafter` timelock from a validated unsigned 64-bit `slot` (`0` through `2^64 - 1`).
+         *
+         * @param slot Unsigned 64-bit upper slot bound (`0` through `2^64 - 1`).
+         * @throws CborException If `slot` is negative or exceeds `2^64 - 1`.
+         */
+        @Throws(CborException::class)
+        public constructor(slot: BigInteger) : this(
+            validateUint64BigInt(slot, "CardanoNativeScript.InvalidHereafter.slot").toLong(),
+        )
+
+        /** Lossless unsigned 64-bit [BigInteger] view of [slot] spanning `0` through `2^64 - 1`. */
+        public val slotValue: BigInteger
+            get() = ulongToBigInteger(slotU64)
+
         /** Unsigned 64-bit view of [slot] spanning `0` through `2^64 - 1`. */
         @get:JvmName("getSlotU64")
         public val slotU64: ULong
             get() = slot.toULong()
 
         /**
+         * Returns the unsigned slot bound as a non-negative signed [Long] when it fits in `0..Long.MAX_VALUE`.
+         *
+         * @return Exact non-negative `Long` slot bound.
+         * @throws CborException If the unsigned slot exceeds `Long.MAX_VALUE`.
+         */
+        @Throws(CborException::class)
+        public fun slotExactLong(): Long = uint64ExactLong(slotValue, "CardanoNativeScript.InvalidHereafter.slot")
+
+        /**
          * Converts this timelock script to a slice-locked `[5, slotU64]` CBOR array.
+         *
+         * Always encodes the slot using CBOR major type `0` (`POSITIVE_INTEGER`) across `0..2^64 - 1`.
          *
          * @return 2-element slice-locked CBOR array representing `script_invalid_hereafter`.
          */
@@ -1824,7 +1877,7 @@ public sealed class CardanoNativeScript {
             var current: CborDataItem = item
             while (true) {
                 val arr = requireArray(current, "CardanoNativeScript", minSize = 2, maxSize = 3)
-                val tag = requireUint(arr[0], "CardanoNativeScript.tag").toInt()
+                val tag = requireBoundedInt(arr[0], 0, 6, "CardanoNativeScript.tag")
                 var completed: CardanoNativeScript =
                     when (tag) {
                         0 -> {
@@ -2691,13 +2744,12 @@ public sealed class CardanoScript {
             era: CardanoEra = CardanoEra.DIJKSTRA,
         ): CardanoScript {
             val arr = requireArray(item, "CardanoScript", minSize = 2, maxSize = 2)
-            return when (val tag = requireUint(arr[0], "CardanoScript.tag").toInt()) {
+            return when (val tag = requireBoundedInt(arr[0], 0, 4, "CardanoScript.tag")) {
                 0 -> Native(CardanoNativeScript.fromDataItem(arr[1], era))
-                in 1..4 -> {
+                else -> {
                     val lang = PlutusLanguage.fromLanguageId(tag - 1, era)
                     Plutus(lang, requireBytes(arr[1], "CardanoScript.${lang.name}"))
                 }
-                else -> throw CborException("Invalid CardanoScript tag $tag (expected 0..4)")
             }
         }
     }
@@ -2868,7 +2920,7 @@ public data class CardanoRedeemer(
                     map.entryPairs.map { (keyItem, valItem) ->
                         requireNoDuplicateMapKeysDeepForEra(keyItem, era, "redeemer_key")
                         val keyArr = requireArray(keyItem, "redeemer_key", minSize = 2, maxSize = 2)
-                        val rTag = RedeemerTag.fromTagId(requireUint(keyArr[0], "redeemer.tag").toInt(), era)
+                        val rTag = RedeemerTag.fromTagId(requireBoundedInt(keyArr[0], 0, 6, "redeemer.tag"), era)
                         val rIdx = requireUint32(keyArr[1], "redeemer.index")
                         if (!seenPointers.add(rTag to rIdx)) {
                             throw CborException("Duplicate redeemer pointer ($rTag, $rIdx) in $era redeemers map")
@@ -2890,7 +2942,7 @@ public data class CardanoRedeemer(
                     }
                     arrItem.map { elem ->
                         val arr = requireArray(elem, "redeemer", minSize = 4, maxSize = 4)
-                        val rTag = RedeemerTag.fromTagId(requireUint(arr[0], "redeemer.tag").toInt(), era)
+                        val rTag = RedeemerTag.fromTagId(requireBoundedInt(arr[0], 0, 6, "redeemer.tag"), era)
                         val rIdx = requireUint32(arr[1], "redeemer.index")
                         val pData = PlutusData.fromDataItem(arr[2], era)
                         val units = ExUnits.fromDataItem(arr[3])
@@ -3545,15 +3597,17 @@ public class DijkstraSubTxBody private constructor(
      * @param guards Optional guard credential set (key `14`).
      * @param networkId Optional network ID (`0` or `1`, key `15`).
      * @param referenceInputs Optional reference input set (key `18`).
-     * @param currentTreasuryValue Optional current treasury value in lovelace (key `21`).
-     * @param treasuryDonation Optional positive treasury donation in lovelace (key `22`).
+     * @param currentTreasuryValue Optional current treasury value in lovelace (`0` through `2^64 - 1`, key `21`).
+     * @param treasuryDonation Optional positive treasury donation in lovelace (`1` through `2^64 - 1`, key `22`).
      * @param governanceThreshold Optional governance proposal [UnitInterval] threshold.
      * @param requiredTopLevelGuards Optional required top-level guards map (key `24`).
      * @param directDeposits Optional direct deposits map (key `25`).
      * @param accountBalanceIntervals Optional ending account balance intervals map (key `26`).
      * @param rawFields Integer-keyed raw CBOR entries from the `sub_transaction_body` map (defaults to empty).
+     * @throws CborException If `networkId` is outside `0..1`, or any coin value is outside its valid unsigned 64-bit range.
      */
     @JvmOverloads
+    @Throws(CborException::class)
     public constructor(
         inputs: CborSet<CardanoTxInput>,
         outputs: List<CardanoTxOutput>,
@@ -3577,22 +3631,44 @@ public class DijkstraSubTxBody private constructor(
         validityIntervalStart = validityIntervalStart,
         scriptDataHashBytes = scriptDataHash?.copyOf(),
         guards = guards,
-        networkId = networkId,
+        networkId =
+            networkId?.also {
+                if (it != 0 && it != 1) {
+                    throw CborException("DijkstraSubTxBody.networkId expected 0 or 1, got $it")
+                }
+            },
         referenceInputs = referenceInputs,
-        currentTreasuryValue = currentTreasuryValue,
-        treasuryDonation = treasuryDonation,
+        currentTreasuryValue =
+            currentTreasuryValue?.also {
+                validateUint64BigInt(it, "DijkstraSubTxBody.currentTreasuryValue")
+            },
+        treasuryDonation =
+            treasuryDonation?.also {
+                validatePositiveCoinBigInt(it, "DijkstraSubTxBody.treasuryDonation")
+            },
         governanceThreshold = governanceThreshold,
         requiredTopLevelGuards = requiredTopLevelGuards,
-        directDeposits = directDeposits,
+        directDeposits = validateDirectDepositsMap(directDeposits, "DijkstraSubTxBody.directDeposits"),
         accountBalanceIntervals = accountBalanceIntervals,
         rawFields = if (rawFields.isEmpty()) emptyMap() else Collections.unmodifiableMap(LinkedHashMap(rawFields)),
         trustedMarker = true,
     )
 
+    /** Lossless unsigned 64-bit [BigInteger] view of [ttl] spanning `0` through `2^64 - 1`, or `null` when [ttl] is absent. */
+    public val ttlValue: BigInteger?
+        get() = ttlU64?.let { ulongToBigInteger(it) }
+
     /** Unsigned 64-bit view of [ttl] spanning `0` through `2^64 - 1`, or `null` when [ttl] is absent. */
     @get:JvmName("getTtlU64")
     public val ttlU64: ULong?
         get() = ttl?.toULong()
+
+    /**
+     * Lossless unsigned 64-bit [BigInteger] view of [validityIntervalStart] spanning `0` through `2^64 - 1`,
+     * or `null` when absent.
+     */
+    public val validityIntervalStartValue: BigInteger?
+        get() = validityIntervalStartU64?.let { ulongToBigInteger(it) }
 
     /**
      * Unsigned 64-bit view of [validityIntervalStart] spanning `0` through `2^64 - 1`, or `null` when absent.
@@ -3618,6 +3694,47 @@ public class DijkstraSubTxBody private constructor(
     @get:JvmName("getTreasuryDonationU64")
     public val treasuryDonationU64: ULong?
         get() = treasuryDonation?.toLong()?.toULong()
+
+    /**
+     * Returns [ttl] as a non-negative signed [Long] when present and within `0..Long.MAX_VALUE`, or `null` when absent.
+     *
+     * @return Exact non-negative `Long` TTL slot, or `null`.
+     * @throws CborException If [ttl] exceeds `Long.MAX_VALUE`.
+     */
+    @Throws(CborException::class)
+    public fun ttlExactLong(): Long? = ttlValue?.let { uint64ExactLong(it, "DijkstraSubTxBody.ttl") }
+
+    /**
+     * Returns [validityIntervalStart] as a non-negative signed [Long] when present and within `0..Long.MAX_VALUE`,
+     * or `null` when absent.
+     *
+     * @return Exact non-negative `Long` validity interval start slot, or `null`.
+     * @throws CborException If [validityIntervalStart] exceeds `Long.MAX_VALUE`.
+     */
+    @Throws(CborException::class)
+    public fun validityIntervalStartExactLong(): Long? =
+        validityIntervalStartValue?.let { uint64ExactLong(it, "DijkstraSubTxBody.validityIntervalStart") }
+
+    /**
+     * Returns [currentTreasuryValue] as a signed [Long] when present and within `0..Long.MAX_VALUE`, or `null` when absent.
+     *
+     * @return Exact non-negative `Long` current treasury value in lovelace, or `null`.
+     * @throws CborException If [currentTreasuryValue] exceeds `Long.MAX_VALUE`.
+     */
+    @Throws(CborException::class)
+    public fun currentTreasuryValueExactLong(): Long? =
+        currentTreasuryValue?.let { uint64ExactLong(it, "DijkstraSubTxBody.currentTreasuryValue") }
+
+    /**
+     * Returns [treasuryDonation] as a positive signed [Long] when present and within `1..Long.MAX_VALUE`,
+     * or `null` when absent.
+     *
+     * @return Exact positive `Long` treasury donation in lovelace, or `null`.
+     * @throws CborException If [treasuryDonation] exceeds `Long.MAX_VALUE`.
+     */
+    @Throws(CborException::class)
+    public fun treasuryDonationExactLong(): Long? =
+        treasuryDonation?.let { uint64ExactLong(it, "DijkstraSubTxBody.treasuryDonation") }
 
     /**
      * Returns a defensive copy of the 32-byte `script_data_hash` (key `11`), or `null` when absent.
@@ -3771,9 +3888,7 @@ public class DijkstraSubTxBody private constructor(
             val guards = map[CborInteger(14)]?.let { decodeDijkstraGuards(it, era).first }
             val networkId =
                 map[CborInteger(15)]?.let {
-                    val net = requireUint(it, "sub_transaction_body.network_id").toInt()
-                    if (net != 0 && net != 1) throw CborException("Invalid network_id $net (expected 0 or 1)")
-                    net
+                    requireBoundedInt(it, 0, 1, "sub_transaction_body.network_id")
                 }
             val refInputs =
                 map[CborInteger(18)]?.let {

@@ -427,8 +427,32 @@ class CardanoPublishingAndJavaApiTest {
                         CardanoEra.CONWAY
                     );
                     CardanoTxBody body = decodedTx.getValue().getBody().getValue();
-                    if (!"18446744073709551615".equals(Long.toUnsignedString(body.getFeeU64()))) {
-                        throw new AssertionError("Expected unsigned max uint64 fee");
+                    if (!"18446744073709551615".equals(Long.toUnsignedString(body.getFeeU64()))
+                            || !maxU64.equals(body.getFee())
+                            || !maxU64.equals(body.getOutputs().get(0).getLovelace())) {
+                        throw new AssertionError("Expected unsigned max uint64 fee and lovelace");
+                    }
+                    try {
+                        body.feeExactLong();
+                        throw new AssertionError("Expected CborException from feeExactLong above Long.MAX_VALUE");
+                    } catch (CborException expected) {
+                        // expected
+                    }
+                    CardanoNativeScript.InvalidBefore highSlotScript = new CardanoNativeScript.InvalidBefore(0x8000000000000005L);
+                    if (highSlotScript.toDataItem().get(1).getMajorType() != CborMajorType.POSITIVE_INTEGER) {
+                        throw new AssertionError("Expected InvalidBefore high slot to encode as POSITIVE_INTEGER");
+                    }
+                    try {
+                        new CardanoTxInput(new byte[32], 0x8000000000000000L);
+                        throw new AssertionError("Expected CborException on negative/overflow CardanoTxInput index");
+                    } catch (CborException expected) {
+                        // expected
+                    }
+                    try {
+                        MultiEraHeaderEnvelope.decode(new byte[] {(byte) 0x82, 0x18, 0x63, (byte) 0x80});
+                        throw new AssertionError("Expected CborException on unknown MultiEraHeaderEnvelope eraTag 99");
+                    } catch (CborException expected) {
+                        // expected
                     }
                     if (!multiAsset.equals(body.getOutputs().get(0).getMultiAsset())) {
                         throw new AssertionError("Expected multiAsset map to be retained");
@@ -771,8 +795,8 @@ class CardanoPublishingAndJavaApiTest {
                 )
                 check(decodedOmap.toEntryList() == listOf("b" to 1L, "a" to 2L))
                 check(CardanoEra.fromHfcBlockTag(8) == CardanoEra.DIJKSTRA)
-                val maxInput = CardanoTxInput(ByteArray(32), ULong.MAX_VALUE)
-                check(CardanoTxInput.fromDataItem(maxInput.toDataItem()).indexU64 == ULong.MAX_VALUE)
+                val maxInput = CardanoTxInput(ByteArray(32), 0xffff_ffffuL)
+                check(CardanoTxInput.fromDataItem(maxInput.toDataItem()).indexU64 == 0xffff_ffffuL)
                 val rich = PlutusData.constrUnsigned(
                     "18446744073709551615",
                     listOf(

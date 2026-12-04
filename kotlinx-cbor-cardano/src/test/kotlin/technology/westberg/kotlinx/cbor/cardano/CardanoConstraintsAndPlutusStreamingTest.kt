@@ -285,7 +285,7 @@ class CardanoConstraintsAndPlutusStreamingTest {
             )
         val txBodyBytes = Cbor.encodeToByteArray(txBodyMap, CardanoEra.CONWAY.encoderConfig)
         val decodedBody = CardanoTxBody.decodeKeepRaw(txBodyBytes, CardanoEra.CONWAY.decoderConfig, CardanoEra.CONWAY)
-        assertEquals(170_000L, decodedBody.value.fee)
+        assertEquals(170_000L.toBigInteger(), decodedBody.value.fee)
         assertTrue(txBodyBytes.size > 10)
         assertFailsWith<CborException> {
             CardanoTxBody.decodeKeepRaw(txBodyBytes, CardanoEra.CONWAY.decoderConfig, CardanoEra.CONWAY, maxMessageBytes = 10L)
