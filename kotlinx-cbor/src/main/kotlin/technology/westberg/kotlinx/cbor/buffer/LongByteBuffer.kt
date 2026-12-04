@@ -426,12 +426,7 @@ public class LongByteBuffer private constructor(
         limit == other.limit && MemorySegment.mismatch(memorySegment, 0, limit, other.memorySegment, 0, other.limit) < 0
 
     @JvmSynthetic
-    internal fun contentHashCode(seed: Int): Int {
-        var result = seed
-        var offset = 0L
-        while (offset < limit) result = 31 * result + memorySegment.get(ValueLayout.JAVA_BYTE, offset++).toInt()
-        return result
-    }
+    internal fun contentHashCode(seed: Int): Int = hashSegmentPolynomial(memorySegment, 0L, limit, seed)
 
     /**
      * Decodes the remaining bytes (`position` to `limit`) as UTF-8 into a [String] without advancing [position].
@@ -533,12 +528,7 @@ public class LongByteBuffer private constructor(
         result = 31 * result + position.hashCode()
         result = 31 * result + limit.hashCode()
         result = 31 * result + capacity.hashCode()
-        var i = 0L
-        while (i < memorySegment.byteSize()) {
-            result = 31 * result + memorySegment.get(ValueLayout.JAVA_BYTE, i).toInt()
-            i++
-        }
-        return result
+        return hashSegmentPolynomial(memorySegment, 0L, memorySegment.byteSize(), result)
     }
 
     /** Factory methods for allocating, wrapping, and memory-mapping [LongByteBuffer] instances. */
@@ -549,6 +539,37 @@ public class LongByteBuffer private constructor(
             ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.BIG_ENDIAN)
         private val LONG_BE_UNALIGNED: ValueLayout.OfLong =
             ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.BIG_ENDIAN)
+
+        @JvmSynthetic
+        internal fun hashSegmentPolynomial(
+            segment: MemorySegment,
+            startOffset: Long,
+            endOffset: Long,
+            seed: Int,
+        ): Int {
+            var result = seed
+            var pos = startOffset
+            val fastLimit = endOffset - 8L
+            while (pos <= fastLimit) {
+                val word = segment.get(LONG_BE_UNALIGNED, pos)
+                result =
+                    -1_807_454_463 * result +
+                    1_742_810_335 * (word shr 56).toInt() +
+                    887_503_681 * word.shr(48).toByte().toInt() +
+                    28_629_151 * word.shr(40).toByte().toInt() +
+                    923_521 * word.shr(32).toByte().toInt() +
+                    29_791 * word.shr(24).toByte().toInt() +
+                    961 * word.shr(16).toByte().toInt() +
+                    31 * word.shr(8).toByte().toInt() +
+                    word.toByte().toInt()
+                pos += 8L
+            }
+            while (pos < endOffset) {
+                result = 31 * result + segment.get(ValueLayout.JAVA_BYTE, pos).toInt()
+                pos++
+            }
+            return result
+        }
 
         @JvmSynthetic
         internal operator fun invoke(
