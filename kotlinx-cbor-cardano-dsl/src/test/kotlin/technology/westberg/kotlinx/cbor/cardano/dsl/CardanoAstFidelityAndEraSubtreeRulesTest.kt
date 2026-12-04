@@ -8,7 +8,6 @@ import technology.westberg.kotlinx.cbor.CborException
 import technology.westberg.kotlinx.cbor.CborGenerator
 import technology.westberg.kotlinx.cbor.CborParser
 import technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy
-import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer
 import technology.westberg.kotlinx.cbor.cardano.CardanoCbor
 import technology.westberg.kotlinx.cbor.cardano.CardanoEra
 import technology.westberg.kotlinx.cbor.cardano.CborSet
@@ -17,7 +16,6 @@ import technology.westberg.kotlinx.cbor.cardano.PlutusData
 import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoTxOutput
 import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoWitnessSet
 import technology.westberg.kotlinx.cbor.cardano.ledger.DatumOption
-import technology.westberg.kotlinx.cbor.io.CborByteArrayOutputPipe
 import technology.westberg.kotlinx.cbor.model.CborArray
 import technology.westberg.kotlinx.cbor.model.CborBignum
 import technology.westberg.kotlinx.cbor.model.CborByteString
@@ -47,11 +45,18 @@ class CardanoAstFidelityAndEraSubtreeRulesTest {
                 assertContentEquals(expectedWire, CardanoCbor.DIJKSTRA.encodeToByteArray(item))
                 assertContentEquals(expectedWire, Cbor.LENGTH_FIRST_CANONICAL.encodeToByteArray(item))
 
-                val genPipe = CborByteArrayOutputPipe()
-                CborGenerator.create(genPipe, CborEncoderConfig.LENGTH_FIRST_CANONICAL).use { gen ->
-                    gen.writeDataItemBlocking(item)
-                }
-                assertContentEquals(expectedWire, genPipe.toByteArray())
+                val genBytes =
+                    CborGenerator.toByteArray(CborEncoderConfig.LENGTH_FIRST_CANONICAL) {
+                        writeDataItemBlocking(item)
+                    }
+                assertContentEquals(expectedWire, genBytes)
+
+                val genSuspendBytes =
+                    CborGenerator(config = CborEncoderConfig.LENGTH_FIRST_CANONICAL).use { gen ->
+                        gen.writeDataItem(item)
+                        gen.toByteArray()
+                    }
+                assertContentEquals(expectedWire, genSuspendBytes)
 
                 // Also when detached from root slice lock inside a newly constructed outer container!
                 val detachedWrapper = CborArray(mutableListOf(Cbor.detachRawSlice(item)))
@@ -77,16 +82,16 @@ class CardanoAstFidelityAndEraSubtreeRulesTest {
             val outerList = PlutusData.listOf(constr, dupPlutusMap)
 
             val rootItem = outerList.toDataItem() as CborArray
-            assertTrue(rootItem.isRawSliceLocked)
+            assertTrue(Cbor.isRawSliceLocked(rootItem))
             // Mutate outer container: unlocks outer slice while keeping indefinite framing, inner Constr, 64-byte chunks, key order, and duplicate keys!
             rootItem.add(PlutusData.intOf(99).toDataItem())
-            assertFalse(rootItem.isRawSliceLocked)
+            assertFalse(Cbor.isRawSliceLocked(rootItem))
             assertTrue(rootItem.preserveIndefiniteFraming)
 
             // Also mutate a converted PlutusData.Map directly and verify it still retains key order and duplicate keys!
             val mutatedMapItem = dupPlutusMap.toDataItem() as CborMap
             mutatedMapItem[CborInteger(5)] = CborInteger(50)
-            assertFalse(mutatedMapItem.isRawSliceLocked)
+            assertFalse(Cbor.isRawSliceLocked(mutatedMapItem))
             assertTrue(mutatedMapItem.preserveEntryOrder)
             assertTrue(mutatedMapItem.allowDuplicateKeys)
 
@@ -136,12 +141,21 @@ class CardanoAstFidelityAndEraSubtreeRulesTest {
                         CborInteger(4) to CborArray(mutableListOf(dupPlutus.toDataItem())),
                     ),
                 )
-            val witnessBytes = CardanoCbor.codec(era).encodeToByteArray(witnessSetItem)
+            val witnessBytes = CardanoCbor.of(era).encodeToByteArray(witnessSetItem)
             val decodedWs = CardanoWitnessSet.decode(witnessBytes, era)
             val wsDatum = decodedWs.plutusData!!.single() as PlutusData.Map
             assertEquals(dupPlutus.entries, wsDatum.entries)
 
-            val parsedAst = Cbor.decodeFull(witnessBytes, era.decoderConfig)
+            val fromInMemoryWs = CardanoWitnessSet.fromDataItem(witnessSetItem, era)
+            assertEquals(dupPlutus.entries, (fromInMemoryWs.plutusData!!.single() as PlutusData.Map).entries)
+
+            val eagerConfig =
+                if (era.decoderConfig.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.REJECT) {
+                    era.decoderConfig.copy(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_ALL)
+                } else {
+                    era.decoderConfig
+                }
+            val parsedAst = Cbor.decodeFull(witnessBytes, eagerConfig)
             val fromAstWs = CardanoWitnessSet.fromDataItem(parsedAst, era)
             assertEquals(dupPlutus.entries, (fromAstWs.plutusData!!.single() as PlutusData.Map).entries)
 
@@ -153,7 +167,7 @@ class CardanoAstFidelityAndEraSubtreeRulesTest {
                         KeepRaw.encodeTag24(plutusBytes),
                     ),
                 )
-            val datumBytes = CardanoCbor.codec(era).encodeToByteArray(datumOptionItem)
+            val datumBytes = CardanoCbor.of(era).encodeToByteArray(datumOptionItem)
             val parsedDatumAst = Cbor.decodeFull(datumBytes, era.decoderConfig)
             val inlineDatum = DatumOption.fromDataItem(parsedDatumAst, era) as DatumOption.Inline
             assertEquals(dupPlutus.entries, (inlineDatum.data.value as PlutusData.Map).entries)
@@ -166,7 +180,7 @@ class CardanoAstFidelityAndEraSubtreeRulesTest {
                     CborInteger(4) to CborArray(mutableListOf(PlutusData.intOf(1).toDataItem())),
                     CborInteger(4) to CborArray(mutableListOf(PlutusData.intOf(2).toDataItem())),
                 ),
-                canonical = false,
+                preserveEntryOrder = true,
                 allowDuplicateKeys = true,
             )
         val dupWitnessBytes = Cbor.DEFAULT.encodeToByteArray(duplicateLedgerWitnessMap)
@@ -187,7 +201,7 @@ class CardanoAstFidelityAndEraSubtreeRulesTest {
                     CborInteger(0) to CborByteString(ByteArray(29)),
                     CborInteger(1) to CborInteger(1_000_000),
                 ),
-                canonical = false,
+                preserveEntryOrder = true,
                 allowDuplicateKeys = true,
             )
         val dupTxOutBytes = Cbor.DEFAULT.encodeToByteArray(duplicateTxOutputMap)
@@ -214,10 +228,11 @@ class CardanoAstFidelityAndEraSubtreeRulesTest {
             assertFailsWith<CborException> { PlutusData.decodeTag24(tag24Bytes, preAlonzo) }
             assertFailsWith<CborException> { PlutusData.fromDataItem(item, preAlonzo) }
             assertFailsWith<CborException> {
-                CborParser.create(sampleBytes).use { parser -> PlutusData.readFromBlocking(parser, preAlonzo) }
+                val parser = CborParser.fromBytes(sampleBytes)
+                PlutusData.readFromBlocking(parser, preAlonzo)
             }
 
-            val codec = CardanoCbor.codec(preAlonzo)
+            val codec = CardanoCbor.of(preAlonzo)
             assertFailsWith<CborException> { codec.decodePlutusData(sampleBytes) }
             assertFailsWith<CborException> { codec.decodeFirstPlutusData(sampleBytes) }
             assertFailsWith<CborException> { codec.encodePlutusData(sample) }
@@ -239,8 +254,15 @@ class CardanoAstFidelityAndEraSubtreeRulesTest {
         val krLambda =
             KeepRaw.of(bytes65, CardanoEra.CONWAY) { pd ->
                 // Unpreserved in-memory chunked CborByteString still retains its 64-byte chunks via KeepRaw.of!
-                val raw = (pd as PlutusData.Bytes).bytes
-                CborByteString.chunked(raw.copyOfRange(0, 64), raw.copyOfRange(64, 65))
+                val raw = pd.toByteArray()
+                CborByteString(
+                    chunked = true,
+                    chunks =
+                        mutableListOf(
+                            CborByteString(raw.copyOfRange(0, 64)),
+                            CborByteString(raw.copyOfRange(64, 65)),
+                        ),
+                )
             }
         assertContentEquals(expectedWire, krLambda.rawBytes())
 
@@ -260,13 +282,13 @@ class CardanoAstFidelityAndEraSubtreeRulesTest {
             Cbor.DEFAULT.encodeToByteArray(
                 CborMap.fromEntries(
                     listOf(CborInteger(1) to CborInteger(10), CborInteger(1) to CborInteger(20)),
-                    canonical = false,
+                    preserveEntryOrder = true,
                     allowDuplicateKeys = true,
                 ),
             )
         val krDup = KeepRaw.unsafeFromRawBytes("payload", dupWire)
         val lockedDupItem = krDup.toDataItem() as CborMap
-        assertTrue(lockedDupItem.isRawSliceLocked)
+        assertTrue(Cbor.isRawSliceLocked(lockedDupItem))
         assertEquals(2, lockedDupItem.entryPairs.size)
         assertContentEquals(dupWire, Cbor.LENGTH_FIRST_CANONICAL.encodeToByteArray(lockedDupItem))
 
@@ -277,9 +299,10 @@ class CardanoAstFidelityAndEraSubtreeRulesTest {
 
         val innerCbor = Cbor.DEFAULT.encodeToByteArray(CborInteger(7))
         val chunkedTag24 =
-            CborByteString.chunked(
-                listOf(LongByteBuffer.wrap(innerCbor)),
+            CborByteString(
                 tag = CborTag(CborTag.ENCODED_CBOR),
+                chunked = true,
+                chunks = mutableListOf(CborByteString(innerCbor)),
             )
         val chunkedTag24Wire = Cbor.DEFAULT.encodeToByteArray(chunkedTag24)
 
@@ -312,7 +335,8 @@ class CardanoAstFidelityAndEraSubtreeRulesTest {
         val byronArray = unsortedByron.toDataItem(CardanoEra.BYRON) { CborInteger(it) }
         assertEquals(listOf<CborDataItem>(CborInteger(2), CborInteger(24), CborInteger(300)), byronArray.toList())
         val byronBytes = unsortedByron.encodeToByteArray(CardanoEra.BYRON) { CborInteger(it) }
-        assertEquals(listOf(2L, 24L, 300L), CborSet.decode(byronBytes, CardanoEra.BYRON) { (it as CborInteger).longValue }.toList())
+        val decodedByron = CborSet.decode<Long>(byronBytes, CardanoEra.BYRON) { (it as CborInteger).longValueExact() }
+        assertEquals(listOf(2L, 24L, 300L), decodedByron.toList())
 
         // 2. Rejects duplicate encoded items when era.rejectDuplicateSetElements is true
         val distinctDomainDupEncoded = CborSet.of(listOf("a", "A"), hasTag258 = true)
@@ -329,7 +353,7 @@ class CardanoAstFidelityAndEraSubtreeRulesTest {
         val untaggedSet = CborSet.of(listOf(1L, 2L), hasTag258 = false)
         assertEquals(null, untaggedSet.toDataItem { CborInteger(it) }.tag)
         val taggedSet = CborSet.of(listOf(1L, 2L), hasTag258 = true)
-        assertEquals(CborSet.SET_TAG, taggedSet.toDataItem { CborInteger(it) }.tag?.longValue)
+        assertEquals(CborSet.SET_TAG, taggedSet.toDataItem { CborInteger(it) }.tag?.tagNumber)
 
         // 4. Tag 258 era rules checked on toDataItem(era, includeTag258, ...)
         assertFailsWith<CborException> {
