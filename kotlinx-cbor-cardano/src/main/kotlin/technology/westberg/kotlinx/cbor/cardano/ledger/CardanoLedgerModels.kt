@@ -1237,6 +1237,7 @@ public sealed class DatumOption {
  * @property datumOption Optional datum hash or inline datum attached to the output, or `null` when absent.
  * @property scriptRef Optional Tag 24 reference script payload preserved in [KeepRaw], or `null` when absent.
  * @property multiAsset Optional multi-asset CBOR map when the output carries native tokens, or `null` for coin-only outputs.
+ * @property typedMultiAsset Optional typed [CardanoMultiAsset] view when the output carries validated native tokens, or `null` for coin-only outputs.
  */
 public class CardanoTxOutput private constructor(
     private val addressBytes: ByteArray,
@@ -1244,6 +1245,7 @@ public class CardanoTxOutput private constructor(
     public val datumOption: DatumOption?,
     public val scriptRef: KeepRaw<CborDataItem>?,
     public val multiAsset: CborMap?,
+    public val typedMultiAsset: CardanoMultiAsset?,
     /** All integer-keyed CBOR map entries when decoded from a post-Alonzo map output (empty for legacy array outputs). */
     public val rawFields: Map<Long, CborDataItem>,
     @Suppress("UNUSED_PARAMETER")
@@ -1276,6 +1278,7 @@ public class CardanoTxOutput private constructor(
         datumOption = datumOption,
         scriptRef = scriptRef,
         multiAsset = multiAsset,
+        typedMultiAsset = multiAsset?.let { runCatching { CardanoMultiAsset.fromDataItem(it) }.getOrNull() },
         rawFields = if (rawFields.isEmpty()) emptyMap() else Collections.unmodifiableMap(LinkedHashMap(rawFields)),
         trustedMarker = true,
     )
@@ -1308,6 +1311,38 @@ public class CardanoTxOutput private constructor(
         scriptRef = scriptRef,
         multiAsset = multiAsset,
         rawFields = rawFields,
+    )
+
+    /**
+     * Creates a [CardanoTxOutput] with an explicit [CardanoMultiAsset] model alongside `multiAsset`.
+     *
+     * @param address Raw Cardano address bytes (defensively copied).
+     * @param lovelace Non-negative lovelace coin amount (`0` through `Long.MAX_VALUE`).
+     * @param datumOption Optional datum hash or inline datum.
+     * @param scriptRef Optional Tag 24 reference script payload preserved in [KeepRaw].
+     * @param multiAsset Optional multi-asset CBOR map for native tokens (derived from `typedMultiAsset` when `null`).
+     * @param typedMultiAsset Optional typed [CardanoMultiAsset] model.
+     * @param rawFields Integer-keyed map entries from a post-Alonzo map output.
+     * @throws CborException If `lovelace < 0`.
+     */
+    @Throws(CborException::class)
+    public constructor(
+        address: ByteArray,
+        lovelace: Long,
+        datumOption: DatumOption?,
+        scriptRef: KeepRaw<CborDataItem>?,
+        multiAsset: CborMap?,
+        typedMultiAsset: CardanoMultiAsset?,
+        rawFields: Map<Long, CborDataItem>,
+    ) : this(
+        addressBytes = address.copyOf(),
+        lovelace = nonNegativeLongToBigInt(lovelace, "CardanoTxOutput.lovelace"),
+        datumOption = datumOption,
+        scriptRef = scriptRef,
+        multiAsset = multiAsset ?: typedMultiAsset?.toCborMap(),
+        typedMultiAsset = typedMultiAsset,
+        rawFields = if (rawFields.isEmpty()) emptyMap() else Collections.unmodifiableMap(LinkedHashMap(rawFields)),
+        trustedMarker = true,
     )
 
     /** Unsigned 64-bit view of [lovelace] spanning `0` through `2^64 - 1`. */
@@ -1355,6 +1390,7 @@ public class CardanoTxOutput private constructor(
             datumOption == other.datumOption &&
             scriptRef == other.scriptRef &&
             multiAsset == other.multiAsset &&
+            typedMultiAsset == other.typedMultiAsset &&
             rawFields == other.rawFields
     }
 
@@ -1369,6 +1405,7 @@ public class CardanoTxOutput private constructor(
         result = 31 * result + (datumOption?.hashCode() ?: 0)
         result = 31 * result + (scriptRef?.hashCode() ?: 0)
         result = 31 * result + (multiAsset?.hashCode() ?: 0)
+        result = 31 * result + (typedMultiAsset?.hashCode() ?: 0)
         result = 31 * result + rawFields.hashCode()
         return result
     }
@@ -1420,6 +1457,7 @@ public class CardanoTxOutput private constructor(
             scriptRef: KeepRaw<CborDataItem>?,
             multiAsset: CborMap?,
             rawFields: Map<Long, CborDataItem>,
+            typedMultiAsset: CardanoMultiAsset? = null,
         ): CardanoTxOutput =
             CardanoTxOutput(
                 addressBytes = address,
@@ -1427,6 +1465,7 @@ public class CardanoTxOutput private constructor(
                 datumOption = datumOption,
                 scriptRef = scriptRef,
                 multiAsset = multiAsset,
+                typedMultiAsset = typedMultiAsset,
                 rawFields = rawFields,
                 trustedMarker = true,
             )
@@ -1467,7 +1506,9 @@ public class CardanoTxOutput private constructor(
  * @property referenceInputs Optional set of reference UTxO inputs (key `18`).
  * @property currentTreasuryValue Optional validated `0..2^64 - 1` current treasury value in lovelace (key `21`; see [currentTreasuryValueExactLong] and [currentTreasuryValueU64]).
  * @property treasuryDonation Optional validated `1..2^64 - 1` positive treasury donation in lovelace (key `22`; see [treasuryDonationExactLong] and [treasuryDonationU64]).
- * @property governanceThreshold Optional governance proposal [UnitInterval] extracted from key `20`, when present.
+ * @property governanceThreshold Optional `update_committee` governance quorum [UnitInterval] extracted from `proposal[2][4]` under key `20`, when present.
+ * @property mint Optional typed [CardanoMint] multi-asset mint/burn map decoded from key `9` (`Mary` through `Dijkstra`), or `null` when absent.
+ * @property proposalProcedures Ordered list of typed [CardanoProposalProcedure] entries decoded from key `20` (`Conway` and `Dijkstra`; empty when absent).
  * @property guards Optional set of required guard credentials (Dijkstra key `14`).
  * @property subTransactions Optional set of wire-preserving [DijkstraSubTransaction] entries (Dijkstra key `23`).
  * @property requiredTopLevelGuards Optional map of required top-level guard credentials to optional [PlutusData] (Dijkstra key `24`).
@@ -1489,6 +1530,8 @@ public class CardanoTxBody private constructor(
     public val currentTreasuryValue: BigInteger?,
     public val treasuryDonation: BigInteger?,
     public val governanceThreshold: UnitInterval?,
+    public val mint: CardanoMint?,
+    public val proposalProcedures: List<CardanoProposalProcedure>,
     public val guards: CborSet<CardanoCredential>?,
     public val subTransactions: CborSet<KeepRaw<DijkstraSubTransaction>>?,
     public val requiredTopLevelGuards: Map<CardanoCredential, PlutusData?>?,
@@ -1563,6 +1606,8 @@ public class CardanoTxBody private constructor(
         currentTreasuryValue = currentTreasuryValue?.let { validateUint64BigInt(it, "CardanoTxBody.currentTreasuryValue") },
         treasuryDonation = treasuryDonation?.let { validatePositiveCoinBigInt(it, "CardanoTxBody.treasuryDonation") },
         governanceThreshold = governanceThreshold,
+        mint = null,
+        proposalProcedures = emptyList(),
         guards = guards,
         subTransactions = subTransactions,
         requiredTopLevelGuards = requiredTopLevelGuards,
@@ -1643,6 +1688,83 @@ public class CardanoTxBody private constructor(
         accountBalanceIntervals = accountBalanceIntervals,
         startingAccountBalanceIntervals = startingAccountBalanceIntervals,
         rawFields = rawFields,
+    )
+
+    /**
+     * Creates a [CardanoTxBody] including typed `mint` (key `9`) and `proposalProcedures` (key `20`) models.
+     *
+     * @param era Cardano ledger era for this transaction body.
+     * @param inputs Transaction inputs (key `0`).
+     * @param outputs Transaction outputs (key `1`).
+     * @param fee Non-negative explicit fee in lovelace (key `2`; `0L` for Byron).
+     * @param ttl Optional time-to-live slot (key `3`).
+     * @param validityIntervalStart Optional validity interval start slot (key `8`).
+     * @param scriptDataHash Optional 32-byte script data integrity hash (key `11`, defensively copied).
+     * @param collateralInputs Optional collateral input set (key `13`).
+     * @param requiredSigners Optional required signer hex key-hash set (key `14`).
+     * @param referenceInputs Optional reference input set (key `18`).
+     * @param currentTreasuryValue Optional non-negative current treasury value in lovelace (key `21`).
+     * @param treasuryDonation Optional strictly positive treasury donation in lovelace (`> 0`, key `22`).
+     * @param governanceThreshold Optional governance proposal [UnitInterval] threshold (inferred from `proposalProcedures` if `null`).
+     * @param mint Optional typed [CardanoMint] map (key `9`).
+     * @param proposalProcedures Ordered list of typed [CardanoProposalProcedure] entries (key `20`).
+     * @param guards Optional Dijkstra guard credential set (key `14`).
+     * @param subTransactions Optional Dijkstra sub-transaction set (key `23`).
+     * @param requiredTopLevelGuards Optional Dijkstra required top-level guards map (key `24`).
+     * @param directDeposits Optional Dijkstra direct deposits map (key `25`).
+     * @param accountBalanceIntervals Optional Dijkstra ending account balance intervals map (key `26`).
+     * @param startingAccountBalanceIntervals Optional Dijkstra starting account balance intervals map (key `27`).
+     * @param rawFields Integer-keyed raw CBOR entries from the `transaction_body` map.
+     * @throws CborException If `fee < 0`, `currentTreasuryValue < 0`, `treasuryDonation <= 0`, or any `directDeposits` entry is out of bounds.
+     */
+    @Throws(CborException::class)
+    public constructor(
+        era: CardanoEra,
+        inputs: CborSet<CardanoTxInput>,
+        outputs: List<CardanoTxOutput>,
+        fee: Long,
+        ttl: Long?,
+        validityIntervalStart: Long?,
+        scriptDataHash: ByteArray?,
+        collateralInputs: CborSet<CardanoTxInput>?,
+        requiredSigners: CborSet<String>?,
+        referenceInputs: CborSet<CardanoTxInput>?,
+        currentTreasuryValue: Long?,
+        treasuryDonation: Long?,
+        governanceThreshold: UnitInterval?,
+        mint: CardanoMint?,
+        proposalProcedures: List<CardanoProposalProcedure>,
+        guards: CborSet<CardanoCredential>?,
+        subTransactions: CborSet<KeepRaw<DijkstraSubTransaction>>?,
+        requiredTopLevelGuards: Map<CardanoCredential, PlutusData?>?,
+        directDeposits: Map<String, BigInteger>?,
+        accountBalanceIntervals: Map<String, AccountBalanceInterval>?,
+        startingAccountBalanceIntervals: Map<String, AccountBalanceInterval>?,
+        rawFields: Map<Long, CborDataItem>,
+    ) : this(
+        era = era,
+        inputs = inputs,
+        outputs = outputs,
+        fee = nonNegativeLongToBigInt(fee, "CardanoTxBody.fee"),
+        ttl = ttl,
+        validityIntervalStart = validityIntervalStart,
+        scriptDataHashBytes = scriptDataHash?.copyOf(),
+        collateralInputs = collateralInputs,
+        requiredSigners = requiredSigners,
+        referenceInputs = referenceInputs,
+        currentTreasuryValue = currentTreasuryValue?.let { nonNegativeLongToBigInt(it, "CardanoTxBody.currentTreasuryValue") },
+        treasuryDonation = treasuryDonation?.let { positiveLongToBigInt(it, "CardanoTxBody.treasuryDonation") },
+        governanceThreshold = governanceThreshold ?: proposalProcedures.firstNotNullOfOrNull { it.committeeThreshold },
+        mint = mint,
+        proposalProcedures = if (proposalProcedures.isEmpty()) emptyList() else Collections.unmodifiableList(proposalProcedures.toList()),
+        guards = guards,
+        subTransactions = subTransactions,
+        requiredTopLevelGuards = requiredTopLevelGuards,
+        directDeposits = validateDirectDepositsMap(directDeposits, "CardanoTxBody.directDeposits"),
+        accountBalanceIntervals = accountBalanceIntervals,
+        startingAccountBalanceIntervals = startingAccountBalanceIntervals,
+        rawFields = if (rawFields.isEmpty()) emptyMap() else Collections.unmodifiableMap(LinkedHashMap(rawFields)),
+        trustedMarker = true,
     )
 
     /** Unsigned 64-bit view of [fee] spanning `0` through `2^64 - 1`. */
@@ -1762,6 +1884,8 @@ public class CardanoTxBody private constructor(
             currentTreasuryValue == other.currentTreasuryValue &&
             treasuryDonation == other.treasuryDonation &&
             governanceThreshold == other.governanceThreshold &&
+            mint == other.mint &&
+            proposalProcedures == other.proposalProcedures &&
             guards == other.guards &&
             subTransactions == other.subTransactions &&
             requiredTopLevelGuards == other.requiredTopLevelGuards &&
@@ -1790,6 +1914,8 @@ public class CardanoTxBody private constructor(
         result = 31 * result + (currentTreasuryValue?.hashCode() ?: 0)
         result = 31 * result + (treasuryDonation?.hashCode() ?: 0)
         result = 31 * result + (governanceThreshold?.hashCode() ?: 0)
+        result = 31 * result + (mint?.hashCode() ?: 0)
+        result = 31 * result + proposalProcedures.hashCode()
         result = 31 * result + (guards?.hashCode() ?: 0)
         result = 31 * result + (subTransactions?.hashCode() ?: 0)
         result = 31 * result + (requiredTopLevelGuards?.hashCode() ?: 0)
@@ -1900,6 +2026,8 @@ public class CardanoTxBody private constructor(
             accountBalanceIntervals: Map<String, AccountBalanceInterval>? = null,
             startingAccountBalanceIntervals: Map<String, AccountBalanceInterval>? = null,
             rawFields: Map<Long, CborDataItem> = emptyMap(),
+            mint: CardanoMint? = null,
+            proposalProcedures: List<CardanoProposalProcedure> = emptyList(),
         ): CardanoTxBody =
             CardanoTxBody(
                 era = era,
@@ -1915,6 +2043,8 @@ public class CardanoTxBody private constructor(
                 currentTreasuryValue = currentTreasuryValue,
                 treasuryDonation = treasuryDonation,
                 governanceThreshold = governanceThreshold,
+                mint = mint,
+                proposalProcedures = proposalProcedures,
                 guards = guards,
                 subTransactions = subTransactions,
                 requiredTopLevelGuards = requiredTopLevelGuards,
@@ -2248,8 +2378,9 @@ public class CardanoTxBody private constructor(
                     CborSet.of(
                         rawIn.map { inEntry ->
                             val pair = requireArray(inEntry, "ByronTxIn", minSize = 2, maxSize = 2, allowedTag = 0uL)
-                            if (pair[0].tag != null) {
-                                throw CborException("ByronTxIn[0] expected untagged discriminant, got tag=${pair[0].tag}")
+                            val inType = requireUint(pair[0], "ByronTxIn.type")
+                            if (inType != 0L) {
+                                throw CborException("Unsupported ByronTxIn type $inType (expected 0)")
                             }
                             val ptr = KeepRaw.decodeEmbeddedTag24(pair[1], CardanoEra.BYRON) { CardanoTxInput.fromDataItem(it) }
                             ptr.value
@@ -2258,29 +2389,59 @@ public class CardanoTxBody private constructor(
                         rejectDuplicates = false,
                     )
                 val rawOut = requireArray(arr[1], "ByronTxBody.outputs")
+                if (rawOut.isEmpty()) throw CborException("Byron transaction outputs must not be empty")
                 val outputs =
                     rawOut.map { outEntry ->
                         val outArr = requireArray(outEntry, "ByronTxOut", minSize = 2, maxSize = 2)
+                        requireArray(outArr[0], "ByronTxOut.address", minSize = 2, maxSize = 2)
                         val addrBytes = Cbor.rawBytesOrNull(outArr[0]) ?: Cbor.encodeToByteArray(outArr[0])
+                        CardanoLedgerValidation.validateCardanoAddress(addrBytes, "ByronTxOut.address")
                         val coin = requireCoinBigInt(outArr[1], "ByronTxOut.coin")
                         CardanoTxOutput.trusted(addrBytes, coin, null, null, null, emptyMap())
                     }
+                val attrMap = requireMap(arr[2], "ByronTxBody.attributes")
+                CardanoLedgerValidation.enforceAstDuplicateKeysRecursively(
+                    attrMap,
+                    CardanoEra.BYRON.decoderConfig.duplicateMapKeyPolicy,
+                    "ByronTxBody.attributes",
+                )
                 return trusted(era = CardanoEra.BYRON, inputs = inputs, outputs = outputs, fee = BigInteger.ZERO)
             }
 
             val map = requireMap(item, "$era transaction_body")
+            val dupPolicy = era.decoderConfig.duplicateMapKeyPolicy
             requireNoDuplicateMapEntriesForEra(map, era, "transaction_body")
-            if (era.decoderConfig.duplicateMapKeyPolicy == technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy.REJECT) {
-                for ((k, v) in map.entryPairs) {
-                    requireNoDuplicateMapKeysDeepForEra(k, era, "transaction_body.key")
-                    val isPlutusBearingField =
-                        k is CborInteger &&
-                            k.tag == null &&
-                            k.majorType == CborMajorType.POSITIVE_INTEGER &&
-                            (k.ulongValue == 1uL || k.ulongValue == 23uL || k.ulongValue == 24uL)
-                    if (!isPlutusBearingField) {
-                        requireNoDuplicateMapKeysDeepForEra(v, era, "transaction_body[$k]")
-                    }
+            for ((keyItem, valItem) in map.entryPairs) {
+                if (keyItem.tag != null) {
+                    throw CborException("Unexpected CBOR tag ${keyItem.tag} on $era transaction_body key")
+                }
+                if (dupPolicy == technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy.REJECT) {
+                    requireNoDuplicateMapKeysDeepForEra(keyItem, era, "transaction_body.key")
+                }
+                CardanoLedgerValidation.validateAstLedgerTagsRecursively(
+                    keyItem,
+                    "$era transaction_body.key",
+                    allowSetTag258 = era.allowSetTag258,
+                )
+                val isKnownPositiveKey =
+                    keyItem is CborInteger &&
+                        keyItem.majorType == CborMajorType.POSITIVE_INTEGER &&
+                        keyItem.ulongValue <= 27uL
+                val isPlutusSubtree =
+                    isKnownPositiveKey &&
+                        (keyItem.ulongValue == 23uL || keyItem.ulongValue == 24uL)
+                val isPlutusBearingField =
+                    isKnownPositiveKey &&
+                        (keyItem.ulongValue == 1uL || keyItem.ulongValue == 23uL || keyItem.ulongValue == 24uL)
+                if (!isPlutusBearingField && dupPolicy == technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy.REJECT) {
+                    requireNoDuplicateMapKeysDeepForEra(valItem, era, "transaction_body[$keyItem]")
+                }
+                if (!isPlutusSubtree && isKnownPositiveKey) {
+                    CardanoLedgerValidation.validateAstLedgerTagsRecursively(
+                        valItem,
+                        "$era transaction_body",
+                        allowSetTag258 = era.allowSetTag258,
+                    )
                 }
             }
             if (era < CardanoEra.DIJKSTRA) {
@@ -2302,7 +2463,17 @@ public class CardanoTxBody private constructor(
             val outputs = outputsArr.map { CardanoTxOutput.fromDataItem(it, era) }
             val fee = requireCoinBigInt(feeItem, "$era transaction_body.fee")
             val ttl = map[CborInteger(3)]?.let { requireUint(it, "transaction_body.ttl") }
+            map[CborInteger(5)]?.let {
+                CardanoLedgerValidation.validateWithdrawalsFromItem(it, dupPolicy, "transaction_body.withdrawals")
+            }
             val validityStart = map[CborInteger(8)]?.let { requireUint(it, "transaction_body.validity_interval_start") }
+            val mint =
+                map[CborInteger(9)]?.let {
+                    if (era < CardanoEra.MARY) {
+                        throw CborException("transaction_body key 9 (mint) requires MARY or later era, got $era")
+                    }
+                    CardanoMint.fromDataItem(it, era)
+                }
             val scriptDataHash = map[CborInteger(11)]?.let { requireBytes(it, "transaction_body.script_data_hash", 32) }
             val collateral =
                 map[CborInteger(13)]?.let {
@@ -2314,26 +2485,35 @@ public class CardanoTxBody private constructor(
                     CardanoStreamDecoders.decodeField14SignersOrGuards(rawField14, era)
                 } ?: (null to null)
 
+            map[CborInteger(16)]?.let {
+                if (era < CardanoEra.BABBAGE) {
+                    throw CborException("transaction_body key 16 (collateral_return) requires BABBAGE or later era, got $era")
+                }
+                CardanoTxOutput.fromDataItem(it, era)
+            }
             val refInputs =
                 map[CborInteger(18)]?.let {
                     CborSet.fromDataItem(it, era, nonEmpty = enforceNonEmptySets) { elem -> CardanoTxInput.fromDataItem(elem) }
                 }
+            map[CborInteger(19)]?.let {
+                if (era < CardanoEra.CONWAY) {
+                    throw CborException("transaction_body key 19 (voting_procedures) requires CONWAY or later era, got $era")
+                }
+                CardanoLedgerValidation.validateVotingProceduresFromItem(it, dupPolicy, "transaction_body.voting_procedures")
+            }
+            val proposalProcedures =
+                map[CborInteger(20)]?.let {
+                    if (era < CardanoEra.CONWAY) {
+                        throw CborException("transaction_body key 20 (proposal_procedures) requires CONWAY or later era, got $era")
+                    }
+                    CardanoLedgerValidation.decodeProposalProceduresListFromItem(it, era, "transaction_body.proposal_procedures")
+                } ?: emptyList()
+            val govThreshold = proposalProcedures.firstNotNullOfOrNull { it.committeeThreshold }
             val currentTreasury = map[CborInteger(21)]?.let { requireCoinBigInt(it, "transaction_body.current_treasury_value") }
             val treasuryDonation =
                 map[CborInteger(22)]?.let {
                     requirePositiveCoinBigInt(it, "transaction_body.treasury_donation")
                 }
-            // Optional Conway/Dijkstra governance proposal parameter threshold under key 20 if present
-            val govThreshold =
-                (map[CborInteger(20)] as? CborArray)
-                    ?.takeIf {
-                        val t = it.tag
-                        t == null || (era.allowSetTag258 && t.ulongValue == CborSet.SET_TAG.toULong() && t.tag == null)
-                    }
-                    ?.firstOrNull()
-                    ?.let { proposal -> (proposal as? CborArray)?.takeIf { it.tag == null }?.getOrNull(2) }
-                    ?.takeIf { it.tag?.ulongValue == CborTag.RATIONAL.toULong() }
-                    ?.let { UnitInterval.fromDataItem(it, era) }
 
             val subTransactions =
                 map[CborInteger(23)]?.let { rawSubs ->
@@ -2369,6 +2549,8 @@ public class CardanoTxBody private constructor(
                 accountBalanceIntervals = accountIntervals,
                 startingAccountBalanceIntervals = startingAccountIntervals,
                 rawFields = extractRawFields(map, era, plutusBodyFields = era >= CardanoEra.DIJKSTRA),
+                mint = mint,
+                proposalProcedures = proposalProcedures,
             )
         }
     }
@@ -3911,7 +4093,7 @@ public object CardanoTransactionReader {
         payload: CborDataItem,
         era: CardanoEra,
         config: CborDecoderConfig = era.readerDecoderConfig,
-    ): CborDataItem = CardanoStreamDecoders.unwrapTag24SinglePass(payload, era, config)
+    ): CborDataItem = CardanoStreamDecoders.unwrapTag24SinglePass(payload, era, CardanoConfigCache.toPlutusTokenConfig(config))
 
     private fun isUntaggedBool(item: CborDataItem): Boolean =
         item is CborSimpleValue &&

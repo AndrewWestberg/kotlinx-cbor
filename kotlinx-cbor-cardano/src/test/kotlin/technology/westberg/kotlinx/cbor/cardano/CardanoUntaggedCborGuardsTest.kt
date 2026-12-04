@@ -9,6 +9,7 @@ import technology.westberg.kotlinx.cbor.CborParser
 import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer
 import technology.westberg.kotlinx.cbor.cardano.ledger.*
 import technology.westberg.kotlinx.cbor.model.*
+import java.util.zip.CRC32
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
@@ -83,7 +84,7 @@ class CardanoUntaggedCborGuardsTest {
         val taggedConwayBodyHex =
             "d903e7a3" +
                 "00d9010281d82a82d84d5820" + "11".repeat(32) + "00" +
-                "01d85881d837a200581d" + "22".repeat(29) + "011a001e8480" +
+                "01d85881d837a200581d" + "61" + "22".repeat(28) + "011a001e8480" +
                 "021a00030d40"
         assertFailsWith<CborException> {
             CardanoTxBody.decodeKeepRaw(taggedConwayBodyHex.hexToByteArray(), CardanoEra.CONWAY)
@@ -94,7 +95,7 @@ class CardanoUntaggedCborGuardsTest {
         val cleanBodyHex =
             "a3" +
                 "00d9010281825820" + "11".repeat(32) + "00" +
-                "0181a200581d" + "22".repeat(29) + "011a001e8480" +
+                "0181a200581d" + "61" + "22".repeat(28) + "011a001e8480" +
                 "021a00030d40"
         val cleanDecoded = CardanoTxBody.decodeKeepRaw(cleanBodyHex.hexToByteArray(), CardanoEra.CONWAY)
         assertEquals(200_000L, cleanDecoded.value.feeExactLong())
@@ -108,52 +109,52 @@ class CardanoUntaggedCborGuardsTest {
                 // #6.42 on CardanoTxInput tuple
                 "a3" +
                     "00d9010281d82a825820" + "11".repeat(32) + "00" +
-                    "0181a200581d" + "22".repeat(29) + "011a001e8480" +
+                    "0181a200581d" + "61" + "22".repeat(28) + "011a001e8480" +
                     "021a00030d40",
                 // #6.77 on CardanoTxInput.txHash byte string
                 "a3" +
                     "00d901028182d84d5820" + "11".repeat(32) + "00" +
-                    "0181a200581d" + "22".repeat(29) + "011a001e8480" +
+                    "0181a200581d" + "61" + "22".repeat(28) + "011a001e8480" +
                     "021a00030d40",
                 // #6.88 on outputs list
                 "a3" +
                     "00d9010281825820" + "11".repeat(32) + "00" +
-                    "01d85881a200581d" + "22".repeat(29) + "011a001e8480" +
+                    "01d85881a200581d" + "61" + "22".repeat(28) + "011a001e8480" +
                     "021a00030d40",
                 // #6.55 on post-Alonzo TxOutput map
                 "a3" +
                     "00d9010281825820" + "11".repeat(32) + "00" +
-                    "0181d837a200581d" + "22".repeat(29) + "011a001e8480" +
+                    "0181d837a200581d" + "61" + "22".repeat(28) + "011a001e8480" +
                     "021a00030d40",
                 // #6.42 on legacy TxOutput array
                 "a3" +
                     "00d9010281825820" + "11".repeat(32) + "00" +
-                    "0181d82a82581d" + "22".repeat(29) + "1a001e8480" +
+                    "0181d82a82581d" + "61" + "22".repeat(28) + "1a001e8480" +
                     "021a00030d40",
                 // #6.77 on TxOutput.address byte string
                 "a3" +
                     "00d9010281825820" + "11".repeat(32) + "00" +
-                    "0181a200d84d581d" + "22".repeat(29) + "011a001e8480" +
+                    "0181a200d84d581d" + "61" + "22".repeat(28) + "011a001e8480" +
                     "021a00030d40",
                 // #6.999 on TxOutput.lovelace integer
                 "a3" +
                     "00d9010281825820" + "11".repeat(32) + "00" +
-                    "0181a200581d" + "22".repeat(29) + "01d903e71a001e8480" +
+                    "0181a200581d" + "61" + "22".repeat(28) + "01d903e71a001e8480" +
                     "021a00030d40",
                 // #6.55 on [coin, multiasset] tuple
                 "a3" +
                     "00d9010281825820" + "11".repeat(32) + "00" +
-                    "0181a200581d" + "22".repeat(29) + "01d837821a001e8480a0" +
+                    "0181a200581d" + "61" + "22".repeat(28) + "01d837821a001e8480a0" +
                     "021a00030d40",
                 // #6.999 on multiasset map inside [coin, multiasset]
                 "a3" +
                     "00d9010281825820" + "11".repeat(32) + "00" +
-                    "0181a200581d" + "22".repeat(29) + "01821a001e8480d903e7a0" +
+                    "0181a200581d" + "61" + "22".repeat(28) + "01821a001e8480d903e7a0" +
                     "021a00030d40",
                 // #6.42 on DatumOption array in post-Alonzo TxOutput key 2
                 "a3" +
                     "00d9010281825820" + "11".repeat(32) + "00" +
-                    "0181a300581d" + "22".repeat(29) + "011a001e848002d82a82005820" + "33".repeat(32) +
+                    "0181a300581d" + "61" + "22".repeat(28) + "011a001e848002d82a82005820" + "33".repeat(32) +
                     "021a00030d40",
             )
         for (vec in isolatedConwayVectors) {
@@ -302,21 +303,21 @@ class CardanoUntaggedCborGuardsTest {
     @Test
     fun `rejects injected tags on CardanoTxOutput CardanoRedeemer DijkstraSubTxBody CardanoAuxiliaryData and TransactionReader`() {
         // 1. CardanoTxOutput.fromDataItem with #6.24 / #6.999 on array, map, lovelace, and multiasset
-        val legacyOutBytes = ("82581d" + "22".repeat(29) + "1a001e8480").hexToByteArray()
+        val legacyOutBytes = ("82581d" + "61" + "22".repeat(28) + "1a001e8480").hexToByteArray()
         assertEquals(2_000_000L, CardanoTxOutput.fromDataItem(Cbor.decodeFull(legacyOutBytes), CardanoEra.CONWAY).lovelaceExactLong())
 
-        val taggedLegacyOut = Cbor.decodeFull(("d818" + "82581d" + "22".repeat(29) + "1a001e8480").hexToByteArray())
+        val taggedLegacyOut = Cbor.decodeFull(("d818" + "82581d" + "61" + "22".repeat(28) + "1a001e8480").hexToByteArray())
         assertFailsWith<CborException> { CardanoTxOutput.fromDataItem(taggedLegacyOut, CardanoEra.CONWAY) }
 
-        val taggedMapOut = Cbor.decodeFull(("d903e7" + "a200581d" + "22".repeat(29) + "011a001e8480").hexToByteArray())
+        val taggedMapOut = Cbor.decodeFull(("d903e7" + "a200581d" + "61" + "22".repeat(28) + "011a001e8480").hexToByteArray())
         assertFailsWith<CborException> { CardanoTxOutput.fromDataItem(taggedMapOut, CardanoEra.CONWAY) }
 
         val taggedMultiAssetTupleOut =
-            Cbor.decodeFull(("a200581d" + "22".repeat(29) + "01d903e7821a001e8480a0").hexToByteArray())
+            Cbor.decodeFull(("a200581d" + "61" + "22".repeat(28) + "01d903e7821a001e8480a0").hexToByteArray())
         assertFailsWith<CborException> { CardanoTxOutput.fromDataItem(taggedMultiAssetTupleOut, CardanoEra.CONWAY) }
 
         val taggedMultiAssetMapOut =
-            Cbor.decodeFull(("a200581d" + "22".repeat(29) + "01821a001e8480d903e7a0").hexToByteArray())
+            Cbor.decodeFull(("a200581d" + "61" + "22".repeat(28) + "01821a001e8480d903e7a0").hexToByteArray())
         assertFailsWith<CborException> { CardanoTxOutput.fromDataItem(taggedMultiAssetMapOut, CardanoEra.CONWAY) }
 
         // 2. CardanoRedeemer.decodeRedeemers and witness key 5 with #6.24 / #6.999
@@ -338,7 +339,7 @@ class CardanoUntaggedCborGuardsTest {
         val cleanSubBodyHex =
             "a2" +
                 "00d9010280" +
-                "0181a200581d" + "22".repeat(29) + "011a000f4240"
+                "0181a200581d" + "61" + "22".repeat(28) + "011a000f4240"
         val cleanSubBody = DijkstraSubTxBody.fromDataItem(Cbor.decodeFull(cleanSubBodyHex.hexToByteArray()))
         assertEquals(1, cleanSubBody.outputs.size)
 
@@ -400,7 +401,7 @@ class CardanoUntaggedCborGuardsTest {
         val minimalConwayBodyHex =
             "a3" +
                 "00d9010281825820" + "11".repeat(32) + "00" +
-                "0181a200581d" + "22".repeat(29) + "011a001e8480" +
+                "0181a200581d" + "61" + "22".repeat(28) + "011a001e8480" +
                 "021a00030d40"
         for (badAuxHex in badAuxHexes) {
             val auxItem = Cbor.decodeFull(badAuxHex.hexToByteArray(), CardanoEra.DIJKSTRA.readerDecoderConfig)
@@ -455,7 +456,30 @@ class CardanoUntaggedCborGuardsTest {
                 ),
             )
         val tag24PtrHex = Cbor.encodeToByteArray(CborByteString(LongByteBuffer.wrap(txPtrBytes), tag = CborTag(24))).toHexString()
-        val byronOutHex = "818282d81842a000001a000f4240"
+        val byronAddrInner =
+            Cbor.encodeToByteArray(
+                CborArray(
+                    mutableListOf(
+                        CborByteString(LongByteBuffer.wrap(ByteArray(28) { 0x33 })),
+                        CborMap(),
+                        CborInteger(0),
+                    ),
+                ),
+            )
+        val byronAddrCrc = CRC32().apply { update(byronAddrInner) }.value
+        val byronOutHex =
+            Cbor.encodeToByteArray(
+                CborArray(
+                    mutableListOf(
+                        CborArray(
+                            mutableListOf(
+                                CborArray(mutableListOf(KeepRaw.encodeTag24(byronAddrInner), CborInteger(byronAddrCrc))),
+                                CborInteger(1_000_000L),
+                            ),
+                        ),
+                    ),
+                ),
+            ).toHexString()
 
         val validByronTag0BodyHex = "8381c08200" + tag24PtrHex + byronOutHex + "a0"
         val byronBytes = validByronTag0BodyHex.hexToByteArray()
