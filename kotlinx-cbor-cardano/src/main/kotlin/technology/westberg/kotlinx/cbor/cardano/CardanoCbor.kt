@@ -263,14 +263,17 @@ public class CardanoCbor
          * @param data [PlutusData] value to encode.
          * @param buffer Optional destination buffer to append to, or `null` to allocate a new readable buffer.
          * @return Destination [buffer] (with advanced position) or newly allocated readable [LongByteBuffer].
-         * @throws CborException If CBOR serialization fails.
+         * @throws CborException If [era] does not support Plutus or CBOR serialization fails.
          */
         @JvmOverloads
         @Throws(CborException::class)
         public fun encodePlutusData(
             data: PlutusData,
             buffer: LongByteBuffer? = null,
-        ): LongByteBuffer = data.encode(buffer)
+        ): LongByteBuffer {
+            PlutusData.requirePlutusEra(era)
+            return data.encode(buffer)
+        }
 
         /**
          * Encodes [data] into [buffer] (or a newly allocated readable [LongByteBuffer] when `null`) with
@@ -280,14 +283,17 @@ public class CardanoCbor
          * @param buffer Optional destination buffer to append to, or `null` to allocate a new readable buffer.
          * @param indefiniteNonEmptyLists When `true`, forces canonical Plutus Core indefinite lists; when `false`, forces definite containers.
          * @return Destination [buffer] (with advanced position) or newly allocated readable [LongByteBuffer].
-         * @throws CborException If CBOR serialization fails.
+         * @throws CborException If [era] does not support Plutus or CBOR serialization fails.
          */
         @Throws(CborException::class)
         public fun encodePlutusData(
             data: PlutusData,
             buffer: LongByteBuffer? = null,
             indefiniteNonEmptyLists: Boolean,
-        ): LongByteBuffer = data.encode(buffer, indefiniteNonEmptyLists)
+        ): LongByteBuffer {
+            PlutusData.requirePlutusEra(era)
+            return data.encode(buffer, indefiniteNonEmptyLists)
+        }
 
         /**
          * Encodes [data] to a CBOR byte array preserving decoded container wire forms, without enforcing
@@ -295,10 +301,13 @@ public class CardanoCbor
          *
          * @param data [PlutusData] value to encode.
          * @return Encoded CBOR byte array.
-         * @throws CborException If CBOR serialization fails.
+         * @throws CborException If [era] does not support Plutus or CBOR serialization fails.
          */
         @Throws(CborException::class)
-        public fun encodePlutusDataToByteArray(data: PlutusData): ByteArray = data.encodeToByteArray()
+        public fun encodePlutusDataToByteArray(data: PlutusData): ByteArray {
+            PlutusData.requirePlutusEra(era)
+            return data.encodeToByteArray()
+        }
 
         /**
          * Encodes [data] to a CBOR byte array with explicit container framing control, without enforcing
@@ -307,13 +316,16 @@ public class CardanoCbor
          * @param data [PlutusData] value to encode.
          * @param indefiniteNonEmptyLists When `true`, forces canonical Plutus Core indefinite lists; when `false`, forces definite containers.
          * @return Encoded CBOR byte array.
-         * @throws CborException If CBOR serialization fails.
+         * @throws CborException If [era] does not support Plutus or CBOR serialization fails.
          */
         @Throws(CborException::class)
         public fun encodePlutusDataToByteArray(
             data: PlutusData,
             indefiniteNonEmptyLists: Boolean,
-        ): ByteArray = data.encodeToByteArray(indefiniteNonEmptyLists)
+        ): ByteArray {
+            PlutusData.requirePlutusEra(era)
+            return data.encodeToByteArray(indefiniteNonEmptyLists)
+        }
 
         // --- KeepRaw & Tag 24 ---
 

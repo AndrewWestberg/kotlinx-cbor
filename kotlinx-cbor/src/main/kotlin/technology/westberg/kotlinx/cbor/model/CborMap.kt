@@ -51,6 +51,7 @@ public class CborMap
         trustedSlice: Boolean,
         rawEntryPairs: MutableList<Pair<CborDataItem, CborDataItem>>? = null,
         preserveEntryOrder: Boolean = false,
+        allowDuplicateKeys: Boolean = false,
         exclusiveRawItems: Boolean = false,
         unmodifiable: Boolean = false,
         skipRegisterCachedSubtree: Boolean = false,
@@ -158,6 +159,13 @@ public class CborMap
         public val preserveEntryOrder: Boolean
             get() = (flags and FLAG_SUBCLASS_EXTRA) != 0
 
+        /**
+         * Whether encoders should permit duplicate keys on this map when entry order stays preserved
+         * (under `CanonicalMode.NONE`, or under canonical modes when [preserveEntryOrder] is `true`).
+         */
+        public val allowDuplicateKeys: Boolean
+            get() = (flags and FLAG_MAP_ALLOW_DUPLICATE_KEYS) != 0
+
         @get:JvmSynthetic
         internal val isUnmodifiable: Boolean
             get() = (flags and FLAG_UNMODIFIABLE) != 0
@@ -213,6 +221,7 @@ public class CborMap
          * @param chunked Whether to encode this map using indefinite-length CBOR framing.
          * @param chunkWriterFlow Optional streaming [Flow] of key-value pairs used when `chunked` is `true` and `items` is empty.
          * @param preserveEntryOrder Whether deterministic encoders should preserve entry order instead of re-sorting keys.
+         * @param allowDuplicateKeys Whether encoders should permit duplicate keys when entry order stays preserved.
          */
         @JvmOverloads
         public constructor(
@@ -221,6 +230,7 @@ public class CborMap
             chunked: Boolean = false,
             chunkWriterFlow: Flow<Pair<CborDataItem, CborDataItem>>? = null,
             preserveEntryOrder: Boolean = false,
+            allowDuplicateKeys: Boolean = false,
         ) : this(
             if (items === DEFAULT_ITEMS_SENTINEL) LinkedHashMap() else items,
             tag,
@@ -232,6 +242,7 @@ public class CborMap
             trustedSlice = false,
             rawEntryPairs = null,
             preserveEntryOrder = preserveEntryOrder,
+            allowDuplicateKeys = allowDuplicateKeys,
             exclusiveRawItems = items === DEFAULT_ITEMS_SENTINEL,
         )
 
@@ -242,24 +253,29 @@ public class CborMap
          * @param tag Optional enclosing [CborTag] chain applied to this map.
          * @param chunked Whether to encode this map using indefinite-length CBOR framing.
          * @param preserveEntryOrder Whether deterministic encoders should preserve entry order instead of re-sorting keys.
+         * @param allowDuplicateKeys Whether encoders should permit duplicate keys when entry order stays preserved.
          */
+        @JvmOverloads
         public constructor(
             items: MutableMap<CborDataItem, CborDataItem>,
             tag: CborTag?,
             chunked: Boolean,
             preserveEntryOrder: Boolean,
+            allowDuplicateKeys: Boolean = false,
         ) : this(
             items = items,
             tag = tag,
             chunked = chunked,
             chunkWriterFlow = null,
             preserveEntryOrder = preserveEntryOrder,
+            allowDuplicateKeys = allowDuplicateKeys,
         )
 
         init {
             var f = flags
             if (chunked) f = f or FLAG_CHUNKED
             if (preserveEntryOrder) f = f or FLAG_SUBCLASS_EXTRA
+            if (allowDuplicateKeys) f = f or FLAG_MAP_ALLOW_DUPLICATE_KEYS
             if (unmodifiable) f = f or FLAG_UNMODIFIABLE
             if (exclusiveRawItems) f = f or FLAG_EXCLUSIVE_RAW_ITEMS
             flags = f
@@ -593,6 +609,7 @@ public class CborMap
                     trustedSlice = slice != null,
                     rawEntryPairs = pairs,
                     preserveEntryOrder = preserveEntryOrder,
+                    allowDuplicateKeys = allowDuplicateKeys,
                     unmodifiable = true,
                 ).also { copy ->
                     copy.flowCollected = flowCollected
@@ -615,6 +632,7 @@ public class CborMap
                 trustedSlice = slice != null,
                 rawEntryPairs = pairs?.toMutableList(),
                 preserveEntryOrder = preserveEntryOrder,
+                allowDuplicateKeys = allowDuplicateKeys,
             ).also { copy ->
                 copy.flowCollected = flowCollected
                 copy.headerWidthIndicator = headerWidthIndicator
@@ -5801,6 +5819,7 @@ public class CborMap
              * @param tag Optional enclosing [CborTag] chain applied to the map.
              * @param chunked Whether to encode the map using indefinite-length CBOR framing.
              * @param preserveEntryOrder Whether deterministic encoders should preserve entry order instead of re-sorting keys.
+             * @param allowDuplicateKeys Whether encoders should permit duplicate keys when entry order stays preserved.
              * @return A new [CborMap] containing [entries].
              */
             @JvmStatic
@@ -5810,6 +5829,7 @@ public class CborMap
                 tag: CborTag? = null,
                 chunked: Boolean = false,
                 preserveEntryOrder: Boolean = false,
+                allowDuplicateKeys: Boolean = false,
             ): CborMap {
                 val linked = LinkedHashMap<CborDataItem, CborDataItem>(entries.size)
                 for ((k, v) in entries) {
@@ -5827,6 +5847,7 @@ public class CborMap
                     trustedSlice = false,
                     rawEntryPairs = preserved,
                     preserveEntryOrder = preserveEntryOrder,
+                    allowDuplicateKeys = allowDuplicateKeys,
                     exclusiveRawItems = true,
                 )
             }
@@ -5899,6 +5920,7 @@ public class CborMap
                 chunked: Boolean,
                 rawEntryPairs: MutableList<Pair<CborDataItem, CborDataItem>>? = null,
                 preserveEntryOrder: Boolean = false,
+                allowDuplicateKeys: Boolean = false,
                 skipRegisterCachedSubtree: Boolean = false,
                 wireOffset: Int = 0,
                 wireLength: Int = -1,
@@ -5914,6 +5936,7 @@ public class CborMap
                     trustedSlice = true,
                     rawEntryPairs = rawEntryPairs,
                     preserveEntryOrder = preserveEntryOrder,
+                    allowDuplicateKeys = allowDuplicateKeys,
                     exclusiveRawItems = true,
                     skipRegisterCachedSubtree = skipRegisterCachedSubtree,
                 )
@@ -5926,6 +5949,7 @@ public class CborMap
                 chunked: Boolean,
                 rawEntryPairs: MutableList<Pair<CborDataItem, CborDataItem>>? = null,
                 preserveEntryOrder: Boolean = false,
+                allowDuplicateKeys: Boolean = false,
                 unmodifiable: Boolean = false,
                 skipRegisterCachedSubtree: Boolean = false,
                 wireOffset: Int = 0,
@@ -5949,6 +5973,7 @@ public class CborMap
                     trustedSlice = true,
                     rawEntryPairs = finalPairs,
                     preserveEntryOrder = preserveEntryOrder,
+                    allowDuplicateKeys = allowDuplicateKeys,
                     exclusiveRawItems = !unmodifiable,
                     unmodifiable = unmodifiable,
                     skipRegisterCachedSubtree = skipRegisterCachedSubtree,
@@ -5962,6 +5987,7 @@ public class CborMap
                 cbor: Any,
                 chunked: Boolean,
                 preserveEntryOrder: Boolean = false,
+                allowDuplicateKeys: Boolean = false,
                 unmodifiable: Boolean = false,
                 wireOffset: Int = 0,
                 wireLength: Int = -1,
@@ -5977,6 +6003,7 @@ public class CborMap
                     trustedSlice = true,
                     rawEntryPairs = null,
                     preserveEntryOrder = preserveEntryOrder,
+                    allowDuplicateKeys = allowDuplicateKeys,
                     exclusiveRawItems = !unmodifiable,
                     unmodifiable = unmodifiable,
                     skipRegisterCachedSubtree = true,
@@ -5990,6 +6017,7 @@ public class CborMap
                 chunked: Boolean,
                 rawEntryPairs: List<Pair<CborDataItem, CborDataItem>>? = null,
                 preserveEntryOrder: Boolean = false,
+                allowDuplicateKeys: Boolean = false,
                 wireOffset: Int = 0,
                 wireLength: Int = -1,
             ): CborMap {
@@ -6009,6 +6037,7 @@ public class CborMap
                     trustedSlice = true,
                     rawEntryPairs = unmodPairs,
                     preserveEntryOrder = preserveEntryOrder,
+                    allowDuplicateKeys = allowDuplicateKeys,
                     unmodifiable = true,
                 )
             }
@@ -6021,6 +6050,7 @@ public class CborMap
                 chunked: Boolean,
                 rawEntryPairs: List<Pair<CborDataItem, CborDataItem>>? = null,
                 preserveEntryOrder: Boolean = false,
+                allowDuplicateKeys: Boolean = false,
                 alreadyUnmodifiable: Boolean = false,
                 wireOffset: Int = 0,
                 wireLength: Int = -1,
@@ -6034,6 +6064,7 @@ public class CborMap
                             chunked,
                             rawEntryPairs,
                             preserveEntryOrder,
+                            allowDuplicateKeys,
                             wireOffset,
                             wireLength,
                         )
@@ -6052,6 +6083,7 @@ public class CborMap
                         chunked,
                         rawEntryPairs,
                         preserveEntryOrder,
+                        allowDuplicateKeys,
                         wireOffset,
                         wireLength,
                     )
@@ -6080,6 +6112,7 @@ public class CborMap
                     trustedSlice = true,
                     rawEntryPairs = unmodPairs,
                     preserveEntryOrder = preserveEntryOrder,
+                    allowDuplicateKeys = allowDuplicateKeys,
                     unmodifiable = true,
                 )
             }

@@ -430,6 +430,7 @@ internal class LazySliceMutableList(
     private val config: CborDecoderConfig,
     private val containerParsedDepth: Int,
     private val unmodifiableMaps: Boolean,
+    private val preserveAstFidelity: Boolean = false,
 ) : MutableList<CborDataItem> {
     @get:JvmSynthetic
     @set:JvmSynthetic
@@ -492,6 +493,7 @@ internal class LazySliceMutableList(
             config = config,
             containerParsedDepth = containerParsedDepth,
             unmodifiableMaps = newUnmodifiableMaps,
+            preserveAstFidelity = preserveAstFidelity,
         )
 
     @JvmSynthetic
@@ -513,6 +515,7 @@ internal class LazySliceMutableList(
                     containerParsedDepth = containerParsedDepth,
                     unmodifiableMaps = unmodifiableMaps,
                     owner = owner,
+                    preserveAstFidelity = preserveAstFidelity,
                 )
             }
         materialized = built
@@ -635,6 +638,7 @@ internal class LazySliceMutableMap(
     private val config: CborDecoderConfig,
     private val containerParsedDepth: Int,
     private val unmodifiable: Boolean,
+    private val preserveAstFidelity: Boolean = false,
 ) : MutableMap<CborDataItem, CborDataItem> {
     @get:JvmSynthetic
     @set:JvmSynthetic
@@ -701,6 +705,7 @@ internal class LazySliceMutableMap(
             config = config,
             containerParsedDepth = containerParsedDepth,
             unmodifiable = newUnmodifiable,
+            preserveAstFidelity = preserveAstFidelity,
         )
 
     @Suppress("UNCHECKED_CAST")
@@ -723,6 +728,7 @@ internal class LazySliceMutableMap(
                     containerParsedDepth = containerParsedDepth,
                     unmodifiableMaps = unmodifiable,
                     owner = owner,
+                    preserveAstFidelity = preserveAstFidelity,
                 )
             }
         val wrapped: MutableMap<CborDataItem, CborDataItem> =

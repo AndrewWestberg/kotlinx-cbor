@@ -215,6 +215,7 @@ public class CborParser private constructor(
     private var activeTreeStartStreamOffset: Long = -1L
     private var activeTreePager: WireSlabPager? = null
     private var suppressMapKeyStateForTreeBuild: Boolean = false
+    private var permissiveMapKeyBaseDepth: Int = -1
     private var treeFramePool: Array<TreeFrame?> = arrayOfNulls(16)
     private var activeTreeDepth: Int = 0
     private var mutableChildrenStack: Array<CborDataItem?> = arrayOfNulls(16)
@@ -2683,7 +2684,10 @@ public class CborParser private constructor(
     }
 
     @JvmSynthetic
-    internal fun readLazyRootFullSlice(lazyConfig: CborDecoderConfig): CborDataItem {
+    internal fun readLazyRootFullSlice(
+        lazyConfig: CborDecoderConfig,
+        preserveAstFidelity: Boolean = false,
+    ): CborDataItem {
         if (!tryEnsureWindowReadable()) {
             val eofOffset = streamOffset
             throw CborException(
@@ -2692,7 +2696,12 @@ public class CborParser private constructor(
                 containerPath = "$",
             )
         }
-        val item = readNextLazyItemSlice(lazyConfig = lazyConfig, unmodifiableMaps = false)
+        val item =
+            readNextLazyItemSlice(
+                lazyConfig = lazyConfig,
+                unmodifiableMaps = false,
+                preserveAstFidelity = preserveAstFidelity,
+            )
         if (tryEnsureWindowReadable()) {
             val offending = window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
             throw CborException(
@@ -2709,14 +2718,20 @@ public class CborParser private constructor(
     internal fun readNextLazyChildSliceOrNull(
         lazyConfig: CborDecoderConfig,
         unmodifiableMaps: Boolean,
+        preserveAstFidelity: Boolean = false,
     ): CborDataItem? {
         if (!tryEnsureWindowReadable()) return null
-        return readNextLazyItemSlice(lazyConfig = lazyConfig, unmodifiableMaps = unmodifiableMaps)
+        return readNextLazyItemSlice(
+            lazyConfig = lazyConfig,
+            unmodifiableMaps = unmodifiableMaps,
+            preserveAstFidelity = preserveAstFidelity,
+        )
     }
 
     private fun readNextLazyItemSlice(
         lazyConfig: CborDecoderConfig,
         unmodifiableMaps: Boolean,
+        preserveAstFidelity: Boolean = false,
     ): CborDataItem {
         var tok = nextTokenBlocking() ?: failIncompleteOrTruncated(streamOffset, 0L)
         var itemTag: CborTag? = null
@@ -2785,13 +2800,29 @@ public class CborParser private constructor(
         return when (tok) {
             CborTokenType.START_INDEFINITE_BYTE_STRING -> {
                 if (bodyLen == bodyHeaderLen + 1) {
-                    CborByteString.trustedSlice(itemTag, wire, wireOff, bodyLen, chunked = true, chunks = ArrayList(0)).also {
+                    CborByteString.trustedSlice(
+                        itemTag,
+                        wire,
+                        wireOff,
+                        bodyLen,
+                        chunked = true,
+                        chunks = ArrayList(0),
+                        preserveChunkedFraming = preserveAstFidelity,
+                    ).also {
                         it.parsedDepth = containerParsedDepth
                         it.markRawSliceLocked()
                     }
                 } else {
                     val lazyChunks = LazySliceByteChunkList(wire, wireOff, bodyLen, bodyHeaderLen)
-                    CborByteString.trustedSlice(itemTag, wire, wireOff, bodyLen, chunked = true, chunks = lazyChunks).also {
+                    CborByteString.trustedSlice(
+                        itemTag,
+                        wire,
+                        wireOff,
+                        bodyLen,
+                        chunked = true,
+                        chunks = lazyChunks,
+                        preserveChunkedFraming = preserveAstFidelity,
+                    ).also {
                         lazyChunks.owner = it
                         it.parsedDepth = containerParsedDepth
                         it.markRawSliceLocked()
@@ -2828,12 +2859,14 @@ public class CborParser private constructor(
                         config = lazyConfig,
                         containerParsedDepth = containerParsedDepth,
                         unmodifiableMaps = unmodifiableMaps,
+                        preserveAstFidelity = preserveAstFidelity,
                     )
                 CborArray.trustedLazy(
                     lazyItems = lazyList,
                     tag = itemTag,
                     cbor = wire,
                     chunked = indefinite,
+                    preserveIndefiniteFraming = preserveAstFidelity && indefinite,
                     wireOffset = wireOff,
                     wireLength = bodyLen,
                 ).also {
@@ -2859,15 +2892,18 @@ public class CborParser private constructor(
                         config = lazyConfig,
                         containerParsedDepth = containerParsedDepth,
                         unmodifiable = unmodifiableMaps,
+                        preserveAstFidelity = preserveAstFidelity,
                     )
                 CborMap.trustedLazy(
                     lazyItems = lazyMap,
                     tag = itemTag,
                     cbor = wire,
                     chunked = indefinite,
+                    preserveEntryOrder = preserveAstFidelity,
                     unmodifiable = unmodifiableMaps,
                     wireOffset = wireOff,
                     wireLength = bodyLen,
+                    allowDuplicateKeys = preserveAstFidelity,
                 ).also {
                     it.markRawSliceLocked()
                 }
@@ -5432,7 +5468,9 @@ public class CborParser private constructor(
     }
 
     private fun effectiveMapKeyTracking(): MapKeyTracking {
-        if (activeTreeBuildBaseDepth >= 0 && depth >= activeTreeBuildBaseDepth) {
+        if ((activeTreeBuildBaseDepth >= 0 && depth >= activeTreeBuildBaseDepth) ||
+            (permissiveMapKeyBaseDepth >= 0 && depth >= permissiveMapKeyBaseDepth)
+        ) {
             return MapKeyTracking.NONE
         }
         return if (config.duplicateMapKeyPolicy != DuplicateMapKeyPolicy.REJECT) {
@@ -5440,6 +5478,36 @@ public class CborParser private constructor(
         } else {
             config.mapKeyTracking
         }
+    }
+
+    /**
+     * Temporarily suppresses duplicate map-key rejection for the current or upcoming subtree on this parser.
+     *
+     * Used by domain decoders whose inner map grammar permits duplicate keys inside an outer strict-map document.
+     *
+     * @return Previous permissive base depth token to pass to [exitPermissiveMapKeySubtree].
+     */
+    @JvmSynthetic
+    public fun enterPermissiveMapKeySubtree(): Int {
+        val saved = permissiveMapKeyBaseDepth
+        val targetDepth = if (currentToken == CborTokenType.START_MAP) depth - 1 else depth
+        if (currentToken == CborTokenType.START_MAP && targetDepth >= 0) {
+            frameSlots[targetDepth]?.disableDuplicateKeyTrackingForTreeBuild()
+        }
+        if (saved < 0 || targetDepth < saved) {
+            permissiveMapKeyBaseDepth = targetDepth
+        }
+        return saved
+    }
+
+    /**
+     * Restores the permissive map-key base depth returned by [enterPermissiveMapKeySubtree].
+     *
+     * @param savedDepth Depth token previously returned by [enterPermissiveMapKeySubtree].
+     */
+    @JvmSynthetic
+    public fun exitPermissiveMapKeySubtree(savedDepth: Int) {
+        permissiveMapKeyBaseDepth = savedDepth
     }
 
     private fun onItemStartingInParent(
@@ -5450,6 +5518,7 @@ public class CborParser private constructor(
         val parentIndex = depth - 1
         if (stackMajor[parentIndex].toInt() != 5 || stackInValue[parentIndex]) return
         if (suppressMapKeyStateForTreeBuild && parentIndex >= activeTreeBuildBaseDepth) return
+        if (permissiveMapKeyBaseDepth >= 0 && parentIndex >= permissiveMapKeyBaseDepth && config.mapOrderValidation == null) return
         val parent = frameAt(parentIndex)
         if (!parent.keyActive) {
             parent.clearPendingKeyPreview()
@@ -5828,7 +5897,9 @@ public class CborParser private constructor(
             }
             2, 3 -> stackIndex[parentIndex]++
             5 -> {
-                if (suppressMapKeyStateForTreeBuild && parentIndex >= activeTreeBuildBaseDepth) {
+                if ((suppressMapKeyStateForTreeBuild && parentIndex >= activeTreeBuildBaseDepth) ||
+                    (permissiveMapKeyBaseDepth >= 0 && parentIndex >= permissiveMapKeyBaseDepth && config.mapOrderValidation == null)
+                ) {
                     if (!stackInValue[parentIndex]) {
                         stackInValue[parentIndex] = true
                     } else {
@@ -5854,7 +5925,9 @@ public class CborParser private constructor(
             }
             2, 3 -> stackIndex[parentIndex]++
             5 -> {
-                if (suppressMapKeyStateForTreeBuild && parentIndex >= activeTreeBuildBaseDepth) {
+                if ((suppressMapKeyStateForTreeBuild && parentIndex >= activeTreeBuildBaseDepth) ||
+                    (permissiveMapKeyBaseDepth >= 0 && parentIndex >= permissiveMapKeyBaseDepth && config.mapOrderValidation == null)
+                ) {
                     if (!stackInValue[parentIndex]) {
                         stackInValue[parentIndex] = true
                     } else {
@@ -7293,6 +7366,7 @@ public class CborParser private constructor(
         activeTreeBuildBaseDepth = -1
         activeTreeStartStreamOffset = -1L
         suppressMapKeyStateForTreeBuild = false
+        permissiveMapKeyBaseDepth = -1
         clearTreeBuildStacks()
         currentTokenCompletedItem = false
     }
@@ -7348,6 +7422,7 @@ public class CborParser private constructor(
             activeTreeBuildBaseDepth = -1
             activeTreeStartStreamOffset = -1L
             suppressMapKeyStateForTreeBuild = false
+            permissiveMapKeyBaseDepth = -1
             clearTreeBuildStacks()
             depth = 0
             enclosingTagDepth = 0
@@ -12539,6 +12614,7 @@ internal object CborSliceParsers {
         length: Int,
         config: CborDecoderConfig,
         initialDepth: Int,
+        preserveAstFidelity: Boolean = false,
     ): CborDataItem? {
         if (config.requirePreferredSerialization || config.requireCanonicalNaN || config.mapOrderValidation != null) {
             return null
@@ -12650,12 +12726,14 @@ internal object CborSliceParsers {
                     config = config,
                     containerParsedDepth = containerParsedDepth,
                     unmodifiableMaps = false,
+                    preserveAstFidelity = preserveAstFidelity,
                 )
             CborArray.trustedLazy(
                 lazyItems = lazyList,
                 tag = rootTag,
                 cbor = bytes,
                 chunked = rootIndef,
+                preserveIndefiniteFraming = preserveAstFidelity && rootIndef,
                 wireOffset = bodyStart,
                 wireLength = bodyLen,
             ).also { it.markRawSliceLocked() }
@@ -12678,15 +12756,18 @@ internal object CborSliceParsers {
                     config = config,
                     containerParsedDepth = containerParsedDepth,
                     unmodifiable = false,
+                    preserveAstFidelity = preserveAstFidelity,
                 )
             CborMap.trustedLazy(
                 lazyItems = lazyMap,
                 tag = rootTag,
                 cbor = bytes,
                 chunked = rootIndef,
+                preserveEntryOrder = preserveAstFidelity,
                 unmodifiable = false,
                 wireOffset = bodyStart,
                 wireLength = bodyLen,
+                allowDuplicateKeys = preserveAstFidelity,
             ).also { it.markRawSliceLocked() }
         }
     }
@@ -12897,10 +12978,11 @@ internal object CborSliceParsers {
         length: Int,
         config: CborDecoderConfig,
         initialDepth: Int = 0,
+        preserveAstFidelity: Boolean = false,
     ): CborDataItem {
-        tryFastDecodeLazyByteArray(bytes, offset, length, config, initialDepth)?.let { return it }
+        tryFastDecodeLazyByteArray(bytes, offset, length, config, initialDepth, preserveAstFidelity)?.let { return it }
         val segment = MemorySegment.ofArray(bytes).asSlice(offset.toLong(), length.toLong())
-        return decodeLazyFullSegment(segment, config, initialDepth = initialDepth)
+        return decodeLazyFullSegment(segment, config, initialDepth = initialDepth, preserveAstFidelity = preserveAstFidelity)
     }
 
     @JvmSynthetic
@@ -12908,6 +12990,7 @@ internal object CborSliceParsers {
         segment: MemorySegment,
         config: CborDecoderConfig,
         initialDepth: Int = 0,
+        preserveAstFidelity: Boolean = false,
     ): CborDataItem {
         if (segment.byteSize() > Int.MAX_VALUE.toLong()) {
             return withBorrowedSliceParser(segment, 0L, initialDepth, config) { parser ->
@@ -12923,7 +13006,7 @@ internal object CborSliceParsers {
                 config
             }
         return withBorrowedSliceParser(segment, 0L, initialDepth, validationConfig) { parser ->
-            parser.readLazyRootFullSlice(lazyConfig = config)
+            parser.readLazyRootFullSlice(lazyConfig = config, preserveAstFidelity = preserveAstFidelity)
         }
     }
 
@@ -12967,6 +13050,7 @@ internal object CborSliceParsers {
         containerParsedDepth: Int,
         unmodifiableMaps: Boolean,
         owner: CborArray?,
+        preserveAstFidelity: Boolean = false,
     ): ArrayList<CborDataItem> {
         val childrenSeg = sliceChildrenSegment(wire, wireOffset, wireLength, headerLen, chunked)
         val initialCap =
@@ -12978,7 +13062,9 @@ internal object CborSliceParsers {
         val out = ArrayList<CborDataItem>(initialCap)
         withBorrowedSliceParser(childrenSeg, 0L, containerParsedDepth + 1, SLICE_VALIDATION_CONFIG) { parser ->
             while (true) {
-                val child = parser.readNextLazyChildSliceOrNull(config, unmodifiableMaps) ?: break
+                val child =
+                    parser.readNextLazyChildSliceOrNull(config, unmodifiableMaps, preserveAstFidelity)
+                        ?: break
                 if (owner != null && child.canPropagateInvalidation()) {
                     child.addCachedParent(owner)
                 }
@@ -13000,6 +13086,7 @@ internal object CborSliceParsers {
         containerParsedDepth: Int,
         unmodifiableMaps: Boolean,
         owner: CborMap?,
+        preserveAstFidelity: Boolean = false,
     ): LinkedHashMap<CborDataItem, CborDataItem> {
         val childrenSeg = sliceChildrenSegment(wire, wireOffset, wireLength, headerLen, chunked)
         val initialCap =
@@ -13015,9 +13102,11 @@ internal object CborSliceParsers {
         val ownerMap = if (unmodifiableMaps) null else owner
         withBorrowedSliceParser(childrenSeg, 0L, containerParsedDepth + 1, SLICE_VALIDATION_CONFIG) { parser ->
             while (true) {
-                val key = parser.readNextLazyChildSliceOrNull(config, unmodifiableMaps) ?: break
+                val key =
+                    parser.readNextLazyChildSliceOrNull(config, unmodifiableMaps, preserveAstFidelity)
+                        ?: break
                 val value =
-                    parser.readNextLazyChildSliceOrNull(config, unmodifiableMaps)
+                    parser.readNextLazyChildSliceOrNull(config, unmodifiableMaps, preserveAstFidelity)
                         ?: throw CborException("Truncated map value in lazy CBOR map slice")
                 when (policy) {
                     DuplicateMapKeyPolicy.REJECT,

@@ -76,11 +76,12 @@ public class CborSet<T> private constructor(
     public fun toList(): List<T> = ArrayList(backing)
 
     /**
-     * Converts this set into a [CborArray] under [CardanoEra.CONWAY] framing rules using [elementEncoder].
+     * Converts this set into a [CborArray] without era-specific duplicate or Tag `258` constraints,
+     * defaulting [includeTag258] to [hasTag258].
      *
      * Emits an indefinite-length array (`0x9f`) when the set contains more than 23 elements.
      *
-     * @param includeTag258 Whether to attach CBOR Tag `258` (`#6.258`) to the returned array.
+     * @param includeTag258 Whether to attach CBOR Tag `258` (`#6.258`) to the returned array (defaults to [hasTag258]).
      * @param elementEncoder Encoder mapping each element of type [T] to a [CborDataItem].
      * @return Encoded [CborArray] data item.
      * @throws CborException If encoding any element fails.
@@ -88,21 +89,32 @@ public class CborSet<T> private constructor(
     @JvmOverloads
     @Throws(CborException::class)
     public fun toDataItem(
-        includeTag258: Boolean = true,
+        includeTag258: Boolean = hasTag258,
         elementEncoder: CborItemEncoder<T>,
-    ): CborArray = toDataItem(CardanoEra.CONWAY, includeTag258, elementEncoder)
+    ): CborArray {
+        val items = backing.mapTo(ArrayList(backing.size)) { elementEncoder.encode(it) }
+        val indefinite = items.size > 23
+        return CborArray(
+            items = items,
+            tag = if (includeTag258) CborTag(SET_TAG) else null,
+            chunked = indefinite,
+            preserveIndefiniteFraming = indefinite,
+        )
+    }
 
     /**
-     * Converts this set into a [CborArray] under [era] framing rules using [elementEncoder].
+     * Converts this set into a [CborArray] under [era] framing, Tag `258`, duplicate, and Byron canonical ordering rules.
      *
      * Emits an indefinite-length array (`0x9f`) when [era] is not [CardanoEra.BYRON] and the set
-     * contains more than 23 elements.
+     * contains more than 23 elements. Under [CardanoEra.BYRON], elements are sorted in strictly ascending
+     * [CborEncoderConfig.LENGTH_FIRST_CANONICAL] order and duplicate encoded items are rejected. When
+     * [CardanoEra.rejectDuplicateSetElements] is `true`, duplicate encoded items are rejected.
      *
-     * @param era Cardano era determining indefinite-length array framing and default Tag `258` behavior.
+     * @param era Cardano era determining framing, Tag `258` validation, Byron canonical ordering, and duplicate rejection.
      * @param includeTag258 Whether to attach CBOR Tag `258` (`#6.258`) to the returned array.
      * @param elementEncoder Encoder mapping each element of type [T] to a [CborDataItem].
      * @return Encoded [CborArray] data item.
-     * @throws CborException If encoding any element fails.
+     * @throws CborException If [includeTag258] violates [era] Tag `258` rules, duplicate encoded items occur when forbidden, or encoding fails.
      */
     @JvmOverloads
     @Throws(CborException::class)
@@ -111,7 +123,40 @@ public class CborSet<T> private constructor(
         includeTag258: Boolean = era.encodeSetTag258,
         elementEncoder: CborItemEncoder<T>,
     ): CborArray {
+        if (includeTag258 && !era.allowSetTag258) {
+            throw CborException("Cardano era $era forbids CBOR Tag 258 (#6.258) on CborSet")
+        }
+        if (!includeTag258 && era.requireSetTag258) {
+            throw CborException("Cardano era $era requires CBOR Tag 258 (#6.258) on CborSet")
+        }
         val items = backing.mapTo(ArrayList(backing.size)) { elementEncoder.encode(it) }
+        if (era == CardanoEra.BYRON) {
+            if (items.size > 1) {
+                val pairs =
+                    ArrayList<Pair<CborDataItem, ByteArray>>(items.size).also { list ->
+                        for (item in items) {
+                            list.add(item to Cbor.encodeToByteArray(item, CborEncoderConfig.LENGTH_FIRST_CANONICAL))
+                        }
+                    }
+                pairs.sortWith { a, b -> compareLengthFirstCanonical(a.second, b.second) }
+                for (i in 1 until pairs.size) {
+                    if (compareLengthFirstCanonical(pairs[i - 1].second, pairs[i].second) == 0) {
+                        throw CborException("Duplicate encoded element in $era CborSet (Tag 258): ${pairs[i].first}")
+                    }
+                }
+                for (i in pairs.indices) {
+                    items[i] = pairs[i].first
+                }
+            }
+        } else if (era.rejectDuplicateSetElements && items.size > 1) {
+            val seenItems = HashSet<CborDataItem>(items.size * 2)
+            val seenEncoded = HashSet<EncodedElementKey>(items.size * 2)
+            for (item in items) {
+                if (!seenItems.add(item) || !seenEncoded.add(EncodedElementKey(Cbor.encodeToByteArray(item, era.encoderConfig)))) {
+                    throw CborException("Duplicate encoded element in $era CborSet: $item")
+                }
+            }
+        }
         val indefinite = era != CardanoEra.BYRON && items.size > 23
         return CborArray(
             items = items,
@@ -546,6 +591,17 @@ public class CborSet<T> private constructor(
             }
             return Arrays.compareUnsigned(left, right)
         }
+    }
+
+    private class EncodedElementKey(
+        private val bytes: ByteArray,
+    ) {
+        private val hash: Int = bytes.contentHashCode()
+
+        override fun hashCode(): Int = hash
+
+        override fun equals(other: Any?): Boolean =
+            this === other || (other is EncodedElementKey && bytes.contentEquals(other.bytes))
     }
 
     private class SmallOrderedSet<T>(
