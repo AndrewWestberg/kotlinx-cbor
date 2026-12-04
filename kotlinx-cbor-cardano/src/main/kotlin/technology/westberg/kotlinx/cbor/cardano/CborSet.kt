@@ -351,7 +351,7 @@ public class CborSet<T> private constructor(
             era: CardanoEra = CardanoEra.CONWAY,
             nonEmpty: Boolean = false,
             elementDecoder: CborItemDecoder<T>,
-        ): CborSet<T> = fromDataItem(Cbor.decodeFull(bytes, era.decoderConfig), era, nonEmpty, elementDecoder)
+        ): CborSet<T> = decodeFullInternal(bytes, era.decoderConfig, era, era.decoderConfig.streamConstraints.maxDocumentBytes, nonEmpty, elementDecoder)
 
         /**
          * Decodes a complete CBOR set from [buffer] under [era] rules, advancing `buffer.position()` to `buffer.limit()`.
@@ -372,7 +372,7 @@ public class CborSet<T> private constructor(
             era: CardanoEra = CardanoEra.CONWAY,
             nonEmpty: Boolean = false,
             elementDecoder: CborItemDecoder<T>,
-        ): CborSet<T> = fromDataItem(Cbor.decodeFull(buffer, era.decoderConfig), era, nonEmpty, elementDecoder)
+        ): CborSet<T> = decodeFullInternal(buffer, era.decoderConfig, era, era.decoderConfig.streamConstraints.maxDocumentBytes, nonEmpty, elementDecoder)
 
         /**
          * Decodes a complete non-empty CBOR set (`[+ T]`) from [bytes] under [era] rules.
@@ -431,7 +431,7 @@ public class CborSet<T> private constructor(
             era: CardanoEra = CardanoEra.CONWAY,
             nonEmpty: Boolean = false,
             elementDecoder: CborItemDecoder<T>,
-        ): CborSet<T> = fromDataItem(Cbor.decodeFirst(bytes, era.decoderConfig).item, era, nonEmpty, elementDecoder)
+        ): CborSet<T> = decodeFirstInternal(bytes, era.decoderConfig, era, era.decoderConfig.streamConstraints.maxDocumentBytes, nonEmpty, elementDecoder)
 
         /**
          * Decodes the first CBOR set from [buffer] under [era] rules, advancing `buffer.position()` past the consumed item.
@@ -452,7 +452,7 @@ public class CborSet<T> private constructor(
             era: CardanoEra = CardanoEra.CONWAY,
             nonEmpty: Boolean = false,
             elementDecoder: CborItemDecoder<T>,
-        ): CborSet<T> = fromDataItem(Cbor.decodeFirst(buffer, era.decoderConfig), era, nonEmpty, elementDecoder)
+        ): CborSet<T> = decodeFirstInternal(buffer, era.decoderConfig, era, era.decoderConfig.streamConstraints.maxDocumentBytes, nonEmpty, elementDecoder)
 
         /**
          * Decodes the first non-empty CBOR set (`[+ T]`) from [bytes] under [era] rules, ignoring trailing bytes.
@@ -552,15 +552,155 @@ public class CborSet<T> private constructor(
                     }
                     prevCanonicalKey = canonicalKey
                 }
-                if (seenRaw != null && !seenRaw.add(rawElement)) {
+                val decoded = elementDecoder.decode(rawElement)
+                if (seenRaw != null &&
+                    !KeepRaw.isPlutusBearingLedgerValue(decoded) &&
+                    !seenRaw.add(rawElement)
+                ) {
                     throw CborException("Duplicate CBOR element in $era CborSet (Tag 258): $rawElement")
                 }
-                val decoded = elementDecoder.decode(rawElement)
                 if (!result.add(decoded) && era.rejectDuplicateSetElements) {
                     throw CborException("Duplicate decoded element in $era CborSet (Tag 258): $decoded")
                 }
             }
             return CborSet(result, hasTag258 = hasTag)
+        }
+
+        @JvmSynthetic
+        internal fun <T> decodeFullInternal(
+            bytes: ByteArray,
+            config: technology.westberg.kotlinx.cbor.CborDecoderConfig,
+            era: CardanoEra,
+            maxMessageBytes: Long,
+            nonEmpty: Boolean,
+            elementDecoder: CborItemDecoder<T>,
+        ): CborSet<T> {
+            if (bytes.size.toLong() > maxMessageBytes) {
+                throw CborException("CBOR payload length (${bytes.size} bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+            }
+            val effective = KeepRaw.constrainMaxMessageBytes(config, maxMessageBytes)
+            if (effective.duplicateMapKeyPolicy == technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy.REJECT ||
+                effective.duplicateMapKeyPolicy == technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST
+            ) {
+                val item = Cbor.decodeLazyFull(bytes, CardanoConfigCache.keepAllConfig(effective))
+                val set = fromDataItem(item, era, nonEmpty, elementDecoder)
+                if (!KeepRaw.isPlutusBearingLedgerValue(set) &&
+                    effective.duplicateMapKeyPolicy == technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy.REJECT
+                ) {
+                    Cbor.decodeFull(bytes, effective)
+                }
+                return set
+            }
+            return fromDataItem(Cbor.decodeFull(bytes, effective), era, nonEmpty, elementDecoder)
+        }
+
+        @JvmSynthetic
+        internal fun <T> decodeFullInternal(
+            buffer: LongByteBuffer,
+            config: technology.westberg.kotlinx.cbor.CborDecoderConfig,
+            era: CardanoEra,
+            maxMessageBytes: Long,
+            nonEmpty: Boolean,
+            elementDecoder: CborItemDecoder<T>,
+        ): CborSet<T> {
+            val remaining = buffer.remaining()
+            if (remaining > maxMessageBytes) {
+                throw CborException("CBOR payload length ($remaining bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+            }
+            val startPos = buffer.position()
+            val effective = KeepRaw.constrainMaxMessageBytes(config, maxMessageBytes)
+            try {
+                if (effective.duplicateMapKeyPolicy == technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy.REJECT ||
+                    effective.duplicateMapKeyPolicy == technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST
+                ) {
+                    val item = Cbor.decodeFull(buffer, CardanoConfigCache.keepAllConfig(effective))
+                    val set = fromDataItem(item, era, nonEmpty, elementDecoder)
+                    if (!KeepRaw.isPlutusBearingLedgerValue(set) &&
+                        effective.duplicateMapKeyPolicy == technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy.REJECT
+                    ) {
+                        buffer.position(startPos)
+                        Cbor.decodeFull(buffer, effective)
+                    }
+                    return set
+                }
+                return fromDataItem(Cbor.decodeFull(buffer, effective), era, nonEmpty, elementDecoder)
+            } catch (t: Throwable) {
+                buffer.position(startPos)
+                throw t
+            }
+        }
+
+        @JvmSynthetic
+        internal fun <T> decodeFirstInternal(
+            bytes: ByteArray,
+            config: technology.westberg.kotlinx.cbor.CborDecoderConfig,
+            era: CardanoEra,
+            maxMessageBytes: Long,
+            nonEmpty: Boolean,
+            elementDecoder: CborItemDecoder<T>,
+        ): CborSet<T> {
+            val effective = KeepRaw.constrainMaxMessageBytes(config, maxMessageBytes)
+            if (effective.duplicateMapKeyPolicy == technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy.REJECT ||
+                effective.duplicateMapKeyPolicy == technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST
+            ) {
+                val res = Cbor.decodeFirst(bytes, CardanoConfigCache.keepAllConfig(effective))
+                if (res.bytesConsumed > maxMessageBytes) {
+                    throw CborException("CBOR item length (${res.bytesConsumed} bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+                }
+                val set = fromDataItem(res.item, era, nonEmpty, elementDecoder)
+                if (!KeepRaw.isPlutusBearingLedgerValue(set) &&
+                    effective.duplicateMapKeyPolicy == technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy.REJECT
+                ) {
+                    Cbor.decodeFirst(bytes, effective)
+                }
+                return set
+            }
+            val res = Cbor.decodeFirst(bytes, effective)
+            if (res.bytesConsumed > maxMessageBytes) {
+                throw CborException("CBOR item length (${res.bytesConsumed} bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+            }
+            return fromDataItem(res.item, era, nonEmpty, elementDecoder)
+        }
+
+        @JvmSynthetic
+        internal fun <T> decodeFirstInternal(
+            buffer: LongByteBuffer,
+            config: technology.westberg.kotlinx.cbor.CborDecoderConfig,
+            era: CardanoEra,
+            maxMessageBytes: Long,
+            nonEmpty: Boolean,
+            elementDecoder: CborItemDecoder<T>,
+        ): CborSet<T> {
+            val startPos = buffer.position()
+            val effective = KeepRaw.constrainMaxMessageBytes(config, maxMessageBytes)
+            try {
+                if (effective.duplicateMapKeyPolicy == technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy.REJECT ||
+                    effective.duplicateMapKeyPolicy == technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST
+                ) {
+                    val item = Cbor.decodeFirst(buffer, CardanoConfigCache.keepAllConfig(effective))
+                    val consumed = buffer.position() - startPos
+                    if (consumed > maxMessageBytes) {
+                        throw CborException("CBOR item length ($consumed bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+                    }
+                    val set = fromDataItem(item, era, nonEmpty, elementDecoder)
+                    if (!KeepRaw.isPlutusBearingLedgerValue(set) &&
+                        effective.duplicateMapKeyPolicy == technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy.REJECT
+                    ) {
+                        buffer.position(startPos)
+                        Cbor.decodeFirst(buffer, effective)
+                    }
+                    return set
+                }
+                val item = Cbor.decodeFirst(buffer, effective)
+                val consumed = buffer.position() - startPos
+                if (consumed > maxMessageBytes) {
+                    throw CborException("CBOR item length ($consumed bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+                }
+                return fromDataItem(item, era, nonEmpty, elementDecoder)
+            } catch (t: Throwable) {
+                buffer.position(startPos)
+                throw t
+            }
         }
 
         /**

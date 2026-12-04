@@ -412,7 +412,7 @@ internal object CardanoStreamDecoders {
                             return@withBorrowedSourceParser txs
                         } else {
                             // Re-anchor a zero-copy parser on elem1..end using the detected era's decoder config
-                            probe.skipChildrenBlocking()
+                            probe.skipChildrenUnvalidatedBlocking()
                             val elem1EndRel = probe.streamOffset
                             val endOuter = probe.nextTokenBlocking()
                             if (endOuter != CborTokenType.END_ARRAY) {
@@ -1375,7 +1375,7 @@ internal object CardanoStreamDecoders {
                             source.copyCheckedSlice(offset + payloadStartRel, offset + payloadEndRel),
                         )
                     } else {
-                        probe.skipChildrenBlocking()
+                        probe.skipChildrenUnvalidatedBlocking()
                         val payloadEndRel = probe.streamOffset
                         val endTok = probe.nextTokenBlocking()
                         if (endTok != CborTokenType.END_ARRAY) {
@@ -2653,7 +2653,7 @@ internal object CardanoStreamDecoders {
                 val bodyEnd = baseOffset + parser.streamOffset
                 val ownedBodyBytes = source.copyCheckedSlice(bodyStart, bodyEnd)
                 val fieldDecodeConfig = KeepRaw.reduceNestingDepth(effectiveConfig, mapDepth)
-                val rawFields = rawFieldsBuilder.build(ownedBodyBytes, fieldDecodeConfig)
+                val rawFields = rawFieldsBuilder.build(ownedBodyBytes, fieldDecodeConfig, plutusBodyFields = era >= CardanoEra.DIJKSTRA)
 
                 val decodedBody: Any =
                     if (isSubTx) {
@@ -3571,6 +3571,7 @@ internal object CardanoStreamDecoders {
         fun build(
             ownedBytes: ByteArray,
             decodeConfig: CborDecoderConfig,
+            plutusBodyFields: Boolean = false,
         ): Map<Long, CborDataItem> {
             val count = size
             if (count == 0) return emptyMap()
@@ -3584,12 +3585,12 @@ internal object CardanoStreamDecoders {
                     packedTriples[pos++] = span.toInt()
                 }
                 val keyIndex = if (count > RAW_FIELDS_INDEX_THRESHOLD) buildIntKeyIndex(packedTriples, count) else null
-                return CompactIntLazyRawFieldsMap(ownedBytes, packedTriples, keyIndex, decodeConfig)
+                return CompactIntLazyRawFieldsMap(ownedBytes, packedTriples, keyIndex, decodeConfig, plutusBodyFields)
             }
             val trimmedKeys = keys.copyOf(count)
             val trimmedSpans = spans.copyOf(count)
             val keyIndex = if (count > RAW_FIELDS_INDEX_THRESHOLD) buildLongKeyIndex(trimmedKeys, count) else null
-            return LazyDetachedRawFieldsMap(ownedBytes, trimmedKeys, trimmedSpans, keyIndex, decodeConfig)
+            return LazyDetachedRawFieldsMap(ownedBytes, trimmedKeys, trimmedSpans, keyIndex, decodeConfig, plutusBodyFields)
         }
     }
 
@@ -3601,6 +3602,7 @@ internal object CardanoStreamDecoders {
     private abstract class AbstractLazyRawFieldsMap(
         @Volatile private var backingBytes: ByteArray?,
         private val decodeConfig: CborDecoderConfig,
+        protected val plutusBodyFields: Boolean = false,
     ) : AbstractMap<Long, CborDataItem>() {
         @Volatile
         private var decodedValues: Array<CborDataItem?>? = null
@@ -3635,6 +3637,16 @@ internal object CardanoStreamDecoders {
 
         protected abstract fun packedSpanAt(index: Int): Long
 
+        private fun configForIndex(index: Int): CborDecoderConfig {
+            if (plutusBodyFields) {
+                val k = keyAt(index)
+                if (k == 24L || k == 23L) {
+                    return CardanoConfigCache.keepAllConfig(decodeConfig)
+                }
+            }
+            return decodeConfig
+        }
+
         private fun valueAt(index: Int): CborDataItem {
             val fast = decodedValues
             if (fast != null) {
@@ -3657,7 +3669,7 @@ internal object CardanoStreamDecoders {
                     val relOffset = (span ushr 32).toInt()
                     val sliceLen = span.toInt()
                     val ownedFieldBytes = src.copyOfRange(relOffset, relOffset + sliceLen)
-                    val decoded = Cbor.decodeFull(ownedFieldBytes, decodeConfig)
+                    val decoded = Cbor.decodeFull(ownedFieldBytes, configForIndex(index))
                     arr[index] = decoded
                     materializedCount++
                     if (materializedCount == total) {
@@ -3677,7 +3689,7 @@ internal object CardanoStreamDecoders {
             val src = backingBytes
             if (src != null) {
                 val span = packedSpanAt(index)
-                return hashRawCborSlice(src, (span ushr 32).toInt(), span.toInt(), decodeConfig)
+                return hashRawCborSlice(src, (span ushr 32).toInt(), span.toInt(), configForIndex(index))
             }
             return (decodedValues?.get(index) ?: valueAt(index)).hashCode()
         }
@@ -3692,11 +3704,13 @@ internal object CardanoStreamDecoders {
             if (itemA != null && itemB != null) {
                 return itemA == itemB
             }
+            val cfgA = configForIndex(index)
+            val cfgB = other.configForIndex(otherIndex)
             if (itemA != null) {
                 val srcB = other.backingBytes
                 if (srcB != null) {
                     val spanB = other.packedSpanAt(otherIndex)
-                    return rawSliceEqualsDataItem(srcB, (spanB ushr 32).toInt(), spanB.toInt(), other.decodeConfig, itemA)
+                    return rawSliceEqualsDataItem(srcB, (spanB ushr 32).toInt(), spanB.toInt(), cfgB, itemA)
                 }
                 return itemA == (other.decodedValues?.get(otherIndex) ?: other.valueAt(otherIndex))
             }
@@ -3704,7 +3718,7 @@ internal object CardanoStreamDecoders {
                 val srcA = backingBytes
                 if (srcA != null) {
                     val spanA = packedSpanAt(index)
-                    return rawSliceEqualsDataItem(srcA, (spanA ushr 32).toInt(), spanA.toInt(), decodeConfig, itemB)
+                    return rawSliceEqualsDataItem(srcA, (spanA ushr 32).toInt(), spanA.toInt(), cfgA, itemB)
                 }
                 return (decodedValues?.get(index) ?: valueAt(index)) == itemB
             }
@@ -3718,12 +3732,12 @@ internal object CardanoStreamDecoders {
                 val offB = (spanB ushr 32).toInt()
                 val lenB = spanB.toInt()
                 if (lenA == lenB &&
-                    decodeConfig.duplicateMapKeyPolicy == other.decodeConfig.duplicateMapKeyPolicy &&
+                    cfgA.duplicateMapKeyPolicy == cfgB.duplicateMapKeyPolicy &&
                     Arrays.equals(srcA, offA, offA + lenA, srcB, offB, offB + lenB)
                 ) {
                     return true
                 }
-                return rawSlicesSemanticallyEqual(srcA, offA, lenA, decodeConfig, srcB, offB, lenB, other.decodeConfig)
+                return rawSlicesSemanticallyEqual(srcA, offA, lenA, cfgA, srcB, offB, lenB, cfgB)
             }
             if (srcA == null && srcB == null) {
                 val matA = decodedValues?.get(index) ?: valueAt(index)
@@ -3733,11 +3747,11 @@ internal object CardanoStreamDecoders {
             if (srcA == null) {
                 val matA = decodedValues?.get(index) ?: valueAt(index)
                 val spanB = other.packedSpanAt(otherIndex)
-                return rawSliceEqualsDataItem(srcB!!, (spanB ushr 32).toInt(), spanB.toInt(), other.decodeConfig, matA)
+                return rawSliceEqualsDataItem(srcB!!, (spanB ushr 32).toInt(), spanB.toInt(), cfgB, matA)
             }
             val matB = other.decodedValues?.get(otherIndex) ?: other.valueAt(otherIndex)
             val spanA = packedSpanAt(index)
-            return rawSliceEqualsDataItem(srcA, (spanA ushr 32).toInt(), spanA.toInt(), decodeConfig, matB)
+            return rawSliceEqualsDataItem(srcA, (spanA ushr 32).toInt(), spanA.toInt(), cfgA, matB)
         }
 
         private fun entryValueEqualsItem(
@@ -3749,7 +3763,7 @@ internal object CardanoStreamDecoders {
             val srcA = backingBytes
             if (srcA != null) {
                 val spanA = packedSpanAt(index)
-                return rawSliceEqualsDataItem(srcA, (spanA ushr 32).toInt(), spanA.toInt(), decodeConfig, target)
+                return rawSliceEqualsDataItem(srcA, (spanA ushr 32).toInt(), spanA.toInt(), configForIndex(index), target)
             }
             return (decodedValues?.get(index) ?: valueAt(index)) == target
         }
@@ -3841,7 +3855,8 @@ internal object CardanoStreamDecoders {
         private val triples: IntArray,
         private val keyIndex: IntArray?,
         decodeConfig: CborDecoderConfig,
-    ) : AbstractLazyRawFieldsMap(ownedBytes, decodeConfig) {
+        plutusBodyFields: Boolean = false,
+    ) : AbstractLazyRawFieldsMap(ownedBytes, decodeConfig, plutusBodyFields) {
         override val size: Int
             get() = triples.size / 3
 
@@ -3880,6 +3895,7 @@ internal object CardanoStreamDecoders {
         override fun fastRawEqualsSameType(other: AbstractLazyRawFieldsMap): Boolean? {
             if (other !is CompactIntLazyRawFieldsMap) return null
             if (hasMaterializedValues() || other.hasMaterializedValues()) return null
+            if (plutusBodyFields != other.plutusBodyFields) return null
             if (mapDecodeConfig.duplicateMapKeyPolicy != other.mapDecodeConfig.duplicateMapKeyPolicy) return null
             val srcA = backingBytesOrNull() ?: return null
             val srcB = other.backingBytesOrNull() ?: return null
@@ -3912,7 +3928,8 @@ internal object CardanoStreamDecoders {
         private val spans: LongArray,
         private val keyIndex: IntArray?,
         decodeConfig: CborDecoderConfig,
-    ) : AbstractLazyRawFieldsMap(ownedBytes, decodeConfig) {
+        plutusBodyFields: Boolean = false,
+    ) : AbstractLazyRawFieldsMap(ownedBytes, decodeConfig, plutusBodyFields) {
         override val size: Int
             get() = fieldKeys.size
 
@@ -3942,6 +3959,7 @@ internal object CardanoStreamDecoders {
         override fun fastRawEqualsSameType(other: AbstractLazyRawFieldsMap): Boolean? {
             if (other !is LazyDetachedRawFieldsMap) return null
             if (hasMaterializedValues() || other.hasMaterializedValues()) return null
+            if (plutusBodyFields != other.plutusBodyFields) return null
             if (mapDecodeConfig.duplicateMapKeyPolicy != other.mapDecodeConfig.duplicateMapKeyPolicy) return null
             val srcA = backingBytesOrNull() ?: return null
             val srcB = other.backingBytesOrNull() ?: return null
@@ -5557,6 +5575,19 @@ internal object CardanoStreamDecoders {
             is CborMap -> {
                 val map = requireMap(item, "Post-Alonzo TxOutput")
                 requireNoDuplicateMapEntriesForEra(map, era, "transaction_output")
+                if (era.decoderConfig.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.REJECT) {
+                    for ((k, v) in map.entryPairs) {
+                        requireNoDuplicateMapKeysDeepForEra(k, era, "transaction_output.key")
+                        val isPlutusOrTag24Value =
+                            k is CborInteger &&
+                                k.tag == null &&
+                                k.majorType == CborMajorType.POSITIVE_INTEGER &&
+                                (k.ulongValue == 2uL || k.ulongValue == 3uL)
+                        if (!isPlutusOrTag24Value) {
+                            requireNoDuplicateMapKeysDeepForEra(v, era, "transaction_output[$k]")
+                        }
+                    }
+                }
                 val addrItem = map[CborInteger(0)] ?: throw CborException("Post-Alonzo TxOutput missing key 0 (address)")
                 val valItem = map[CborInteger(1)] ?: throw CborException("Post-Alonzo TxOutput missing key 1 (amount)")
                 val (coin, multiAsset) = extractDetachedAmount(valItem, era)
@@ -5651,7 +5682,7 @@ internal object CardanoStreamDecoders {
                 val coin = requireUint(arr[0], "TxOutput.lovelace")
                 val rawMultiAsset = requireMap(arr[1], "Multi-asset value[1]")
                 if (era != null) {
-                    requireNoDuplicateMapEntriesForEra(rawMultiAsset, era, "TxOutput.multiasset")
+                    requireNoDuplicateMapKeysDeepForEra(rawMultiAsset, era, "TxOutput.multiasset")
                 }
                 coin to Cbor.detachRawSliceUnmodifiable(rawMultiAsset)
             }
@@ -5697,7 +5728,11 @@ internal object CardanoStreamDecoders {
     }
 
     @JvmSynthetic
-    internal fun extractDetachedRawFields(map: CborMap): Map<Long, CborDataItem> {
+    internal fun extractDetachedRawFields(
+        map: CborMap,
+        era: CardanoEra? = null,
+        plutusBodyFields: Boolean = false,
+    ): Map<Long, CborDataItem> {
         if (map.isEmpty()) return emptyMap()
         val out = LinkedHashMap<Long, CborDataItem>(map.size)
         for ((k, v) in map) {
@@ -5710,10 +5745,46 @@ internal object CardanoStreamDecoders {
                     } else {
                         continue
                     }
-                out[keyLong] = Cbor.detachRawSlice(v)
+                out[keyLong] =
+                    if (plutusBodyFields && era != null && (keyLong == 24L || keyLong == 23L) && hasCollapsedWireMaps(v)) {
+                        val rawBytes = Cbor.rawBytesOrNull(v)
+                        if (rawBytes != null) {
+                            Cbor.decodeFull(rawBytes, CardanoConfigCache.keepAllConfig(era.decoderConfig))
+                        } else {
+                            Cbor.detachRawSlice(v)
+                        }
+                    } else {
+                        Cbor.detachRawSlice(v)
+                    }
             }
         }
         return if (out.isEmpty()) emptyMap() else Collections.unmodifiableMap(out)
+    }
+
+    private fun hasCollapsedWireMaps(root: CborDataItem): Boolean {
+        if (root !is CborMap && root !is CborArray) return false
+        val stack = ArrayDeque<CborDataItem>()
+        stack.addLast(root)
+        while (stack.isNotEmpty()) {
+            when (val cur = stack.removeLast()) {
+                is CborMap -> {
+                    if (!Cbor.hasRetainedDuplicatePairs(cur) && mapHasCollapsedWireEntries(cur)) {
+                        return true
+                    }
+                    for ((mk, mv) in cur.entryPairs) {
+                        if (mk is CborMap || mk is CborArray) stack.addLast(mk)
+                        if (mv is CborMap || mv is CborArray) stack.addLast(mv)
+                    }
+                }
+                is CborArray -> {
+                    for (elem in cur) {
+                        if (elem is CborMap || elem is CborArray) stack.addLast(elem)
+                    }
+                }
+                else -> {}
+            }
+        }
+        return false
     }
 
     // =========================================================================
@@ -7437,7 +7508,7 @@ internal object CardanoStreamDecoders {
                 if (tagU64 > 8uL) return@withBorrowedSourceParser null
                 val t1 = p.nextTokenBlocking() ?: return@withBorrowedSourceParser null
                 if (t1 == CborTokenType.END_ARRAY) return@withBorrowedSourceParser null
-                p.skipChildrenBlocking()
+                p.skipChildrenUnvalidatedBlocking()
                 if (p.nextTokenBlocking() != CborTokenType.END_ARRAY) return@withBorrowedSourceParser null
                 CardanoEra.fromHfcBlockTag(tagU64.toInt())
             }
@@ -7475,15 +7546,20 @@ internal object CardanoStreamDecoders {
         config: CborDecoderConfig,
     ): Long {
         withBorrowedSourceParser<Unit>(source, offset, length, config) { p ->
-            val tok = p.nextTokenBlocking() ?: return 0L
-            if (tok != CborTokenType.START_ARRAY || p.hasCurrentTag) return -1L
-            if (!p.isCurrentIndefinite) return p.currentLength
-            var count = 0L
-            while (true) {
-                val next = p.nextTokenBlocking() ?: throw CborException("Truncated CardanoBlock array")
-                if (next == CborTokenType.END_ARRAY) return count
-                count++
-                p.skipChildrenBlocking()
+            val savedScope = p.enterUnvalidatedSubtree()
+            try {
+                val tok = p.nextTokenBlocking() ?: return 0L
+                if (tok != CborTokenType.START_ARRAY || p.hasCurrentTag) return -1L
+                if (!p.isCurrentIndefinite) return p.currentLength
+                var count = 0L
+                while (true) {
+                    val next = p.nextTokenBlocking() ?: throw CborException("Truncated CardanoBlock array")
+                    if (next == CborTokenType.END_ARRAY) return count
+                    count++
+                    p.skipChildrenUnvalidatedBlocking()
+                }
+            } finally {
+                p.exitUnvalidatedSubtree(savedScope)
             }
         }
         return -1L
@@ -7502,83 +7578,88 @@ internal object CardanoStreamDecoders {
     ): CardanoEra {
         return try {
             withBorrowedSourceParser(source, offset, length, config) { p ->
-                if (p.nextTokenBlocking() != CborTokenType.START_ARRAY) return@withBorrowedSourceParser CardanoEra.CONWAY
-                // [0]: body map
-                val bodyTok = p.nextTokenBlocking() ?: return@withBorrowedSourceParser CardanoEra.CONWAY
-                if (bodyTok == CborTokenType.END_ARRAY) return@withBorrowedSourceParser CardanoEra.CONWAY
-                if (bodyTok == CborTokenType.START_MAP) {
-                    while (true) {
-                        val kt = p.nextTokenBlocking() ?: return@withBorrowedSourceParser CardanoEra.CONWAY
-                        if (kt == CborTokenType.END_MAP) break
-                        if (kt == CborTokenType.UNSIGNED_INTEGER && !p.hasCurrentTag) {
-                            val k = p.ulongValue
-                            if (k in 23uL..27uL) return@withBorrowedSourceParser CardanoEra.DIJKSTRA
-                            if (k == 14uL) {
-                                var vt = p.nextTokenBlocking() ?: return@withBorrowedSourceParser CardanoEra.CONWAY
-                                if (vt == CborTokenType.TAG) {
-                                    vt = p.nextTokenBlocking() ?: return@withBorrowedSourceParser CardanoEra.CONWAY
-                                }
-                                if (vt == CborTokenType.START_ARRAY) {
-                                    val firstGuard = p.nextTokenBlocking() ?: return@withBorrowedSourceParser CardanoEra.CONWAY
-                                    if (firstGuard == CborTokenType.START_ARRAY) {
-                                        return@withBorrowedSourceParser CardanoEra.DIJKSTRA
+                val savedScope = p.enterUnvalidatedSubtree()
+                try {
+                    if (p.nextTokenBlocking() != CborTokenType.START_ARRAY) return@withBorrowedSourceParser CardanoEra.CONWAY
+                    // [0]: body map
+                    val bodyTok = p.nextTokenBlocking() ?: return@withBorrowedSourceParser CardanoEra.CONWAY
+                    if (bodyTok == CborTokenType.END_ARRAY) return@withBorrowedSourceParser CardanoEra.CONWAY
+                    if (bodyTok == CborTokenType.START_MAP) {
+                        while (true) {
+                            val kt = p.nextTokenBlocking() ?: return@withBorrowedSourceParser CardanoEra.CONWAY
+                            if (kt == CborTokenType.END_MAP) break
+                            if (kt == CborTokenType.UNSIGNED_INTEGER && !p.hasCurrentTag) {
+                                val k = p.ulongValue
+                                if (k in 23uL..27uL) return@withBorrowedSourceParser CardanoEra.DIJKSTRA
+                                if (k == 14uL) {
+                                    var vt = p.nextTokenBlocking() ?: return@withBorrowedSourceParser CardanoEra.CONWAY
+                                    if (vt == CborTokenType.TAG) {
+                                        vt = p.nextTokenBlocking() ?: return@withBorrowedSourceParser CardanoEra.CONWAY
                                     }
-                                    if (firstGuard != CborTokenType.END_ARRAY) {
-                                        p.skipChildrenBlocking()
-                                        while (true) {
-                                            val rem = p.nextTokenBlocking() ?: return@withBorrowedSourceParser CardanoEra.CONWAY
-                                            if (rem == CborTokenType.END_ARRAY) break
-                                            p.skipChildrenBlocking()
+                                    if (vt == CborTokenType.START_ARRAY) {
+                                        val firstGuard = p.nextTokenBlocking() ?: return@withBorrowedSourceParser CardanoEra.CONWAY
+                                        if (firstGuard == CborTokenType.START_ARRAY) {
+                                            return@withBorrowedSourceParser CardanoEra.DIJKSTRA
                                         }
+                                        if (firstGuard != CborTokenType.END_ARRAY) {
+                                            p.skipChildrenBlocking()
+                                            while (true) {
+                                                val rem = p.nextTokenBlocking() ?: return@withBorrowedSourceParser CardanoEra.CONWAY
+                                                if (rem == CborTokenType.END_ARRAY) break
+                                                p.skipChildrenBlocking()
+                                            }
+                                        }
+                                        continue
                                     }
+                                    p.skipChildrenBlocking()
                                     continue
                                 }
+                            } else {
                                 p.skipChildrenBlocking()
-                                continue
                             }
-                        } else {
+                            p.nextTokenBlocking() ?: return@withBorrowedSourceParser CardanoEra.CONWAY
                             p.skipChildrenBlocking()
                         }
-                        p.nextTokenBlocking() ?: return@withBorrowedSourceParser CardanoEra.CONWAY
+                    } else {
                         p.skipChildrenBlocking()
                     }
-                } else {
-                    p.skipChildrenBlocking()
-                }
 
-                // [1]: witness map
-                val witsTok = p.nextTokenBlocking() ?: return@withBorrowedSourceParser CardanoEra.CONWAY
-                if (witsTok == CborTokenType.END_ARRAY) return@withBorrowedSourceParser CardanoEra.CONWAY
-                if (witsTok == CborTokenType.START_MAP) {
-                    while (true) {
-                        val kt = p.nextTokenBlocking() ?: return@withBorrowedSourceParser CardanoEra.CONWAY
-                        if (kt == CborTokenType.END_MAP) break
-                        if (kt == CborTokenType.UNSIGNED_INTEGER && !p.hasCurrentTag && p.ulongValue == 8uL) {
-                            return@withBorrowedSourceParser CardanoEra.DIJKSTRA
+                    // [1]: witness map
+                    val witsTok = p.nextTokenBlocking() ?: return@withBorrowedSourceParser CardanoEra.CONWAY
+                    if (witsTok == CborTokenType.END_ARRAY) return@withBorrowedSourceParser CardanoEra.CONWAY
+                    if (witsTok == CborTokenType.START_MAP) {
+                        while (true) {
+                            val kt = p.nextTokenBlocking() ?: return@withBorrowedSourceParser CardanoEra.CONWAY
+                            if (kt == CborTokenType.END_MAP) break
+                            if (kt == CborTokenType.UNSIGNED_INTEGER && !p.hasCurrentTag && p.ulongValue == 8uL) {
+                                return@withBorrowedSourceParser CardanoEra.DIJKSTRA
+                            }
+                            p.skipChildrenBlocking()
+                            p.nextTokenBlocking() ?: return@withBorrowedSourceParser CardanoEra.CONWAY
+                            p.skipChildrenBlocking()
                         }
-                        p.skipChildrenBlocking()
-                        p.nextTokenBlocking() ?: return@withBorrowedSourceParser CardanoEra.CONWAY
+                    } else {
                         p.skipChildrenBlocking()
                     }
-                } else {
-                    p.skipChildrenBlocking()
-                }
 
-                // [2] and optional [3]
-                val thirdTok = p.nextTokenBlocking() ?: return@withBorrowedSourceParser CardanoEra.CONWAY
-                if (thirdTok == CborTokenType.END_ARRAY) return@withBorrowedSourceParser CardanoEra.CONWAY
-                val thirdWasTag259AuxWithKey5 = checkAuxTag259HasKey5AndFinish(p, thirdTok)
-                val fourthTok = p.nextTokenBlocking() ?: return@withBorrowedSourceParser CardanoEra.CONWAY
-                if (fourthTok == CborTokenType.END_ARRAY) {
-                    return@withBorrowedSourceParser if (thirdWasTag259AuxWithKey5) CardanoEra.DIJKSTRA else CardanoEra.CONWAY
+                    // [2] and optional [3]
+                    val thirdTok = p.nextTokenBlocking() ?: return@withBorrowedSourceParser CardanoEra.CONWAY
+                    if (thirdTok == CborTokenType.END_ARRAY) return@withBorrowedSourceParser CardanoEra.CONWAY
+                    val thirdWasTag259AuxWithKey5 = checkAuxTag259HasKey5AndFinish(p, thirdTok)
+                    val fourthTok = p.nextTokenBlocking() ?: return@withBorrowedSourceParser CardanoEra.CONWAY
+                    if (fourthTok == CborTokenType.END_ARRAY) {
+                        return@withBorrowedSourceParser if (thirdWasTag259AuxWithKey5) CardanoEra.DIJKSTRA else CardanoEra.CONWAY
+                    }
+                    if (isUntaggedBoolAtCurrentToken(p, fourthTok)) {
+                        return@withBorrowedSourceParser CardanoEra.DIJKSTRA
+                    }
+                    if (checkAuxTag259HasKey5AndFinish(p, fourthTok)) {
+                        return@withBorrowedSourceParser CardanoEra.DIJKSTRA
+                    }
+                    CardanoEra.CONWAY
+                } finally {
+                    p.exitUnvalidatedSubtree(savedScope)
                 }
-                if (isUntaggedBoolAtCurrentToken(p, fourthTok)) {
-                    return@withBorrowedSourceParser CardanoEra.DIJKSTRA
-                }
-                if (checkAuxTag259HasKey5AndFinish(p, fourthTok)) {
-                    return@withBorrowedSourceParser CardanoEra.DIJKSTRA
-                }
-                CardanoEra.CONWAY
             }
         } catch (_: Exception) {
             CardanoEra.CONWAY
@@ -7640,7 +7721,7 @@ internal object CardanoStreamDecoders {
                 },
             )
         }
-        return CborEmbedded.decode(bstr, config, requireTag = true)
+        return CborEmbedded.decode(bstr, CardanoConfigCache.keepAllConfig(config), requireTag = true)
     }
 
     private inline fun countWitnessesFromItem(

@@ -628,7 +628,7 @@ public class CardanoCbor
             bytes: ByteArray,
             nonEmpty: Boolean = false,
             elementDecoder: CborItemDecoder<T>,
-        ): CborSet<T> = CborSet.fromDataItem(decodeFull(bytes), era, nonEmpty, elementDecoder)
+        ): CborSet<T> = CborSet.decodeFullInternal(bytes, effectiveDecoderConfig, era, maxMessageBytes, nonEmpty, elementDecoder)
 
         /**
          * Decodes a complete [CborSet] from [buffer] under [era] set validation rules and [maxMessageBytes],
@@ -647,7 +647,7 @@ public class CardanoCbor
             buffer: LongByteBuffer,
             nonEmpty: Boolean = false,
             elementDecoder: CborItemDecoder<T>,
-        ): CborSet<T> = CborSet.fromDataItem(decodeFull(buffer), era, nonEmpty, elementDecoder)
+        ): CborSet<T> = CborSet.decodeFullInternal(buffer, effectiveDecoderConfig, era, maxMessageBytes, nonEmpty, elementDecoder)
 
         /**
          * Decodes a complete non-empty [CborSet] (`[+ T]`) from [bytes] under [era] set validation rules.
@@ -696,7 +696,7 @@ public class CardanoCbor
             bytes: ByteArray,
             nonEmpty: Boolean = false,
             elementDecoder: CborItemDecoder<T>,
-        ): CborSet<T> = CborSet.fromDataItem(decodeFirst(bytes).item, era, nonEmpty, elementDecoder)
+        ): CborSet<T> = CborSet.decodeFirstInternal(bytes, effectiveDecoderConfig, era, maxMessageBytes, nonEmpty, elementDecoder)
 
         /**
          * Decodes the first [CborSet] from [buffer] under [era] set validation rules, advancing `buffer.position()`
@@ -715,7 +715,7 @@ public class CardanoCbor
             buffer: LongByteBuffer,
             nonEmpty: Boolean = false,
             elementDecoder: CborItemDecoder<T>,
-        ): CborSet<T> = CborSet.fromDataItem(decodeFirst(buffer), era, nonEmpty, elementDecoder)
+        ): CborSet<T> = CborSet.decodeFirstInternal(buffer, effectiveDecoderConfig, era, maxMessageBytes, nonEmpty, elementDecoder)
 
         /**
          * Decodes the first non-empty [CborSet] (`[+ T]`) from [bytes] under [era] set validation rules,

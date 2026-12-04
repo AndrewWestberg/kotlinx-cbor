@@ -11,6 +11,7 @@ import technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy
 import technology.westberg.kotlinx.cbor.MapKeyTracking
 import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer
 import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoAuxiliaryData
+import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoCredential
 import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoRedeemer
 import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoTransaction
 import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoTxBody
@@ -543,7 +544,7 @@ public class KeepRaw<out T> private constructor(
                 }
             }
             val scanCfg =
-                if (eraDefaulted && effectiveConfig.duplicateMapKeyPolicy != DuplicateMapKeyPolicy.KEEP_ALL) {
+                if (shouldDecodeTreeWithKeepAll(effectiveConfig)) {
                     CardanoConfigCache.keepAllConfig(effectiveConfig)
                 } else {
                     effectiveConfig
@@ -673,7 +674,7 @@ public class KeepRaw<out T> private constructor(
                     return KeepRaw(value, raw)
                 }
                 val scanCfg =
-                    if (eraDefaulted && effectiveConfig.duplicateMapKeyPolicy != DuplicateMapKeyPolicy.KEEP_ALL) {
+                    if (shouldDecodeTreeWithKeepAll(effectiveConfig)) {
                         CardanoConfigCache.keepAllConfig(effectiveConfig)
                     } else {
                         effectiveConfig
@@ -1283,7 +1284,7 @@ public class KeepRaw<out T> private constructor(
                     copyInputBytes = false,
                 )
             }
-            if (effectiveConfig.duplicateMapKeyPolicy != DuplicateMapKeyPolicy.KEEP_ALL) {
+            if (shouldDecodeTreeWithKeepAll(effectiveConfig)) {
                 val keepAllCfg = CardanoConfigCache.keepAllConfig(effectiveConfig)
                 val innerKeepAll = CborEmbedded.decode(bstr, keepAllCfg, requireTag = true)
                 val decoded = decoder.decode(innerKeepAll)
@@ -1438,7 +1439,7 @@ public class KeepRaw<out T> private constructor(
                 return KeepRaw(value, if (copyInputBytes) inputBytes.copyOf() else inputBytes)
             }
             val retained = if (copyInputBytes) inputBytes.copyOf() else inputBytes
-            if (effectiveConfig.duplicateMapKeyPolicy != DuplicateMapKeyPolicy.KEEP_ALL) {
+            if (shouldDecodeTreeWithKeepAll(effectiveConfig)) {
                 val keepAllCfg = CardanoConfigCache.keepAllConfig(effectiveConfig)
                 val lazyKeepAll = Cbor.decodeLazyFull(retained, keepAllCfg)
                 val decoded = decoder.decode(lazyKeepAll)
@@ -1470,8 +1471,14 @@ public class KeepRaw<out T> private constructor(
             return KeepRaw(decoded, retained)
         }
 
-        private fun isPlutusBearingLedgerValue(value: Any?): Boolean =
+        private fun shouldDecodeTreeWithKeepAll(config: CborDecoderConfig): Boolean =
+            config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.REJECT ||
+                config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST
+
+        @JvmSynthetic
+        internal fun isPlutusBearingLedgerValue(value: Any?): Boolean =
             when (value) {
+                is PlutusData,
                 is CardanoTxBody,
                 is CardanoTxOutput,
                 is DatumOption,
@@ -1484,6 +1491,11 @@ public class KeepRaw<out T> private constructor(
                 is DijkstraBlock,
                 is DijkstraBlockBody,
                 -> true
+                is KeepRaw<*> -> isPlutusBearingLedgerValue(value.value)
+                is Collection<*> ->
+                    value !is CborDataItem && value.isNotEmpty() && value.all { isPlutusBearingLedgerValue(it) }
+                is Map<*, *> ->
+                    value !is CborDataItem && value.isNotEmpty() && value.keys.all { it is CardanoCredential }
                 else -> false
             }
 

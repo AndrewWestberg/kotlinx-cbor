@@ -1330,6 +1330,17 @@ public object Cbor {
     @JvmSynthetic
     public fun <T : CborDataItem> detachRawSliceUnmodifiable(item: T): T = detachDataItemTree(item, unmodifiableMaps = true)
 
+    /**
+     * Kotlin-only helper reporting whether [map] retains an explicit duplicate-preserving entry list.
+     *
+     * Hidden from Java callers via `@JvmSynthetic`.
+     *
+     * @param map Decoded or in-memory CBOR map to inspect.
+     * @return `true` if [map] holds preserved duplicate key-value pairs from `KEEP_ALL` decoding or `CborMap.fromEntries`.
+     */
+    @JvmSynthetic
+    public fun hasRetainedDuplicatePairs(map: CborMap): Boolean = map.internalEntryPairs() != null
+
     private fun validateArrayBounds(
         size: Int,
         offset: Int,

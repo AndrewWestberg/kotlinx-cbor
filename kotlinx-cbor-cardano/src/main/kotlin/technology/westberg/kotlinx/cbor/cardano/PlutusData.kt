@@ -1779,13 +1779,14 @@ public sealed class PlutusData : Comparable<PlutusData> {
         ): PlutusData = readFromBlockingIterative(parser, era, consumeCurrentToken = true)
 
         /**
-         * Converts a [CborDataItem] into a [PlutusData] AST iteratively, reading [CborMap.entryPairs] (and
-         * re-parsing retained wire slices when a map was decoded under a deduplicating policy) so
-         * duplicate keys, exact entry order, and container wire forms are preserved.
+         * Converts a [CborDataItem] into a [PlutusData] AST iteratively, reading [CborMap.entryPairs] when
+         * duplicate pairs are retained and reparsing unmutated wire slices via [Cbor.rawSliceOrNull] when a
+         * [CborMap] was decoded earlier without retaining duplicate pairs.
          *
          * @param item Parsed CBOR data item representing a Plutus `Data` value.
-         * @param era Target Cardano ledger era (must support Plutus: [CardanoEra.ALONZO] or later).
-         * @return Converted [PlutusData] AST retaining container wire forms.
+         * @param era Target Cardano ledger era (must support Plutus: [CardanoEra.ALONZO] or later) supplying
+         * stream constraints when reparsing retained wire slices.
+         * @return Converted [PlutusData] AST retaining container wire forms and duplicate map entries.
          * @throws CborException If [era] does not support Plutus, or [item] contains unsupported CBOR types, invalid constructor tags, nested tags, or byte chunks exceeding [MAX_CHUNK_BYTES].
          */
         @JvmStatic
@@ -1796,11 +1797,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
             era: CardanoEra = CardanoEra.CONWAY,
         ): PlutusData {
             requirePlutusEra(era)
-            val raw = Cbor.rawBytesOrNull(item)
-            if (raw != null && (item !is CborMap || !item.allowDuplicateKeys)) {
-                return decodePreconfiguredSlice(raw, 0, raw.size, PLUTUS_LAZY_DATA_ITEM_CONFIG, era)
-            }
-            return fromDataItemIterative(item)
+            return fromDataItemIterative(item, era)
         }
 
         @JvmSynthetic
@@ -1936,7 +1933,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
             era: CardanoEra,
         ): PlutusData {
             requirePlutusEra(era)
-            val savedPermissive = parser.enterPermissiveMapKeySubtree()
+            val savedSubtreeDepth = parser.enterUnvalidatedSubtree(includeCurrentToken = false)
             try {
                 val stack = ArrayDeque<StreamDecodeFrame>()
                 while (true) {
@@ -2147,7 +2144,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
                     }
                 }
             } finally {
-                parser.exitPermissiveMapKeySubtree(savedPermissive)
+                parser.exitUnvalidatedSubtree(savedSubtreeDepth)
             }
         }
 
@@ -2264,6 +2261,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
             consumeCurrentToken: Boolean = false,
         ): PlutusData {
             requirePlutusEra(era)
+            val savedSubtreeDepth = parser.enterUnvalidatedSubtree(includeCurrentToken = consumeCurrentToken)
             val pool = plutusScratchThreadPool.get()
             val scratch =
                 if (pool.count > 0) {
@@ -2274,7 +2272,6 @@ public sealed class PlutusData : Comparable<PlutusData> {
                 } else {
                     PlutusDecodeScratch()
                 }
-            val savedPermissive = parser.enterPermissiveMapKeySubtree()
             try {
                 var useCurrent = consumeCurrentToken
                 while (true) {
@@ -2499,7 +2496,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
                     }
                 }
             } finally {
-                parser.exitPermissiveMapKeySubtree(savedPermissive)
+                parser.exitUnvalidatedSubtree(savedSubtreeDepth)
                 scratch.resetAfterUse()
                 if (pool.count < pool.slots.size) {
                     pool.slots[pool.count++] = scratch
@@ -3671,7 +3668,87 @@ public sealed class PlutusData : Comparable<PlutusData> {
             ) : FromDataItemFrame()
         }
 
-        private fun fromDataItemIterative(root: CborDataItem): PlutusData {
+        private fun readDefiniteMapHeaderCountOrNegative(slice: LongByteBuffer): Long {
+            val rem = slice.remaining()
+            if (rem < 1L) return -1L
+            val pos = slice.position()
+            val b0 = slice.get(pos).toInt() and 0xff
+            if ((b0 ushr 5) != 5) return -1L
+            return when (val info = b0 and 31) {
+                in 0..23 -> info.toLong()
+                24 -> if (rem < 2L) -1L else (slice.get(pos + 1L).toInt() and 0xff).toLong()
+                25 -> {
+                    if (rem < 3L) {
+                        -1L
+                    } else {
+                        (
+                            ((slice.get(pos + 1L).toInt() and 0xff) shl 8) or
+                                (slice.get(pos + 2L).toInt() and 0xff)
+                        ).toLong()
+                    }
+                }
+                26 -> {
+                    if (rem < 5L) {
+                        -1L
+                    } else {
+                        ((slice.get(pos + 1L).toLong() and 0xffL) shl 24) or
+                            ((slice.get(pos + 2L).toLong() and 0xffL) shl 16) or
+                            ((slice.get(pos + 3L).toLong() and 0xffL) shl 8) or
+                            (slice.get(pos + 4L).toLong() and 0xffL)
+                    }
+                }
+                27 -> {
+                    if (rem < 9L) {
+                        -1L
+                    } else {
+                        val v =
+                            ((slice.get(pos + 1L).toLong() and 0xffL) shl 56) or
+                                ((slice.get(pos + 2L).toLong() and 0xffL) shl 48) or
+                                ((slice.get(pos + 3L).toLong() and 0xffL) shl 40) or
+                                ((slice.get(pos + 4L).toLong() and 0xffL) shl 32) or
+                                ((slice.get(pos + 5L).toLong() and 0xffL) shl 24) or
+                                ((slice.get(pos + 6L).toLong() and 0xffL) shl 16) or
+                                ((slice.get(pos + 7L).toLong() and 0xffL) shl 8) or
+                                (slice.get(pos + 8L).toLong() and 0xffL)
+                        if (v < 0L) -1L else v
+                    }
+                }
+                else -> -1L
+            }
+        }
+
+        private fun tryReparseCollapsedMapSlice(
+            map: CborMap,
+            era: CardanoEra,
+        ): PlutusData? {
+            if (Cbor.hasRetainedDuplicatePairs(map)) return null
+            val rawSlice = Cbor.rawSliceOrNull(map) ?: return null
+            val rem = rawSlice.remaining()
+            if (rem < 5L) return null
+            val declaredEntries = readDefiniteMapHeaderCountOrNegative(rawSlice)
+            if (declaredEntries >= 0L && declaredEntries == map.size.toLong()) return null
+            val sliceCfg = plutusDecoderConfig(era.decoderConfig, era.decoderConfig.streamConstraints.maxDocumentBytes)
+            val maxBytes = sliceCfg.streamConstraints.maxDocumentBytes
+            if (rem > maxBytes) {
+                throw CborException("PlutusData CBOR payload length ($rem bytes) exceeds maxMessageBytes ($maxBytes)")
+            }
+            return CardanoParserPool.withBorrowedParser(rawSlice, sliceCfg) { parser ->
+                val decoded = readFromBlocking(parser, era)
+                if (parser.nextTokenBlocking() != null) {
+                    throw CborException(
+                        "Trailing bytes after PlutusData item at offset ${parser.currentOffset}",
+                        offset = parser.currentOffset,
+                        containerPath = "$",
+                    )
+                }
+                decoded
+            }
+        }
+
+        private fun fromDataItemIterative(
+            root: CborDataItem,
+            era: CardanoEra = CardanoEra.CONWAY,
+        ): PlutusData {
             val stack = ArrayDeque<FromDataItemFrame>()
             var current: CborDataItem = root
             while (true) {
@@ -3818,29 +3895,26 @@ public sealed class PlutusData : Comparable<PlutusData> {
                             }
                         }
                         is CborMap -> {
-                            val resolvedMap =
-                                if (!current.allowDuplicateKeys) {
-                                    Cbor.rawBytesOrNull(current)?.let { rawMap ->
-                                        Cbor.decodeLazyFull(rawMap, PLUTUS_LAZY_DATA_ITEM_CONFIG, preserveAstFidelity = true) as? CborMap
-                                    } ?: current
-                                } else {
-                                    current
-                                }
-                            val pairs = resolvedMap.entryPairs
-                            if (pairs.isEmpty()) {
-                                completed = Map.fromDecoded(emptyList(), chunked = resolvedMap.chunked)
+                            val reparsed = tryReparseCollapsedMapSlice(current, era)
+                            if (reparsed != null) {
+                                completed = reparsed
                             } else {
-                                stack.addLast(
-                                    FromDataItemFrame.MapFrame(
-                                        source = pairs,
-                                        out = ArrayList(pairs.size),
-                                        chunked = resolvedMap.chunked,
-                                        nextIndex = 0,
-                                        pendingKey = null,
-                                    ),
-                                )
-                                current = pairs[0].first
-                                continue
+                                val pairs = current.entryPairs
+                                if (pairs.isEmpty()) {
+                                    completed = Map.fromDecoded(emptyList(), chunked = current.chunked)
+                                } else {
+                                    stack.addLast(
+                                        FromDataItemFrame.MapFrame(
+                                            source = pairs,
+                                            out = ArrayList(pairs.size),
+                                            chunked = current.chunked,
+                                            nextIndex = 0,
+                                            pendingKey = null,
+                                        ),
+                                    )
+                                    current = pairs[0].first
+                                    continue
+                                }
                             }
                         }
                         else -> throw CborException("Unsupported CBOR item ${current.majorType} in PlutusData (text strings, floats, and simple values are invalid)")
