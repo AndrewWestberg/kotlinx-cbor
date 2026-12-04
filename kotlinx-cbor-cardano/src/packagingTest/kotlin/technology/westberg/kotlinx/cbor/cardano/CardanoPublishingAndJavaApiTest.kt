@@ -405,11 +405,13 @@ class CardanoPublishingAndJavaApiTest {
                         new CborInteger(0L),
                         new CborArray(List.of(new CardanoTxInput(new byte[32], 0L).toDataItem()), null, false)
                     );
+                    byte[] enterpriseAddr = new byte[29];
+                    enterpriseAddr[0] = (byte) 0x60;
                     txBodyEntries.put(
                         new CborInteger(1L),
                         new CborArray(List.of(
                             new CborArray(List.of(
-                                new CborByteString(LongByteBuffer.wrap(new byte[29])),
+                                new CborByteString(LongByteBuffer.wrap(enterpriseAddr)),
                                 new CborArray(List.of(new CborInteger(maxU64), multiAsset), null, false)
                             ), null, false)
                         ), null, false)
@@ -459,6 +461,56 @@ class CardanoPublishingAndJavaApiTest {
                     }
                     if (!multiAsset.equals(body.getRawFields().get(9L))) {
                         throw new AssertionError("Expected rawFields key 9 to be retained");
+                    }
+                    CardanoMultiAsset outMa = body.getOutputs().get(0).getTypedMultiAsset();
+                    if (outMa == null || !BigInteger.ONE.equals(outMa.getQuantity(new byte[28], new byte[] {0x41}))) {
+                        throw new AssertionError("Expected typedMultiAsset quantity 1 in Java 21");
+                    }
+                    CardanoMint bodyMint = body.getMint();
+                    if (bodyMint == null || !Long.valueOf(1L).equals(bodyMint.getQuantity(new byte[28], new byte[] {0x41}))) {
+                        throw new AssertionError("Expected typed CardanoMint quantity 1 in Java 21");
+                    }
+
+                    // Exercise 2^64 - 1 PlutusData.Constr BigInteger + withFields APIs and Tag 24 duplicate-key streaming in Java 21
+                    byte[] maxConstrWire = new byte[] {
+                        (byte) 0xd8, 0x66, (byte) 0x82, 0x1b,
+                        (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff,
+                        (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff,
+                        (byte) 0x80
+                    };
+                    PlutusData.Constr decodedMaxConstr = (PlutusData.Constr) PlutusData.decode(maxConstrWire);
+                    if (!maxU64.equals(decodedMaxConstr.getBigIntegerAlternative())) {
+                        throw new AssertionError("Expected 2^64 - 1 bigIntegerAlternative in Java 21");
+                    }
+                    PlutusData.Constr copiedMaxConstr = decodedMaxConstr.withFields(PlutusData.I(7L));
+                    PlutusData.Constr constructedMaxConstr = new PlutusData.Constr(maxU64, List.of(PlutusData.I(7L)));
+                    if (!copiedMaxConstr.equals(constructedMaxConstr) || !copiedMaxConstr.equals(PlutusData.constrOf(maxU64, PlutusData.I(7L)))) {
+                        throw new AssertionError("Expected PlutusData.Constr BigInteger and withFields parity in Java 21");
+                    }
+                    byte[] dupMapWire = new byte[] {(byte) 0xa2, 0x00, 0x01, 0x00, 0x02};
+                    byte[] dupTag24Wire = Cbor.DEFAULT.encodeToByteArray(KeepRaw.encodeTag24(dupMapWire));
+                    KeepRaw<PlutusData> streamedDup = CardanoCbor.CONWAY.decodeTag24PlutusData(dupTag24Wire);
+                    if (((PlutusData.Map) streamedDup.getValue()).getEntries().size() != 2) {
+                        throw new AssertionError("Expected 2 duplicate PlutusData.Map entries via decodeTag24PlutusData in Java 21");
+                    }
+                    byte[] rewardAcct = new byte[29];
+                    rewardAcct[0] = (byte) 0xe1;
+                    CborArray updateCommittee = new CborArray(List.of(
+                        new CborInteger(4L),
+                        new CborSimpleValue(CborSimpleValueType.NULL),
+                        new CborArray(List.of(), null, false),
+                        new CborMap(),
+                        UnitInterval.of(2L, 3L).toDataItem()
+                    ), null, false);
+                    CardanoProposalProcedure proposal = new CardanoProposalProcedure(
+                        500_000_000L,
+                        rewardAcct,
+                        updateCommittee,
+                        "https://gov.cardano.org",
+                        new byte[32]
+                    );
+                    if (!UnitInterval.of(2L, 3L).equals(proposal.getCommitteeThreshold())) {
+                        throw new AssertionError("Expected update_committee threshold 2/3 on CardanoProposalProcedure in Java 21");
                     }
 
                     // Exercise checked-exception method references and lambdas with CborItemDecoder / CborItemEncoder
@@ -814,6 +866,10 @@ class CardanoPublishingAndJavaApiTest {
                     PlutusData.constrOf(0L),
                 )
                 check(variants.sorted() == variants.reversed())
+                val uMaxConstr = PlutusData.constrOf(ULong.MAX_VALUE, PlutusData.I(1L))
+                val bigMaxConstr = PlutusData.Constr(java.math.BigInteger("18446744073709551615"), listOf(PlutusData.I(1L)))
+                check(uMaxConstr == bigMaxConstr)
+                check(uMaxConstr.withFields(PlutusData.I(2L)).bigIntegerAlternative == java.math.BigInteger("18446744073709551615"))
             }
             """.trimIndent(),
         )
