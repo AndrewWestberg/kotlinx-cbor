@@ -3,6 +3,7 @@ package technology.westberg.kotlinx.cbor.cardano.dsl
 import technology.westberg.kotlinx.cbor.CborException
 import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoCredential
 import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoNativeScript
+import java.math.BigInteger
 
 /**
  * Builds a [CardanoNativeScript] AST inside a scoped [NativeScriptScope] block.
@@ -97,6 +98,16 @@ public open class NativeScriptScope internal constructor() {
     }
 
     /**
+     * Creates a `script_invalid_before = (4, slot)` timelock lower bound from a validated unsigned 64-bit [slot] (`0..2^64 - 1`).
+     *
+     * @param slot Unsigned 64-bit lower slot bound (`0` through `2^64 - 1`).
+     * @return [CardanoNativeScript.InvalidBefore] timelock script.
+     * @throws CborException If [slot] is negative or exceeds `2^64 - 1`.
+     */
+    @Throws(CborException::class)
+    public open fun invalidBefore(slot: BigInteger): CardanoNativeScript.InvalidBefore = CardanoNativeScript.InvalidBefore(slot)
+
+    /**
      * Creates a `script_invalid_before = (4, slot)` timelock lower bound from an unsigned 64-bit [slot].
      *
      * @param slot Unsigned 64-bit lower slot bound.
@@ -112,6 +123,17 @@ public open class NativeScriptScope internal constructor() {
      * @return [CardanoNativeScript.InvalidBefore] timelock script.
      */
     public open fun invalidBefore(slot: Long): CardanoNativeScript.InvalidBefore = CardanoNativeScript.InvalidBefore(slot)
+
+    /**
+     * Creates a `script_invalid_hereafter = (5, slot)` timelock upper bound from a validated unsigned 64-bit [slot] (`0..2^64 - 1`).
+     *
+     * @param slot Unsigned 64-bit upper slot bound (`0` through `2^64 - 1`).
+     * @return [CardanoNativeScript.InvalidHereafter] timelock script.
+     * @throws CborException If [slot] is negative or exceeds `2^64 - 1`.
+     */
+    @Throws(CborException::class)
+    public open fun invalidHereafter(slot: BigInteger): CardanoNativeScript.InvalidHereafter =
+        CardanoNativeScript.InvalidHereafter(slot)
 
     /**
      * Creates a `script_invalid_hereafter = (5, slot)` timelock upper bound from an unsigned 64-bit [slot].
@@ -232,10 +254,14 @@ public class NativeScriptListBuilder internal constructor() : NativeScriptScope(
         block: NativeScriptListBuilder.() -> Unit,
     ): CardanoNativeScript.NOfK = record(super.nOfK(required, block))
 
+    override fun invalidBefore(slot: BigInteger): CardanoNativeScript.InvalidBefore = record(super.invalidBefore(slot))
+
     @JvmSynthetic
     override fun invalidBefore(slot: ULong): CardanoNativeScript.InvalidBefore = record(super.invalidBefore(slot))
 
     override fun invalidBefore(slot: Long): CardanoNativeScript.InvalidBefore = record(super.invalidBefore(slot))
+
+    override fun invalidHereafter(slot: BigInteger): CardanoNativeScript.InvalidHereafter = record(super.invalidHereafter(slot))
 
     @JvmSynthetic
     override fun invalidHereafter(slot: ULong): CardanoNativeScript.InvalidHereafter = record(super.invalidHereafter(slot))
