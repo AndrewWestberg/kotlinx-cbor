@@ -161,7 +161,7 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
                             "technology/westberg/kotlinx/cbor/CborChannel.html" to
                                 setOf("https://kotlinlang.org/api/kotlinx.coroutines/"),
                         ),
-                    forbiddenPathSubstrings = setOf("cardano", "TrustedSlice"),
+                    forbiddenPathSubstrings = setOf("cardano", "TrustedSlice", "samples/"),
                     allowedPackageDirs =
                         setOf(
                             "technology/westberg/kotlinx/cbor",
@@ -220,7 +220,7 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
                                 "technology/westberg/kotlinx/cbor/dsl/CborMapBuilder.html",
                                 "technology/westberg/kotlinx/cbor/dsl/CborStreamWriter.html",
                             ),
-                    forbiddenPathSubstrings = setOf("cardano", "TrustedSlice"),
+                    forbiddenPathSubstrings = setOf("cardano", "TrustedSlice", "samples/"),
                     allowedPackageDirs =
                         setOf(
                             "technology/westberg/kotlinx/cbor/dsl",
@@ -282,6 +282,7 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
                             "technology/westberg/kotlinx/cbor/cardano/ouroboros/",
                             "kotlinx/cbor/cardano/ouroboros/",
                             "TrustedSlice",
+                            "samples/",
                         ),
                     allowedPackageDirs =
                         setOf(
@@ -350,6 +351,7 @@ abstract class VerifyPublishedArtifactsTask : DefaultTask() {
                             "technology/westberg/kotlinx/cbor/cardano/ouroboros/",
                             "kotlinx/cbor/cardano/ouroboros/",
                             "TrustedSlice",
+                            "samples/",
                         ),
                     allowedPackageDirs =
                         setOf(

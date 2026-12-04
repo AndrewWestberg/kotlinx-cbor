@@ -171,6 +171,7 @@ class CardanoDslPublishingAndConsumerTest {
             for (entry in jar.entries()) {
                 assertFalse(entry.name.contains("ouroboros"), "Cardano DSL JAR must not contain ouroboros: ${entry.name}")
                 assertFalse(entry.name.contains("TrustedSlice"), "Cardano DSL JAR must not contain TrustedSlice: ${entry.name}")
+                assertFalse(entry.name.contains("/samples/"), "Cardano DSL JAR must not contain sample classes: ${entry.name}")
                 if (entry.name.endsWith(".class") && entry.name != "module-info.class") {
                     assertTrue(
                         entry.name.startsWith("technology/westberg/kotlinx/cbor/cardano/dsl/"),

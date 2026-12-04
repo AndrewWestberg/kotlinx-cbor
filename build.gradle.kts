@@ -10,16 +10,19 @@ import org.gradle.api.publish.maven.tasks.GenerateMavenPom
 import org.gradle.api.publish.maven.tasks.PublishToMavenRepository
 import org.gradle.api.tasks.Delete
 import org.gradle.api.tasks.bundling.Jar
+import org.gradle.api.tasks.compile.JavaCompile
 import org.gradle.api.tasks.testing.Test
 import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.gradle.api.tasks.testing.logging.TestLogEvent
 import org.gradle.jvm.toolchain.JavaLanguageVersion
+import org.gradle.jvm.toolchain.JavaToolchainService
 import org.gradle.plugins.signing.SigningExtension
 import org.gradle.testing.base.TestingExtension
 import org.jetbrains.dokka.gradle.DokkaExtension
 import org.jetbrains.dokka.gradle.engine.parameters.VisibilityModifier
 import org.jetbrains.dokka.gradle.engine.plugins.DokkaHtmlPluginParameters
 import org.jetbrains.dokka.gradle.tasks.DokkaGeneratePublicationTask
+import org.jetbrains.kotlin.gradle.dsl.ExplicitApiMode
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
 import org.jetbrains.kotlin.gradle.dsl.abi.BinariesSource
@@ -263,6 +266,33 @@ val checkScriptsAndWorkflows =
         )
     }
 
+val expectedOnboardingReadmePaths =
+    listOf(
+        "README.md",
+        "kotlinx-cbor/README.md",
+        "kotlinx-cbor-dsl/README.md",
+        "kotlinx-cbor-cardano/README.md",
+        "kotlinx-cbor-cardano-dsl/README.md",
+    )
+
+val verifyReadmeSamples =
+    tasks.register<VerifyReadmeSamplesTask>("verifyReadmeSamples") {
+        group = "verification"
+        description = "Verifies that all README.md onboarding guides and tagged code snippets match compiled samples."
+        rootDirectory.set(layout.projectDirectory)
+        expectedReadmePaths.set(expectedOnboardingReadmePaths)
+        expectedProjectVersion.set(Versions.PROJECT)
+        readmeFiles.from(expectedOnboardingReadmePaths.map { layout.projectDirectory.file(it) })
+        sampleFiles.from(
+            subprojects.map { subproject ->
+                subproject.fileTree("src/samples") {
+                    include("**/*.kt", "**/*.java")
+                }
+            },
+        )
+        reportFile.set(layout.buildDirectory.file("reports/samples/verifyReadmeSamples.txt"))
+    }
+
 tasks.named("ktlintCheck") {
     dependsOn(checkLineEndings)
     dependsOn(checkScriptsAndWorkflows)
@@ -271,9 +301,15 @@ tasks.named("ktlintCheck") {
 tasks.named("check") {
     dependsOn(checkLineEndings)
     dependsOn(checkScriptsAndWorkflows)
+    dependsOn(verifyReadmeSamples)
     dependsOn(
         subprojects.map { subproject ->
             "${subproject.path}:packagingTest"
+        },
+    )
+    dependsOn(
+        subprojects.map { subproject ->
+            "${subproject.path}:runSamples"
         },
     )
 }
@@ -543,6 +579,56 @@ subprojects {
         abiValidation {
             binariesSource.set(BinariesSource.MAVEN_PUBLICATIONS)
         }
+    }
+
+    val javaExtension = extensions.getByType<JavaPluginExtension>()
+    val samplesSourceSet = javaExtension.sourceSets.create("samples")
+    val kotlinExtension = extensions.getByType<KotlinJvmProjectExtension>()
+    val samplesCompilation = kotlinExtension.target.compilations.getByName("samples")
+    check(samplesCompilation.allAssociatedCompilations.isEmpty()) {
+        "samples compilation in ${project.path} must not associateWith main"
+    }
+
+    dependencies {
+        add(samplesSourceSet.implementationConfigurationName, project)
+    }
+
+    tasks.named<KotlinCompile>("compileSamplesKotlin") {
+        explicitApiMode.set(ExplicitApiMode.Disabled)
+    }
+
+    tasks.named<JavaCompile>("compileSamplesJava") {
+        options.release.set(Versions.JAVA)
+        options.compilerArgs.addAll(listOf("-Xlint:all", "-Werror"))
+    }
+
+    val javaToolchains = extensions.getByType<JavaToolchainService>()
+    val configuredSubprocessTimeoutSeconds = subprocessTimeoutSeconds.map(String::toLong)
+    val runSamples =
+        tasks.register<RunSamplesTask>("runSamples") {
+            group = "verification"
+            description = "Compiles and executes all Kotlin and Java 21 sample programs in ${project.path}."
+            samplesClassesDirs.from(samplesSourceSet.output.classesDirs)
+            runtimeClasspath.from(samplesSourceSet.runtimeClasspath)
+            sampleSources.from(samplesSourceSet.allSource)
+            javaLauncher.set(
+                javaToolchains.launcherFor {
+                    languageVersion.set(JavaLanguageVersion.of(Versions.JAVA))
+                },
+            )
+            modulePath.set(project.path)
+            this.subprocessTimeoutSeconds.set(configuredSubprocessTimeoutSeconds)
+            reportFile.set(layout.buildDirectory.file("reports/samples/runSamples.txt"))
+        }
+
+    tasks.named("test") {
+        dependsOn(runSamples)
+        dependsOn(verifyReadmeSamples)
+    }
+
+    tasks.named("check") {
+        dependsOn(runSamples)
+        dependsOn(verifyReadmeSamples)
     }
 
     configure<SigningExtension> {

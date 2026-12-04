@@ -1,6 +1,6 @@
 # kotlinx-cbor
 
-A high-performance, RFC 8949-compliant CBOR streaming and buffer codec for Kotlin and Java 21+, with an opt-in Cardano ledger and Plutus Data extension module.
+A high-performance, RFC 8949-compliant CBOR streaming and buffer codec for Kotlin and Java 21+, with idiomatic Kotlin DSLs and an opt-in Cardano ledger and Plutus Data extension.
 
 ## Highlights
 
@@ -10,38 +10,50 @@ A high-performance, RFC 8949-compliant CBOR streaming and buffer codec for Kotli
 - **Zero-Copy & Streaming**: Bounded pull parser (`CborParser`), streaming encoder (`CborGenerator`), bounded byte pipe (`CborBytePipe`), coroutine-native `CborChannel`, selective subtree materialization, and wire-lossless slice retention (`Cbor.rawBytesOrNull`, `KeepRaw<T>`).
 - **Two-Way Diagnostic Notation (EDN)**: Human-readable inspection, debugging, and fixture authoring via `CborDiagnosticNotation` (`cbor -> diag` and `diag -> cbor`).
 - **First-Class Java 21 API**: Strict Kotlin Explicit API mode, ABI compatibility tracking, checked `CborException` (`IOException`), `@JvmStatic` / `@JvmOverloads` factories, and automated `javac --release 21` consumer verification without requiring `--enable-preview`.
-- **Opt-In Cardano Module**: Era presets (`BYRON` through `DIJKSTRA`), `PlutusData` (with 64-byte chunking and detailed Plutus JSON), `KeepRaw<T>`, `CborSet` (Tag 258), `CborOrderedMap`, rational intervals (Tag 30), and multi-era/Dijkstra ledger models.
+- **Opt-In Cardano Modules**: Era presets (`BYRON` through `DIJKSTRA`), `PlutusData` (with 64-byte chunking and detailed Plutus JSON), `KeepRaw<T>`, `CborSet` (Tag 258), `CborOrderedMap`, rational intervals (Tag 30), multi-era/Dijkstra ledger models, and `@CardanoCborDsl` builders.
 
 ## Modules
 
-| Module | Maven Coordinates | Root Package | Dependencies |
-| --- | --- | --- | --- |
-| **`:kotlinx-cbor`** | `technology.westberg:kotlinx-cbor` | `technology.westberg.kotlinx.cbor` | `kotlinx-coroutines-core`, `kotlin-stdlib` |
-| **`:kotlinx-cbor-dsl`** | `technology.westberg:kotlinx-cbor-dsl` | `technology.westberg.kotlinx.cbor.dsl` | `:kotlinx-cbor`, `kotlin-stdlib` |
-| **`:kotlinx-cbor-cardano`** | `technology.westberg:kotlinx-cbor-cardano` | `technology.westberg.kotlinx.cbor.cardano` | `:kotlinx-cbor`, `kotlin-stdlib` |
-| **`:kotlinx-cbor-cardano-dsl`** | `technology.westberg:kotlinx-cbor-cardano-dsl` | `technology.westberg.kotlinx.cbor.cardano.dsl` | `:kotlinx-cbor-cardano`, `:kotlinx-cbor-dsl`, `kotlin-stdlib` |
+| Module | Maven Coordinates | Root Package | Guide | Dependencies |
+| --- | --- | --- | --- | --- |
+| **`:kotlinx-cbor`** | `technology.westberg:kotlinx-cbor` | `technology.westberg.kotlinx.cbor` | [kotlinx-cbor/README.md](kotlinx-cbor/README.md) | `kotlinx-coroutines-core`, `kotlin-stdlib` |
+| **`:kotlinx-cbor-dsl`** | `technology.westberg:kotlinx-cbor-dsl` | `technology.westberg.kotlinx.cbor.dsl` | [kotlinx-cbor-dsl/README.md](kotlinx-cbor-dsl/README.md) | `:kotlinx-cbor`, `kotlin-stdlib` |
+| **`:kotlinx-cbor-cardano`** | `technology.westberg:kotlinx-cbor-cardano` | `technology.westberg.kotlinx.cbor.cardano` | [kotlinx-cbor-cardano/README.md](kotlinx-cbor-cardano/README.md) | `:kotlinx-cbor`, `kotlin-stdlib` |
+| **`:kotlinx-cbor-cardano-dsl`** | `technology.westberg:kotlinx-cbor-cardano-dsl` | `technology.westberg.kotlinx.cbor.cardano.dsl` | [kotlinx-cbor-cardano-dsl/README.md](kotlinx-cbor-cardano-dsl/README.md) | `:kotlinx-cbor-cardano`, `:kotlinx-cbor-dsl`, `kotlin-stdlib` |
 
 `:kotlinx-cbor` and `:kotlinx-cbor-dsl` contain zero Cardano-specific domain types. `:kotlinx-cbor-dsl` exposes `:kotlinx-cbor` as an `api` dependency, and `:kotlinx-cbor-cardano-dsl` exposes both `:kotlinx-cbor-cardano` and `:kotlinx-cbor-dsl` as `api` dependencies.
 
 ## Installation
 
-Requires **Java 21+** (`jvmTarget = 21`).
+Requires **Java 21+** (`jvmTarget = 21`; no `--enable-preview` flags required).
+
+The current development version is `0.2.0-SNAPSHOT` (latest Maven Central release: `0.1.0`). To test local `0.2.0-SNAPSHOT` artifacts from source without GPG keys, publish unsigned snapshots to `~/.m2/repository` and include `mavenLocal()` in your consumer build:
+
+```bash
+./gradlew publishToMavenLocal -PRELEASE_SIGNING_ENABLED=false
+```
 
 ### Gradle (Kotlin DSL)
 
+<!-- gradle-setup -->
 ```kotlin
+repositories {
+    mavenCentral()
+    mavenLocal() // Needed when consuming local 0.2.0-SNAPSHOT builds
+}
+
 dependencies {
     // Core RFC 8949 CBOR codec
-    implementation("technology.westberg:kotlinx-cbor:<version>")
+    implementation("technology.westberg:kotlinx-cbor:0.2.0-SNAPSHOT")
 
     // Optional: Idiomatic Kotlin CBOR DSL (brings in kotlinx-cbor transitively)
-    implementation("technology.westberg:kotlinx-cbor-dsl:<version>")
+    implementation("technology.westberg:kotlinx-cbor-dsl:0.2.0-SNAPSHOT")
 
     // Optional: Cardano ledger, CDDL primitives, and Plutus Data (brings in kotlinx-cbor transitively)
-    implementation("technology.westberg:kotlinx-cbor-cardano:<version>")
+    implementation("technology.westberg:kotlinx-cbor-cardano:0.2.0-SNAPSHOT")
 
     // Optional: Idiomatic Kotlin DSL for Cardano & Plutus Data (brings in cardano + dsl transitively)
-    implementation("technology.westberg:kotlinx-cbor-cardano-dsl:<version>")
+    implementation("technology.westberg:kotlinx-cbor-cardano-dsl:0.2.0-SNAPSHOT")
 }
 ```
 
@@ -51,146 +63,237 @@ dependencies {
 <dependency>
   <groupId>technology.westberg</groupId>
   <artifactId>kotlinx-cbor</artifactId>
-  <version>${kotlinx-cbor.version}</version>
+  <version>0.2.0-SNAPSHOT</version>
 </dependency>
 
 <!-- Optional Kotlin CBOR DSL -->
 <dependency>
   <groupId>technology.westberg</groupId>
   <artifactId>kotlinx-cbor-dsl</artifactId>
-  <version>${kotlinx-cbor.version}</version>
+  <version>0.2.0-SNAPSHOT</version>
 </dependency>
 
 <!-- Optional Cardano module -->
 <dependency>
   <groupId>technology.westberg</groupId>
   <artifactId>kotlinx-cbor-cardano</artifactId>
-  <version>${kotlinx-cbor.version}</version>
+  <version>0.2.0-SNAPSHOT</version>
 </dependency>
 
 <!-- Optional Kotlin Cardano DSL -->
 <dependency>
   <groupId>technology.westberg</groupId>
   <artifactId>kotlinx-cbor-cardano-dsl</artifactId>
-  <version>${kotlinx-cbor.version}</version>
+  <version>0.2.0-SNAPSHOT</version>
 </dependency>
 ```
 
 ## Quick Start
 
-### Core CBOR & Kotlin DSL (`:kotlinx-cbor-dsl`)
+Every Kotlin and Java 21 snippet below is compiled against the public module APIs and executed in CI via `./gradlew runSamples verifyReadmeSamples`.
 
+### Idiomatic Kotlin DSL (`:kotlinx-cbor-dsl`)
+
+<!-- sample: kotlinx-cbor-dsl/src/samples/kotlin/technology/westberg/kotlinx/cbor/dsl/samples/QuickStartDslSample.kt -->
 ```kotlin
 import technology.westberg.kotlinx.cbor.Cbor
-import technology.westberg.kotlinx.cbor.dsl.cborBytes
+import technology.westberg.kotlinx.cbor.dsl.cborEmbedded
 import technology.westberg.kotlinx.cbor.dsl.cborMap
+import technology.westberg.kotlinx.cbor.dsl.cborTagged
 import technology.westberg.kotlinx.cbor.dsl.encodeToByteArray
 import technology.westberg.kotlinx.cbor.model.CborMap
+import technology.westberg.kotlinx.cbor.model.CborTag
+import technology.westberg.kotlinx.cbor.model.CborTags
+import java.time.Instant
 
-val item = cborMap {
-    "name" to "kotlinx-cbor"
-    "version" to 1
-    "tags" to array {
-        +"rfc8949"
-        +"streaming"
-    }
+fun main() {
+    val item =
+        cborMap {
+            "name" to "kotlinx-cbor"
+            "version" to 2
+            "created" to dateTime(Instant.parse("2026-01-01T00:00:00Z"))
+            "homepage" to uri("https://github.com/AndrewWestberg/kotlinx-cbor")
+            "ratio" to rational(1L, 3L)
+            "payload" to hex("deadbeef")
+            "tags" to
+                array {
+                    +"rfc8949"
+                    +"streaming"
+                }
+        }
+
+    val selfDescribed =
+        cborTagged(CborTag.SELF_DESCRIBED_CBOR) {
+            cborEmbedded { item }
+        }
+    check(CborTags.allTags(selfDescribed) == listOf(CborTag.SELF_DESCRIBED_CBOR, CborTag.ENCODED_CBOR))
+
+    val bytes = item.encodeToByteArray(Cbor.CORE_DETERMINISTIC)
+    val decoded = Cbor.CORE_DETERMINISTIC.decodeFull(bytes) as CborMap
+    check(decoded.getString("name") == "kotlinx-cbor" && decoded.getInt("version") == 2)
 }
-
-// Encode & decode with default or deterministic codecs
-val bytes: ByteArray = item.encodeToByteArray(Cbor.CORE_DETERMINISTIC)
-val decoded = Cbor.CORE_DETERMINISTIC.decodeFull(bytes) as CborMap
-println(decoded.getString("name")) // kotlinx-cbor
-
-// Zero-AST streaming generation via CborGenerator
-val streamedBytes: ByteArray = cborBytes {
-    map {
-        "name" to "kotlinx-cbor"
-        "version" to 1
-    }
-}
-
-// Decode first item from a prefix or a full RFC 8742 CBOR sequence
-val first = Cbor.decodeFirst(bytes)
-val sequence = Cbor.decodeSequence(bytes + streamedBytes)
 ```
 
-### Two-Way Diagnostic Notation
+### Core Model, Canonical Maps & Diagnostic Notation (`:kotlinx-cbor`)
 
+<!-- sample: kotlinx-cbor/src/samples/kotlin/technology/westberg/kotlinx/cbor/samples/CoreModelSample.kt -->
 ```kotlin
 import technology.westberg.kotlinx.cbor.Cbor
+import technology.westberg.kotlinx.cbor.canonical.coreDeterministicMapOf
+import technology.westberg.kotlinx.cbor.model.CborArray
+import technology.westberg.kotlinx.cbor.model.CborDataItem
 import technology.westberg.kotlinx.cbor.model.CborDiagnosticNotation
+import technology.westberg.kotlinx.cbor.model.CborInteger
+import technology.westberg.kotlinx.cbor.model.CborMap
+import technology.westberg.kotlinx.cbor.model.CborTextString
 
-val parsed = Cbor.parseDiagnostic("""{"a": 1, "b": h'deadbeef', "c": [true, null]}""")
-val wireBytes = Cbor.CORE_DETERMINISTIC.encodeToByteArray(parsed)
-val diag = Cbor.formatDiagnostic(Cbor.decodeFull(wireBytes))
+fun main() {
+    val tags = CborArray(mutableListOf<CborDataItem>(CborTextString("rfc8949"), CborTextString("streaming")))
+    val canonical =
+        coreDeterministicMapOf(
+            CborTextString("name") to CborTextString("kotlinx-cbor"),
+            CborTextString("version") to CborInteger(2L),
+            CborTextString("tags") to tags,
+        )
+    val document = CborMap(canonical)
 
-// Direct EDN -> CBOR bytes and RFC 8742 sequences
-val embeddedBytes = CborDiagnosticNotation.parseToByteArray("""24(<< "IETF" >>)""")
-val items = CborDiagnosticNotation.parseSequence("1, 'hello', b64'AQID'")
+    val wireBytes = Cbor.CORE_DETERMINISTIC.encodeToByteArray(document)
+    val decoded = Cbor.CORE_DETERMINISTIC.decodeFull(wireBytes) as CborMap
+    check(decoded.getString("name") == "kotlinx-cbor")
+    check(decoded.getInt("version") == 2)
+
+    val parsedDiag = Cbor.parseDiagnostic("""{"a": 1, "b": h'deadbeef', "c": [true, null]}""")
+    val diagBytes = Cbor.CORE_DETERMINISTIC.encodeToByteArray(parsedDiag)
+    val formatted = Cbor.formatDiagnostic(Cbor.decodeFull(diagBytes))
+    check("deadbeef" in formatted)
+
+    val first = Cbor.decodeFirst(wireBytes + diagBytes)
+    val sequence = Cbor.decodeSequence(wireBytes + diagBytes)
+    val ednSequence = CborDiagnosticNotation.parseSequence("1, 'hello', b64'AQID'")
+    check(first.item == document && sequence.size == 2 && ednSequence.size == 3)
+}
 ```
 
-### Streaming Parser & Generator
+### Streaming Parser, Generator & `CborChannel` (`:kotlinx-cbor`)
 
+<!-- sample: kotlinx-cbor/src/samples/kotlin/technology/westberg/kotlinx/cbor/samples/StreamingCodecSample.kt -->
 ```kotlin
+import kotlinx.coroutines.runBlocking
+import technology.westberg.kotlinx.cbor.CborChannel
 import technology.westberg.kotlinx.cbor.CborDecoderConfig
 import technology.westberg.kotlinx.cbor.CborEncoderConfig
 import technology.westberg.kotlinx.cbor.CborGenerator
 import technology.westberg.kotlinx.cbor.CborParser
 import technology.westberg.kotlinx.cbor.CborTokenType
+import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer
+import technology.westberg.kotlinx.cbor.model.CborArray
 import java.io.ByteArrayOutputStream
 
-// Stream encoding directly to an OutputStream
-val out = ByteArrayOutputStream()
-CborGenerator.toOutputStream(out, CborEncoderConfig.DEFAULT).use { gen ->
-    gen.writeStartArrayBlocking(2L)
-    gen.writeTextStringBlocking("slot")
-    gen.writeLongBlocking(42L)
-    gen.writeEndArrayBlocking()
-}
+fun main() =
+    runBlocking {
+        val out = ByteArrayOutputStream()
+        CborGenerator.toOutputStream(out, CborEncoderConfig.DEFAULT).use { gen ->
+            gen.writeStartArrayBlocking(2L)
+            gen.writeTextStringBlocking("slot")
+            gen.writeLongBlocking(42L)
+            gen.writeEndArrayBlocking()
+        }
+        val encoded = out.toByteArray()
 
-// Zero-copy pull parsing without allocating a full tree
-CborParser.fromBytes(out.toByteArray(), CborDecoderConfig.DEFAULT).use { parser ->
-    check(parser.nextTokenBlocking() == CborTokenType.START_ARRAY)
-    check(parser.nextTokenBlocking() == CborTokenType.TEXT_STRING)
-    val label = parser.readTextBlocking() // "slot"
-    check(parser.nextTokenBlocking() == CborTokenType.UNSIGNED_INTEGER)
-    val slot = parser.longValue // 42L
-    check(parser.nextTokenBlocking() == CborTokenType.END_ARRAY)
-}
+        CborParser.fromBytes(encoded, CborDecoderConfig.DEFAULT).use { parser ->
+            check(parser.nextTokenBlocking() == CborTokenType.START_ARRAY)
+            check(parser.nextTokenBlocking() == CborTokenType.TEXT_STRING)
+            check(parser.readTextBlocking() == "slot")
+            check(parser.nextTokenBlocking() == CborTokenType.UNSIGNED_INTEGER)
+            check(parser.longValue == 42L)
+            check(parser.nextTokenBlocking() == CborTokenType.END_ARRAY)
+        }
+
+        val channel = CborChannel(256L)
+        channel.write(LongByteBuffer.wrap(encoded))
+        channel.close()
+        val streamed = channel.readFull() as CborArray
+        check(streamed.getString(0) == "slot" && streamed.getLong(1) == 42L)
+    }
 ```
 
-For asynchronous/coroutine pipelines over bounded memory, pair `CborBytePipe` with `CborParser` / `CborGenerator` suspending methods, or use `CborChannel` for buffered read/write and `Flow<LongByteBuffer>` streaming.
+### Java 21 Usage (`:kotlinx-cbor`)
 
-### Java 21 Usage
-
+<!-- sample: kotlinx-cbor/src/samples/java/technology/westberg/kotlinx/cbor/samples/CoreJavaSample.java -->
 ```java
+import java.io.ByteArrayOutputStream;
+import java.net.URI;
+import java.time.Instant;
+import java.util.List;
 import technology.westberg.kotlinx.cbor.Cbor;
+import technology.westberg.kotlinx.cbor.CborEncoderConfig;
 import technology.westberg.kotlinx.cbor.CborException;
+import technology.westberg.kotlinx.cbor.CborGenerator;
+import technology.westberg.kotlinx.cbor.CborParser;
+import technology.westberg.kotlinx.cbor.CborTokenType;
 import technology.westberg.kotlinx.cbor.canonical.CanonicalMap;
+import technology.westberg.kotlinx.cbor.model.CborByteString;
+import technology.westberg.kotlinx.cbor.model.CborDataItem;
+import technology.westberg.kotlinx.cbor.model.CborDateTime;
+import technology.westberg.kotlinx.cbor.model.CborEmbedded;
 import technology.westberg.kotlinx.cbor.model.CborInteger;
 import technology.westberg.kotlinx.cbor.model.CborMap;
+import technology.westberg.kotlinx.cbor.model.CborRational;
+import technology.westberg.kotlinx.cbor.model.CborTag;
+import technology.westberg.kotlinx.cbor.model.CborTags;
 import technology.westberg.kotlinx.cbor.model.CborTextString;
+import technology.westberg.kotlinx.cbor.model.CborUri;
 
-public final class Example {
+public final class CoreJavaSample {
+    private CoreJavaSample() {}
+
     public static void main(String[] args) throws CborException {
-        CborMap map = new CborMap();
-        map.put("count", 99);
-        map.put(7L, true);
-
-        byte[] encoded = Cbor.CORE_DETERMINISTIC.encodeToByteArray(map);
-        CborMap decoded = (CborMap) Cbor.CORE_DETERMINISTIC.decodeFull(encoded);
-        int count = decoded.getInt("count");
-
         CanonicalMap canonical = new CanonicalMap();
-        canonical.put(new CborTextString("b"), new CborInteger(2L));
-        canonical.put(new CborTextString("a"), new CborInteger(1L));
+        canonical.put(new CborTextString("count"), new CborInteger(99L));
+        canonical.put(new CborInteger(7L), CborUri.encode(URI.create("https://example.com")));
+
+        byte[] encoded = Cbor.CORE_DETERMINISTIC.encodeToByteArray(new CborMap(canonical));
+        CborMap decoded = (CborMap) Cbor.CORE_DETERMINISTIC.decodeFull(encoded);
+        if (decoded.getInt("count") != 99) {
+            throw new AssertionError("Unexpected count");
+        }
+
+        Instant timestamp = Instant.parse("2026-01-01T00:00:00Z");
+        CborDataItem taggedTime =
+            CborTags.withOuterTag(CborDateTime.encodeStandardDateTime(timestamp), CborTag.SELF_DESCRIBED_CBOR);
+        if (!CborTags.allTags(taggedTime).equals(List.of(CborTag.SELF_DESCRIBED_CBOR, CborTag.STANDARD_DATE_TIME))) {
+            throw new AssertionError("Unexpected tag chain");
+        }
+
+        CborRational rational = new CborRational(2L, 5L);
+        CborByteString embedded = CborEmbedded.encode(rational.toDataItem());
+        if (!CborRational.fromDataItem(CborEmbedded.decode(embedded)).equals(rational)) {
+            throw new AssertionError("Embedded rational round-trip failed");
+        }
+
+        ByteArrayOutputStream streamOut = new ByteArrayOutputStream();
+        try (CborGenerator gen = CborGenerator.toOutputStream(streamOut, CborEncoderConfig.DEFAULT)) {
+            gen.writeStartArrayBlocking(1L);
+            gen.writeLongBlocking(42L);
+            gen.writeEndArrayBlocking();
+        }
+        try (CborParser parser = CborParser.fromBytes(streamOut.toByteArray())) {
+            if (parser.nextTokenBlocking() != CborTokenType.START_ARRAY ||
+                parser.nextTokenBlocking() != CborTokenType.UNSIGNED_INTEGER ||
+                parser.getLongValue() != 42L) {
+                throw new AssertionError("Unexpected streamed tokens");
+            }
+        }
     }
 }
 ```
 
-### Cardano Extension (`:kotlinx-cbor-cardano`)
+### Cardano Extension & DSL (`:kotlinx-cbor-cardano` & `:kotlinx-cbor-cardano-dsl`)
 
+<!-- sample: kotlinx-cbor-cardano/src/samples/kotlin/technology/westberg/kotlinx/cbor/cardano/samples/CardanoCodecSample.kt -->
 ```kotlin
+import technology.westberg.kotlinx.cbor.Cbor
+import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer
 import technology.westberg.kotlinx.cbor.cardano.CardanoCbor
 import technology.westberg.kotlinx.cbor.cardano.CardanoEra
 import technology.westberg.kotlinx.cbor.cardano.CborOrderedMap
@@ -198,28 +301,51 @@ import technology.westberg.kotlinx.cbor.cardano.CborSet
 import technology.westberg.kotlinx.cbor.cardano.PlutusData
 import technology.westberg.kotlinx.cbor.cardano.UnitInterval
 import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoTransactionReader
+import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoTxInput
+import technology.westberg.kotlinx.cbor.model.CborArray
+import technology.westberg.kotlinx.cbor.model.CborByteString
+import technology.westberg.kotlinx.cbor.model.CborInteger
+import technology.westberg.kotlinx.cbor.model.CborMap
+import technology.westberg.kotlinx.cbor.model.CborSimpleValue
 
-// PlutusData with automatic 64-byte chunking and detailed Plutus JSON support
-val datum = PlutusData.constrOf(
-    0L,
-    PlutusData.I(42L),
-    PlutusData.bytesOf(byteArrayOf(1, 2, 3)),
-)
-val datumCbor = datum.encodeToByteArray()
-val datumDecoded = CardanoCbor.CONWAY.decodePlutusData(datumCbor)
-val datumJson = datum.toJson(pretty = true)
+fun main() {
+    val datum =
+        PlutusData.constrOf(
+            0L,
+            PlutusData.I(42L),
+            PlutusData.bytesOf(ByteArray(70) { 0xab.toByte() }),
+        )
+    val datumCbor = datum.encodeCanonicalToByteArray()
+    val datumDecoded = CardanoCbor.CONWAY.decodePlutusData(datumCbor)
+    val datumJson = datum.toJson(pretty = true)
+    check(datumDecoded == datum && PlutusData.fromJson(datumJson) == datum)
 
-// Exact wire-byte preservation (KeepRaw) for external hashing (e.g., Blake2b-256)
-val rawTx = CardanoTransactionReader.decode(txCborBytes, CardanoEra.CONWAY)
-val exactTxBodyBytes: ByteArray = rawTx.value.body.rawBytes()
+    val set = CborSet.of(listOf(10L, 20L))
+    val ordered = CborOrderedMap.ofNonEmpty(listOf("b" to 1L, "a" to 2L))
+    val interval = UnitInterval.of(1L, 2L)
+    check(CardanoCbor.DIJKSTRA.decodeUnitInterval(interval.encodeToByteArray()) == interval)
+    check(set.size == 2 && ordered.size == 2)
 
-// Era-aware Tag 258 sets, nonempty_omap, and Tag 30 unit intervals
-val set = CborSet.of(listOf(10L, 20L))
-val ordered = CborOrderedMap.ofNonEmpty(listOf("b" to 1L, "a" to 2L))
-val interval = UnitInterval.of(1L, 2L)
+    val txBodyMap = CborMap()
+    txBodyMap.put(0L, CborArray(mutableListOf(CardanoTxInput(ByteArray(32), 0L).toDataItem())))
+    val txOutputMap = CborMap()
+    txOutputMap.put(0L, CborByteString(LongByteBuffer.wrap(ByteArray(29))))
+    txOutputMap.put(1L, CborInteger(2_000_000L))
+    txBodyMap.put(1L, CborArray(mutableListOf(txOutputMap)))
+    txBodyMap.put(2L, CborInteger(170_000L))
+    val txTuple =
+        CborArray(
+            mutableListOf(txBodyMap, CborMap(), CborSimpleValue.TRUE, CborSimpleValue.NULL),
+        )
+    val txCborBytes = Cbor.DEFAULT.encodeToByteArray(txTuple)
+
+    val rawTx = CardanoTransactionReader.decode(txCborBytes, CardanoEra.CONWAY)
+    val exactTxBodyBytes = rawTx.value.body.rawBytes()
+    check(exactTxBodyBytes.isNotEmpty() && rawTx.value.body.value.feeU64 == 170_000uL)
+}
 ```
 
-Available era presets on `CardanoEra` and `CardanoCbor`: `BYRON`, `SHELLEY`, `ALLEGRA`, `MARY`, `ALONZO`, `BABBAGE`, `CONWAY`, and `DIJKSTRA` (including Dijkstra sub-transactions, guards, Plutus V4, and Leios/Peras blocks).
+Available era presets on `CardanoEra` and `CardanoCbor`: `BYRON`, `SHELLEY`, `ALLEGRA`, `MARY`, `ALONZO`, `BABBAGE`, `CONWAY`, and `DIJKSTRA` (including Dijkstra sub-transactions, guards, Plutus V4, and Leios/Peras blocks). See [kotlinx-cbor-cardano/README.md](kotlinx-cbor-cardano/README.md) and [kotlinx-cbor-cardano-dsl/README.md](kotlinx-cbor-cardano-dsl/README.md) for dedicated Cardano guides.
 
 ## Scope Boundaries
 
@@ -237,8 +363,11 @@ Java 21 is required.
 # Install the tracked ktlint + line-endings Git pre-commit hook on a fresh clone
 ./gradlew installKtlintGitPreCommitHook
 
-# Run full verification (buildSrc checks, unit tests, Java/Kotlin packaging tests, ABI check, Dokka, staged Maven checks)
+# Run full verification (buildSrc checks, unit tests, README sample execution/sync, packaging tests, ABI check, Dokka, staged Maven checks)
 ./gradlew :buildSrc:check check -PisGithubActions --build-cache --configuration-cache --continue
+
+# Compile & execute all Kotlin/Java 21 README samples and verify snippet parity directly
+./gradlew runSamples verifyReadmeSamples -PisGithubActions --build-cache --configuration-cache
 
 # Formatting & line-ending checks
 ./gradlew ktlintCheck :buildSrc:ktlintCheck -PisGithubActions --build-cache --configuration-cache
@@ -248,20 +377,20 @@ Java 21 is required.
 ./gradlew checkKotlinAbi -PisGithubActions --build-cache --configuration-cache
 ./gradlew updateKotlinAbi -PisGithubActions
 
-# Dedicated Cardano ledger snapshot tests (guild & preprod; add -PmainnetFixture for mainnet)
+# Dedicated Cardano ledger snapshot tests (guild & preprod; add -PmainnetFixture for 512 MiB heap mainnet verification)
 ./gradlew ledgerTest -PisGithubActions --build-cache --configuration-cache --continue
 ./gradlew ledgerTest -PisGithubActions -PledgerDir=/path/to/ledgers --configuration-cache --continue
 ```
 
 ### API Documentation (Dokka & Javadoc)
 
-All public APIs in `:kotlinx-cbor` and `:kotlinx-cbor-cardano` are enforced with Dokka `reportUndocumented = true` and `failOnWarning = true` across both HTML and Javadoc publications:
+All public APIs across all four modules are enforced with Dokka `reportUndocumented = true` and `failOnWarning = true` across both HTML and Javadoc publications:
 
 ```bash
 # Generate aggregated multi-module Dokka HTML into build/dokka/html/index.html
 ./gradlew dokkaGeneratePublicationHtml -PisGithubActions --build-cache --configuration-cache
 
-# Generate per-module Javadoc JARs (kotlinx-cbor and kotlinx-cbor-cardano)
+# Generate per-module Javadoc JARs across all published modules
 ./gradlew javadocJar -PisGithubActions --build-cache --configuration-cache
 ```
 

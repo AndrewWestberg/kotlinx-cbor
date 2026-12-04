@@ -257,6 +257,10 @@ class PublishingAndJavaApiTest {
                 fileEntries.any { it.startsWith("technology/westberg/kotlinx/cbor/model/TrustedSlice") },
                 "TrustedSlice must not appear in mainJar: $fileEntries",
             )
+            assertFalse(
+                fileEntries.any { it.contains("/samples/") },
+                "Sample classes must not appear in mainJar: $fileEntries",
+            )
         }
     }
 
