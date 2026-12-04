@@ -216,10 +216,10 @@ class CardanoDijkstraConformanceTest {
     fun `Dijkstra transaction_body supports guards sub_transactions direct_deposits and account_balance_intervals`() {
         val guardCredKey = CardanoCredential.KeyHash(hash28(1))
         val guardCredScript = CardanoCredential.ScriptHash(hash28(2))
-        val rewardAcct1 = bytesOfLen(29, 3)
-        val rewardAcct2 = bytesOfLen(29, 4)
-        val rewardAcct3 = bytesOfLen(29, 5)
-        val rewardAcct4 = bytesOfLen(29, 6)
+        val rewardAcct1 = bytesOfLen(29, 3).apply { this[0] = 0xe1.toByte() }
+        val rewardAcct2 = bytesOfLen(29, 4).apply { this[0] = 0xe1.toByte() }
+        val rewardAcct3 = bytesOfLen(29, 5).apply { this[0] = 0xe1.toByte() }
+        val rewardAcct4 = bytesOfLen(29, 6).apply { this[0] = 0xe1.toByte() }
 
         // Sub-transaction spending 1 input, guarding with a credential, and setting direct_deposits + account_balance_intervals
         val subTxIn = CardanoTxInput(hash32(31), 0L)
@@ -443,7 +443,7 @@ class CardanoDijkstraConformanceTest {
         val txOut =
             CborMap(
                 linkedMapOf<CborDataItem, CborDataItem>(
-                    CborInteger(0) to cborBytes(bytesOfLen(29, 61)),
+                    CborInteger(0) to cborBytes(bytesOfLen(29, 61).apply { this[0] = 0x61.toByte() }),
                     CborInteger(1) to CborInteger(1_500_000L),
                 ),
             )

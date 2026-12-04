@@ -21,6 +21,8 @@ import technology.westberg.kotlinx.cbor.model.CborDataItem
 import technology.westberg.kotlinx.cbor.model.CborInteger
 import technology.westberg.kotlinx.cbor.model.CborMap
 import technology.westberg.kotlinx.cbor.model.CborSimpleValue
+import technology.westberg.kotlinx.cbor.model.CborTag
+import technology.westberg.kotlinx.cbor.model.CborTextString
 import java.math.BigInteger
 
 /**
@@ -172,9 +174,12 @@ public fun positiveInterval(
 @JvmOverloads
 @Throws(CborException::class)
 public fun CardanoTxOutput.toDataItem(era: CardanoEra = CardanoEra.CONWAY): CborDataItem {
-    val multiAssetMap = multiAsset
+    val multiAssetMap = multiAsset ?: typedMultiAsset?.toCborMap()
     val amountItem: CborDataItem =
         if (multiAssetMap != null) {
+            if (era < CardanoEra.MARY) {
+                throw CborException("Transaction output multiAsset requires MARY or later era, got $era")
+            }
             CborArray(mutableListOf(CborInteger(lovelace), multiAssetMap))
         } else {
             CborInteger(lovelace)
@@ -297,6 +302,12 @@ public fun CardanoTxBody.toDataItem(era: CardanoEra = this.era): CborDataItem {
     orderedEntries[2L] = CborInteger(fee)
     ttlValue?.let { orderedEntries[3L] = CborInteger(it) }
     validityIntervalStartValue?.let { orderedEntries[8L] = CborInteger(it) }
+    if (mint != null && !orderedEntries.containsKey(9L)) {
+        if (era < CardanoEra.MARY) {
+            throw CborException("transaction_body.mint (key 9) requires MARY or later era, got $era")
+        }
+        orderedEntries[9L] = mint!!.toCborMap()
+    }
     scriptDataHash()?.let { orderedEntries[11L] = CborByteString(LongByteBuffer.wrap(it)) }
     collateralInputs?.let { set ->
         orderedEntries[13L] =
@@ -323,17 +334,57 @@ public fun CardanoTxBody.toDataItem(era: CardanoEra = this.era): CborDataItem {
         orderedEntries[18L] =
             set.toDataItem(era, includeTag258 = set.hasTag258 && era.allowSetTag258) { it.toDataItem() }
     }
-    if (governanceThreshold != null && !orderedEntries.containsKey(20L)) {
-        val proposal =
-            CborArray(
-                mutableListOf(
-                    CborInteger(0L),
-                    CborByteString(LongByteBuffer.wrap(ByteArray(29))),
-                    governanceThreshold!!.toDataItem(),
-                    CborSimpleValue.NULL,
-                ),
-            )
-        orderedEntries[20L] = CborArray(mutableListOf(proposal))
+    if (!orderedEntries.containsKey(20L)) {
+        if (proposalProcedures.isNotEmpty()) {
+            if (era < CardanoEra.CONWAY) {
+                throw CborException("transaction_body.proposal_procedures (key 20) requires CONWAY or later era, got $era")
+            }
+            orderedEntries[20L] =
+                CborArray(
+                    proposalProcedures.mapTo(ArrayList(proposalProcedures.size)) { it.toDataItem() },
+                    if (era.allowSetTag258) CborTag(CborSet.SET_TAG) else null,
+                    false,
+                    false,
+                )
+        } else if (governanceThreshold != null) {
+            if (era < CardanoEra.CONWAY) {
+                throw CborException("transaction_body.proposal_procedures (key 20) requires CONWAY or later era, got $era")
+            }
+            val govAction =
+                CborArray(
+                    mutableListOf(
+                        CborInteger(4L),
+                        CborSimpleValue.NULL,
+                        CborArray(mutableListOf(), CborTag(CborSet.SET_TAG), false, false),
+                        CborMap(),
+                        governanceThreshold!!.toDataItem(),
+                    ),
+                )
+            val anchor =
+                CborArray(
+                    mutableListOf(
+                        CborTextString(""),
+                        CborByteString(LongByteBuffer.wrap(ByteArray(32))),
+                    ),
+                )
+            val fallbackRewardAccount = ByteArray(29).also { it[0] = 0xe0.toByte() }
+            val proposal =
+                CborArray(
+                    mutableListOf(
+                        CborInteger(0L),
+                        CborByteString(LongByteBuffer.wrap(fallbackRewardAccount)),
+                        govAction,
+                        anchor,
+                    ),
+                )
+            orderedEntries[20L] =
+                CborArray(
+                    mutableListOf<CborDataItem>(proposal),
+                    if (era.allowSetTag258) CborTag(CborSet.SET_TAG) else null,
+                    false,
+                    false,
+                )
+        }
     }
     currentTreasuryValue?.let { orderedEntries[21L] = CborInteger(it) }
     treasuryDonation?.let { donation ->

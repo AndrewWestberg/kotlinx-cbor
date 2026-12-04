@@ -255,7 +255,11 @@ class CardanoMultiEraGoldenTest {
                 mutableListOf(CborInteger(0), KeepRaw.encodeTag24(innerTxInBytes)),
                 tag = CborTag(0L),
             )
-        val byronOut = CborArray(mutableListOf(cborBytes(bytesOfLen(30, 91)), CborInteger(2_500_000L)))
+        val byronAddrPayload =
+            Cbor.encodeToByteArray(CborArray(mutableListOf(cborBytes(bytesOfLen(28, 91)), CborMap(), CborInteger(0))))
+        val byronAddrCrc = java.util.zip.CRC32().apply { update(byronAddrPayload) }.value
+        val byronAddr = CborArray(mutableListOf(KeepRaw.encodeTag24(byronAddrPayload), CborInteger(byronAddrCrc)))
+        val byronOut = CborArray(mutableListOf(byronAddr, CborInteger(2_500_000L)))
         val byronTx =
             CborArray(
                 mutableListOf(
@@ -276,7 +280,7 @@ class CardanoMultiEraGoldenTest {
         // - Non-preferred integer width on fee key (18 02 instead of 02)
         // - Multi-asset Mary/Alonzo tuple output [address, [coin, multiasset], datum_hash]
         val txHashHex = hash32(92).toHexString()
-        val addrHex = bytesOfLen(29, 93).toHexString()
+        val addrHex = bytesOfLen(29, 93).apply { this[0] = 0x61.toByte() }.toHexString()
         val policyHex = bytesOfLen(28, 94).toHexString()
         val datumHashHex = hash32(95).toHexString()
         val scriptDataHashHex = hash32(96).toHexString()
@@ -327,7 +331,7 @@ class CardanoMultiEraGoldenTest {
         val postAlonzoOutput =
             CborMap(
                 linkedMapOf<CborDataItem, CborDataItem>(
-                    CborInteger(0) to cborBytes(bytesOfLen(57, 103)),
+                    CborInteger(0) to cborBytes(bytesOfLen(57, 103).apply { this[0] = 0x01.toByte() }),
                     CborInteger(1) to CborInteger(5_000_000L),
                     CborInteger(2) to CborArray(mutableListOf(CborInteger(1), KeepRaw.encodeTag24(inlinePlutusBytes))),
                     CborInteger(3) to KeepRaw.encodeTag24(scriptRefBytes),
@@ -352,7 +356,27 @@ class CardanoMultiEraGoldenTest {
                     CborInteger(13) to CborSet.of(listOf(collateralIn)).toDataItem { it.toDataItem() },
                     CborInteger(14) to CborSet.of(listOf(signerHash)).toDataItem { cborBytes(it) },
                     CborInteger(18) to CborSet.of(listOf(refIn)).toDataItem { it.toDataItem() },
-                    CborInteger(20) to CborArray(mutableListOf(CborArray(mutableListOf(CborInteger(0), CborInteger(1), threshold.toDataItem())))),
+                    CborInteger(20) to
+                        CborArray(
+                            mutableListOf(
+                                CborArray(
+                                    mutableListOf(
+                                        CborInteger(0),
+                                        cborBytes(bytesOfLen(29, 110).apply { this[0] = 0xe1.toByte() }),
+                                        CborArray(
+                                            mutableListOf(
+                                                CborInteger(4),
+                                                CborSimpleValue.NULL,
+                                                CborArray(mutableListOf(), tag = CborTag(CborSet.SET_TAG)),
+                                                CborMap(),
+                                                threshold.toDataItem(),
+                                            ),
+                                        ),
+                                        CborArray(mutableListOf(CborTextString("https://gov.cardano"), cborBytes(hash32(111)))),
+                                    ),
+                                ),
+                            ),
+                        ),
                     CborInteger(21) to CborInteger(1_500_000_000_000_000L),
                     CborInteger(22) to CborInteger(10_000_000L),
                 ),

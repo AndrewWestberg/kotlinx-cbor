@@ -91,7 +91,8 @@ fun main() {
     val txBodyMap = CborMap()
     txBodyMap.put(0L, CborArray(mutableListOf(CardanoTxInput(ByteArray(32), 0L).toDataItem())))
     val txOutputMap = CborMap()
-    txOutputMap.put(0L, CborByteString(LongByteBuffer.wrap(ByteArray(29))))
+    val enterpriseAddr = ByteArray(29) { if (it == 0) 0x61 else 0 }
+    txOutputMap.put(0L, CborByteString(LongByteBuffer.wrap(enterpriseAddr)))
     txOutputMap.put(1L, CborInteger(2_000_000L))
     txBodyMap.put(1L, CborArray(mutableListOf(txOutputMap)))
     txBodyMap.put(2L, CborInteger(170_000L))
