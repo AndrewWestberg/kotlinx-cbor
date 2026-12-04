@@ -535,7 +535,7 @@ class PlutusDataConformanceTest {
                                 mutableListOf(
                                     CborMap(
                                         linkedMapOf<CborDataItem, CborDataItem>(
-                                            CborInteger(0L) to CborByteString(ByteArray(29)),
+                                            CborInteger(0L) to CborByteString(ByteArray(29).apply { this[0] = 0x60.toByte() }),
                                             CborInteger(1L) to CborInteger(2_000_000L),
                                             CborInteger(2L) to inlineOptionItem,
                                         ),
