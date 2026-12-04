@@ -81,8 +81,14 @@ class PlutusDataConformanceTest {
 
         for (indefTag102Hex in listOf("d8669f0080ff", "d8669f18808101ff")) {
             for (era in CardanoEra.entries) {
-                val decoded = PlutusData.decode(indefTag102Hex.hexToByteArray(), era)
-                assertEquals(indefTag102Hex, decoded.encodeToByteArray().toHexString(), "Expected wire preservation in $era")
+                if (era.supportsPlutus) {
+                    val decoded = PlutusData.decode(indefTag102Hex.hexToByteArray(), era)
+                    assertEquals(indefTag102Hex, decoded.encodeToByteArray().toHexString(), "Expected wire preservation in $era")
+                } else {
+                    assertFailsWith<CborException>("Expected pre-Alonzo rejection in $era") {
+                        PlutusData.decode(indefTag102Hex.hexToByteArray(), era)
+                    }
+                }
             }
         }
 
@@ -432,10 +438,19 @@ class PlutusDataConformanceTest {
         for ((hex, expected) in vectors) {
             val raw = hex.hexToByteArray()
 
-            // 1. PlutusData.decode and CardanoCbor.decodePlutusData across ALL CardanoEras
+            // 1. PlutusData.decode and CardanoCbor.decodePlutusData across Plutus-supporting eras (and rejected pre-Alonzo)
             for (era in CardanoEra.entries) {
-                assertEquals(expected, PlutusData.decode(raw, era), "PlutusData.decode failed for $hex in $era")
-                assertEquals(expected, CardanoCbor(era).decodePlutusData(raw), "CardanoCbor.decodePlutusData failed for $hex in $era")
+                if (era.supportsPlutus) {
+                    assertEquals(expected, PlutusData.decode(raw, era), "PlutusData.decode failed for $hex in $era")
+                    assertEquals(expected, CardanoCbor(era).decodePlutusData(raw), "CardanoCbor.decodePlutusData failed for $hex in $era")
+                } else {
+                    assertFailsWith<CborException>("Expected pre-Alonzo PlutusData.decode rejection in $era") {
+                        PlutusData.decode(raw, era)
+                    }
+                    assertFailsWith<CborException>("Expected pre-Alonzo CardanoCbor.decodePlutusData rejection in $era") {
+                        CardanoCbor(era).decodePlutusData(raw)
+                    }
+                }
             }
 
             // 2. DatumOption.Inline ([1, #6.24(h'<raw>')]) in Babbage, Conway, and Dijkstra
