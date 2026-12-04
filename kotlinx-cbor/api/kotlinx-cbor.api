@@ -115,6 +115,7 @@ public final class technology/westberg/kotlinx/cbor/Cbor {
 	public static final fun formatDiagnosticSequence (Ljava/lang/Iterable;Z)Ljava/lang/String;
 	public static final fun formatDiagnosticSequence (Ljava/lang/Iterable;ZZ)Ljava/lang/String;
 	public static synthetic fun formatDiagnosticSequence$default (Ljava/lang/Iterable;ZZILjava/lang/Object;)Ljava/lang/String;
+	public final synthetic fun hasRetainedDuplicatePairs (Ltechnology/westberg/kotlinx/cbor/model/CborMap;)Z
 	public final synthetic fun invoke (Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/CborEncoderConfig;)Ltechnology/westberg/kotlinx/cbor/CborCodec;
 	public static synthetic fun invoke$default (Ltechnology/westberg/kotlinx/cbor/Cbor;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/CborEncoderConfig;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/CborCodec;
 	public static final fun isRawSliceLocked (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Z
@@ -596,7 +597,10 @@ public final class technology/westberg/kotlinx/cbor/CborParser : java/io/Closeab
 	public fun close ()V
 	public final fun containerPath ()Ljava/lang/String;
 	public final synthetic fun enterPermissiveMapKeySubtree ()I
+	public final synthetic fun enterUnvalidatedSubtree (Z)I
+	public static synthetic fun enterUnvalidatedSubtree$default (Ltechnology/westberg/kotlinx/cbor/CborParser;ZILjava/lang/Object;)I
 	public final synthetic fun exitPermissiveMapKeySubtree (I)V
+	public final synthetic fun exitUnvalidatedSubtree (I)V
 	public static final fun fromBuffer (Ljava/nio/ByteBuffer;)Ltechnology/westberg/kotlinx/cbor/CborParser;
 	public static final fun fromBuffer (Ljava/nio/ByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/CborParser;
 	public static final fun fromBuffer (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/CborParser;
@@ -673,6 +677,7 @@ public final class technology/westberg/kotlinx/cbor/CborParser : java/io/Closeab
 	public final fun skipBytesBlocking (J)J
 	public final fun skipChildren (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun skipChildrenBlocking ()V
+	public final synthetic fun skipChildrenUnvalidatedBlocking ()V
 }
 
 public final class technology/westberg/kotlinx/cbor/CborParser$Companion {
