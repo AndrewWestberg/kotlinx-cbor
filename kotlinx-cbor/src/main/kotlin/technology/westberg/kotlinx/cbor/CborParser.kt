@@ -212,6 +212,7 @@ public class CborParser private constructor(
     // Active iterative tree materialization state (for paged wire slabs & suppression of redundant key tracking)
     private val pipeSlabPager: WireSlabPager? = if (pipeOrNull != null) WireSlabPager() else null
     private var activeTreeBuildBaseDepth: Int = -1
+    private var unvalidatedSubtreeBaseDepth: Int = -1
     private var activeTreeStartStreamOffset: Long = -1L
     private var activeTreePager: WireSlabPager? = null
     private var suppressMapKeyStateForTreeBuild: Boolean = false
@@ -963,6 +964,7 @@ public class CborParser private constructor(
             if (major == 2 && info != 31 && arg > 0L) {
                 if (hadTags &&
                     config.requirePreferredSerialization &&
+                    !isSubtreeValidationSuspended() &&
                     (innerTag == 2uL || innerTag == 3uL)
                 ) {
                     if (!tryEnsureWindowReadable()) {
@@ -1117,6 +1119,7 @@ public class CborParser private constructor(
             if (major == 2 && info != 31 && arg > 0L) {
                 if (hadTags &&
                     config.requirePreferredSerialization &&
+                    !isSubtreeValidationSuspended() &&
                     (innerTag == 2uL || innerTag == 3uL)
                 ) {
                     val firstPayloadByte = peekNextByteOrFailTruncated(tokenStartOffset)
@@ -1300,6 +1303,7 @@ public class CborParser private constructor(
     ): CborTokenType {
         if (major == 6) {
             if (pendingTagDepth > 0 &&
+                !isSubtreeValidationSuspended() &&
                 (config.validateBignumTags || config.requirePreferredSerialization) &&
                 (innermostPendingTag == 2uL || innermostPendingTag == 3uL)
             ) {
@@ -1347,6 +1351,7 @@ public class CborParser private constructor(
         innermostPendingTag = 0uL
 
         if (hadTags &&
+            !isSubtreeValidationSuspended() &&
             (config.validateBignumTags || config.requirePreferredSerialization) &&
             (innerTag == 2uL || innerTag == 3uL) &&
             major != 2
@@ -1425,6 +1430,7 @@ public class CborParser private constructor(
                     if (major == 2 &&
                         hadTags &&
                         reqPreferredCfg &&
+                        !isSubtreeValidationSuspended() &&
                         (innerTag == 2uL || innerTag == 3uL)
                     ) {
                         fail("Non-preferred indefinite-length byte string in bignum tag $innerTag", tokenStartOffset, initial)
@@ -1516,6 +1522,7 @@ public class CborParser private constructor(
                 if (major == 2) {
                     if (hadTags &&
                         reqPreferredCfg &&
+                        !isSubtreeValidationSuspended() &&
                         (innerTag == 2uL || innerTag == 3uL)
                     ) {
                         if (inWindowBignumPeek && arg > 0L) {
@@ -3081,7 +3088,10 @@ public class CborParser private constructor(
                 onItemStartingInParent(startOffset, firstByte)
             }
         }
-        if ((config.validateBignumTags || config.requirePreferredSerialization) && CborBignum.hasBignumTag(initialTag.tag)) {
+        if (!isSubtreeValidationSuspended() &&
+            (config.validateBignumTags || config.requirePreferredSerialization) &&
+            CborBignum.hasBignumTag(initialTag.tag)
+        ) {
             fail("Bignum tag 2 or 3 requires a byte string, got major type 6", startOffset, firstByte)
         }
         val count = countOuterPendingTags(initialTag)
@@ -5467,9 +5477,13 @@ public class CborParser private constructor(
         }
     }
 
+    private fun isSubtreeValidationSuspended(): Boolean =
+        unvalidatedSubtreeBaseDepth >= 0 && depth >= unvalidatedSubtreeBaseDepth
+
     private fun effectiveMapKeyTracking(): MapKeyTracking {
         if ((activeTreeBuildBaseDepth >= 0 && depth >= activeTreeBuildBaseDepth) ||
-            (permissiveMapKeyBaseDepth >= 0 && depth >= permissiveMapKeyBaseDepth)
+            (permissiveMapKeyBaseDepth >= 0 && depth >= permissiveMapKeyBaseDepth) ||
+            isSubtreeValidationSuspended()
         ) {
             return MapKeyTracking.NONE
         }
@@ -7364,6 +7378,7 @@ public class CborParser private constructor(
         activeTreePager = null
         pipeSlabPager?.reset()
         activeTreeBuildBaseDepth = -1
+        unvalidatedSubtreeBaseDepth = -1
         activeTreeStartStreamOffset = -1L
         suppressMapKeyStateForTreeBuild = false
         permissiveMapKeyBaseDepth = -1
@@ -7420,6 +7435,7 @@ public class CborParser private constructor(
             activeTreePager = null
             pipeSlabPager?.reset()
             activeTreeBuildBaseDepth = -1
+            unvalidatedSubtreeBaseDepth = -1
             activeTreeStartStreamOffset = -1L
             suppressMapKeyStateForTreeBuild = false
             permissiveMapKeyBaseDepth = -1
@@ -7799,6 +7815,64 @@ public class CborParser private constructor(
         } else {
             runBlocking { readCurrentDataItemPipe(unmodifiableMaps = true, detach = true) }
         }
+
+    /**
+     * Kotlin-only scope entry suspending duplicate map-key tracking and bignum tag payload checks at and below the active subtree depth.
+     *
+     * Hidden from Java callers via `@JvmSynthetic`. Always pair with [exitUnvalidatedSubtree] in a `finally` block.
+     *
+     * @param includeCurrentToken `true` when [currentToken] already represents the root token of the subtree.
+     * @return Previous subtree base depth token to pass to [exitUnvalidatedSubtree].
+     */
+    @JvmSynthetic
+    public fun enterUnvalidatedSubtree(includeCurrentToken: Boolean = false): Int {
+        val saved = unvalidatedSubtreeBaseDepth
+        val tok = currentToken
+        val targetDepth =
+            if (includeCurrentToken && tok?.isStructureStart == true) {
+                val openIdx = depth - 1
+                if (tok == CborTokenType.START_MAP) {
+                    frameSlots[openIdx]?.disableDuplicateKeyTrackingForTreeBuild()
+                }
+                openIdx
+            } else {
+                depth
+            }
+        if (saved < 0 || targetDepth < saved) {
+            unvalidatedSubtreeBaseDepth = targetDepth
+        }
+        return saved
+    }
+
+    /**
+     * Kotlin-only scope exit restoring the subtree validation depth returned by [enterUnvalidatedSubtree].
+     *
+     * Hidden from Java callers via `@JvmSynthetic`.
+     *
+     * @param savedBaseDepth Previous subtree base depth returned by [enterUnvalidatedSubtree].
+     */
+    @JvmSynthetic
+    public fun exitUnvalidatedSubtree(savedBaseDepth: Int) {
+        unvalidatedSubtreeBaseDepth = savedBaseDepth
+    }
+
+    /**
+     * Kotlin-only helper skipping the current item and all descendants while suspending duplicate map-key tracking and bignum tag checks inside the skipped subtree.
+     *
+     * Hidden from Java callers via `@JvmSynthetic`. Structural limits from [CborStreamConstraints] remain enforced.
+     *
+     * @throws CborException If any skipped item is truncated, malformed, or violates structural [CborStreamConstraints].
+     */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun skipChildrenUnvalidatedBlocking() {
+        val saved = enterUnvalidatedSubtree(includeCurrentToken = true)
+        try {
+            skipChildrenBlocking()
+        } finally {
+            exitUnvalidatedSubtree(saved)
+        }
+    }
 
     @JvmSynthetic
     internal fun decodePreviewKeySegment(

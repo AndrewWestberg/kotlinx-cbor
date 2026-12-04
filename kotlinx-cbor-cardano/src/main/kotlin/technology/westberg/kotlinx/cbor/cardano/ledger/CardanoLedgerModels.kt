@@ -1711,6 +1711,19 @@ public class CardanoTxBody private constructor(
 
             val map = requireMap(item, "$era transaction_body")
             requireNoDuplicateMapEntriesForEra(map, era, "transaction_body")
+            if (era.decoderConfig.duplicateMapKeyPolicy == technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy.REJECT) {
+                for ((k, v) in map.entryPairs) {
+                    requireNoDuplicateMapKeysDeepForEra(k, era, "transaction_body.key")
+                    val isPlutusBearingField =
+                        k is CborInteger &&
+                            k.tag == null &&
+                            k.majorType == CborMajorType.POSITIVE_INTEGER &&
+                            (k.ulongValue == 1uL || k.ulongValue == 23uL || k.ulongValue == 24uL)
+                    if (!isPlutusBearingField) {
+                        requireNoDuplicateMapKeysDeepForEra(v, era, "transaction_body[$k]")
+                    }
+                }
+            }
             if (era < CardanoEra.DIJKSTRA) {
                 for (dijkstraKey in DIJKSTRA_ONLY_KEYS) {
                     if (map.containsKey(CborInteger(dijkstraKey))) {
@@ -1796,7 +1809,7 @@ public class CardanoTxBody private constructor(
                 directDeposits = directDeposits,
                 accountBalanceIntervals = accountIntervals,
                 startingAccountBalanceIntervals = startingAccountIntervals,
-                rawFields = extractRawFields(map),
+                rawFields = extractRawFields(map, era, plutusBodyFields = era >= CardanoEra.DIJKSTRA),
             )
         }
     }
@@ -3204,7 +3217,8 @@ public object CardanoTransactionReader {
         val auxMapItem = requireMap(blockArr[3], "$era Block.auxiliaryDataSet")
         requireNoDuplicateMapEntriesForEra(auxMapItem, era, "Block.auxiliaryDataSet")
         val auxByTxIndex = HashMap<Int, KeepRaw<CardanoAuxiliaryData>>(auxMapItem.size)
-        for ((keyItem, auxItem) in auxMapItem) {
+        for ((keyItem, auxItem) in auxMapItem.entryPairs) {
+            requireNoDuplicateMapKeysDeepForEra(keyItem, era, "Block.auxiliaryDataSet.key")
             val txIdxLong = requireUint(keyItem, "$era Block.auxiliaryDataSet.txIndex")
             if (txIdxLong < 0L || txIdxLong >= txBodies.size.toLong()) {
                 throw CborException("$era Block.auxiliaryDataSet index $txIdxLong out of range 0..<${txBodies.size}")
@@ -3346,8 +3360,12 @@ public object CardanoTransactionReader {
 }
 
 @JvmSynthetic
-internal fun extractRawFields(map: CborMap): Map<Long, CborDataItem> =
-    CardanoStreamDecoders.extractDetachedRawFields(map)
+internal fun extractRawFields(
+    map: CborMap,
+    era: CardanoEra? = null,
+    plutusBodyFields: Boolean = false,
+): Map<Long, CborDataItem> =
+    CardanoStreamDecoders.extractDetachedRawFields(map, era, plutusBodyFields)
 
 internal const val MAX_UINT32: Long = 0xffffffffL
 
@@ -3502,9 +3520,120 @@ internal fun requireNoDuplicateMapEntriesForEra(
     era: CardanoEra,
     context: String,
 ) {
-    if (era.decoderConfig.duplicateMapKeyPolicy == technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy.REJECT &&
-        map.entryPairs.size != map.size
-    ) {
+    if (era.decoderConfig.duplicateMapKeyPolicy != technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy.REJECT) {
+        return
+    }
+    if (map.entryPairs.size != map.size) {
         throw CborException("Duplicate map key in $era $context")
     }
+    if (!Cbor.hasRetainedDuplicatePairs(map) && mapHasCollapsedWireEntries(map)) {
+        throw CborException("Duplicate map key in $era $context")
+    }
+}
+
+@JvmSynthetic
+internal fun requireNoDuplicateMapKeysDeepForEra(
+    root: CborDataItem,
+    era: CardanoEra,
+    context: String,
+) {
+    if (era.decoderConfig.duplicateMapKeyPolicy != technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy.REJECT) {
+        return
+    }
+    if (root !is CborMap && root !is CborArray) return
+    val stack = ArrayDeque<CborDataItem>()
+    stack.addLast(root)
+    while (stack.isNotEmpty()) {
+        when (val cur = stack.removeLast()) {
+            is CborMap -> {
+                requireNoDuplicateMapEntriesForEra(cur, era, context)
+                for ((k, v) in cur.entryPairs) {
+                    if (k is CborMap || k is CborArray) stack.addLast(k)
+                    if (v is CborMap || v is CborArray) stack.addLast(v)
+                }
+            }
+            is CborArray -> {
+                for (elem in cur) {
+                    if (elem is CborMap || elem is CborArray) stack.addLast(elem)
+                }
+            }
+            else -> {}
+        }
+    }
+}
+
+@JvmSynthetic
+internal fun mapHasCollapsedWireEntries(map: CborMap): Boolean {
+    val rawSlice = Cbor.rawSliceOrNull(map) ?: return false
+    val rem = rawSlice.remaining()
+    if (rem < 5L) return false
+    val wireCount = readWireMapEntryCountOrNegative(rawSlice)
+    if (wireCount >= 0L) {
+        return wireCount != map.size.toLong()
+    }
+    val scanCfg = CardanoConfigCache.keepAllConfig(CardanoEra.BYRON.decoderConfig)
+    return CardanoParserPool.withBorrowedParser(rawSlice, scanCfg) { parser ->
+        var tok = parser.nextTokenBlocking() ?: return@withBorrowedParser false
+        while (tok == technology.westberg.kotlinx.cbor.CborTokenType.TAG) {
+            tok = parser.nextTokenBlocking() ?: return@withBorrowedParser false
+        }
+        if (tok != technology.westberg.kotlinx.cbor.CborTokenType.START_MAP) return@withBorrowedParser false
+        if (!parser.isCurrentIndefinite) {
+            return@withBorrowedParser parser.currentLength != map.size.toLong()
+        }
+        var count = 0L
+        while (true) {
+            val kTok = parser.nextTokenBlocking() ?: return@withBorrowedParser false
+            if (kTok == technology.westberg.kotlinx.cbor.CborTokenType.END_MAP) break
+            parser.skipChildrenUnvalidatedBlocking()
+            parser.nextTokenBlocking() ?: return@withBorrowedParser false
+            parser.skipChildrenUnvalidatedBlocking()
+            count++
+        }
+        count != map.size.toLong()
+    }
+}
+
+private fun readWireMapEntryCountOrNegative(rawSlice: LongByteBuffer): Long {
+    var pos = rawSlice.position()
+    val lim = rawSlice.limit()
+    while (pos < lim) {
+        val ib = rawSlice.get(pos).toInt() and 0xff
+        val major = ib ushr 5
+        val ai = ib and 0x1f
+        if (major == 6) {
+            pos +=
+                when {
+                    ai < 24 -> 1L
+                    ai == 24 -> 2L
+                    ai == 25 -> 3L
+                    ai == 26 -> 5L
+                    ai == 27 -> 9L
+                    else -> return -1L
+                }
+            continue
+        }
+        if (major != 5) return -1L
+        return when {
+            ai < 24 -> ai.toLong()
+            ai == 24 -> if (pos + 2L <= lim) (rawSlice.get(pos + 1L).toInt() and 0xff).toLong() else -1L
+            ai == 25 ->
+                if (pos + 3L <= lim) {
+                    (((rawSlice.get(pos + 1L).toInt() and 0xff) shl 8) or (rawSlice.get(pos + 2L).toInt() and 0xff)).toLong()
+                } else {
+                    -1L
+                }
+            ai == 26 ->
+                if (pos + 5L <= lim) {
+                    ((rawSlice.get(pos + 1L).toLong() and 0xffL) shl 24) or
+                        ((rawSlice.get(pos + 2L).toLong() and 0xffL) shl 16) or
+                        ((rawSlice.get(pos + 3L).toLong() and 0xffL) shl 8) or
+                        (rawSlice.get(pos + 4L).toLong() and 0xffL)
+                } else {
+                    -1L
+                }
+            else -> -1L
+        }
+    }
+    return -1L
 }
