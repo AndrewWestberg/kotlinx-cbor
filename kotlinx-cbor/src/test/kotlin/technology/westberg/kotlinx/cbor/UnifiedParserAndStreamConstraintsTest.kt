@@ -1876,4 +1876,644 @@ class UnifiedParserAndStreamConstraintsTest {
             }
         }
     }
+
+    @Test
+    fun `deeply nested map keys with mapOrderValidation share order and canonical spools with bounded memory`() {
+        val wire = buildNestedMapWithByteStringKey(999, 1_048_576)
+        val config = CborDecoderConfig(mapOrderValidation = CanonicalSortOrder.CORE_DETERMINISTIC)
+        val cbor = Cbor.configured(config, CborEncoderConfig.DEFAULT)
+
+        val pipe = CborBytePipe(capacity = 65_536L)
+        val writerThread =
+            Thread {
+                var pos = 0
+                while (pos < wire.size) {
+                    val step = minOf(8_192, wire.size - pos)
+                    pipe.writeBlocking(wire, pos, step)
+                    pos += step
+                }
+                pipe.close()
+            }
+        writerThread.start()
+        try {
+            cbor.createParser(pipe, true).use { parser ->
+                val root = parser.readDataItemFullBlocking()
+                assertTrue(root is CborMap)
+                assertEquals(1, root.entries.size)
+            }
+        } catch (t: Throwable) {
+            pipe.abort(t)
+            throw t
+        } finally {
+            writerThread.join()
+        }
+
+        val decoded = Cbor.decodeFull(wire, config)
+        assertTrue(decoded is CborMap)
+        assertEquals(1, decoded.entries.size)
+
+        // Two-entry nested maps (remaining == 2L) retain prev keys across all 500 enclosing frames simultaneously
+        // while sharing a single underlying spool buffer for both raw-order and canonical-order modes.
+        val twoEntryNested = buildNestedTwoEntryMapWithByteStringKey(500, 1_048_576)
+        for (modeConfig in listOf(config, CborDecoderConfig.CORE_DETERMINISTIC)) {
+            val modeCbor = Cbor.configured(modeConfig, CborEncoderConfig.DEFAULT)
+            val streamPipe = CborBytePipe(capacity = 65_536L)
+            val feeder =
+                Thread {
+                    var pos = 0
+                    while (pos < twoEntryNested.size) {
+                        val step = minOf(8_192, twoEntryNested.size - pos)
+                        streamPipe.writeBlocking(twoEntryNested, pos, step)
+                        pos += step
+                    }
+                    streamPipe.close()
+                }
+            feeder.start()
+            try {
+                modeCbor.createParser(streamPipe, true).use { parser ->
+                    while (parser.nextTokenBlocking() != null) {
+                        // Drain all tokens across 500 active map order validators
+                    }
+                    assertBoundedSpoolBuffers(parser, maxBytesPerSpool = 4 * 1_048_576)
+                }
+            } catch (t: Throwable) {
+                streamPipe.abort(t)
+                throw t
+            } finally {
+                feeder.join()
+            }
+        }
+    }
+
+    @Test
+    fun `nested array map keys validate canonical order in one bottom-up pass`() {
+        val config = CborDecoderConfig(mapOrderValidation = CanonicalSortOrder.CORE_DETERMINISTIC)
+        val nested = buildNestedMapWithArrayKey(500, 16_384)
+        CborParser.fromBytes(nested, config).use { p ->
+            assertEquals(CborTokenType.START_MAP, p.nextTokenBlocking())
+            p.skipChildrenBlocking()
+            assertNull(p.nextTokenBlocking())
+        }
+
+        // Verify two-entry nested maps with both wire-canonical and non-canonical (indefinite-length) inner keys
+        // validate order in linear time without quadratic re-canonicalization.
+        // `true` (0xf5) sorts after both `[h'...']` (0x81) at the innermost map and `{...}` (0xa2) at enclosing maps.
+        for (indefiniteInner in listOf(false, true)) {
+            val validTwoEntry =
+                buildNestedTwoEntryMapWithArrayKey(
+                    depth = 500,
+                    payloadBytes = 16_384,
+                    secondKey = byteArrayOf(0xf5.toByte()),
+                    indefiniteInnerBytes = indefiniteInner,
+                )
+            CborParser.fromBytes(validTwoEntry, config).use { p ->
+                assertEquals(CborTokenType.START_MAP, p.nextTokenBlocking())
+                p.skipChildrenBlocking()
+                assertNull(p.nextTokenBlocking())
+                assertBoundedSpoolBuffers(p, maxBytesPerSpool = 131_072)
+            }
+
+            // Out-of-order second key (`[]` = 0x80 sorts before `[h'...']` = 0x81) must still fail with non-canonical order error.
+            val invalidTwoEntry =
+                buildNestedTwoEntryMapWithArrayKey(
+                    depth = 500,
+                    payloadBytes = 16_384,
+                    secondKey = byteArrayOf(0x80.toByte()),
+                    indefiniteInnerBytes = indefiniteInner,
+                )
+            val orderEx =
+                assertFailsWith<CborException> {
+                    CborParser.fromBytes(invalidTwoEntry, config).use { p ->
+                        assertEquals(CborTokenType.START_MAP, p.nextTokenBlocking())
+                        p.skipChildrenBlocking()
+                    }
+                }
+            assertTrue(orderEx.message!!.contains("Non-canonical map key order"))
+        }
+    }
+
+    @Test
+    fun `complex key currentName previews are capped at 256 bytes across slices and pipes while preserving duplicate detection`() {
+        val nestedTwoEntry = buildNestedTwoEntryMapWithArrayKey(500, 16_384, 0x80.toByte())
+        val observedNames = ArrayList<String?>()
+        CborParser.fromBytes(nestedTwoEntry, CborDecoderConfig.DEFAULT).use { p ->
+            while (p.nextTokenBlocking() != null) {
+                val name = p.currentName
+                if (name != null) {
+                    observedNames.add(name)
+                }
+            }
+        }
+        assertTrue(observedNames.isNotEmpty())
+        assertTrue(observedNames.all { it == "[]" })
+
+        // Verify pipe streaming across FULL, BOUNDED, and NONE tracking modes:
+        // complex key > 256 bytes yields null currentName; complex key <= 256 bytes yields exact formatted preview.
+        val largeComplexKey =
+            ByteArrayOutputStream().apply {
+                write(0x81)
+                write(0x59)
+                write(0x01)
+                write(0x2c) // 300-byte byte string -> total key length 304 > 256
+                write(ByteArray(300) { 0x42 })
+            }.toByteArray()
+        val smallComplexKey = byteArrayOf(0x82.toByte(), 0x01, 0x02) // [1, 2] -> 3 bytes <= 256
+        val pipeDoc =
+            ByteArrayOutputStream().apply {
+                write(0xa2)
+                write(largeComplexKey)
+                write(0x01)
+                write(smallComplexKey)
+                write(0x02)
+            }.toByteArray()
+
+        for (tracking in listOf(MapKeyTracking.FULL, MapKeyTracking.BOUNDED, MapKeyTracking.NONE)) {
+            val cfg = CborDecoderConfig(mapKeyTracking = tracking)
+            val cbor = Cbor.configured(cfg, CborEncoderConfig.DEFAULT)
+            val pipe = CborBytePipe(capacity = 4_096L)
+            pipe.writeBlocking(pipeDoc)
+            pipe.close()
+            cbor.createParser(pipe, true).use { p ->
+                assertEquals(CborTokenType.START_MAP, p.nextTokenBlocking())
+                assertEquals(CborTokenType.START_ARRAY, p.nextTokenBlocking()) // largeComplexKey
+                p.skipChildrenBlocking()
+                assertEquals(CborTokenType.UNSIGNED_INTEGER, p.nextTokenBlocking()) // value 1
+                assertNull(p.currentName)
+
+                assertEquals(CborTokenType.START_ARRAY, p.nextTokenBlocking()) // smallComplexKey
+                assertNull(p.currentName)
+                p.skipChildrenBlocking()
+                assertEquals(CborTokenType.UNSIGNED_INTEGER, p.nextTokenBlocking()) // value 2
+                assertEquals("[1, 2]", p.currentName)
+                assertEquals(CborTokenType.END_MAP, p.nextTokenBlocking())
+            }
+        }
+
+        // Verify MapKeyTracking.FULL still rejects semantically duplicate > 256-byte complex keys
+        // (definite vs indefinite encoding) even though currentName preview is null.
+        val indefiniteLargeComplexKey =
+            ByteArrayOutputStream().apply {
+                write(0x9f) // [_
+                write(0x5f) // (_
+                write(0x58)
+                write(150)
+                write(ByteArray(150) { 0x42 })
+                write(0x58)
+                write(150)
+                write(ByteArray(150) { 0x42 })
+                write(0xff)
+                write(0xff)
+            }.toByteArray()
+        val dupComplexDoc =
+            ByteArrayOutputStream().apply {
+                write(0xa2)
+                write(largeComplexKey)
+                write(0x01)
+                write(indefiniteLargeComplexKey)
+                write(0x02)
+            }.toByteArray()
+
+        val sliceDupEx =
+            assertFailsWith<CborException> {
+                CborParser.fromBytes(dupComplexDoc, CborDecoderConfig.DEFAULT).use { p ->
+                    while (p.nextTokenBlocking() != null) {
+                        p.currentName
+                    }
+                }
+            }
+        assertTrue(sliceDupEx.message!!.contains("Duplicate map key"))
+
+        val dupPipe = CborBytePipe(capacity = 4_096L)
+        dupPipe.writeBlocking(dupComplexDoc)
+        dupPipe.close()
+        val pipeDupEx =
+            assertFailsWith<CborException> {
+                Cbor.DEFAULT.createParser(dupPipe, true).use { p ->
+                    while (p.nextTokenBlocking() != null) {
+                        p.currentName
+                    }
+                }
+            }
+        assertTrue(pipeDupEx.message!!.contains("Duplicate map key"))
+    }
+
+    @Test
+    fun `shared order and canonical spools compact unpinned prefix bytes across multi-key streaming maps`() {
+        val entryCount = 48
+        val payloadLen = 8_192
+        val rawSortedOut = ByteArrayOutputStream()
+        rawSortedOut.write(0xb8)
+        rawSortedOut.write(entryCount)
+        val canonSortedOut = ByteArrayOutputStream()
+        canonSortedOut.write(0xb8)
+        canonSortedOut.write(entryCount)
+
+        for (i in 0 until entryCount) {
+            val payload = ByteArray(payloadLen) { idx -> if (idx == 0) i.toByte() else 0x55 }
+            // Definite byte string key for strict raw-order mode
+            rawSortedOut.write(0x59)
+            rawSortedOut.write((payloadLen ushr 8) and 0xff)
+            rawSortedOut.write(payloadLen and 0xff)
+            rawSortedOut.write(payload)
+            rawSortedOut.write(0x00)
+
+            // Indefinite byte string key (> 64B payload exercises gap table + prefix compaction)
+            canonSortedOut.write(0x5f)
+            canonSortedOut.write(0x59)
+            canonSortedOut.write(0x10)
+            canonSortedOut.write(0x00)
+            canonSortedOut.write(payload, 0, 4_096)
+            canonSortedOut.write(0x59)
+            canonSortedOut.write(0x10)
+            canonSortedOut.write(0x00)
+            canonSortedOut.write(payload, 4_096, 4_096)
+            canonSortedOut.write(0xff)
+            canonSortedOut.write(0x00)
+        }
+
+        val rawBytes = rawSortedOut.toByteArray()
+        val rawPipe = CborBytePipe(capacity = 16_384L)
+        val rawFeeder =
+            Thread {
+                var pos = 0
+                while (pos < rawBytes.size) {
+                    val step = minOf(2_048, rawBytes.size - pos)
+                    rawPipe.writeBlocking(rawBytes, pos, step)
+                    pos += step
+                }
+                rawPipe.close()
+            }
+        rawFeeder.start()
+        Cbor.CORE_DETERMINISTIC.createParser(rawPipe, true).use { parser ->
+            while (parser.nextTokenBlocking() != null) {
+                // Consume all entries (~393 KB of keys)
+            }
+            assertBoundedSpoolBuffers(parser, maxBytesPerSpool = 65_536)
+        }
+        rawFeeder.join()
+
+        val canonBytes = canonSortedOut.toByteArray()
+        val canonCfg = CborDecoderConfig(mapOrderValidation = CanonicalSortOrder.CORE_DETERMINISTIC)
+        val canonPipe = CborBytePipe(capacity = 16_384L)
+        val canonFeeder =
+            Thread {
+                var pos = 0
+                while (pos < canonBytes.size) {
+                    val step = minOf(2_048, canonBytes.size - pos)
+                    canonPipe.writeBlocking(canonBytes, pos, step)
+                    pos += step
+                }
+                canonPipe.close()
+            }
+        canonFeeder.start()
+        Cbor.configured(canonCfg, CborEncoderConfig.DEFAULT).createParser(canonPipe, true).use { parser ->
+            while (parser.nextTokenBlocking() != null) {
+                // Consume all indefinite-string entries (~393 KB of keys)
+            }
+            assertBoundedSpoolBuffers(parser, maxBytesPerSpool = 65_536)
+        }
+        canonFeeder.join()
+    }
+
+    @Test
+    fun `bottom-up streaming key canonicalizer matches canonical encoding rules across tags bignums floats and indefinite containers`() {
+        for (order in listOf(CanonicalSortOrder.CORE_DETERMINISTIC, CanonicalSortOrder.LENGTH_FIRST)) {
+            val cfg =
+                CborDecoderConfig(
+                    mapOrderValidation = order,
+                    requireCanonicalNaN = false,
+                    duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_ALL,
+                    mapKeyTracking = MapKeyTracking.NONE,
+                )
+
+            // Overlong integer `0x18 0x01` canonicalizes to `0x01`, which sorts BEFORE `0x02`.
+            val overlongIntValid = byteArrayOf(0xa2.toByte(), 0x18, 0x01, 0x00, 0x02, 0x00)
+            val overlongIntInvalid = byteArrayOf(0xa2.toByte(), 0x02, 0x00, 0x18, 0x01, 0x00)
+            assertValidAndInvalidAcrossSliceAndPipe(overlongIntValid, overlongIntInvalid, cfg)
+
+            // Clean preferred outer tag wrapping non-canonical inner item (`4(0x18 0x01)` -> `0xc4 0x01`, `4(2(h'0001'))` -> `0xc4 0x01`)
+            // sorts before `4(2)` (`0xc4 0x02`).
+            val taggedOverlongKey = byteArrayOf(0xc4.toByte(), 0x18, 0x01)
+            val taggedBignumKey = byteArrayOf(0xc4.toByte(), 0xc2.toByte(), 0x42, 0x00, 0x01)
+            val taggedTwoKey = byteArrayOf(0xc4.toByte(), 0x02)
+            assertValidAndInvalidAcrossSliceAndPipe(
+                buildTwoKeyMapDoc(taggedOverlongKey, taggedTwoKey),
+                buildTwoKeyMapDoc(taggedTwoKey, taggedOverlongKey),
+                cfg,
+            )
+            assertValidAndInvalidAcrossSliceAndPipe(
+                buildTwoKeyMapDoc(taggedBignumKey, taggedTwoKey),
+                buildTwoKeyMapDoc(taggedTwoKey, taggedBignumKey),
+                cfg,
+            )
+
+            // Tag 2 bignum with leading zeros `2(h'000001')` canonicalizes to integer `1` (`0x01`), sorting before `2` (`0x02`).
+            val bignumDemoteValid =
+                byteArrayOf(0xa2.toByte(), 0xc2.toByte(), 0x43, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00)
+            val bignumDemoteInvalid =
+                byteArrayOf(0xa2.toByte(), 0x02, 0x00, 0xc2.toByte(), 0x43, 0x00, 0x00, 0x01, 0x00)
+            assertValidAndInvalidAcrossSliceAndPipe(bignumDemoteValid, bignumDemoteInvalid, cfg)
+
+            // Tag 2 large bignum (> 64 bytes with leading zeros and indefinite chunks) vs larger bignum
+            val mag70A = ByteArray(70).also { it[0] = 0x01 }
+            val mag70B =
+                ByteArray(70).also {
+                    it[0] = 0x01
+                    it[69] = 0x01
+                }
+            val largeBignumKeyA =
+                ByteArrayOutputStream().apply {
+                    write(0xc2)
+                    write(0x5f)
+                    write(0x42)
+                    write(0x00)
+                    write(0x00) // leading zeros stripped
+                    write(0x58)
+                    write(70)
+                    write(mag70A)
+                    write(0xff)
+                }.toByteArray()
+            val largeBignumKeyB =
+                ByteArrayOutputStream().apply {
+                    write(0xc2)
+                    write(0x58)
+                    write(70)
+                    write(mag70B)
+                }.toByteArray()
+            val largeBignumValid = buildTwoKeyMapDoc(largeBignumKeyA, largeBignumKeyB)
+            val largeBignumInvalid = buildTwoKeyMapDoc(largeBignumKeyB, largeBignumKeyA)
+            assertValidAndInvalidAcrossSliceAndPipe(largeBignumValid, largeBignumInvalid, cfg)
+
+            // Float64 -0.0 (`0xfb 8000000000000000`) canonicalizes to `0xf9 0000`, sorting before float16 `1.0` (`0xf9 3c00`).
+            val negZeroKey =
+                byteArrayOf(
+                    0xfb.toByte(),
+                    0x80.toByte(),
+                    0x00,
+                    0x00,
+                    0x00,
+                    0x00,
+                    0x00,
+                    0x00,
+                    0x00,
+                )
+            val oneHalfFloatKey = byteArrayOf(0xf9.toByte(), 0x3c, 0x00)
+            assertValidAndInvalidAcrossSliceAndPipe(
+                buildTwoKeyMapDoc(negZeroKey, oneHalfFloatKey),
+                buildTwoKeyMapDoc(oneHalfFloatKey, negZeroKey),
+                cfg,
+            )
+
+            // Non-canonical float64 NaN (`0xfb 7ff8000000000001`) canonicalizes to `0xf9 7e00`, sorting after `0xf9 7c00` (+Inf).
+            val posInfHalf = byteArrayOf(0xf9.toByte(), 0x7c, 0x00)
+            val nonCanonNan64 =
+                byteArrayOf(
+                    0xfb.toByte(),
+                    0x7f,
+                    0xf8.toByte(),
+                    0x00,
+                    0x00,
+                    0x00,
+                    0x00,
+                    0x00,
+                    0x01,
+                )
+            assertValidAndInvalidAcrossSliceAndPipe(
+                buildTwoKeyMapDoc(posInfHalf, nonCanonNan64),
+                buildTwoKeyMapDoc(nonCanonNan64, posInfHalf),
+                cfg,
+            )
+
+            // Indefinite map inside key with > 64-byte payload vs definite map
+            val bigValA = ByteArray(80) { 0x61 }
+            val bigValB = ByteArray(80) { 0x62 }
+            val indefMapKeyA =
+                ByteArrayOutputStream().apply {
+                    write(0xbf) // {_
+                    write(0x01)
+                    write(0x78)
+                    write(80)
+                    write(bigValA)
+                    write(0xff)
+                }.toByteArray()
+            val defMapKeyB =
+                ByteArrayOutputStream().apply {
+                    write(0xa1)
+                    write(0x01)
+                    write(0x78)
+                    write(80)
+                    write(bigValB)
+                }.toByteArray()
+            assertValidAndInvalidAcrossSliceAndPipe(
+                buildTwoKeyMapDoc(indefMapKeyA, defMapKeyB),
+                buildTwoKeyMapDoc(defMapKeyB, indefMapKeyA),
+                cfg,
+            )
+        }
+    }
+
+    private fun buildTwoKeyMapDoc(
+        key1: ByteArray,
+        key2: ByteArray,
+    ): ByteArray =
+        ByteArrayOutputStream(1 + key1.size + key2.size + 2).apply {
+            write(0xa2)
+            write(key1)
+            write(0x01)
+            write(key2)
+            write(0x02)
+        }.toByteArray()
+
+    private fun assertValidAndInvalidAcrossSliceAndPipe(
+        validDoc: ByteArray,
+        invalidDoc: ByteArray,
+        config: CborDecoderConfig,
+    ) {
+        CborParser.fromBytes(validDoc, config).use { p ->
+            while (p.nextTokenBlocking() != null) {
+                // Valid order
+            }
+        }
+        val sliceEx =
+            assertFailsWith<CborException> {
+                CborParser.fromBytes(invalidDoc, config).use { p ->
+                    while (p.nextTokenBlocking() != null) {
+                        // Must fail
+                    }
+                }
+            }
+        assertTrue(sliceEx.message!!.contains("Non-canonical map key order"))
+
+        val cbor = Cbor.configured(config, CborEncoderConfig.DEFAULT)
+        val validPipe = CborBytePipe(capacity = 1_024L)
+        var pos = 0
+        while (pos < validDoc.size) {
+            val step = minOf(7, validDoc.size - pos)
+            validPipe.writeBlocking(validDoc, pos, step)
+            pos += step
+        }
+        validPipe.close()
+        cbor.createParser(validPipe, true).use { p ->
+            while (p.nextTokenBlocking() != null) {
+                // Valid order over chunked pipe
+            }
+        }
+
+        val invalidPipe = CborBytePipe(capacity = 1_024L)
+        pos = 0
+        while (pos < invalidDoc.size) {
+            val step = minOf(7, invalidDoc.size - pos)
+            invalidPipe.writeBlocking(invalidDoc, pos, step)
+            pos += step
+        }
+        invalidPipe.close()
+        val pipeEx =
+            assertFailsWith<CborException> {
+                cbor.createParser(invalidPipe, true).use { p ->
+                    while (p.nextTokenBlocking() != null) {
+                        // Must fail over chunked pipe
+                    }
+                }
+            }
+        assertTrue(pipeEx.message!!.contains("Non-canonical map key order"))
+    }
+
+    private fun buildNestedMapWithByteStringKey(
+        depth: Int,
+        byteLen: Int,
+    ): ByteArray {
+        val out = ByteArrayOutputStream(depth * 2 + byteLen + 16)
+        repeat(depth) {
+            out.write(0xa1)
+        }
+        writeByteStringHeader(out, byteLen)
+        out.write(ByteArray(byteLen))
+        repeat(depth) {
+            out.write(0x00)
+        }
+        return out.toByteArray()
+    }
+
+    private fun buildNestedTwoEntryMapWithByteStringKey(
+        depth: Int,
+        byteLen: Int,
+    ): ByteArray {
+        val out = ByteArrayOutputStream(depth * 4 + byteLen + 16)
+        repeat(depth) {
+            out.write(0xa2)
+        }
+        writeByteStringHeader(out, byteLen)
+        out.write(ByteArray(byteLen))
+        repeat(depth) {
+            out.write(0x00) // first entry value
+            out.write(0xf5) // second key: true (0xf5 > 0xa2 and 0xf5 > 0x5a in CORE_DETERMINISTIC)
+            out.write(0x00) // second entry value
+        }
+        return out.toByteArray()
+    }
+
+    private fun buildNestedMapWithArrayKey(
+        depth: Int,
+        payloadBytes: Int,
+    ): ByteArray {
+        val out = ByteArrayOutputStream(depth * 2 + payloadBytes + 16)
+        repeat(depth) {
+            out.write(0xa1)
+        }
+        out.write(0x81)
+        writeByteStringHeader(out, payloadBytes)
+        out.write(ByteArray(payloadBytes))
+        repeat(depth) {
+            out.write(0x00)
+        }
+        return out.toByteArray()
+    }
+
+    private fun buildNestedTwoEntryMapWithArrayKey(
+        depth: Int,
+        payloadBytes: Int,
+        secondKey: Byte,
+    ): ByteArray =
+        buildNestedTwoEntryMapWithArrayKey(
+            depth = depth,
+            payloadBytes = payloadBytes,
+            secondKey = byteArrayOf(secondKey),
+            indefiniteInnerBytes = false,
+        )
+
+    private fun buildNestedTwoEntryMapWithArrayKey(
+        depth: Int,
+        payloadBytes: Int,
+        secondKey: ByteArray,
+        indefiniteInnerBytes: Boolean,
+    ): ByteArray {
+        val out = ByteArrayOutputStream(depth * (2 + secondKey.size + 2) + payloadBytes + 32)
+        repeat(depth) {
+            out.write(0xa2)
+        }
+        if (indefiniteInnerBytes) {
+            out.write(0x9f) // [_
+            out.write(0x5f) // (_
+            val half = payloadBytes / 2
+            writeByteStringHeader(out, half)
+            out.write(ByteArray(half))
+            writeByteStringHeader(out, payloadBytes - half)
+            out.write(ByteArray(payloadBytes - half))
+            out.write(0xff)
+            out.write(0xff)
+        } else {
+            out.write(0x81)
+            writeByteStringHeader(out, payloadBytes)
+            out.write(ByteArray(payloadBytes))
+        }
+        repeat(depth) {
+            out.write(0x00) // first entry value
+            out.write(secondKey)
+            out.write(0x00) // second entry value
+        }
+        return out.toByteArray()
+    }
+
+    private fun writeByteStringHeader(
+        out: ByteArrayOutputStream,
+        len: Int,
+    ) {
+        when {
+            len < 24 -> out.write(0x40 or len)
+            len <= 0xff -> {
+                out.write(0x58)
+                out.write(len)
+            }
+            len <= 0xffff -> {
+                out.write(0x59)
+                out.write((len ushr 8) and 0xff)
+                out.write(len and 0xff)
+            }
+            else -> {
+                out.write(0x5a)
+                out.write((len ushr 24) and 0xff)
+                out.write((len ushr 16) and 0xff)
+                out.write((len ushr 8) and 0xff)
+                out.write(len and 0xff)
+            }
+        }
+    }
+
+    private fun assertBoundedSpoolBuffers(
+        parser: CborParser,
+        maxBytesPerSpool: Int,
+    ) {
+        for (fieldName in listOf("sharedOrderKeySpool", "sharedCanonicalKeySpool")) {
+            val field = CborParser::class.java.getDeclaredField(fieldName)
+            field.isAccessible = true
+            val spool = field.get(parser) ?: continue
+            val bufField = spool.javaClass.getDeclaredField("buffer")
+            bufField.isAccessible = true
+            val buf = bufField.get(spool) as ByteArray
+            assertTrue(
+                buf.size <= maxBytesPerSpool,
+                "Expected $fieldName buffer <= $maxBytesPerSpool bytes, got ${buf.size}",
+            )
+        }
+    }
 }
