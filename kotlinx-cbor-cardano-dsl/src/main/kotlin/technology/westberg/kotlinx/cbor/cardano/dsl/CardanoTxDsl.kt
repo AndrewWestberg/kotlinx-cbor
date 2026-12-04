@@ -57,12 +57,11 @@ public class CardanoTxInputSetBuilder internal constructor() {
     }
 
     /**
-     * Adds a [CardanoTxInput] from a 32-byte [txId] and non-negative output [index].
+     * Adds a [CardanoTxInput] from a 32-byte [txId] and unsigned 32-bit output [index] (`0..4_294_967_295`).
      *
      * @param txId 32-byte transaction hash.
-     * @param index Non-negative output index.
-     * @throws IllegalArgumentException If [index] is negative.
-     * @throws CborException If `txId.size != 32`.
+     * @param index Unsigned 32-bit output index (`0` through `4_294_967_295`).
+     * @throws CborException If `txId.size != 32` or [index] is outside `0..4_294_967_295`.
      */
     @Throws(CborException::class)
     public fun input(
@@ -73,11 +72,11 @@ public class CardanoTxInputSetBuilder internal constructor() {
     }
 
     /**
-     * Adds a [CardanoTxInput] from a 32-byte [txId] and unsigned 64-bit output [index].
+     * Adds a [CardanoTxInput] from a 32-byte [txId] and unsigned 32-bit output [index] (`0..4_294_967_295`).
      *
      * @param txId 32-byte transaction hash.
-     * @param index Unsigned 64-bit output index.
-     * @throws CborException If `txId.size != 32`.
+     * @param index Unsigned 32-bit output index (`0u` through `4_294_967_295u`).
+     * @throws CborException If `txId.size != 32` or [index] exceeds `4_294_967_295u`.
      */
     @JvmSynthetic
     @Throws(CborException::class)
@@ -107,12 +106,12 @@ public class CardanoTxInputSetBuilder internal constructor() {
     }
 
     /**
-     * Adds a [CardanoTxInput] from a 64-character hex [txIdHex] and unsigned 64-bit output [index].
+     * Adds a [CardanoTxInput] from a 64-character hex [txIdHex] and unsigned 32-bit output [index] (`0..4_294_967_295`).
      *
      * @param txIdHex 64-character hexadecimal transaction hash.
-     * @param index Unsigned 64-bit output index.
+     * @param index Unsigned 32-bit output index (`0u` through `4_294_967_295u`).
      * @throws IllegalArgumentException If [txIdHex] is not valid hexadecimal.
-     * @throws CborException If the decoded hash is not 32 bytes.
+     * @throws CborException If the decoded hash is not 32 bytes or [index] exceeds `4_294_967_295u`.
      */
     @OptIn(ExperimentalStdlibApi::class)
     @JvmSynthetic
@@ -125,12 +124,12 @@ public class CardanoTxInputSetBuilder internal constructor() {
     }
 
     /**
-     * Adds a [CardanoTxInput] from a 64-character hex [txIdHex] and non-negative output [index].
+     * Adds a [CardanoTxInput] from a 64-character hex [txIdHex] and unsigned 32-bit output [index] (`0..4_294_967_295`).
      *
      * @param txIdHex 64-character hexadecimal transaction hash.
-     * @param index Non-negative output index.
-     * @throws IllegalArgumentException If [txIdHex] is not valid hexadecimal or [index] is negative.
-     * @throws CborException If the decoded hash is not 32 bytes.
+     * @param index Unsigned 32-bit output index (`0` through `4_294_967_295`).
+     * @throws IllegalArgumentException If [txIdHex] is not valid hexadecimal.
+     * @throws CborException If the decoded hash is not 32 bytes or [index] is outside `0..4_294_967_295`.
      */
     @OptIn(ExperimentalStdlibApi::class)
     @Throws(CborException::class)
@@ -349,7 +348,7 @@ private class ByteArrayKey(val bytes: ByteArray) {
 public class CardanoTxOutputBuilder internal constructor(
     private val era: CardanoEra,
     private val addressBytes: ByteArray,
-    private val lovelaceBits: Long,
+    private val lovelaceValue: BigInteger,
 ) {
     private var datumOptionValue: DatumOption? = null
     private var scriptRefValue: KeepRaw<CborDataItem>? = null
@@ -463,7 +462,7 @@ public class CardanoTxOutputBuilder internal constructor(
         val seed =
             CardanoTxOutput(
                 address = addressBytes,
-                lovelace = lovelaceBits,
+                lovelace = lovelaceValue,
                 datumOption = datumOptionValue,
                 scriptRef = scriptRefValue,
                 multiAsset = multiAssetValue,
@@ -479,7 +478,7 @@ public class CardanoTxOutputBuilder internal constructor(
         }
         return CardanoTxOutput(
             address = addressBytes,
-            lovelace = lovelaceBits,
+            lovelace = lovelaceValue,
             datumOption = datumOptionValue,
             scriptRef = scriptRefValue,
             multiAsset = multiAssetValue,
@@ -807,15 +806,15 @@ public class CardanoTxBodyBuilder internal constructor(
 ) {
     private var inputsSet: CborSet<CardanoTxInput>? = null
     private val outputsList: MutableList<CardanoTxOutput> = mutableListOf()
-    private var feeBits: Long = 0L
+    private var feeValue: BigInteger = BigInteger.ZERO
     private var ttlBits: Long? = null
     private var validityIntervalStartBits: Long? = null
     private var scriptDataHashBytes: ByteArray? = null
     private var collateralInputsSet: CborSet<CardanoTxInput>? = null
     private var requiredSignersSet: CborSet<String>? = null
     private var referenceInputsSet: CborSet<CardanoTxInput>? = null
-    private var currentTreasuryValueBits: Long? = null
-    private var treasuryDonationBits: Long? = null
+    private var currentTreasuryValue: BigInteger? = null
+    private var treasuryDonationValue: BigInteger? = null
     private var governanceThresholdValue: UnitInterval? = null
     private var guardsSet: CborSet<CardanoCredential>? = null
     private var subTransactionsSet: CborSet<KeepRaw<DijkstraSubTransaction>>? = null
@@ -854,6 +853,27 @@ public class CardanoTxBodyBuilder internal constructor(
     }
 
     /**
+     * Appends a [CardanoTxOutput] paying unsigned 64-bit [lovelace] (`0..2^64 - 1`) to [address], optionally configured by [block].
+     *
+     * @param address Raw Cardano address bytes.
+     * @param lovelace Unsigned 64-bit coin amount in lovelace (`0` through `2^64 - 1`).
+     * @param block Optional builder lambda attaching datum, reference script, or multi-asset bundle.
+     * @throws CborException If [lovelace] is outside `0..2^64 - 1` or any nested output field is invalid.
+     */
+    @JvmOverloads
+    @Throws(CborException::class)
+    public fun output(
+        address: ByteArray,
+        lovelace: BigInteger,
+        block: CardanoTxOutputBuilder.() -> Unit = {},
+    ) {
+        val validated = dslValidateCoinBigInt(lovelace, "CardanoTxOutput.lovelace")
+        val builder = CardanoTxOutputBuilder(era, address.copyOf(), validated)
+        builder.block()
+        outputsList.add(builder.build())
+    }
+
+    /**
      * Appends a [CardanoTxOutput] paying unsigned 64-bit [lovelace] to [address], optionally configured by [block].
      *
      * @param address Raw Cardano address bytes.
@@ -867,20 +887,15 @@ public class CardanoTxBodyBuilder internal constructor(
         address: ByteArray,
         lovelace: ULong,
         block: CardanoTxOutputBuilder.() -> Unit = {},
-    ) {
-        val builder = CardanoTxOutputBuilder(era, address.copyOf(), lovelace.toLong())
-        builder.block()
-        outputsList.add(builder.build())
-    }
+    ): Unit = output(address, dslUlongToBigInt(lovelace), block)
 
     /**
      * Appends a [CardanoTxOutput] paying non-negative signed 64-bit [lovelace] to [address], optionally configured by [block].
      *
      * @param address Raw Cardano address bytes.
-     * @param lovelace Non-negative coin amount in lovelace.
+     * @param lovelace Non-negative coin amount in lovelace (`0..Long.MAX_VALUE`).
      * @param block Optional builder lambda attaching datum, reference script, or multi-asset bundle.
-     * @throws IllegalArgumentException If [lovelace] is negative.
-     * @throws CborException If any nested output field is invalid.
+     * @throws CborException If [lovelace] is negative or any nested output field is invalid.
      */
     @JvmOverloads
     @Throws(CborException::class)
@@ -889,9 +904,30 @@ public class CardanoTxBodyBuilder internal constructor(
         lovelace: Long,
         block: CardanoTxOutputBuilder.() -> Unit = {},
     ) {
-        require(lovelace >= 0L) { "CardanoTxOutput lovelace must be non-negative, got $lovelace" }
-        output(address, lovelace.toULong(), block)
+        if (lovelace < 0L) {
+            throw CborException("CardanoTxOutput lovelace must be non-negative, got $lovelace")
+        }
+        output(address, BigInteger.valueOf(lovelace), block)
     }
+
+    /**
+     * Appends a [CardanoTxOutput] paying unsigned 64-bit [lovelace] (`0..2^64 - 1`) to hex-encoded [addressHex],
+     * optionally configured by [block].
+     *
+     * @param addressHex Even-length hexadecimal Cardano address bytes.
+     * @param lovelace Unsigned 64-bit coin amount in lovelace (`0` through `2^64 - 1`).
+     * @param block Optional builder lambda attaching datum, reference script, or multi-asset bundle.
+     * @throws IllegalArgumentException If [addressHex] is not valid hexadecimal.
+     * @throws CborException If [lovelace] is outside `0..2^64 - 1` or any nested output field is invalid.
+     */
+    @OptIn(ExperimentalStdlibApi::class)
+    @JvmOverloads
+    @Throws(CborException::class)
+    public fun output(
+        addressHex: String,
+        lovelace: BigInteger,
+        block: CardanoTxOutputBuilder.() -> Unit = {},
+    ): Unit = output(addressHex.hexToByteArray(), lovelace, block)
 
     /**
      * Appends a [CardanoTxOutput] paying unsigned 64-bit [lovelace] to hex-encoded [addressHex], optionally configured by [block].
@@ -915,10 +951,10 @@ public class CardanoTxBodyBuilder internal constructor(
      * Appends a [CardanoTxOutput] paying non-negative signed 64-bit [lovelace] to hex-encoded [addressHex], optionally configured by [block].
      *
      * @param addressHex Even-length hexadecimal Cardano address bytes.
-     * @param lovelace Non-negative coin amount in lovelace.
+     * @param lovelace Non-negative coin amount in lovelace (`0..Long.MAX_VALUE`).
      * @param block Optional builder lambda attaching datum, reference script, or multi-asset bundle.
-     * @throws IllegalArgumentException If [addressHex] is not valid hexadecimal or [lovelace] is negative.
-     * @throws CborException If any nested output field is invalid.
+     * @throws IllegalArgumentException If [addressHex] is not valid hexadecimal.
+     * @throws CborException If [lovelace] is negative or any nested output field is invalid.
      */
     @OptIn(ExperimentalStdlibApi::class)
     @JvmOverloads
@@ -930,24 +966,49 @@ public class CardanoTxBodyBuilder internal constructor(
     ): Unit = output(addressHex.hexToByteArray(), lovelace, block)
 
     /**
+     * Sets the transaction `fee` in unsigned 64-bit [lovelace] (`0..2^64 - 1`, key `2`).
+     *
+     * @param lovelace Unsigned 64-bit fee in lovelace (`0` through `2^64 - 1`).
+     * @throws CborException If [lovelace] is negative or exceeds `2^64 - 1`.
+     */
+    @Throws(CborException::class)
+    public fun fee(lovelace: BigInteger) {
+        feeValue = dslValidateCoinBigInt(lovelace, "Transaction fee")
+    }
+
+    /**
      * Sets the transaction `fee` in unsigned 64-bit [lovelace] (key `2`).
      *
      * @param lovelace Unsigned 64-bit fee in lovelace.
      */
     @JvmSynthetic
     public fun fee(lovelace: ULong) {
-        feeBits = lovelace.toLong()
+        feeValue = dslUlongToBigInt(lovelace)
     }
 
     /**
      * Sets the transaction `fee` in non-negative signed 64-bit [lovelace] (key `2`).
      *
-     * @param lovelace Non-negative fee in lovelace.
-     * @throws IllegalArgumentException If [lovelace] is negative.
+     * @param lovelace Non-negative fee in lovelace (`0..Long.MAX_VALUE`).
+     * @throws CborException If [lovelace] is negative.
      */
+    @Throws(CborException::class)
     public fun fee(lovelace: Long) {
-        require(lovelace >= 0L) { "Transaction fee must be non-negative, got $lovelace" }
-        feeBits = lovelace
+        if (lovelace < 0L) {
+            throw CborException("Transaction fee must be non-negative, got $lovelace")
+        }
+        feeValue = BigInteger.valueOf(lovelace)
+    }
+
+    /**
+     * Sets the upper validity `ttl` slot (key `3`) from unsigned 64-bit [slot] (`0..2^64 - 1`).
+     *
+     * @param slot Unsigned 64-bit time-to-live slot number (`0` through `2^64 - 1`).
+     * @throws CborException If [slot] is negative or exceeds `2^64 - 1`.
+     */
+    @Throws(CborException::class)
+    public fun ttl(slot: BigInteger) {
+        ttlBits = dslValidateCoinBigInt(slot, "Transaction ttl slot").toLong()
     }
 
     /**
@@ -963,12 +1024,26 @@ public class CardanoTxBodyBuilder internal constructor(
     /**
      * Sets the upper validity `ttl` slot (key `3`) from non-negative signed 64-bit [slot].
      *
-     * @param slot Non-negative time-to-live slot number.
-     * @throws IllegalArgumentException If [slot] is negative.
+     * @param slot Non-negative time-to-live slot number (`0..Long.MAX_VALUE`).
+     * @throws CborException If [slot] is negative.
      */
+    @Throws(CborException::class)
     public fun ttl(slot: Long) {
-        require(slot >= 0L) { "Transaction ttl slot must be non-negative, got $slot" }
+        if (slot < 0L) {
+            throw CborException("Transaction ttl slot must be non-negative, got $slot")
+        }
         ttlBits = slot
+    }
+
+    /**
+     * Sets `validity_interval_start` (key `8`) from unsigned 64-bit [slot] (`0..2^64 - 1`).
+     *
+     * @param slot Unsigned 64-bit validity start slot number (`0` through `2^64 - 1`).
+     * @throws CborException If [slot] is negative or exceeds `2^64 - 1`.
+     */
+    @Throws(CborException::class)
+    public fun validityIntervalStart(slot: BigInteger) {
+        validityIntervalStartBits = dslValidateCoinBigInt(slot, "Transaction validityIntervalStart slot").toLong()
     }
 
     /**
@@ -984,11 +1059,14 @@ public class CardanoTxBodyBuilder internal constructor(
     /**
      * Sets `validity_interval_start` (key `8`) from non-negative signed 64-bit [slot].
      *
-     * @param slot Non-negative validity start slot number.
-     * @throws IllegalArgumentException If [slot] is negative.
+     * @param slot Non-negative validity start slot number (`0..Long.MAX_VALUE`).
+     * @throws CborException If [slot] is negative.
      */
+    @Throws(CborException::class)
     public fun validityIntervalStart(slot: Long) {
-        require(slot >= 0L) { "Transaction validityIntervalStart slot must be non-negative, got $slot" }
+        if (slot < 0L) {
+            throw CborException("Transaction validityIntervalStart slot must be non-negative, got $slot")
+        }
         validityIntervalStartBits = slot
     }
 
@@ -1072,14 +1150,28 @@ public class CardanoTxBodyBuilder internal constructor(
     }
 
     /**
+     * Sets `current_treasury_value` (key `21`) in unsigned 64-bit [lovelace] (`0..2^64 - 1`).
+     *
+     * @param lovelace Unsigned 64-bit current treasury value in lovelace (`0` through `2^64 - 1`).
+     * @throws CborException If [lovelace] is negative or exceeds `2^64 - 1`.
+     */
+    @Throws(CborException::class)
+    public fun currentTreasuryValue(lovelace: BigInteger) {
+        currentTreasuryValue = dslValidateCoinBigInt(lovelace, "currentTreasuryValue")
+    }
+
+    /**
      * Sets `current_treasury_value` (key `21`) in non-negative signed 64-bit [lovelace].
      *
-     * @param lovelace Non-negative current treasury value in lovelace.
-     * @throws IllegalArgumentException If [lovelace] is negative.
+     * @param lovelace Non-negative current treasury value in lovelace (`0..Long.MAX_VALUE`).
+     * @throws CborException If [lovelace] is negative.
      */
+    @Throws(CborException::class)
     public fun currentTreasuryValue(lovelace: Long) {
-        require(lovelace >= 0L) { "currentTreasuryValue must be non-negative, got $lovelace" }
-        currentTreasuryValueBits = lovelace
+        if (lovelace < 0L) {
+            throw CborException("currentTreasuryValue must be non-negative, got $lovelace")
+        }
+        currentTreasuryValue = BigInteger.valueOf(lovelace)
     }
 
     /**
@@ -1089,30 +1181,50 @@ public class CardanoTxBodyBuilder internal constructor(
      */
     @JvmSynthetic
     public fun currentTreasuryValue(lovelace: ULong) {
-        currentTreasuryValueBits = lovelace.toLong()
+        currentTreasuryValue = dslUlongToBigInt(lovelace)
+    }
+
+    /**
+     * Sets `treasury_donation` (key `22`) in positive unsigned 64-bit [lovelace] (`1..2^64 - 1`).
+     *
+     * @param lovelace Positive unsigned 64-bit treasury donation in lovelace (`1` through `2^64 - 1`).
+     * @throws CborException If [lovelace] is non-positive or exceeds `2^64 - 1`.
+     */
+    @Throws(CborException::class)
+    public fun treasuryDonation(lovelace: BigInteger) {
+        if (lovelace <= BigInteger.ZERO || lovelace > CborInteger.MAX_VALUE) {
+            throw CborException("treasuryDonation must be in 1..2^64-1, got $lovelace")
+        }
+        treasuryDonationValue = lovelace
     }
 
     /**
      * Sets `treasury_donation` (key `22`) in positive signed 64-bit [lovelace].
      *
-     * @param lovelace Positive treasury donation in lovelace (`> 0`).
-     * @throws IllegalArgumentException If [lovelace] is non-positive.
+     * @param lovelace Positive treasury donation in lovelace (`1..Long.MAX_VALUE`).
+     * @throws CborException If [lovelace] is non-positive.
      */
+    @Throws(CborException::class)
     public fun treasuryDonation(lovelace: Long) {
-        require(lovelace > 0L) { "treasuryDonation must be strictly positive (> 0), got $lovelace" }
-        treasuryDonationBits = lovelace
+        if (lovelace <= 0L) {
+            throw CborException("treasuryDonation must be strictly positive (> 0), got $lovelace")
+        }
+        treasuryDonationValue = BigInteger.valueOf(lovelace)
     }
 
     /**
      * Sets `treasury_donation` (key `22`) in positive unsigned 64-bit [lovelace].
      *
      * @param lovelace Positive unsigned 64-bit treasury donation in lovelace (`> 0u`).
-     * @throws IllegalArgumentException If `lovelace == 0uL`.
+     * @throws CborException If `lovelace == 0uL`.
      */
     @JvmSynthetic
+    @Throws(CborException::class)
     public fun treasuryDonation(lovelace: ULong) {
-        require(lovelace > 0uL) { "treasuryDonation must be strictly positive (> 0)" }
-        treasuryDonationBits = lovelace.toLong()
+        if (lovelace == 0uL) {
+            throw CborException("treasuryDonation must be strictly positive (> 0)")
+        }
+        treasuryDonationValue = dslUlongToBigInt(lovelace)
     }
 
     /**
@@ -1272,15 +1384,15 @@ public class CardanoTxBodyBuilder internal constructor(
                 era = era,
                 inputs = resolvedInputs,
                 outputs = outputsList.toList(),
-                fee = feeBits,
+                fee = feeValue,
                 ttl = ttlBits,
                 validityIntervalStart = validityIntervalStartBits,
                 scriptDataHash = scriptDataHashBytes,
                 collateralInputs = collateralInputsSet,
                 requiredSigners = requiredSignersSet,
                 referenceInputs = referenceInputsSet,
-                currentTreasuryValue = currentTreasuryValueBits,
-                treasuryDonation = treasuryDonationBits,
+                currentTreasuryValue = currentTreasuryValue,
+                treasuryDonation = treasuryDonationValue,
                 governanceThreshold = governanceThresholdValue,
                 guards = guardsSet,
                 subTransactions = subTransactionsSet,
@@ -1303,15 +1415,15 @@ public class CardanoTxBodyBuilder internal constructor(
             era = era,
             inputs = resolvedInputs,
             outputs = outputsList.toList(),
-            fee = feeBits,
+            fee = feeValue,
             ttl = ttlBits,
             validityIntervalStart = validityIntervalStartBits,
             scriptDataHash = scriptDataHashBytes,
             collateralInputs = collateralInputsSet,
             requiredSigners = requiredSignersSet,
             referenceInputs = referenceInputsSet,
-            currentTreasuryValue = currentTreasuryValueBits,
-            treasuryDonation = treasuryDonationBits,
+            currentTreasuryValue = currentTreasuryValue,
+            treasuryDonation = treasuryDonationValue,
             governanceThreshold = governanceThresholdValue,
             guards = guardsSet,
             subTransactions = subTransactionsSet,
@@ -1322,4 +1434,21 @@ public class CardanoTxBodyBuilder internal constructor(
             rawFields = completeRawFields,
         )
     }
+}
+
+private fun dslUlongToBigInt(u64: ULong): BigInteger =
+    if (u64 <= Long.MAX_VALUE.toULong()) {
+        BigInteger.valueOf(u64.toLong())
+    } else {
+        BigInteger.valueOf(u64.toLong() and Long.MAX_VALUE).setBit(63)
+    }
+
+private fun dslValidateCoinBigInt(
+    value: BigInteger,
+    context: String,
+): BigInteger {
+    if (value < BigInteger.ZERO || value > CborInteger.MAX_VALUE) {
+        throw CborException("$context must be in 0..2^64-1, got $value")
+    }
+    return value
 }
