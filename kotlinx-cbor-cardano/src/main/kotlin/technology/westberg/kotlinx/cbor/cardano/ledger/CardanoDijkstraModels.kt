@@ -2865,7 +2865,8 @@ public data class CardanoRedeemer(
                         throw CborException("$era redeemers map must be non-empty")
                     }
                     val seenPointers = HashSet<Pair<RedeemerTag, Long>>(map.size)
-                    map.entries.map { (keyItem, valItem) ->
+                    map.entryPairs.map { (keyItem, valItem) ->
+                        requireNoDuplicateMapKeysDeepForEra(keyItem, era, "redeemer_key")
                         val keyArr = requireArray(keyItem, "redeemer_key", minSize = 2, maxSize = 2)
                         val rTag = RedeemerTag.fromTagId(requireUint(keyArr[0], "redeemer.tag").toInt(), era)
                         val rIdx = requireUint32(keyArr[1], "redeemer.index")
@@ -2874,6 +2875,7 @@ public data class CardanoRedeemer(
                         }
                         val valArr = requireArray(valItem, "redeemer_value", minSize = 2, maxSize = 2)
                         val pData = PlutusData.fromDataItem(valArr[0], era)
+                        requireNoDuplicateMapKeysDeepForEra(valArr[1], era, "redeemer.ex_units")
                         val units = ExUnits.fromDataItem(valArr[1])
                         CardanoRedeemer(rTag, rIdx, pData, units)
                     }
@@ -3225,6 +3227,19 @@ public class CardanoWitnessSet
             ): CardanoWitnessSet {
                 val map = requireMap(item, "$era transaction_witness_set")
                 requireNoDuplicateMapEntriesForEra(map, era, "transaction_witness_set")
+                if (era.decoderConfig.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.REJECT) {
+                    for ((k, v) in map.entryPairs) {
+                        requireNoDuplicateMapKeysDeepForEra(k, era, "transaction_witness_set.key")
+                        val isPlutusWitnessField =
+                            k is CborInteger &&
+                                k.tag == null &&
+                                k.majorType == technology.westberg.kotlinx.cbor.model.CborMajorType.POSITIVE_INTEGER &&
+                                (k.ulongValue == 4uL || k.ulongValue == 5uL)
+                        if (!isPlutusWitnessField) {
+                            requireNoDuplicateMapKeysDeepForEra(v, era, "transaction_witness_set[$k]")
+                        }
+                    }
+                }
                 val enforceNonEmpty = era >= CardanoEra.CONWAY
 
                 val vkeyWitsCount =
@@ -3420,11 +3435,10 @@ public class CardanoAuxiliaryData
                         throw CborException("Unexpected CBOR tag on auxiliary_data: $tag (expected #6.259)")
                     }
                     val map = item as? CborMap ?: throw CborException("auxiliary_data_map (#6.259) must wrap a CBOR map")
-                    requireNoDuplicateMapEntriesForEra(map, era, "auxiliary_data_map")
+                    requireNoDuplicateMapKeysDeepForEra(map, era, "auxiliary_data_map")
                     val meta =
                         map[CborInteger(0)]?.let {
                             val rawMeta = requireMap(it, "auxiliary_data_map.metadata")
-                            requireNoDuplicateMapEntriesForEra(rawMeta, era, "auxiliary_data_map.metadata")
                             Cbor.detachRawSlice(rawMeta)
                         }
                     val native =
@@ -3447,17 +3461,17 @@ public class CardanoAuxiliaryData
                 }
                 return when (item) {
                     is CborMap -> {
-                        requireNoDuplicateMapEntriesForEra(item, era, "auxiliary_data.metadata")
+                        requireNoDuplicateMapKeysDeepForEra(item, era, "auxiliary_data.metadata")
                         CardanoAuxiliaryData(metadata = Cbor.detachRawSlice(item))
                     }
                     is CborArray -> {
                         val arr = requireArray(item, "auxiliary_data_array", minSize = 2, maxSize = 2)
+                        requireNoDuplicateMapKeysDeepForEra(arr, era, "auxiliary_data_array")
                         val meta =
                             if (isCborNull(arr[0])) {
                                 null
                             } else {
                                 val rawMeta = requireMap(arr[0], "auxiliary_data_array[0]")
-                                requireNoDuplicateMapEntriesForEra(rawMeta, era, "auxiliary_data_array.metadata")
                                 Cbor.detachRawSlice(rawMeta)
                             }
                         val native = requireArray(arr[1], "auxiliary_data_array[1]").map { CardanoNativeScript.fromDataItem(it, era) }
@@ -3729,6 +3743,17 @@ public class DijkstraSubTxBody private constructor(
         public fun fromDataItem(item: CborDataItem): DijkstraSubTxBody {
             val map = requireMap(item, "Dijkstra sub_transaction_body")
             requireNoDuplicateMapEntriesForEra(map, CardanoEra.DIJKSTRA, "sub_transaction_body")
+            for ((k, v) in map.entryPairs) {
+                requireNoDuplicateMapKeysDeepForEra(k, CardanoEra.DIJKSTRA, "sub_transaction_body.key")
+                val isPlutusBearingField =
+                    k is CborInteger &&
+                        k.tag == null &&
+                        k.majorType == technology.westberg.kotlinx.cbor.model.CborMajorType.POSITIVE_INTEGER &&
+                        (k.ulongValue == 1uL || k.ulongValue == 24uL)
+                if (!isPlutusBearingField) {
+                    requireNoDuplicateMapKeysDeepForEra(v, CardanoEra.DIJKSTRA, "sub_transaction_body[$k]")
+                }
+            }
             for (forbiddenKey in FORBIDDEN_TOP_LEVEL_KEYS) {
                 if (map.containsKey(CborInteger(forbiddenKey))) {
                     throw CborException("Dijkstra sub_transaction_body forbids top-level key $forbiddenKey")
@@ -3785,7 +3810,7 @@ public class DijkstraSubTxBody private constructor(
                 requiredTopLevelGuards = reqTopGuards,
                 directDeposits = directDeposits,
                 accountBalanceIntervals = balanceIntervals,
-                rawFields = extractRawFields(map),
+                rawFields = extractRawFields(map, era, plutusBodyFields = true),
                 trustedMarker = true,
             )
         }
@@ -4714,7 +4739,8 @@ internal fun decodeRequiredTopLevelGuards(
         throw CborException("Dijkstra required_top_level_guards ({+ credential => plutus_data / nil}) must be non-empty")
     }
     val out = LinkedHashMap<CardanoCredential, PlutusData?>(map.size)
-    for ((k, v) in map) {
+    for ((k, v) in map.entryPairs) {
+        requireNoDuplicateMapKeysDeepForEra(k, era, "required_top_level_guards.credential")
         val cred = CardanoCredential.fromDataItem(k)
         if (out.containsKey(cred)) {
             throw CborException("Duplicate credential in required_top_level_guards: $cred")
@@ -4727,12 +4753,12 @@ internal fun decodeRequiredTopLevelGuards(
 @JvmSynthetic
 internal fun decodeDirectDeposits(item: CborDataItem): Map<String, BigInteger> {
     val map = requireMap(item, "direct_deposits")
-    requireNoDuplicateMapEntriesForEra(map, CardanoEra.DIJKSTRA, "direct_deposits")
+    requireNoDuplicateMapKeysDeepForEra(map, CardanoEra.DIJKSTRA, "direct_deposits")
     if (map.isEmpty()) {
         throw CborException("Dijkstra direct_deposits ({+ reward_account => coin}) must be non-empty")
     }
     val out = LinkedHashMap<String, BigInteger>(map.size)
-    for ((k, v) in map) {
+    for ((k, v) in map.entryPairs) {
         val rewardAccountHex = requireBytes(k, "direct_deposits.rewardAccount").toHexString()
         if (out.containsKey(rewardAccountHex)) {
             throw CborException("Duplicate reward_account in direct_deposits: $rewardAccountHex")
@@ -4748,12 +4774,12 @@ internal fun decodeAccountBalanceIntervals(
     context: String,
 ): Map<String, AccountBalanceInterval> {
     val map = requireMap(item, context)
-    requireNoDuplicateMapEntriesForEra(map, CardanoEra.DIJKSTRA, context)
+    requireNoDuplicateMapKeysDeepForEra(map, CardanoEra.DIJKSTRA, context)
     if (map.isEmpty()) {
         throw CborException("Dijkstra $context ({+ reward_account => account_balance_interval}) must be non-empty")
     }
     val out = LinkedHashMap<String, AccountBalanceInterval>(map.size)
-    for ((k, v) in map) {
+    for ((k, v) in map.entryPairs) {
         val rewardAccountHex = requireBytes(k, "$context.rewardAccount").toHexString()
         if (out.containsKey(rewardAccountHex)) {
             throw CborException("Duplicate reward_account in $context: $rewardAccountHex")
