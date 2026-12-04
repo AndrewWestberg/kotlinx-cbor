@@ -175,9 +175,9 @@ public fun CardanoTxOutput.toDataItem(era: CardanoEra = CardanoEra.CONWAY): Cbor
     val multiAssetMap = multiAsset
     val amountItem: CborDataItem =
         if (multiAssetMap != null) {
-            CborArray(mutableListOf(CborInteger(lovelaceU64), multiAssetMap))
+            CborArray(mutableListOf(CborInteger(lovelace), multiAssetMap))
         } else {
-            CborInteger(lovelaceU64)
+            CborInteger(lovelace)
         }
     val datum = datumOption
     val ref = scriptRef
@@ -262,7 +262,7 @@ public fun CardanoTxBody.toDataItem(era: CardanoEra = this.era): CborDataItem {
             CborArray(
                 outputs.mapTo(ArrayList<CborDataItem>(outputs.size)) { out ->
                     val addrItem = Cbor.decodeFull(out.address(), CardanoEra.BYRON.decoderConfig)
-                    CborArray(mutableListOf<CborDataItem>(addrItem, CborInteger(out.lovelaceU64)))
+                    CborArray(mutableListOf<CborDataItem>(addrItem, CborInteger(out.lovelace)))
                 },
             )
         return CborArray(mutableListOf<CborDataItem>(byronInputs, byronOutputs, CborMap()))
@@ -294,9 +294,9 @@ public fun CardanoTxBody.toDataItem(era: CardanoEra = this.era): CborDataItem {
     orderedEntries[0L] =
         inputs.toDataItem(era, includeTag258 = inputs.hasTag258 && era.allowSetTag258) { it.toDataItem() }
     orderedEntries[1L] = CborArray(outputs.mapTo(ArrayList(outputs.size)) { it.toDataItem(era) })
-    orderedEntries[2L] = CborInteger(feeU64)
-    ttlU64?.let { orderedEntries[3L] = CborInteger(it) }
-    validityIntervalStartU64?.let { orderedEntries[8L] = CborInteger(it) }
+    orderedEntries[2L] = CborInteger(fee)
+    ttlValue?.let { orderedEntries[3L] = CborInteger(it) }
+    validityIntervalStartValue?.let { orderedEntries[8L] = CborInteger(it) }
     scriptDataHash()?.let { orderedEntries[11L] = CborByteString(LongByteBuffer.wrap(it)) }
     collateralInputs?.let { set ->
         orderedEntries[13L] =
@@ -335,9 +335,9 @@ public fun CardanoTxBody.toDataItem(era: CardanoEra = this.era): CborDataItem {
             )
         orderedEntries[20L] = CborArray(mutableListOf(proposal))
     }
-    currentTreasuryValueU64?.let { orderedEntries[21L] = CborInteger(it) }
-    treasuryDonationU64?.let { donation ->
-        if (donation == 0uL) {
+    currentTreasuryValue?.let { orderedEntries[21L] = CborInteger(it) }
+    treasuryDonation?.let { donation ->
+        if (donation <= BigInteger.ZERO) {
             throw CborException("transaction_body.treasury_donation (key 22) must be strictly positive (> 0)")
         }
         orderedEntries[22L] = CborInteger(donation)
