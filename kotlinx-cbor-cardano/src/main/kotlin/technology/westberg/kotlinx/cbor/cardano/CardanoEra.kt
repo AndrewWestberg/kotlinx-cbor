@@ -19,6 +19,7 @@ import technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy
  * @property supportsPlutus Whether this era supports Plutus scripts and [PlutusData].
  * @property maxPlutusVersion Highest Plutus language version supported in this era (`0` when unsupported, `1` in [ALONZO] through `4` in [DIJKSTRA]).
  * @property allowSetTag258 Whether decoding a [CborSet] in this era permits CBOR Tag `258` (`#6.258`).
+ * @property requireDefiniteTag24Bytes Whether embedded CBOR Tag `24` (`#6.24`) payloads in this era require a definite-length outer byte string.
  */
 public enum class CardanoEra(
     public val eraId: Int,
@@ -31,6 +32,7 @@ public enum class CardanoEra(
     public val supportsPlutus: Boolean,
     public val maxPlutusVersion: Int,
     public val allowSetTag258: Boolean = true,
+    public val requireDefiniteTag24Bytes: Boolean = false,
 ) {
     /**
      * Byron era (era ID `0`) with [DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST], [CborEncoderConfig.DEFAULT],
@@ -163,6 +165,7 @@ public enum class CardanoEra(
         supportsPlutus = true,
         maxPlutusVersion = 3,
         allowSetTag258 = true,
+        requireDefiniteTag24Bytes = true,
     ),
 
     /**

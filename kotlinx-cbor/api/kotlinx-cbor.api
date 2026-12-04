@@ -76,6 +76,7 @@ public final class technology/westberg/kotlinx/cbor/Cbor {
 	public static final fun decodeLazyFull ([BII)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
 	public static final fun decodeLazyFull ([BIILtechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
 	public static final fun decodeLazyFull ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final synthetic fun decodeLazyFull ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Z)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
 	public static synthetic fun decodeLazyFull$default (Ljava/nio/ByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
 	public static synthetic fun decodeLazyFull$default (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
 	public static synthetic fun decodeLazyFull$default ([BIILtechnology/westberg/kotlinx/cbor/CborDecoderConfig;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
@@ -594,6 +595,8 @@ public final class technology/westberg/kotlinx/cbor/CborParser : java/io/Closeab
 	public final fun asTokenFlow ()Lkotlinx/coroutines/flow/Flow;
 	public fun close ()V
 	public final fun containerPath ()Ljava/lang/String;
+	public final synthetic fun enterPermissiveMapKeySubtree ()I
+	public final synthetic fun exitPermissiveMapKeySubtree (I)V
 	public static final fun fromBuffer (Ljava/nio/ByteBuffer;)Ltechnology/westberg/kotlinx/cbor/CborParser;
 	public static final fun fromBuffer (Ljava/nio/ByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/CborParser;
 	public static final fun fromBuffer (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/CborParser;
@@ -1174,7 +1177,8 @@ public final class technology/westberg/kotlinx/cbor/model/CborBignum {
 	public static final fun encodeChunked (Ljava/math/BigInteger;I)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
 	public static final fun encodeChunked (Ljava/math/BigInteger;ILtechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
 	public static final fun encodeChunked (Ljava/math/BigInteger;ILtechnology/westberg/kotlinx/cbor/model/CborTag;Z)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
-	public static synthetic fun encodeChunked$default (Ljava/math/BigInteger;ILtechnology/westberg/kotlinx/cbor/model/CborTag;ZILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static final fun encodeChunked (Ljava/math/BigInteger;ILtechnology/westberg/kotlinx/cbor/model/CborTag;ZZ)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public static synthetic fun encodeChunked$default (Ljava/math/BigInteger;ILtechnology/westberg/kotlinx/cbor/model/CborTag;ZZILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
 	public static final fun isBignum (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Z
 }
 
@@ -1191,7 +1195,8 @@ public final class technology/westberg/kotlinx/cbor/model/CborByteString : techn
 	public fun <init> (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Z)V
 	public fun <init> (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlinx/coroutines/flow/Flow;)V
 	public fun <init> (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlinx/coroutines/flow/Flow;Ljava/util/List;)V
-	public synthetic fun <init> (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlinx/coroutines/flow/Flow;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlinx/coroutines/flow/Flow;Ljava/util/List;Z)V
+	public synthetic fun <init> (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlinx/coroutines/flow/Flow;Ljava/util/List;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun <init> ([B)V
 	public fun <init> ([BLtechnology/westberg/kotlinx/cbor/model/CborTag;)V
 	public synthetic fun <init> ([BLtechnology/westberg/kotlinx/cbor/model/CborTag;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
@@ -1203,6 +1208,7 @@ public final class technology/westberg/kotlinx/cbor/model/CborByteString : techn
 	public final fun getChunked ()Z
 	public final fun getChunks ()Ljava/util/List;
 	public final fun getLongByteBuffer ()Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;
+	public final fun getPreserveChunkedFraming ()Z
 	public fun hashCode ()I
 	public final fun toByteArray ()[B
 	public final fun toLongByteBuffer ()Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;
@@ -1526,8 +1532,11 @@ public final class technology/westberg/kotlinx/cbor/model/CborMap : technology/w
 	public fun <init> (Ljava/util/Map;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Z)V
 	public fun <init> (Ljava/util/Map;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlinx/coroutines/flow/Flow;)V
 	public fun <init> (Ljava/util/Map;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlinx/coroutines/flow/Flow;Z)V
-	public synthetic fun <init> (Ljava/util/Map;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlinx/coroutines/flow/Flow;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/util/Map;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlinx/coroutines/flow/Flow;ZZ)V
+	public synthetic fun <init> (Ljava/util/Map;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZLkotlinx/coroutines/flow/Flow;ZZILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun <init> (Ljava/util/Map;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZZ)V
+	public fun <init> (Ljava/util/Map;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZZZ)V
+	public synthetic fun <init> (Ljava/util/Map;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZZZILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun asLooseKeyMap ()Ljava/util/Map;
 	public fun clear ()V
 	public final fun containsKey (I)Z
@@ -1549,6 +1558,7 @@ public final class technology/westberg/kotlinx/cbor/model/CborMap : technology/w
 	public static final fun fromEntries (Ljava/util/List;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
 	public static final fun fromEntries (Ljava/util/List;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Z)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
 	public static final fun fromEntries (Ljava/util/List;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZZ)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public static final fun fromEntries (Ljava/util/List;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZZZ)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
 	public final fun get (I)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
 	public final fun get (J)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
 	public final fun get (Ljava/lang/Number;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
@@ -1558,6 +1568,7 @@ public final class technology/westberg/kotlinx/cbor/model/CborMap : technology/w
 	public fun get (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
 	public final synthetic fun get-VKZWuLQ (J)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
 	public final synthetic fun get-WZ4Q5Ns (I)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public final fun getAllowDuplicateKeys ()Z
 	public final fun getArray (I)Ltechnology/westberg/kotlinx/cbor/model/CborArray;
 	public final fun getArray (J)Ltechnology/westberg/kotlinx/cbor/model/CborArray;
 	public final fun getArray (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/model/CborArray;
@@ -1972,7 +1983,8 @@ public final class technology/westberg/kotlinx/cbor/model/CborMap$Companion {
 	public final fun fromEntries (Ljava/util/List;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
 	public final fun fromEntries (Ljava/util/List;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Z)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
 	public final fun fromEntries (Ljava/util/List;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZZ)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
-	public static synthetic fun fromEntries$default (Ltechnology/westberg/kotlinx/cbor/model/CborMap$Companion;Ljava/util/List;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZZILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public final fun fromEntries (Ljava/util/List;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZZZ)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
+	public static synthetic fun fromEntries$default (Ltechnology/westberg/kotlinx/cbor/model/CborMap$Companion;Ljava/util/List;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZZZILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
 	public final synthetic fun wrapExclusive (Ljava/util/Map;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZZ)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
 	public static synthetic fun wrapExclusive$default (Ltechnology/westberg/kotlinx/cbor/model/CborMap$Companion;Ljava/util/Map;Ltechnology/westberg/kotlinx/cbor/model/CborTag;ZZILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborMap;
 }

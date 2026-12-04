@@ -290,8 +290,9 @@ class DirectCardanoCodecsAndSliceLockedBridgesTest {
 
         val encodedMutated = CardanoCbor.DIJKSTRA.encodeToByteArray(itemA)
         val expectedUntouchedChunkedPrefix = PlutusData.bytesOf(rawChunkedBytes).encodeToByteArray()
-        // Outer definite 2-element array 0x82 followed immediately by untouched 64+36 chunked byte string!
-        assertEquals(0x82.toByte(), encodedMutated[0])
+        // Outer indefinite Plutus list 0x9f ... 0xff is preserved even after mutating nested child, followed immediately by untouched 64+36 chunked byte string!
+        assertEquals(0x9f.toByte(), encodedMutated[0])
+        assertEquals(0xff.toByte(), encodedMutated.last())
         assertContentEquals(
             expectedUntouchedChunkedPrefix,
             encodedMutated.copyOfRange(1, 1 + expectedUntouchedChunkedPrefix.size),

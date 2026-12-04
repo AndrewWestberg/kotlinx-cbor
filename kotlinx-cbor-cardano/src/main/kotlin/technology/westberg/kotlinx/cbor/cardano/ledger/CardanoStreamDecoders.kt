@@ -545,8 +545,17 @@ internal object CardanoStreamDecoders {
             if (resolvedOuterEra == CardanoEra.BYRON) {
                 throw CborException("Byron blocks are not supported by CardanoTransactionReader")
             }
-            if (expectedEra == CardanoEra.CONWAY || resolvedOuterEra == CardanoEra.CONWAY) {
-                throw CborException("Conway embedded CBOR (#6.24) requires a definite-length byte string")
+            if (expectedEra?.requireDefiniteTag24Bytes == true ||
+                resolvedOuterEra.requireDefiniteTag24Bytes ||
+                explicitConfig?.allowIndefiniteLength == false
+            ) {
+                throw CborException(
+                    if (explicitConfig?.allowIndefiniteLength == false) {
+                        "Indefinite-length CBOR Tag 24 (#6.24) byte string is not allowed when allowIndefiniteLength=false"
+                    } else {
+                        "${if (expectedEra?.requireDefiniteTag24Bytes == true) expectedEra else resolvedOuterEra} embedded CBOR (#6.24) requires a definite-length byte string"
+                    },
+                )
             }
             val effectiveExpectedEra =
                 if (innerHfcEra != null) {
@@ -5557,6 +5566,7 @@ internal object CardanoStreamDecoders {
         item: CborDataItem,
         era: CardanoEra,
         maxMsgBytes: Long,
+        allowIndefiniteLength: Boolean = true,
     ): ByteArray {
         val tag = item.tag
         if (tag == null || tag.ulongValue != TAG24_ULONG || tag.tag != null) {
@@ -5565,8 +5575,14 @@ internal object CardanoStreamDecoders {
         val bstr =
             item as? CborByteString
                 ?: throw CborException("CBOR Tag 24 (#6.24) must wrap a byte string, got ${item.majorType}")
-        if (bstr.chunked && era == CardanoEra.CONWAY) {
-            throw CborException("Conway embedded CBOR (#6.24) requires a definite-length byte string")
+        if (bstr.chunked && (era.requireDefiniteTag24Bytes || !allowIndefiniteLength)) {
+            throw CborException(
+                if (era.requireDefiniteTag24Bytes) {
+                    "$era embedded CBOR (#6.24) requires a definite-length byte string"
+                } else {
+                    "Indefinite-length CBOR Tag 24 (#6.24) byte string is not allowed when allowIndefiniteLength=false"
+                },
+            )
         }
         val innerLen = bstr.byteLength
         if (innerLen > maxMsgBytes) {
@@ -5584,7 +5600,7 @@ internal object CardanoStreamDecoders {
         era: CardanoEra,
     ): KeepRaw<CardanoScript> {
         val baseConfig = era.readerDecoderConfig
-        val innerBytes = extractTag24BytesFromItem(item, era, baseConfig.streamConstraints.maxDocumentBytes)
+        val innerBytes = extractTag24BytesFromItem(item, era, baseConfig.streamConstraints.maxDocumentBytes, baseConfig.allowIndefiniteLength)
         val innerConfig = KeepRaw.reduceNestingDepth(baseConfig, 1)
         return CardanoParserPool.withBorrowedParser(innerBytes, 0, innerBytes.size, innerConfig) { parser ->
             val firstTok = parser.nextTokenBlocking() ?: throw CborException("Empty embedded CardanoScript")
@@ -5640,8 +5656,9 @@ internal object CardanoStreamDecoders {
         return when (val kind = requireUint(arr[0], "DatumOption.kind").toInt()) {
             0 -> DatumOption.Hash.trusted(requireBytes(arr[1], "DatumOption.hash", expectedSize = 32))
             1 -> {
+                PlutusData.requirePlutusEra(era)
                 val maxMsgBytes = config.streamConstraints.maxDocumentBytes
-                val innerBytes = extractTag24BytesFromItem(arr[1], era, maxMsgBytes)
+                val innerBytes = extractTag24BytesFromItem(arr[1], era, maxMsgBytes, config.allowIndefiniteLength)
                 // Propagate outer nesting depth (bstr's depth inside current container + 1 for #6.24)
                 val innerConfig = KeepRaw.reduceNestingDepth(config, 2)
                 val plutus = PlutusData.decodeOwnedSlice(innerBytes, 0, innerBytes.size, innerConfig, era, maxMsgBytes)
@@ -5657,7 +5674,7 @@ internal object CardanoStreamDecoders {
         era: CardanoEra,
         config: CborDecoderConfig = era.readerDecoderConfig,
     ): KeepRaw<CborDataItem> {
-        val innerBytes = extractTag24BytesFromItem(item, era, config.streamConstraints.maxDocumentBytes)
+        val innerBytes = extractTag24BytesFromItem(item, era, config.streamConstraints.maxDocumentBytes, config.allowIndefiniteLength)
         val innerConfig = KeepRaw.reduceNestingDepth(config, 1)
         val innerItem = Cbor.decodeFull(innerBytes, innerConfig)
         return KeepRaw.trustedFromOwnedBytes(innerItem, innerBytes)
@@ -7127,8 +7144,16 @@ internal object CardanoStreamDecoders {
         if (bodyTok != CborTokenType.BYTE_STRING && bodyTok != CborTokenType.START_INDEFINITE_BYTE_STRING) {
             throw CborException("CBOR Tag 24 (#6.24) must wrap a byte string, got $bodyTok")
         }
-        if (bodyTok == CborTokenType.START_INDEFINITE_BYTE_STRING && era == CardanoEra.CONWAY) {
-            throw CborException("Conway embedded CBOR (#6.24) requires a definite-length byte string")
+        if (bodyTok == CborTokenType.START_INDEFINITE_BYTE_STRING &&
+            (era.requireDefiniteTag24Bytes || !parser.config.allowIndefiniteLength)
+        ) {
+            throw CborException(
+                if (era.requireDefiniteTag24Bytes) {
+                    "$era embedded CBOR (#6.24) requires a definite-length byte string"
+                } else {
+                    "Indefinite-length CBOR Tag 24 (#6.24) byte string is not allowed when allowIndefiniteLength=false"
+                },
+            )
         }
         if (bodyTok == CborTokenType.BYTE_STRING) {
             val innerLen = parser.currentLength
@@ -7590,8 +7615,14 @@ internal object CardanoStreamDecoders {
         val bstr =
             payload as? CborByteString
                 ?: throw CborException("CBOR Tag 24 (#6.24) must wrap a byte string, got ${payload.majorType}")
-        if (bstr.chunked && era == CardanoEra.CONWAY) {
-            throw CborException("Conway embedded CBOR (#6.24) requires a definite-length byte string")
+        if (bstr.chunked && (era.requireDefiniteTag24Bytes || !config.allowIndefiniteLength)) {
+            throw CborException(
+                if (era.requireDefiniteTag24Bytes) {
+                    "$era embedded CBOR (#6.24) requires a definite-length byte string"
+                } else {
+                    "Indefinite-length CBOR Tag 24 (#6.24) byte string is not allowed when allowIndefiniteLength=false"
+                },
+            )
         }
         return CborEmbedded.decode(bstr, config, requireTag = true)
     }

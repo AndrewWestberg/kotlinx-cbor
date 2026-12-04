@@ -1088,7 +1088,10 @@ public class CborGenerator private constructor(
         val singleTag = item.tag
         if (config.normalizeBignums && singleTag != null && !item.isRawSliceLocked) {
             CborBignum.validateNormalizableTagChain(item)
-            if (item is CborByteString && (singleTag.ulongValue == 2uL || singleTag.ulongValue == 3uL)) {
+            if (item is CborByteString &&
+                !(item.chunked && item.preserveChunkedFraming) &&
+                (singleTag.ulongValue == 2uL || singleTag.ulongValue == 3uL)
+            ) {
                 val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
                 return tryEmitNormalizedBignumNoFlush(item, singleTag, retainSlices)
             }
@@ -3312,7 +3315,10 @@ public class CborGenerator private constructor(
         val innerTag = item.tag!!
         if (config.normalizeBignums && !item.isRawSliceLocked) {
             CborBignum.validateNormalizableTagChain(item)
-            if (item is CborByteString && (innerTag.ulongValue == 2uL || innerTag.ulongValue == 3uL)) {
+            if (item is CborByteString &&
+                !(item.chunked && item.preserveChunkedFraming) &&
+                (innerTag.ulongValue == 2uL || innerTag.ulongValue == 3uL)
+            ) {
                 emitNormalizedBignumItemSync(item, innerTag)
                 return false
             }
@@ -3457,16 +3463,17 @@ public class CborGenerator private constructor(
         if (config.canonicalMode != CanonicalMode.NONE) {
             return pushCanonicalMapContainerSync(cursor, item, inMapKey, keyBit)
         }
+        val allowDuplicates = item.allowsDuplicateKeysUnder(config)
         if (!config.definiteLengthsOnly) {
             val streamingFlow = item.streamingFlowOrNull()
             if (streamingFlow != null) {
-                emitStreamingMapSync(streamingFlow, inMapKey)
+                emitStreamingMapSync(streamingFlow, inMapKey, allowDuplicates)
                 return false
             }
         }
         val rawPairs = item.internalEntryPairs()
         if (rawPairs != null) {
-            if (!config.allowDuplicateMapKeys) {
+            if (!allowDuplicates) {
                 validatePlainMapPairUniqueKeys(rawPairs, config.normalizeBignums, config.canonicalizeNaN)
             }
             if (item.chunked && !config.definiteLengthsOnly) {
@@ -3490,7 +3497,7 @@ public class CborGenerator private constructor(
         item.ensureMaterializedForRead()
         val flatKvs = item.flatKvsOrNull()
         if (flatKvs != null) {
-            if (!config.allowDuplicateMapKeys) {
+            if (!allowDuplicates) {
                 validatePlainCborMapUniqueKeysFlat(item, flatKvs, config.normalizeBignums, config.canonicalizeNaN)
             }
             val count = flatKvs.size ushr 1
@@ -3513,7 +3520,7 @@ public class CborGenerator private constructor(
             return true
         }
         val entries = item.mapStorageOrNull() ?: item.readOnlyItems()
-        if (!config.allowDuplicateMapKeys) {
+        if (!allowDuplicates) {
             validatePlainCborMapUniqueKeys(item, entries, config.normalizeBignums, config.canonicalizeNaN)
         }
         if (item.chunked && !config.definiteLengthsOnly) {
@@ -3600,7 +3607,7 @@ public class CborGenerator private constructor(
         item: CborByteString,
         retainSlices: Boolean,
     ) {
-        if (!config.definiteLengthsOnly) {
+        if (!config.definiteLengthsOnly || item.preserveChunkedFraming) {
             val streamingFlow = item.streamingFlowOrNull()
             if (streamingFlow != null) {
                 emitStreamingByteStringSync(streamingFlow, retainSlices)
@@ -3799,10 +3806,11 @@ public class CborGenerator private constructor(
     private fun emitStreamingMapSync(
         streamingFlow: Flow<Pair<CborDataItem, CborDataItem>>,
         curInMapKey: Boolean,
+        allowDuplicates: Boolean,
     ) {
         if (pos == bufferLimit) flushBufferSync()
         putByte(0xbf)
-        val seenFlowKeys = if (config.allowDuplicateMapKeys) null else HashSet<CborDataItem>()
+        val seenFlowKeys = if (allowDuplicates) null else HashSet<CborDataItem>()
         runBlocking {
             streamingFlow.collect { (k, v) ->
                 recordFlowMapKeyIfUnique(seenFlowKeys, k)
@@ -3823,8 +3831,12 @@ public class CborGenerator private constructor(
             CborBignum.validateNormalizableTagChain(key)
         }
         val checkKey =
-            if (!key.isRawSliceLocked && config.normalizeBignums && key is CborByteString &&
-                key.tag != null && (key.tag.ulongValue == 2uL || key.tag.ulongValue == 3uL)
+            if (!key.isRawSliceLocked &&
+                config.normalizeBignums &&
+                key is CborByteString &&
+                !(key.chunked && key.preserveChunkedFraming) &&
+                key.tag != null &&
+                (key.tag.ulongValue == 2uL || key.tag.ulongValue == 3uL)
             ) {
                 normalizeBignumItemForKey(key)
             } else if (!key.isRawSliceLocked && config.canonicalizeNaN && key is CborFloat && key.value.isNaN()) {
@@ -4218,7 +4230,10 @@ public class CborGenerator private constructor(
     ): Boolean {
         if (config.normalizeBignums && !item.isRawSliceLocked) {
             CborBignum.validateNormalizableTagChain(item)
-            if (item is CborByteString && (innerTag.ulongValue == 2uL || innerTag.ulongValue == 3uL)) {
+            if (item is CborByteString &&
+                !(item.chunked && item.preserveChunkedFraming) &&
+                (innerTag.ulongValue == 2uL || innerTag.ulongValue == 3uL)
+            ) {
                 return tryEmitNormalizedBignumNoFlush(item, innerTag, retainSlices)
             }
         }
@@ -4482,9 +4497,10 @@ public class CborGenerator private constructor(
             cursor.pushCanonicalMap(item, count, baseByte, baseSlot, CURSOR_KIND_CANONICAL_MAP or keyBit or preserveBit)
             return true
         }
+        val allowDuplicates = item.allowsDuplicateKeysUnder(config)
         val rawPairs = item.internalEntryPairs()
         if (rawPairs != null) {
-            if (!config.allowDuplicateMapKeys) {
+            if (!allowDuplicates) {
                 validatePlainMapPairUniqueKeys(rawPairs, config.normalizeBignums, config.canonicalizeNaN)
             }
             if (item.chunked && !config.definiteLengthsOnly) {
@@ -4505,7 +4521,7 @@ public class CborGenerator private constructor(
         }
         val flatKvs = item.flatKvsOrNull()
         if (flatKvs != null) {
-            if (!config.allowDuplicateMapKeys) {
+            if (!allowDuplicates) {
                 validatePlainCborMapUniqueKeysFlat(item, flatKvs, config.normalizeBignums, config.canonicalizeNaN)
             }
             val count = flatKvs.size ushr 1
@@ -4526,7 +4542,7 @@ public class CborGenerator private constructor(
             return true
         }
         val entries = item.mapStorageOrNull() ?: item.readOnlyItems()
-        if (!config.allowDuplicateMapKeys) {
+        if (!allowDuplicates) {
             validatePlainCborMapUniqueKeys(item, entries, config.normalizeBignums, config.canonicalizeNaN)
         }
         if (item.chunked && !config.definiteLengthsOnly) {
@@ -4662,7 +4678,10 @@ public class CborGenerator private constructor(
         val innerTag = item.tag
         if (innerTag != null && config.normalizeBignums && !item.isRawSliceLocked) {
             CborBignum.validateNormalizableTagChain(item)
-            if (item is CborByteString && (innerTag.ulongValue == 2uL || innerTag.ulongValue == 3uL)) {
+            if (item is CborByteString &&
+                !(item.chunked && item.preserveChunkedFraming) &&
+                (innerTag.ulongValue == 2uL || innerTag.ulongValue == 3uL)
+            ) {
                 emitNormalizedBignumItemSuspend(item, innerTag)
                 return
             }
@@ -4727,7 +4746,7 @@ public class CborGenerator private constructor(
             emitDefiniteBytePayloadSuspend(item)
             return
         }
-        if (!config.definiteLengthsOnly) {
+        if (!config.definiteLengthsOnly || item.preserveChunkedFraming) {
             if (pos == bufferLimit) flushBufferSuspend()
             putByte(0x5f)
             val streamingFlow = item.streamingFlowOrNull()
@@ -4923,16 +4942,17 @@ public class CborGenerator private constructor(
             pushCanonicalMapContainerSuspend(cursor, item, inMapKey, keyBit)
             return
         }
+        val allowDuplicates = item.allowsDuplicateKeysUnder(config)
         if (!config.definiteLengthsOnly) {
             val streamingFlow = item.streamingFlowOrNull()
             if (streamingFlow != null) {
-                emitStreamingMapSuspend(streamingFlow, inMapKey)
+                emitStreamingMapSuspend(streamingFlow, inMapKey, allowDuplicates)
                 return
             }
         }
         val rawPairs = item.internalEntryPairs()
         if (rawPairs != null) {
-            if (!config.allowDuplicateMapKeys) {
+            if (!allowDuplicates) {
                 validatePlainMapPairUniqueKeys(rawPairs, config.normalizeBignums, config.canonicalizeNaN)
             }
             if (item.chunked && !config.definiteLengthsOnly) {
@@ -4956,7 +4976,7 @@ public class CborGenerator private constructor(
         item.ensureMaterializedForRead()
         val flatKvs = item.flatKvsOrNull()
         if (flatKvs != null) {
-            if (!config.allowDuplicateMapKeys) {
+            if (!allowDuplicates) {
                 validatePlainCborMapUniqueKeysFlat(item, flatKvs, config.normalizeBignums, config.canonicalizeNaN)
             }
             val count = flatKvs.size ushr 1
@@ -4979,7 +4999,7 @@ public class CborGenerator private constructor(
             return
         }
         val entries = item.mapStorageOrNull() ?: item.readOnlyItems()
-        if (!config.allowDuplicateMapKeys) {
+        if (!allowDuplicates) {
             validatePlainCborMapUniqueKeys(item, entries, config.normalizeBignums, config.canonicalizeNaN)
         }
         if (item.chunked && !config.definiteLengthsOnly) {
@@ -5003,10 +5023,11 @@ public class CborGenerator private constructor(
     private suspend fun emitStreamingMapSuspend(
         streamingFlow: Flow<Pair<CborDataItem, CborDataItem>>,
         curInMapKey: Boolean,
+        allowDuplicates: Boolean,
     ) {
         if (pos == bufferLimit) flushBufferSuspend()
         putByte(0xbf)
-        val seenFlowKeys = if (config.allowDuplicateMapKeys) null else HashSet<CborDataItem>()
+        val seenFlowKeys = if (allowDuplicates) null else HashSet<CborDataItem>()
         streamingFlow.collect { (k, v) ->
             recordFlowMapKeyIfUnique(seenFlowKeys, k)
             writeDataItemTreeSuspend(k, true)
@@ -5814,7 +5835,11 @@ public class CborGenerator private constructor(
         }
         val itemIndef =
             item is CborByteString && item.chunked &&
-                (!config.definiteLengthsOnly || ((config.retainParsedSlices || item.isRawSliceLocked) && item.hasRawWire))
+                (
+                    !config.definiteLengthsOnly ||
+                        item.preserveChunkedFraming ||
+                        ((config.retainParsedSlices || item.isRawSliceLocked) && item.hasRawWire)
+                )
         if (item !is CborByteString || itemIndef || item.tag != null || pendingTagCount > 0) {
             throw CborException("Indefinite byte string chunks must be untagged definite strings of the same type")
         }
@@ -6151,7 +6176,7 @@ public class CborGenerator private constructor(
         val retainsRaw = (config.retainParsedSlices || item.isRawSliceLocked) && item.hasRawWire
         val indef =
             when (item) {
-                is CborByteString -> item.chunked && (retainsRaw || !config.definiteLengthsOnly)
+                is CborByteString -> item.chunked && (retainsRaw || !config.definiteLengthsOnly || item.preserveChunkedFraming)
                 is CborTextString -> item.chunked && (retainsRaw || !config.definiteLengthsOnly)
                 is CborArray -> item.chunked && (retainsRaw || !config.definiteLengthsOnly || item.preserveIndefiniteFraming)
                 is CborMap -> item.chunked && (retainsRaw || (!config.definiteLengthsOnly && config.canonicalMode == CanonicalMode.NONE))
@@ -6161,8 +6186,13 @@ public class CborGenerator private constructor(
             CborBignum.validateNormalizableTagChain(item)
         }
         val normalizedKeyItem =
-            if (!item.isRawSliceLocked && pendingTagCount == 0 && config.normalizeBignums && item is CborByteString &&
-                item.tag != null && (item.tag.ulongValue == 2uL || item.tag.ulongValue == 3uL)
+            if (!item.isRawSliceLocked &&
+                pendingTagCount == 0 &&
+                config.normalizeBignums &&
+                item is CborByteString &&
+                !(item.chunked && item.preserveChunkedFraming) &&
+                item.tag != null &&
+                (item.tag.ulongValue == 2uL || item.tag.ulongValue == 3uL)
             ) {
                 normalizeBignumItemForKey(item)
             } else {

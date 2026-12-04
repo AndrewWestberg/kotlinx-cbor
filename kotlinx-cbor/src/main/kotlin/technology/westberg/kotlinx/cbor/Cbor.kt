@@ -743,6 +743,35 @@ public object Cbor {
     }
 
     /**
+     * Kotlin-only helper that validates a single CBOR data item in [bytes] under [config], rejects trailing bytes, and returns a
+     * slice-locked root [CborDataItem] ([isRawSliceLocked] `== true`), optionally marking root and lazily materialized child
+     * containers with AST-fidelity flags (`preserveChunkedFraming`, `preserveIndefiniteFraming`, `preserveEntryOrder`, and
+     * `allowDuplicateKeys`).
+     *
+     * @param bytes Byte array containing a single complete CBOR item.
+     * @param config Decoder configuration controlling validation and resource bounds.
+     * @param preserveAstFidelity Whether root and lazily materialized child items keep chunked framing, indefinite array framing,
+     *   entry order, and duplicate map keys if their raw slice lock is later invalidated.
+     * @return The slice-locked root [CborDataItem].
+     * @throws CborException If [bytes] is empty, malformed, violates [config], or has trailing bytes.
+     */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun decodeLazyFull(
+        bytes: ByteArray,
+        config: CborDecoderConfig,
+        preserveAstFidelity: Boolean,
+    ): CborDataItem =
+        CborSliceParsers.decodeLazyFullByteArray(
+            bytes = bytes,
+            offset = 0,
+            length = bytes.size,
+            config = config,
+            initialDepth = 0,
+            preserveAstFidelity = preserveAstFidelity,
+        )
+
+    /**
      * Validates a single CBOR data item in the remaining bytes of [buffer] under [config], rejects trailing bytes, and returns a
      * slice-locked root [CborDataItem] ([isRawSliceLocked] `== true`) without eagerly materializing child nodes.
      *
@@ -1748,6 +1777,7 @@ private fun <T : CborDataItem> detachDataItemTree(
                             detachedWireLen,
                             chunked = true,
                             chunks = copyLazy,
+                            preserveChunkedFraming = item.preserveChunkedFraming,
                         ).also {
                             copyLazy.owner = it
                         }
@@ -1755,9 +1785,20 @@ private fun <T : CborDataItem> detachDataItemTree(
                         detachNonScalarWire(item)
                         val w = detachedWireObj
                         if (w != null) {
-                            CborByteString.trustedSlice(newTag, w, detachedWireOff, detachedWireLen)
+                            CborByteString.trustedSlice(
+                                newTag,
+                                w,
+                                detachedWireOff,
+                                detachedWireLen,
+                                preserveChunkedFraming = item.preserveChunkedFraming,
+                            )
                         } else {
-                            CborByteString.fromOwnedBuffer(LongByteBuffer.wrap(item.toByteArray()), tag = newTag)
+                            CborByteString(
+                                buffer = LongByteBuffer.wrap(item.toByteArray()),
+                                tag = newTag,
+                                chunked = false,
+                                preserveChunkedFraming = item.preserveChunkedFraming,
+                            )
                         }
                     }
                 }
@@ -1813,6 +1854,7 @@ private fun <T : CborDataItem> detachDataItemTree(
                         cbor = w,
                         chunked = item.chunked,
                         preserveEntryOrder = item.preserveEntryOrder,
+                        allowDuplicateKeys = item.allowDuplicateKeys,
                         unmodifiable = effectiveUnmodifiable,
                         wireOffset = detachedWireOff,
                         wireLength = detachedWireLen,
@@ -2069,15 +2111,30 @@ private fun <T : CborDataItem> detachDataItemTree(
             when (container) {
                 is CborByteString ->
                     if (newBody != null) {
-                        CborByteString.trustedSlice(newTag, newBody, newOff, newLen, chunked = container.chunked, chunks = top.byteChunks!!)
+                        CborByteString.trustedSlice(
+                            newTag,
+                            newBody,
+                            newOff,
+                            newLen,
+                            chunked = container.chunked,
+                            chunks = top.byteChunks!!,
+                            preserveChunkedFraming = container.preserveChunkedFraming,
+                        )
                     } else if (container.chunked) {
-                        CborByteString(buffer = null, tag = newTag, chunked = true, chunks = top.byteChunks!!)
+                        CborByteString(
+                            buffer = null,
+                            tag = newTag,
+                            chunked = true,
+                            chunks = top.byteChunks!!,
+                            preserveChunkedFraming = container.preserveChunkedFraming,
+                        )
                     } else {
                         CborByteString(
                             buffer = LongByteBuffer.wrap(container.toByteArray()),
                             tag = newTag,
                             chunked = false,
                             chunks = top.byteChunks!!,
+                            preserveChunkedFraming = container.preserveChunkedFraming,
                         )
                     }
                 is CborTextString ->
@@ -2130,6 +2187,7 @@ private fun <T : CborDataItem> detachDataItemTree(
                             cbor = newBody,
                             chunked = container.chunked,
                             preserveEntryOrder = container.preserveEntryOrder,
+                            allowDuplicateKeys = container.allowDuplicateKeys,
                             unmodifiable = unmodifiableMaps,
                             wireOffset = newOff,
                             wireLength = newLen,
@@ -2142,6 +2200,7 @@ private fun <T : CborDataItem> detachDataItemTree(
                             chunked = container.chunked,
                             rawEntryPairs = top.rawPairs,
                             preserveEntryOrder = container.preserveEntryOrder,
+                            allowDuplicateKeys = container.allowDuplicateKeys,
                             wireOffset = newOff,
                             wireLength = newLen,
                         )
@@ -2153,6 +2212,7 @@ private fun <T : CborDataItem> detachDataItemTree(
                             chunked = container.chunked,
                             rawEntryPairs = top.rawPairs,
                             preserveEntryOrder = container.preserveEntryOrder,
+                            allowDuplicateKeys = container.allowDuplicateKeys,
                             wireOffset = newOff,
                             wireLength = newLen,
                         )
@@ -2604,6 +2664,14 @@ private fun validatePlainMapUniqueKeysSlow(
     }
 }
 
+@JvmSynthetic
+internal fun CborMap.allowsDuplicateKeysUnder(config: CborEncoderConfig): Boolean =
+    if (config.canonicalMode == CanonicalMode.NONE) {
+        config.allowDuplicateMapKeys || allowDuplicateKeys
+    } else {
+        preserveEntryOrder && (config.allowDuplicateMapKeys || allowDuplicateKeys)
+    }
+
 private fun normalizePlainKeyForDuplicateCheck(
     k: CborDataItem,
     normalizeBignums: Boolean,
@@ -2615,6 +2683,7 @@ private fun normalizePlainKeyForDuplicateCheck(
     }
     if (normalizeBignums &&
         k is CborByteString &&
+        !(k.chunked && k.preserveChunkedFraming) &&
         k.tag != null &&
         (k.tag.ulongValue == 2uL || k.tag.ulongValue == 3uL)
     ) {

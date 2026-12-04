@@ -62,6 +62,7 @@ public object CborBignum {
      * @param maxChunkBytes Maximum byte length per definite chunk; must be strictly positive (`> 0`).
      * @param enclosingTag Optional outer tag wrapping the resulting item.
      * @param preferBasicInteger Whether to emit [CborInteger] when [value] fits in the 64-bit CBOR integer range.
+     * @param preserveChunkedFraming Whether deterministic encoders should preserve chunked framing and bypass bignum collapse when chunked.
      * @return The encoded [CborInteger] or tagged definite/chunked [CborByteString].
      * @throws IllegalArgumentException If [maxChunkBytes] is less than or equal to zero.
      */
@@ -72,6 +73,7 @@ public object CborBignum {
         maxChunkBytes: Int,
         enclosingTag: CborTag? = null,
         preferBasicInteger: Boolean = true,
+        preserveChunkedFraming: Boolean = false,
     ): CborDataItem {
         require(maxChunkBytes > 0) { "maxChunkBytes must be positive, got $maxChunkBytes" }
         if (preferBasicInteger && value >= CborInteger.MIN_VALUE && value <= CborInteger.MAX_VALUE) {
@@ -90,7 +92,12 @@ public object CborBignum {
             chunks.add(CborByteString.fromOwnedBuffer(LongByteBuffer.wrap(magnitude.copyOfRange(offset, end))))
             offset = end
         }
-        return CborByteString(tag = bignumTag, chunked = true, chunks = chunks)
+        return CborByteString(
+            tag = bignumTag,
+            chunked = true,
+            chunks = chunks,
+            preserveChunkedFraming = preserveChunkedFraming,
+        )
     }
 
     /**
