@@ -556,10 +556,11 @@ class CborDiagnosticsAndSliceValidationTest {
                 }
             assertContentEquals("1c".hexToByteArray(), preResetBytes.await())
 
+            val postResetItem = async(start = CoroutineStart.UNDISPATCHED) { channel.read() as CborTextString }
             channel.write(LongByteBuffer.wrap("636e65771c".hexToByteArray()))
             channel.close()
             assertContentEquals("636e65771c".hexToByteArray(), postResetBytes.await())
-            assertEquals("new", (channel.read() as CborTextString).value)
+            assertEquals("new", postResetItem.await().value)
             val postResetEx = assertFailsWith<CborException> { channel.read() }
             assertEquals(4L, postResetEx.offset)
             assertEquals(0x1c, postResetEx.offendingByte)

@@ -318,6 +318,90 @@ class CborStreamingPipeAndTokenTest {
         }
 
     @Test
+    fun `raw ByteBuffer and LongByteBuffer writes past bufferSize bypass lazyPipe in byte-only mode and serialize under writerMutex`(): Unit =
+        runBlocking {
+            withTimeout(15_000L) {
+                // 1. Exact default-capacity check: oversized ByteBuffer and LongByteBuffer writes during byte-only collection
+                val payload = Cbor.encodeToByteArray(CborByteString(ByteArray(16_385) { 0x11 }))
+                val channel = CborChannel()
+                val collector = async(start = CoroutineStart.UNDISPATCHED) { channel.asByteBufferFlow().toList() }
+                channel.write(ByteBuffer.wrap(payload.copyOf()))
+                channel.write(LongByteBuffer.wrap(payload.copyOf()))
+                channel.close()
+                assertEquals(0L, channel.bytePipe.unreadBytes)
+                assertEquals(payload.size * 2L, collector.await().sumOf { it.remaining() })
+
+                // 2. Tiny 64-byte channel with sliced direct ByteBuffer, sliced LongByteBuffer, and concurrent flow-backed item writes
+                val tinyChannel = CborChannel(bufferSize = 64L)
+                val out = java.io.ByteArrayOutputStream()
+                val tinyCollector =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        tinyChannel.asByteBufferFlow().collect { chunk ->
+                            out.write(chunk.toByteArray())
+                        }
+                    }
+
+                val rawItemBytes = Cbor.encodeToByteArray(CborByteString(ByteArray(512) { (it * 7 + 1).toByte() }))
+                val directPadded =
+                    ByteBuffer.allocateDirect(rawItemBytes.size + 16).apply {
+                        position(5)
+                        put(rawItemBytes)
+                        position(5)
+                        limit(5 + rawItemBytes.size)
+                    }
+                val lbbPaddedBytes = ByteArray(rawItemBytes.size + 12)
+                rawItemBytes.copyInto(lbbPaddedBytes, destinationOffset = 4)
+                val lbbSliced =
+                    LongByteBuffer.wrap(lbbPaddedBytes).apply {
+                        position(4L)
+                        limit(4L + rawItemBytes.size.toLong())
+                    }
+
+                tinyChannel.write(directPadded)
+                assertEquals(5 + rawItemBytes.size, directPadded.position())
+                assertEquals(5 + rawItemBytes.size, directPadded.limit())
+
+                tinyChannel.write(lbbSliced)
+                assertEquals(4L + rawItemBytes.size.toLong(), lbbSliced.position())
+                assertEquals(4L + rawItemBytes.size.toLong(), lbbSliced.limit())
+                assertFalse(tinyChannel.hasAllocatedBytePipe())
+
+                val streamingWriters =
+                    (0 until 4).map { writerId ->
+                        launch(Dispatchers.Default) {
+                            repeat(10) { seq ->
+                                if ((writerId + seq) % 2 == 0) {
+                                    tinyChannel.write(
+                                        CborByteString(
+                                            chunked = true,
+                                            chunkWriterFlow =
+                                                flow {
+                                                    emit(CborByteString(ByteArray(90) { writerId.toByte() }))
+                                                    emit(CborByteString(ByteArray(85) { seq.toByte() }))
+                                                },
+                                        ),
+                                    )
+                                } else {
+                                    val encoded = Cbor.encodeToByteArray(CborTextString("w$writerId-s$seq-" + "z".repeat(180)))
+                                    tinyChannel.write(ByteBuffer.wrap(encoded))
+                                }
+                            }
+                        }
+                    }
+                for (job in streamingWriters) {
+                    job.join()
+                }
+                assertFalse(tinyChannel.hasAllocatedBytePipe())
+                tinyChannel.close()
+                tinyCollector.await()
+                assertEquals(0L, tinyChannel.bytePipe.unreadBytes)
+
+                val allDecoded = Cbor.decodeSequence(out.toByteArray())
+                assertEquals(2 + 4 * 10, allDecoded.size)
+            }
+        }
+
+    @Test
     fun `multi-gigabyte CBOR container traverses fixed 16 KiB pipe in constant memory past Int MAX_VALUE offset`(): Unit =
         runBlocking {
             // Stream > 2.16 GiB (> Int.MAX_VALUE = 2,147,483,647 bytes) through a 16 KiB CborBytePipe

@@ -304,6 +304,7 @@ class CborConformanceTest {
                     writeSlice: suspend (CborChannel, ByteArray, Int, Int) -> Unit,
                 ): Pair<List<CborDataItem>, List<String>> {
                     val channel = CborChannel(8)
+                    channel.parser()
                     val published =
                         async(start = CoroutineStart.UNDISPATCHED) {
                             channel

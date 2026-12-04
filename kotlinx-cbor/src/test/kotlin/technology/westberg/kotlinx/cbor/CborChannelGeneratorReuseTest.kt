@@ -453,6 +453,138 @@ class CborChannelGeneratorReuseTest {
         }
 
     @Test
+    fun `raw ByteBuffer and LongByteBuffer writes skip lazyPipe during byte-only collection and serialize with item writes`(): Unit =
+        runBlocking {
+            withTimeout(20_000L) {
+                // 1. Byte-only collection streams oversized ByteBuffer and LongByteBuffer payloads without allocating lazyPipe
+                val payload = Cbor.encodeToByteArray(CborByteString(ByteArray(16_385) { 0x11 }))
+                val channel = CborChannel()
+                val collector = async(start = CoroutineStart.UNDISPATCHED) { channel.asByteBufferFlow().toList() }
+                channel.write(ByteBuffer.wrap(payload.copyOf()))
+                channel.write(LongByteBuffer.wrap(payload.copyOf()))
+                assertFalse(channel.hasAllocatedBytePipe(), "Byte-only raw writes must not allocate lazyPipe")
+                assertFalse(channel.hasAllocatedParser(), "Byte-only raw writes must not allocate lazyParser")
+                channel.close()
+                assertEquals(0L, channel.bytePipe.unreadBytes)
+                val collectedChunks = collector.await()
+                assertEquals(payload.size * 2L, collectedChunks.sumOf { it.remaining() })
+
+                // Verify empty raw buffer writes also skip lazyPipe allocation and preserve non-coalesced empty chunks
+                val emptyChannel = CborChannel()
+                val emptyCollector = async(start = CoroutineStart.UNDISPATCHED) { emptyChannel.asByteBufferFlow().toList() }
+                emptyChannel.write(ByteBuffer.allocate(0))
+                emptyChannel.write(LongByteBuffer.allocate(0L))
+                assertFalse(emptyChannel.hasAllocatedBytePipe())
+                emptyChannel.close()
+                val emptyChunks = emptyCollector.await()
+                assertEquals(2, emptyChunks.size)
+                assertTrue(emptyChunks.all { it.remaining() == 0L })
+
+                // 2. Concurrent write(CborDataItem), write(ByteBuffer), and write(LongByteBuffer) serialize cleanly in byte-only mode
+                val concurrentByteChannel = CborChannel(bufferSize = 128L)
+                val byteStreamOut = ByteArrayOutputStream()
+                val byteStreamSub =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        concurrentByteChannel.asByteBufferFlow().collect { chunk ->
+                            byteStreamOut.write(chunk.toByteArray())
+                        }
+                    }
+
+                val perWriterCount = 25
+                val oversizedItem = CborByteString(ByteArray(600) { (0x20 + (it % 40)).toByte() })
+                val rawHeapPayload = Cbor.encodeToByteArray(CborByteString(ByteArray(520) { 0x33 }))
+                val rawLongPayload = Cbor.encodeToByteArray(CborByteString(ByteArray(540) { 0x44 }))
+
+                val byteOnlyWriters =
+                    listOf(
+                        async(Dispatchers.Default) {
+                            repeat(perWriterCount) { idx ->
+                                concurrentByteChannel.write(CborInteger(idx.toLong()))
+                                concurrentByteChannel.write(oversizedItem)
+                            }
+                        },
+                        async(Dispatchers.Default) {
+                            repeat(perWriterCount) {
+                                concurrentByteChannel.write(ByteBuffer.wrap(rawHeapPayload.copyOf()))
+                            }
+                        },
+                        async(Dispatchers.Default) {
+                            repeat(perWriterCount) {
+                                concurrentByteChannel.write(LongByteBuffer.wrap(rawLongPayload.copyOf()))
+                            }
+                        },
+                    )
+                byteOnlyWriters.awaitAll()
+                assertFalse(concurrentByteChannel.hasAllocatedBytePipe())
+                concurrentByteChannel.close()
+                byteStreamSub.await()
+
+                val decodedByteOnly = Cbor.decodeSequence(byteStreamOut.toByteArray())
+                assertEquals(perWriterCount * 4, decodedByteOnly.size)
+
+                // 3. Concurrent item and raw writes in dual-consumer mode preserve identical lock-ordered stream across both consumers
+                val dualChannel = CborChannel(bufferSize = 128L)
+                val dualByteOut = ByteArrayOutputStream()
+                val dualByteSub =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        dualChannel.asByteBufferFlow().collect { chunk ->
+                            dualByteOut.write(chunk.toByteArray())
+                        }
+                    }
+                val dualItemsSub =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        dualChannel.asCborDataItemFlow().toList()
+                    }
+
+                val dualWriters =
+                    listOf(
+                        async(Dispatchers.Default) {
+                            repeat(perWriterCount) { idx ->
+                                dualChannel.write(
+                                    CborArray(
+                                        mutableListOf<CborDataItem>(
+                                            CborInteger(idx.toLong()),
+                                            CborByteString(ByteArray(350) { (idx + it).toByte() }),
+                                        ),
+                                    ),
+                                )
+                            }
+                        },
+                        async(Dispatchers.Default) {
+                            repeat(perWriterCount) { idx ->
+                                val rawBytes =
+                                    Cbor.encodeToByteArray(
+                                        CborMap(
+                                            linkedMapOf<CborDataItem, CborDataItem>(
+                                                CborTextString("k") to CborInteger(idx.toLong()),
+                                                CborTextString("v") to CborByteString(ByteArray(320) { 0x55 }),
+                                            ),
+                                        ),
+                                    )
+                                dualChannel.write(ByteBuffer.wrap(rawBytes))
+                            }
+                        },
+                        async(Dispatchers.Default) {
+                            repeat(perWriterCount) { idx ->
+                                val rawBytes =
+                                    Cbor.encodeToByteArray(
+                                        CborTextString("raw-lbb-$idx-" + "x".repeat(300)),
+                                    )
+                                dualChannel.write(LongByteBuffer.wrap(rawBytes))
+                            }
+                        },
+                    )
+                dualWriters.awaitAll()
+                dualChannel.close()
+                dualByteSub.await()
+                val dualItems = dualItemsSub.await()
+                val dualDecodedFromBytes = Cbor.decodeSequence(dualByteOut.toByteArray())
+                assertEquals(perWriterCount * 3, dualItems.size)
+                assertEquals(dualItems, dualDecodedFromBytes)
+            }
+        }
+
+    @Test
     fun `closed CborBytePipe readChunk returns retained zero-copy slice and guards against overwrite on reset`(): Unit =
         runBlocking {
             withTimeout(10_000L) {
