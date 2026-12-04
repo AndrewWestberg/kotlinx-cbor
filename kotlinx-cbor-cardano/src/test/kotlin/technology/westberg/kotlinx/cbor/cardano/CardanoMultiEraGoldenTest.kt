@@ -268,7 +268,8 @@ class CardanoMultiEraGoldenTest {
         val decodedByronTx = CardanoTxBody.decodeKeepRaw(byronTxBytes, CardanoEra.BYRON)
         assertContentEquals(byronTxBytes, decodedByronTx.rawBytes())
         assertEquals(1L, decodedByronTx.value.inputs.first().index)
-        assertEquals(2_500_000L, decodedByronTx.value.outputs.single().lovelace)
+        assertEquals(2_500_000L.toBigInteger(), decodedByronTx.value.outputs.single().lovelace)
+        assertEquals(2_500_000L, decodedByronTx.value.outputs.single().lovelaceExactLong())
 
         // Historical Alonzo tx body containing:
         // - Indefinite-length inputs array (9f ... ff)
@@ -299,9 +300,10 @@ class CardanoMultiEraGoldenTest {
 
         val alonzoTxBody = CardanoTxBody.decodeKeepRaw(alonzoRawBytes, CardanoEra.ALONZO)
         assertEquals(1, alonzoTxBody.value.inputs.size)
-        assertEquals(2_000_000L, alonzoTxBody.value.outputs[0].lovelace)
+        assertEquals(2_000_000L.toBigInteger(), alonzoTxBody.value.outputs[0].lovelace)
         assertIs<DatumOption.Hash>(alonzoTxBody.value.outputs[0].datumOption)
-        assertEquals(180_000L, alonzoTxBody.value.fee)
+        assertEquals(180_000L.toBigInteger(), alonzoTxBody.value.fee)
+        assertEquals(180_000L, alonzoTxBody.value.feeExactLong())
         assertEquals(43_000_000L, alonzoTxBody.value.validityIntervalStart)
         assertNotNull(alonzoTxBody.value.scriptDataHash())
         assertEquals(1, alonzoTxBody.value.requiredSigners?.size)
@@ -364,8 +366,10 @@ class CardanoMultiEraGoldenTest {
         assertEquals(1, body.collateralInputs?.size)
         assertEquals(1, body.requiredSigners?.size)
         assertEquals(1, body.referenceInputs?.size)
-        assertEquals(1_500_000_000_000_000L, body.currentTreasuryValue)
-        assertEquals(10_000_000L, body.treasuryDonation)
+        assertEquals(1_500_000_000_000_000L.toBigInteger(), body.currentTreasuryValue)
+        assertEquals(10_000_000L.toBigInteger(), body.treasuryDonation)
+        assertEquals(1_500_000_000_000_000L, body.currentTreasuryValueExactLong())
+        assertEquals(10_000_000L, body.treasuryDonationExactLong())
         assertEquals(threshold, body.governanceThreshold)
 
         val out = body.outputs.single()

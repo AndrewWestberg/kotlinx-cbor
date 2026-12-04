@@ -426,4 +426,81 @@ class CardanoDslTest {
         assertEquals(1_500_000uL, alonzoDecoded.outputs[0].lovelaceU64)
         assertIs<DatumOption.Hash>(alonzoDecoded.outputs[0].datumOption)
     }
+
+    @Test
+    fun `cardanoTxBody and nativeScript DSL preserve full uint64 BigInteger coins and slots and reject invalid bounds with CborException`() {
+        val highCoin1 = BigInteger("9223372036854775809") // 0x8000000000000001
+        val highCoin2 = BigInteger("9223372036854775810") // 0x8000000000000002
+        val highCoin3 = BigInteger("9223372036854775811") // 0x8000000000000003
+        val highCoin4 = BigInteger("9223372036854775812") // 0x8000000000000004
+        val highSlot5 = BigInteger("9223372036854775813") // 0x8000000000000005
+        val highSlot6 = BigInteger("9223372036854775814") // 0x8000000000000006
+        val maxU64 = BigInteger("18446744073709551615")
+
+        val highSlotScript =
+            nativeScript {
+                allOf {
+                    invalidBefore(highSlot5)
+                    invalidHereafter(highSlot6)
+                }
+            }
+        val roundTrippedScript = CardanoNativeScript.fromDataItem(highSlotScript.toDataItem(), CardanoEra.CONWAY)
+        assertEquals(highSlotScript, roundTrippedScript)
+
+        val body =
+            cardanoTxBody(CardanoEra.CONWAY) {
+                inputs { input(sampleTxHashHex, 0xffff_ffffu) }
+                output(sampleAddressHex, highCoin1)
+                output(ByteArray(29) { 0x61 }, maxU64)
+                fee(highCoin2)
+                ttl(highSlot5)
+                validityIntervalStart(highSlot6)
+                currentTreasuryValue(highCoin3)
+                treasuryDonation(highCoin4)
+            }
+        val decoded = CardanoTxBody.decodeKeepRaw(body.encodeToByteArray(), CardanoEra.CONWAY).value
+        assertEquals(highCoin1, decoded.outputs[0].lovelace)
+        assertEquals(maxU64, decoded.outputs[1].lovelace)
+        assertEquals(highCoin2, decoded.fee)
+        assertEquals(highSlot5, decoded.ttlValue)
+        assertEquals(highSlot6, decoded.validityIntervalStartValue)
+        assertEquals(highCoin3, decoded.currentTreasuryValue)
+        assertEquals(highCoin4, decoded.treasuryDonation)
+        assertFailsWith<CborException> { decoded.feeExactLong() }
+        assertFailsWith<CborException> { decoded.outputs[0].lovelaceExactLong() }
+        assertFailsWith<CborException> { decoded.ttlExactLong() }
+
+        val overMax = BigInteger.ONE.shiftLeft(64)
+        assertFailsWith<CborException> {
+            cardanoTxBody(CardanoEra.CONWAY) {
+                inputs { input(sampleTxHashHex, 0u) }
+                output(sampleAddressHex, -1L)
+            }
+        }
+        assertFailsWith<CborException> {
+            cardanoTxBody(CardanoEra.CONWAY) {
+                inputs { input(sampleTxHashHex, 0u) }
+                output(sampleAddressHex, overMax)
+            }
+        }
+        assertFailsWith<CborException> {
+            cardanoTxBody(CardanoEra.CONWAY) {
+                inputs { input(sampleTxHashHex, 0u) }
+                fee(-1L)
+            }
+        }
+        assertFailsWith<CborException> {
+            cardanoTxBody(CardanoEra.CONWAY) {
+                inputs { input(sampleTxHashHex, 0u) }
+                treasuryDonation(BigInteger.ZERO)
+            }
+        }
+        assertEquals(ULong.MAX_VALUE, nativeScript { invalidBefore(-1L) }.let { (it as CardanoNativeScript.InvalidBefore).slotU64 })
+        assertFailsWith<CborException> {
+            nativeScript { invalidBefore(BigInteger.valueOf(-1L)) }
+        }
+        assertFailsWith<CborException> {
+            nativeScript { invalidHereafter(overMax) }
+        }
+    }
 }
