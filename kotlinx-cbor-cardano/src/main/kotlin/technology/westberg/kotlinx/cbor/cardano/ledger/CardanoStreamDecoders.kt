@@ -732,11 +732,11 @@ internal object CardanoStreamDecoders {
                 parser.nextTokenBlocking()
                     ?: throw CborException("Truncated $era Block.auxiliaryDataSet", offset = parser.streamOffset)
             if (keyTok == CborTokenType.END_MAP) break
-            val txIdxLong = requireUintAtCurrentToken(parser, "$era Block.auxiliaryDataSet.txIndex")
-            if (txIdxLong < 0L || txIdxLong >= txBodies.size.toLong()) {
-                throw CborException("$era Block.auxiliaryDataSet index $txIdxLong out of range 0..<${txBodies.size}")
+            val txIdxU64 = requireUintULongAtCurrentToken(parser, "$era Block.auxiliaryDataSet.txIndex")
+            if (txIdxU64 >= txBodies.size.toULong()) {
+                throw CborException("$era Block.auxiliaryDataSet index $txIdxU64 out of range 0..<${txBodies.size}")
             }
-            val txIdx = txIdxLong.toInt()
+            val txIdx = txIdxU64.toInt()
             val mapRef = auxByTxIndex ?: HashMap<Int, KeepRaw<CardanoAuxiliaryData>>(4).also { auxByTxIndex = it }
             val alreadyPresent = mapRef.containsKey(txIdx)
             if (alreadyPresent && dupPolicy == DuplicateMapKeyPolicy.REJECT) {
@@ -785,12 +785,12 @@ internal object CardanoStreamDecoders {
                     parser.nextTokenBlocking()
                         ?: throw CborException("Truncated $era Block.invalidTransactions", offset = parser.streamOffset)
                 if (itemTok == CborTokenType.END_ARRAY) break
-                val idxLong = requireUintAtCurrentToken(parser, "$era Block.invalidTransactions.txIndex")
-                if (idxLong < 0L || idxLong >= txBodies.size.toLong()) {
-                    throw CborException("$era Block.invalidTransactions index $idxLong out of range 0..<${txBodies.size}")
+                val idxU64 = requireUintULongAtCurrentToken(parser, "$era Block.invalidTransactions.txIndex")
+                if (idxU64 >= txBodies.size.toULong()) {
+                    throw CborException("$era Block.invalidTransactions index $idxU64 out of range 0..<${txBodies.size}")
                 }
                 val setRef = invalidIndices ?: HashSet<Int>(4).also { invalidIndices = it }
-                setRef.add(idxLong.toInt())
+                setRef.add(idxU64.toInt())
             }
         }
 
@@ -1713,7 +1713,7 @@ internal object CardanoStreamDecoders {
                             throw CborException("ByronHeaderPrefix expected array size in 1..2, got $prefLen")
                         }
                         parser.nextTokenBlocking() ?: throw CborException("Truncated ByronHeaderPrefix.variant")
-                        val variant = requireUintAtCurrentToken(parser, "ByronHeaderPrefix.variant").toInt()
+                        val variant = requireBoundedIntAtCurrentToken(parser, 0, 1, "ByronHeaderPrefix.variant")
                         var prefCount = 1
                         while (true) {
                             val nextPref = parser.nextTokenBlocking() ?: throw CborException("Truncated ByronHeaderPrefix")
@@ -2057,7 +2057,8 @@ internal object CardanoStreamDecoders {
                 val verTok = parser.nextTokenBlocking() ?: throw CborException("Truncated DijkstraHeaderBody.headerVersionInfo")
                 requireUntaggedFixedArrayStart(parser, verTok, 2, "DijkstraHeaderBody.headerVersionInfo")
                 parser.nextTokenBlocking() ?: throw CborException("Truncated DijkstraHeaderBody.highestSupportedMajorVersion")
-                val highestMajor = requireUint32AtCurrentToken(parser, "DijkstraHeaderBody.highestSupportedMajorVersion").toInt()
+                val highestMajor =
+                    requireBoundedIntAtCurrentToken(parser, 0, Int.MAX_VALUE, "DijkstraHeaderBody.highestSupportedMajorVersion")
                 parser.nextTokenBlocking() ?: throw CborException("Truncated DijkstraHeaderBody.selfReportedSoftwareTag")
                 val softwareTag = requireUint32AtCurrentToken(parser, "DijkstraHeaderBody.selfReportedSoftwareTag").toInt()
                 requireArrayEnd(parser, "DijkstraHeaderBody.headerVersionInfo", 2)
@@ -2120,9 +2121,9 @@ internal object CardanoStreamDecoders {
                 val protoTok = parser.nextTokenBlocking() ?: throw CborException("Truncated PraosHeaderBody.protocolVersion")
                 requireUntaggedFixedArrayStart(parser, protoTok, 2, "PraosHeaderBody.protocolVersion")
                 parser.nextTokenBlocking() ?: throw CborException("Truncated PraosHeaderBody.protoMajor")
-                val major = requireUintAtCurrentToken(parser, "PraosHeaderBody.protoMajor").toInt()
+                val major = requireBoundedIntAtCurrentToken(parser, 0, Int.MAX_VALUE, "PraosHeaderBody.protoMajor")
                 parser.nextTokenBlocking() ?: throw CborException("Truncated PraosHeaderBody.protoMinor")
-                val minor = requireUintAtCurrentToken(parser, "PraosHeaderBody.protoMinor").toInt()
+                val minor = requireBoundedIntAtCurrentToken(parser, 0, Int.MAX_VALUE, "PraosHeaderBody.protoMinor")
                 requireArrayEnd(parser, "PraosHeaderBody.protocolVersion", 2)
 
                 requireArrayEnd(parser, "$era HeaderBody", 10)
@@ -2158,9 +2159,9 @@ internal object CardanoStreamDecoders {
                 }
 
                 parser.nextTokenBlocking() ?: throw CborException("Truncated TpraosHeaderBody.protoMajor")
-                val major = requireUintAtCurrentToken(parser, "TpraosHeaderBody.protoMajor").toInt()
+                val major = requireBoundedIntAtCurrentToken(parser, 0, Int.MAX_VALUE, "TpraosHeaderBody.protoMajor")
                 parser.nextTokenBlocking() ?: throw CborException("Truncated TpraosHeaderBody.protoMinor")
-                val minor = requireUintAtCurrentToken(parser, "TpraosHeaderBody.protoMinor").toInt()
+                val minor = requireBoundedIntAtCurrentToken(parser, 0, Int.MAX_VALUE, "TpraosHeaderBody.protoMinor")
 
                 requireArrayEnd(parser, "$era HeaderBody", 15)
                 if (!retainValues) {
@@ -2384,7 +2385,7 @@ internal object CardanoStreamDecoders {
             val addrEnd = baseOffset + parser.streamOffset
             val addrBytes = source.copyCheckedSlice(addrStart, addrEnd)
             parser.nextTokenBlocking() ?: throw CborException("Truncated ByronTxOut.coin")
-            val coin = requireUintAtCurrentToken(parser, "ByronTxOut.coin")
+            val coin = ulongToBigInteger(requireUintULongAtCurrentToken(parser, "ByronTxOut.coin"))
             requireArrayEnd(parser, "ByronTxOut", 2)
             outputs.add(CardanoTxOutput.trusted(addrBytes, coin, null, null, null, emptyMap()))
         }
@@ -2398,7 +2399,7 @@ internal object CardanoStreamDecoders {
             era = CardanoEra.BYRON,
             inputs = CborSet.create(inputSet, hasTag258 = true),
             outputs = outputs,
-            fee = 0L,
+            fee = BigInteger.ZERO,
             rawFields = emptyMap(),
         )
     }
@@ -2460,7 +2461,7 @@ internal object CardanoStreamDecoders {
                     val keyUlong = parser.ulongValue
                     val keyLong: Long? =
                         if (isPositive) {
-                            keyUlong.toLong()
+                            if (keyUlong <= Long.MAX_VALUE.toULong()) keyUlong.toLong() else null
                         } else if (keyUlong <= Long.MAX_VALUE.toULong()) {
                             parser.longValue
                         } else {
@@ -2529,7 +2530,7 @@ internal object CardanoStreamDecoders {
         var inputs: CborSet<CardanoTxInput>? = null
         var outputs: List<CardanoTxOutput>? = null
         var hasFee = false
-        var fee = 0L
+        var feeU64 = 0uL
         var ttl: Long? = null
         var validityStart: Long? = null
         var scriptDataHash: ByteArray? = null
@@ -2540,9 +2541,9 @@ internal object CardanoStreamDecoders {
         var refInputs: CborSet<CardanoTxInput>? = null
         var govThreshold: UnitInterval? = null
         var hasCurrentTreasury = false
-        var currentTreasuryRaw = 0L
+        var currentTreasuryU64 = 0uL
         var hasTreasuryDonation = false
-        var treasuryDonationRaw = 0L
+        var treasuryDonationU64 = 0uL
         var subTransactions: CborSet<KeepRaw<DijkstraSubTransaction>>? = null
         var reqTopLevelGuards: Map<CardanoCredential, PlutusData?>? = null
         var directDeposits: Map<String, BigInteger>? = null
@@ -2579,7 +2580,7 @@ internal object CardanoStreamDecoders {
                                     effectiveConfig = effectiveConfig,
                                 )
                         2 -> {
-                            fee = requireUintAtCurrentToken(parser, "$era transaction_body.fee")
+                            feeU64 = requireUintULongAtCurrentToken(parser, "$era transaction_body.fee")
                             hasFee = true
                         }
                         3 -> ttl = requireUintAtCurrentToken(parser, "$fieldPrefix.ttl")
@@ -2598,11 +2599,7 @@ internal object CardanoStreamDecoders {
                         }
                         15 -> {
                             if (isSubTx) {
-                                val netU64 = requireUintULongAtCurrentToken(parser, "sub_transaction_body.network_id")
-                                if (netU64 != 0uL && netU64 != 1uL) {
-                                    throw CborException("Invalid network_id $netU64 (expected 0 or 1)")
-                                }
-                                networkId = netU64.toInt()
+                                networkId = requireBoundedIntAtCurrentToken(parser, 0, 1, "sub_transaction_body.network_id")
                             } else {
                                 parser.skipChildrenBlocking()
                             }
@@ -2610,11 +2607,11 @@ internal object CardanoStreamDecoders {
                         18 -> refInputs = streamTxInputSetAtCurrentToken(parser, era, nonEmpty = enforceNonEmptySets)
                         20 -> govThreshold = streamProposalProceduresThresholdAtCurrentToken(parser, era)
                         21 -> {
-                            currentTreasuryRaw = requireUintAtCurrentToken(parser, "$fieldPrefix.current_treasury_value")
+                            currentTreasuryU64 = requireUintULongAtCurrentToken(parser, "$fieldPrefix.current_treasury_value")
                             hasCurrentTreasury = true
                         }
                         22 -> {
-                            treasuryDonationRaw = requirePositiveCoinAtCurrentToken(parser, "$fieldPrefix.treasury_donation")
+                            treasuryDonationU64 = requirePositiveCoinULongAtCurrentToken(parser, "$fieldPrefix.treasury_donation")
                             hasTreasuryDonation = true
                         }
                         23 -> {
@@ -2666,8 +2663,8 @@ internal object CardanoStreamDecoders {
                             guards = guards,
                             networkId = networkId,
                             referenceInputs = refInputs,
-                            currentTreasuryValue = if (hasCurrentTreasury) ulongToBigInteger(currentTreasuryRaw.toULong()) else null,
-                            treasuryDonation = if (hasTreasuryDonation) ulongToBigInteger(treasuryDonationRaw.toULong()) else null,
+                            currentTreasuryValue = if (hasCurrentTreasury) ulongToBigInteger(currentTreasuryU64) else null,
+                            treasuryDonation = if (hasTreasuryDonation) ulongToBigInteger(treasuryDonationU64) else null,
                             governanceThreshold = govThreshold,
                             requiredTopLevelGuards = reqTopLevelGuards,
                             directDeposits = directDeposits,
@@ -2679,15 +2676,15 @@ internal object CardanoStreamDecoders {
                             era = era,
                             inputs = finalInputs,
                             outputs = finalOutputs,
-                            fee = fee,
+                            fee = ulongToBigInteger(feeU64),
                             ttl = ttl,
                             validityIntervalStart = validityStart,
                             scriptDataHash = scriptDataHash,
                             collateralInputs = collateral,
                             requiredSigners = signers,
                             referenceInputs = refInputs,
-                            currentTreasuryValue = if (hasCurrentTreasury) currentTreasuryRaw else null,
-                            treasuryDonation = if (hasTreasuryDonation) treasuryDonationRaw else null,
+                            currentTreasuryValue = if (hasCurrentTreasury) ulongToBigInteger(currentTreasuryU64) else null,
+                            treasuryDonation = if (hasTreasuryDonation) ulongToBigInteger(treasuryDonationU64) else null,
                             governanceThreshold = govThreshold,
                             guards = guards,
                             subTransactions = subTransactions,
@@ -3084,13 +3081,6 @@ internal object CardanoStreamDecoders {
         return KeepRaw.trustedFromOwnedBytes(DijkstraSubTransaction(bodyKeepRaw, wits, aux), source.copyCheckedSlice(subStart, subEnd))
     }
 
-    private fun ulongToBigInteger(u64: ULong): BigInteger =
-        if (u64 <= Long.MAX_VALUE.toULong()) {
-            BigInteger.valueOf(u64.toLong())
-        } else {
-            BigInteger.valueOf(u64.toLong() and Long.MAX_VALUE).setBit(63)
-        }
-
     private fun streamTxInputSetAtCurrentToken(
         parser: CborParser,
         era: CardanoEra,
@@ -3216,7 +3206,7 @@ internal object CardanoStreamDecoders {
             CborTokenType.START_MAP -> {
                 var address: ByteArray? = null
                 var hasAmount = false
-                var lovelace = 0L
+                var lovelace: BigInteger = BigInteger.ZERO
                 var multiAsset: CborMap? = null
                 var datumOption: DatumOption? = null
                 var scriptRef: KeepRaw<CborDataItem>? = null
@@ -3276,13 +3266,13 @@ internal object CardanoStreamDecoders {
         }
     }
 
-    private fun streamTxOutAmountAtCurrentToken(parser: CborParser): Pair<Long, CborMap?> {
+    private fun streamTxOutAmountAtCurrentToken(parser: CborParser): Pair<BigInteger, CborMap?> {
         val cur = parser.currentToken ?: throw CborException("Missing TxOutput.amount")
         if (cur == CborTokenType.TAG || parser.hasCurrentTag) {
             throw CborException("TxOutput.amount expected untagged integer or [coin, multiasset] array, got tag")
         }
         if (cur == CborTokenType.UNSIGNED_INTEGER) {
-            return requireUintAtCurrentToken(parser, "TxOutput.lovelace") to null
+            return ulongToBigInteger(requireUintULongAtCurrentToken(parser, "TxOutput.lovelace")) to null
         }
         if (cur == CborTokenType.NEGATIVE_INTEGER) {
             throw CborException("TxOutput.lovelace expected untagged unsigned 64-bit integer, got $cur")
@@ -3292,7 +3282,7 @@ internal object CardanoStreamDecoders {
                 throw CborException("Multi-asset value expects [coin, multiasset], got ${parser.currentLength}")
             }
             parser.nextTokenBlocking() ?: throw CborException("Truncated Multi-asset value[0]")
-            val coin = requireUintAtCurrentToken(parser, "TxOutput.lovelace")
+            val coin = ulongToBigInteger(requireUintULongAtCurrentToken(parser, "TxOutput.lovelace"))
             parser.nextTokenBlocking() ?: throw CborException("Truncated Multi-asset value[1]")
             val maItem = parser.readCurrentDetachedUnmodifiableDataItemBlocking()
             val multiAsset = requireMap(maItem, "Multi-asset value[1]")
@@ -3310,14 +3300,14 @@ internal object CardanoStreamDecoders {
         val tok = parser.currentToken ?: throw CborException("Missing DatumOption")
         requireUntaggedFixedArrayStart(parser, tok, 2, "DatumOption")
         parser.nextTokenBlocking() ?: throw CborException("Truncated DatumOption.kind")
-        val kind = requireUintAtCurrentToken(parser, "DatumOption.kind").toInt()
+        val kind = requireBoundedIntAtCurrentToken(parser, 0, 1, "DatumOption.kind")
         val datum =
             when (kind) {
                 0 -> {
                     parser.nextTokenBlocking() ?: throw CborException("Truncated DatumOption.hash")
                     DatumOption.Hash.trusted(readBytesAtCurrentToken(parser, "DatumOption.hash", expectedSize = 32))
                 }
-                1 -> {
+                else -> {
                     val tagTok = parser.nextTokenBlocking() ?: throw CborException("Truncated DatumOption.inline")
                     if (tagTok != CborTokenType.TAG || parser.tagValue != TAG24_ULONG) {
                         throw CborException("Expected CBOR Tag 24 (#6.24) embedded CBOR byte string, got $tagTok")
@@ -3329,7 +3319,6 @@ internal object CardanoStreamDecoders {
                     val plutus = PlutusData.decodeOwnedSlice(innerBytes, 0, innerBytes.size, innerConfig, era, maxMsgBytes)
                     DatumOption.Inline(KeepRaw.trustedFromOwnedBytes(plutus, innerBytes))
                 }
-                else -> throw CborException("Invalid DatumOption kind $kind (expected 0 or 1)")
             }
         requireArrayEnd(parser, "DatumOption", 2)
         return datum
@@ -5653,16 +5642,15 @@ internal object CardanoStreamDecoders {
             val firstTok = parser.nextTokenBlocking() ?: throw CborException("Empty embedded CardanoScript")
             requireUntaggedFixedArrayStart(parser, firstTok, 2, "CardanoScript")
             parser.nextTokenBlocking() ?: throw CborException("Truncated CardanoScript.tag")
-            val scriptTag = requireUintAtCurrentToken(parser, "CardanoScript.tag").toInt()
+            val scriptTag = requireBoundedIntAtCurrentToken(parser, 0, 4, "CardanoScript.tag")
             parser.nextTokenBlocking() ?: throw CborException("Truncated CardanoScript.body")
             val script: CardanoScript =
                 when (scriptTag) {
                     0 -> CardanoScript.Native(streamNativeScriptAtCurrentToken(parser, era))
-                    in 1..4 -> {
+                    else -> {
                         val lang = PlutusLanguage.fromLanguageId(scriptTag - 1, era)
                         CardanoScript.Plutus(lang, readBytesAtCurrentToken(parser, "CardanoScript.${lang.name}"))
                     }
-                    else -> throw CborException("Invalid CardanoScript tag $scriptTag (expected 0..4)")
                 }
             requireArrayEnd(parser, "CardanoScript", 2)
             requireNoTrailingTokens(parser, "CardanoScript")
@@ -5674,12 +5662,12 @@ internal object CardanoStreamDecoders {
     internal fun extractDetachedAmount(
         valueItem: CborDataItem,
         era: CardanoEra? = null,
-    ): Pair<Long, CborMap?> =
+    ): Pair<BigInteger, CborMap?> =
         when (valueItem) {
-            is CborInteger -> requireUint(valueItem, "TxOutput.lovelace") to null
+            is CborInteger -> requireCoinBigInt(valueItem, "TxOutput.lovelace") to null
             is CborArray -> {
                 val arr = requireArray(valueItem, "Multi-asset value", minSize = 2, maxSize = 2)
-                val coin = requireUint(arr[0], "TxOutput.lovelace")
+                val coin = requireCoinBigInt(arr[0], "TxOutput.lovelace")
                 val rawMultiAsset = requireMap(arr[1], "Multi-asset value[1]")
                 if (era != null) {
                     requireNoDuplicateMapKeysDeepForEra(rawMultiAsset, era, "TxOutput.multiasset")
@@ -5700,9 +5688,9 @@ internal object CardanoStreamDecoders {
         config: CborDecoderConfig = era.readerDecoderConfig,
     ): DatumOption {
         val arr = requireArray(item, "DatumOption", minSize = 2, maxSize = 2)
-        return when (val kind = requireUint(arr[0], "DatumOption.kind").toInt()) {
+        return when (requireBoundedInt(arr[0], 0, 1, "DatumOption.kind")) {
             0 -> DatumOption.Hash.trusted(requireBytes(arr[1], "DatumOption.hash", expectedSize = 32))
-            1 -> {
+            else -> {
                 PlutusData.requirePlutusEra(era)
                 val maxMsgBytes = config.streamConstraints.maxDocumentBytes
                 val innerBytes = extractTag24BytesFromItem(arr[1], era, maxMsgBytes, config.allowIndefiniteLength)
@@ -5711,7 +5699,6 @@ internal object CardanoStreamDecoders {
                 val plutus = PlutusData.decodeOwnedSlice(innerBytes, 0, innerBytes.size, innerConfig, era, maxMsgBytes)
                 DatumOption.Inline(KeepRaw.trustedFromOwnedBytes(plutus, innerBytes))
             }
-            else -> throw CborException("Invalid DatumOption kind $kind (expected 0 or 1)")
         }
     }
 
@@ -5739,7 +5726,7 @@ internal object CardanoStreamDecoders {
             if (k is CborInteger && k.tag == null) {
                 val keyLong =
                     if (k.majorType == CborMajorType.POSITIVE_INTEGER) {
-                        k.ulongValue.toLong()
+                        if (k.ulongValue <= Long.MAX_VALUE.toULong()) k.ulongValue.toLong() else continue
                     } else if (k.ulongValue <= Long.MAX_VALUE.toULong()) {
                         k.longValueExact()
                     } else {
@@ -6720,14 +6707,13 @@ internal object CardanoStreamDecoders {
         val tok = parser.currentToken ?: throw CborException("Missing CardanoCredential")
         requireUntaggedFixedArrayStart(parser, tok, 2, "CardanoCredential")
         parser.nextTokenBlocking() ?: throw CborException("Truncated CardanoCredential.tag")
-        val credTag = requireUintAtCurrentToken(parser, "CardanoCredential.tag").toInt()
+        val credTag = requireBoundedIntAtCurrentToken(parser, 0, 1, "CardanoCredential.tag")
         parser.nextTokenBlocking() ?: throw CborException("Truncated CardanoCredential.hash")
         val hash = readBytesAtCurrentToken(parser, "CardanoCredential.hash", expectedSize = 28)
         requireArrayEnd(parser, "CardanoCredential", 2)
         return when (credTag) {
             0 -> CardanoCredential.KeyHash.trusted(hash)
-            1 -> CardanoCredential.ScriptHash.trusted(hash)
-            else -> throw CborException("Invalid CardanoCredential tag $credTag (expected 0 or 1)")
+            else -> CardanoCredential.ScriptHash.trusted(hash)
         }
     }
 
@@ -6816,7 +6802,7 @@ internal object CardanoStreamDecoders {
         era: CardanoEra,
     ): Pair<RedeemerTag, Long> {
         parser.nextTokenBlocking() ?: throw CborException("Truncated redeemer.tag")
-        val rTag = RedeemerTag.fromTagId(requireUintAtCurrentToken(parser, "redeemer.tag").toInt(), era)
+        val rTag = RedeemerTag.fromTagId(requireBoundedIntAtCurrentToken(parser, 0, 6, "redeemer.tag"), era)
         parser.nextTokenBlocking() ?: throw CborException("Truncated redeemer.index")
         val rIdx = requireUint32AtCurrentToken(parser, "redeemer.index")
         return rTag to rIdx
@@ -6989,9 +6975,9 @@ internal object CardanoStreamDecoders {
         parser.nextTokenBlocking() ?: throw CborException("Truncated CardanoTxInput.txHash")
         val txHash = readBytesAtCurrentToken(parser, "CardanoTxInput.txHash", expectedSize = 32)
         parser.nextTokenBlocking() ?: throw CborException("Truncated CardanoTxInput.index")
-        val ix = requireUintULongAtCurrentToken(parser, "CardanoTxInput.index")
+        val ix = requireUint32AtCurrentToken(parser, "CardanoTxInput.index")
         requireArrayEnd(parser, "CardanoTxInput", 2)
-        return CardanoTxInput.trusted(txHash, ix.toLong())
+        return CardanoTxInput.trusted(txHash, ix)
     }
 
     // =========================================================================
@@ -7359,15 +7345,28 @@ internal object CardanoStreamDecoders {
         return u64.toLong()
     }
 
-    private fun requirePositiveCoinAtCurrentToken(
+    private fun requireBoundedIntAtCurrentToken(
+        parser: CborParser,
+        min: Int,
+        max: Int,
+        context: String,
+    ): Int {
+        val u64 = requireUintULongAtCurrentToken(parser, context)
+        if (u64 < min.toULong() || u64 > max.toULong()) {
+            throw CborException("$context expected $min..$max, got $u64")
+        }
+        return u64.toInt()
+    }
+
+    private fun requirePositiveCoinULongAtCurrentToken(
         parser: CborParser,
         context: String,
-    ): Long {
+    ): ULong {
         val u64 = requireUintULongAtCurrentToken(parser, context)
         if (u64 == 0uL) {
             throw CborException("$context positive_coin must be > 0, got 0")
         }
-        return u64.toLong()
+        return u64
     }
 
     private fun requireInt64NonNegativeAtCurrentToken(

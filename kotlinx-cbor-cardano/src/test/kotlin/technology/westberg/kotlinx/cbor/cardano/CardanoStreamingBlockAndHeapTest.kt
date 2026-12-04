@@ -1613,7 +1613,7 @@ class CardanoStreamingBlockAndHeapTest {
                 "0181$validOutHex" +
                 "021a00029810"
         val validBodyBytes = validBodyHex.hexToByteArray()
-        assertEquals(170_000L, CardanoTxBody.decodeKeepRaw(validBodyBytes, CardanoEra.CONWAY).value.fee)
+        assertEquals(170_000L.toBigInteger(), CardanoTxBody.decodeKeepRaw(validBodyBytes, CardanoEra.CONWAY).value.fee)
 
         // 1. Truncate body map at missing entry, after untagged int key, mid-output map, and after non-int key
         val truncatedBodyCases =
