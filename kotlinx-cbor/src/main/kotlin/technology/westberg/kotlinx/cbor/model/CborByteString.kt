@@ -152,12 +152,19 @@ public class CborByteString
             offset: Int,
             length: Int,
         ) {
-            rawWire = sanitizeRawWire(wire)
+            val sanitized = sanitizeRawWire(wire)
+            rawWire = sanitized
             wireOffset = offset
             wireLength = length
             when (val s = payloadState) {
                 is LongByteBuffer -> payloadState = null
-                is ByteStringChunkState -> s.cachedBuffer = null
+                is ByteStringChunkState -> {
+                    s.cachedBuffer = null
+                    val lazy = s.rawChunks as? LazySliceByteChunkList
+                    if (lazy != null && !lazy.isMaterialized && sanitized != null) {
+                        lazy.rebaseRawWire(sanitized, offset, length)
+                    }
+                }
             }
         }
 
@@ -165,15 +172,22 @@ public class CborByteString
         internal fun rebaseHeapSlice(
             wire: ByteArray,
             offsetDelta: Int,
-        ) {
-            if (rawWire !== wire && rawWire != null) {
-                rawWire = wire
-                wireOffset += offsetDelta
-                when (val s = payloadState) {
-                    is LongByteBuffer -> payloadState = null
-                    is ByteStringChunkState -> s.cachedBuffer = null
+        ): Boolean {
+            if (rawWire === wire || rawWire == null) return false
+            rawWire = wire
+            wireOffset += offsetDelta
+            when (val s = payloadState) {
+                is LongByteBuffer -> payloadState = null
+                is ByteStringChunkState -> {
+                    s.cachedBuffer = null
+                    val lazy = s.rawChunks as? LazySliceByteChunkList
+                    if (lazy != null && !lazy.isMaterialized) {
+                        lazy.rebaseHeapSlice(wire, offsetDelta)
+                        return false
+                    }
                 }
             }
+            return true
         }
 
         @JvmSynthetic
@@ -244,6 +258,9 @@ public class CborByteString
 
         private fun chunksHaveUnescapedBuffers(): Boolean {
             val list = rawChunks ?: return false
+            if (list is LazySliceByteChunkList && !list.isMaterialized) {
+                return true
+            }
             for (i in 0 until list.size) {
                 val c = list[i]
                 if (c.bufferEscaped && c.cachedBufferOrNull()?.isReadOnly != true) {
@@ -401,7 +418,7 @@ public class CborByteString
                     )
                 }
             }
-            if (hasRawWire && rawChunks != null && !skipRegisterCachedSubtree) {
+            if (hasRawWire && rawChunks != null && !skipRegisterCachedSubtree && rawChunks !is LazySliceByteChunkList) {
                 registerCachedSubtree()
             }
         }

@@ -529,6 +529,19 @@ class PublishingAndJavaApiTest {
                     if (!Cbor.LENGTH_FIRST_CANONICAL.decodeFull(configuredCodec.encodeToByteArray(iLong)).equals(iLong)) {
                         throw new AssertionError("Cbor.configured / LENGTH_FIRST_CANONICAL round-trip failed");
                     }
+                    byte[] lazyInput = new byte[] {(byte) 0x9f, 0x18, 0x05, (byte) 0xa2, 0x02, 0x0a, 0x01, 0x14, (byte) 0xff};
+                    byte[] paddedLazy = new byte[] {(byte) 0xee, (byte) 0x9f, 0x18, 0x05, (byte) 0xa2, 0x02, 0x0a, 0x01, 0x14, (byte) 0xff, 0x00};
+                    CborDataItem lazyFromArray = Cbor.decodeLazyFull(lazyInput);
+                    CborDataItem lazyFromSlice = Cbor.decodeLazyFull(paddedLazy, 1, lazyInput.length, CborDecoderConfig.DEFAULT);
+                    CborDataItem lazyFromLongBuf = Cbor.DEFAULT.decodeLazyFull(LongByteBuffer.wrap(lazyInput));
+                    CborDataItem lazyFromNioBuf = Cbor.decodeLazyFull(ByteBuffer.wrap(lazyInput));
+                    if (!Cbor.isRawSliceLocked(lazyFromArray) ||
+                        !Cbor.isRawSliceLocked(lazyFromSlice) ||
+                        !Cbor.isRawSliceLocked(lazyFromLongBuf) ||
+                        !Cbor.isRawSliceLocked(lazyFromNioBuf) ||
+                        !Arrays.equals(lazyInput, Cbor.LENGTH_FIRST_CANONICAL.encodeToByteArray(lazyFromArray))) {
+                        throw new AssertionError("Cbor.decodeLazyFull failed in Java");
+                    }
 
                     CanonicalMap canonical = new CanonicalMap();
                     canonical.put(new CborTextString("bb"), iLong);

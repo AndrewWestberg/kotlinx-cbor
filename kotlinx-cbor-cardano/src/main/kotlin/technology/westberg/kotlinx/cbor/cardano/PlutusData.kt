@@ -1,12 +1,11 @@
 package technology.westberg.kotlinx.cbor.cardano
 
-import technology.westberg.kotlinx.cbor.CanonicalMode
 import technology.westberg.kotlinx.cbor.Cbor
 import technology.westberg.kotlinx.cbor.CborDecoderConfig
-import technology.westberg.kotlinx.cbor.CborEncoderConfig
 import technology.westberg.kotlinx.cbor.CborException
 import technology.westberg.kotlinx.cbor.CborGenerator
 import technology.westberg.kotlinx.cbor.CborParser
+import technology.westberg.kotlinx.cbor.CborStreamConstraints
 import technology.westberg.kotlinx.cbor.CborTokenType
 import technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy
 import technology.westberg.kotlinx.cbor.MapKeyTracking
@@ -48,28 +47,32 @@ import java.util.Collections
  */
 public sealed class PlutusData : Comparable<PlutusData> {
     /**
-     * Converts this [PlutusData] value into a [CborDataItem] iteratively, preserving decoded container
-     * wire forms and using canonical Plutus Core array rules on newly constructed nodes.
+     * Converts this [PlutusData] value into a slice-locked [CborDataItem] shell, preserving decoded container
+     * wire forms, 64-byte `bounded_bytes` chunks, map entry order, and duplicate map keys even when re-encoded
+     * under canonical era configurations.
      *
-     * @return Equivalent [CborDataItem] tree.
-     * @throws CborException If converting any nested node to CBOR data items fails.
+     * Child [CborDataItem] nodes materialize lazily only when callers inspect or mutate container elements.
+     *
+     * @return Slice-locked [CborDataItem] wrapping the encoded Plutus CBOR wire bytes.
+     * @throws CborException If converting any nested node to CBOR wire bytes fails.
      */
     @Throws(CborException::class)
-    public fun toDataItem(): CborDataItem = toDataItemIterative(this, WireMode.PRESERVE_WIRE)
+    public fun toDataItem(): CborDataItem = toSliceLockedDataItem(this, WireMode.PRESERVE_WIRE)
 
     /**
-     * Converts this [PlutusData] value into a [CborDataItem] iteratively with explicit container framing control.
+     * Converts this [PlutusData] value into a slice-locked [CborDataItem] shell with explicit container framing control.
      *
      * Forces canonical Plutus Core container rules when [indefiniteNonEmptyLists] is `true`, or definite-length
-     * containers when [indefiniteNonEmptyLists] is `false`.
+     * containers when [indefiniteNonEmptyLists] is `false`. Child [CborDataItem] nodes materialize lazily only
+     * when callers inspect or mutate container elements.
      *
      * @param indefiniteNonEmptyLists When `true`, encodes non-empty lists and constructor fields as indefinite-length arrays; when `false`, encodes all containers as definite-length.
-     * @return Equivalent [CborDataItem] tree.
-     * @throws CborException If converting any nested node to CBOR data items fails.
+     * @return Slice-locked [CborDataItem] wrapping the encoded Plutus CBOR wire bytes.
+     * @throws CborException If converting any nested node to CBOR wire bytes fails.
      */
     @Throws(CborException::class)
     public fun toDataItem(indefiniteNonEmptyLists: Boolean): CborDataItem =
-        toDataItemIterative(this, if (indefiniteNonEmptyLists) WireMode.CANONICAL else WireMode.DEFINITE)
+        toSliceLockedDataItem(this, if (indefiniteNonEmptyLists) WireMode.CANONICAL else WireMode.DEFINITE)
 
     /**
      * Returns an equivalent [PlutusData] tree normalized to canonical Plutus Core wire container flags.
@@ -137,32 +140,28 @@ public sealed class PlutusData : Comparable<PlutusData> {
     }
 
     /**
-     * Encodes this [PlutusData] directly to CBOR bytes via [CborGenerator], preserving decoded container wire
-     * forms and duplicate [Map] keys.
+     * Encodes this [PlutusData] directly to CBOR bytes using an exact-length two-pass iterative writer,
+     * preserving decoded container wire forms and duplicate [Map] keys.
      *
      * Newly constructed nodes emit canonical Plutus Core `0x80` empty lists and `0x9f` indefinite non-empty lists.
      *
      * @return Encoded CBOR byte array.
-     * @throws CborException If CBOR serialization fails.
+     * @throws CborException If CBOR serialization fails or the encoded size exceeds `Int.MAX_VALUE`.
      */
     @Throws(CborException::class)
-    public fun encodeToByteArray(): ByteArray =
-        CborGenerator.toByteArray(config = PLUTUS_ENCODER_CONFIG) {
-            writeToBlockingIterative(this@PlutusData, this, WireMode.PRESERVE_WIRE)
-        }
+    public fun encodeToByteArray(): ByteArray = encodeToByteArrayDirect(this, WireMode.PRESERVE_WIRE)
 
     /**
-     * Encodes this [PlutusData] directly to CBOR bytes via [CborGenerator] with explicit container framing control.
+     * Encodes this [PlutusData] directly to CBOR bytes using an exact-length two-pass iterative writer
+     * with explicit container framing control.
      *
      * @param indefiniteNonEmptyLists When `true`, forces canonical Plutus Core container rules; when `false`, forces definite-length containers.
      * @return Encoded CBOR byte array.
-     * @throws CborException If CBOR serialization fails.
+     * @throws CborException If CBOR serialization fails or the encoded size exceeds `Int.MAX_VALUE`.
      */
     @Throws(CborException::class)
     public fun encodeToByteArray(indefiniteNonEmptyLists: Boolean): ByteArray =
-        CborGenerator.toByteArray(config = PLUTUS_ENCODER_CONFIG) {
-            writeToBlocking(this, indefiniteNonEmptyLists)
-        }
+        encodeToByteArrayDirect(this, if (indefiniteNonEmptyLists) WireMode.CANONICAL else WireMode.DEFINITE)
 
     /**
      * Encodes this [PlutusData] using canonical Plutus Core CBOR rules, ignoring any non-canonical container
@@ -185,11 +184,12 @@ public sealed class PlutusData : Comparable<PlutusData> {
      *
      * @param buffer Optional destination buffer to append to, or `null` to allocate a new readable buffer.
      * @return Destination [buffer] (with advanced position) or newly allocated readable [LongByteBuffer].
-     * @throws CborException If CBOR serialization fails.
+     * @throws UnsupportedOperationException If [buffer] is read-only.
+     * @throws CborException If CBOR serialization fails or [buffer] has insufficient remaining space.
      */
     @JvmOverloads
     @Throws(CborException::class)
-    public fun encode(buffer: LongByteBuffer? = null): LongByteBuffer = encodeWithMode(buffer, WireMode.PRESERVE_WIRE)
+    public fun encode(buffer: LongByteBuffer? = null): LongByteBuffer = encodeToBufferDirect(this, buffer, WireMode.PRESERVE_WIRE)
 
     /**
      * Encodes this [PlutusData] into [buffer] without flipping its cursor with explicit container framing control.
@@ -199,30 +199,15 @@ public sealed class PlutusData : Comparable<PlutusData> {
      * @param buffer Optional destination buffer to append to, or `null` to allocate a new readable buffer.
      * @param indefiniteNonEmptyLists When `true`, forces canonical Plutus Core container rules; when `false`, forces definite-length containers.
      * @return Destination [buffer] (with advanced position) or newly allocated readable [LongByteBuffer].
-     * @throws CborException If CBOR serialization fails.
+     * @throws UnsupportedOperationException If [buffer] is read-only.
+     * @throws CborException If CBOR serialization fails or [buffer] has insufficient remaining space.
      */
     @Throws(CborException::class)
     public fun encode(
         buffer: LongByteBuffer? = null,
         indefiniteNonEmptyLists: Boolean,
-    ): LongByteBuffer = encodeWithMode(buffer, if (indefiniteNonEmptyLists) WireMode.CANONICAL else WireMode.DEFINITE)
-
-    private fun encodeWithMode(
-        buffer: LongByteBuffer?,
-        mode: WireMode,
-    ): LongByteBuffer {
-        if (buffer == null) {
-            val bytes =
-                CborGenerator.toByteArray(config = PLUTUS_ENCODER_CONFIG) {
-                    writeToBlockingIterative(this@PlutusData, this, mode)
-                }
-            return LongByteBuffer.wrap(bytes)
-        }
-        CborGenerator.toBuffer(buffer, config = PLUTUS_ENCODER_CONFIG).use { gen ->
-            writeToBlockingIterative(this, gen, mode)
-        }
-        return buffer
-    }
+    ): LongByteBuffer =
+        encodeToBufferDirect(this, buffer, if (indefiniteNonEmptyLists) WireMode.CANONICAL else WireMode.DEFINITE)
 
     /**
      * Formats this [PlutusData] iteratively in the Cardano `cardano-api` detailed-schema Plutus JSON format.
@@ -918,14 +903,58 @@ public sealed class PlutusData : Comparable<PlutusData> {
             Array(256) { Int.fromUnsignedBits(Int.KIND_UNSIGNED, it.toLong()) }
         }
 
-        private val PLUTUS_ENCODER_CONFIG: CborEncoderConfig =
-            CborEncoderConfig(
-                canonicalMode = CanonicalMode.NONE,
-                narrowFloats = false,
-                definiteLengthsOnly = false,
-                normalizeBignums = false,
-                allowDuplicateMapKeys = true,
+        private val PLUTUS_LAZY_DATA_ITEM_CONFIG: CborDecoderConfig =
+            CborDecoderConfig(
+                duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_ALL,
+                allowIndefiniteLength = true,
+                validateBignumTags = false,
+                maxNestingDepth = kotlin.Int.MAX_VALUE,
+                mapKeyTracking = MapKeyTracking.NONE,
+                streamConstraints = CborStreamConstraints.UNBOUNDED,
             )
+
+        private class PlutusStreamingCodec(
+            private val boundEra: CardanoEra?,
+        ) : StreamingCborItemCodec<PlutusData> {
+            override fun decode(item: CborDataItem): PlutusData = fromDataItem(item, boundEra ?: CardanoEra.CONWAY)
+
+            override fun encode(value: PlutusData): CborDataItem = value.toDataItem()
+
+            override fun streamingDecoderConfig(
+                base: CborDecoderConfig,
+                maxMessageBytes: Long,
+            ): CborDecoderConfig = plutusDecoderConfig(base, maxMessageBytes)
+
+            override fun readStreamingBlocking(
+                parser: CborParser,
+                eraOverride: CardanoEra?,
+            ): PlutusData = readFromBlocking(parser, boundEra ?: eraOverride ?: CardanoEra.CONWAY)
+
+            override fun encodeDirectToByteArray(
+                value: PlutusData,
+                era: CardanoEra,
+            ): ByteArray = value.encodeToByteArray()
+        }
+
+        private val ERA_CODECS: Array<CborItemCodec<PlutusData>> =
+            Array(CardanoEra.entries.size) { ordinal -> PlutusStreamingCodec(CardanoEra.entries[ordinal]) }
+
+        /**
+         * Shared streaming [CborItemCodec] for [PlutusData] that decodes tokens directly via [CborParser]
+         * (retaining duplicate map keys and wire container forms across all eras) and encodes wire bytes directly
+         * without intermediate [CborDataItem] allocation when used with [KeepRaw] and [CardanoCbor].
+         */
+        @JvmField
+        public val CODEC: CborItemCodec<PlutusData> = PlutusStreamingCodec(null)
+
+        /**
+         * Returns a streaming [CborItemCodec] for [PlutusData] bound to [era].
+         *
+         * @param era Target Cardano ledger era.
+         * @return Preallocated streaming [CborItemCodec] for [PlutusData].
+         */
+        @JvmStatic
+        public fun codecFor(era: CardanoEra): CborItemCodec<PlutusData> = ERA_CODECS[era.ordinal]
 
         /**
          * Creates a [Constr] node with a non-negative constructor [alternative] and optional [fields].
@@ -1346,6 +1375,346 @@ public sealed class PlutusData : Comparable<PlutusData> {
                 throw t
             }
         }
+
+        /**
+         * Decodes a complete [PlutusData] payload from [bytes] while retaining the exact wire slice in [KeepRaw].
+         *
+         * Streams tokens directly via [CODEC] without intermediate [CborDataItem] allocation, preserving duplicate
+         * [Map] keys, wire order, and container wire forms across all eras.
+         *
+         * @param bytes Complete CBOR-encoded [PlutusData] payload.
+         * @param era Cardano era supplying default decoder configuration and size constraints.
+         * @return [KeepRaw] holding the decoded [PlutusData] and a defensive copy of [bytes].
+         * @throws CborException If [bytes] is malformed, has trailing bytes, exceeds limits, or violates Plutus CBOR constraints.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeKeepRaw(
+            bytes: ByteArray,
+            era: CardanoEra = CardanoEra.CONWAY,
+        ): KeepRaw<PlutusData> = KeepRaw.decodeFull(bytes, era, codecFor(era))
+
+        /**
+         * Decodes a complete [PlutusData] payload from [bytes] under custom [config] and [maxMessageBytes],
+         * retaining the exact wire slice in [KeepRaw].
+         *
+         * @param bytes Complete CBOR-encoded [PlutusData] payload.
+         * @param config Custom CBOR decoder configuration (adjusted internally for Plutus duplicate-key and bignum rules).
+         * @param era Cardano era retained for API symmetry.
+         * @param maxMessageBytes Maximum permitted payload length in bytes (must be `>= 0`).
+         * @return [KeepRaw] holding the decoded [PlutusData] and a defensive copy of [bytes].
+         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
+         * @throws CborException If [bytes] exceeds [maxMessageBytes], is malformed, has trailing bytes, or violates Plutus CBOR constraints.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeKeepRaw(
+            bytes: ByteArray,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.CONWAY,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<PlutusData> = KeepRaw.decodeFull(bytes, config, maxMessageBytes, codecFor(era))
+
+        /**
+         * Decodes a complete [PlutusData] payload from [buffer] while retaining the exact consumed wire slice in [KeepRaw].
+         *
+         * Advances `buffer.position()` to `buffer.limit()` on success and restores the cursor on failure.
+         *
+         * @param buffer Readable buffer containing a complete CBOR-encoded [PlutusData] payload.
+         * @param era Cardano era supplying default decoder configuration and size constraints.
+         * @return [KeepRaw] holding the decoded [PlutusData] and the consumed wire bytes.
+         * @throws CborException If [buffer] is malformed, has trailing bytes, exceeds limits or `Int.MAX_VALUE`, or violates Plutus CBOR constraints.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeKeepRaw(
+            buffer: LongByteBuffer,
+            era: CardanoEra = CardanoEra.CONWAY,
+        ): KeepRaw<PlutusData> = KeepRaw.decodeFull(buffer, era, codecFor(era))
+
+        /**
+         * Decodes a complete [PlutusData] payload from [buffer] under custom [config] and [maxMessageBytes],
+         * retaining the exact consumed wire slice in [KeepRaw].
+         *
+         * Advances `buffer.position()` to `buffer.limit()` on success and restores the cursor on failure.
+         *
+         * @param buffer Readable buffer containing a complete CBOR-encoded [PlutusData] payload.
+         * @param config Custom CBOR decoder configuration (adjusted internally for Plutus duplicate-key and bignum rules).
+         * @param era Cardano era retained for API symmetry.
+         * @param maxMessageBytes Maximum permitted payload length in bytes (must be `>= 0`).
+         * @return [KeepRaw] holding the decoded [PlutusData] and the consumed wire bytes.
+         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
+         * @throws CborException If [buffer] exceeds [maxMessageBytes] or `Int.MAX_VALUE`, is malformed, has trailing bytes, or violates Plutus CBOR constraints.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeKeepRaw(
+            buffer: LongByteBuffer,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.CONWAY,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<PlutusData> = KeepRaw.decodeFull(buffer, config, maxMessageBytes, codecFor(era))
+
+        /**
+         * Decodes the first [PlutusData] item from [bytes], ignoring trailing bytes and retaining the consumed prefix in [KeepRaw].
+         *
+         * @param bytes CBOR bytes starting with a [PlutusData] item.
+         * @param era Cardano era supplying default decoder configuration and size constraints.
+         * @return [KeepRaw] holding the decoded [PlutusData] and the consumed wire prefix.
+         * @throws CborException If the leading item is malformed, exceeds limits, or violates Plutus CBOR constraints.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirstKeepRaw(
+            bytes: ByteArray,
+            era: CardanoEra = CardanoEra.CONWAY,
+        ): KeepRaw<PlutusData> = KeepRaw.decodeFirst(bytes, era, codecFor(era))
+
+        /**
+         * Decodes the first [PlutusData] item from [bytes] under custom [config] and [maxMessageBytes],
+         * ignoring trailing bytes and retaining the consumed prefix in [KeepRaw].
+         *
+         * @param bytes CBOR bytes starting with a [PlutusData] item.
+         * @param config Custom CBOR decoder configuration (adjusted internally for Plutus duplicate-key and bignum rules).
+         * @param era Cardano era retained for API symmetry.
+         * @param maxMessageBytes Maximum permitted item byte length (must be `>= 0`).
+         * @return [KeepRaw] holding the decoded [PlutusData] and the consumed wire prefix.
+         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
+         * @throws CborException If the leading item is malformed, exceeds [maxMessageBytes] or `Int.MAX_VALUE`, or violates Plutus CBOR constraints.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirstKeepRaw(
+            bytes: ByteArray,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.CONWAY,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<PlutusData> = KeepRaw.decodeFirst(bytes, config, maxMessageBytes, codecFor(era))
+
+        /**
+         * Decodes the first [PlutusData] item from [buffer], advancing `buffer.position()` past the consumed item
+         * and retaining the consumed slice in [KeepRaw].
+         *
+         * Restores `buffer.position()` and `buffer.limit()` on failure.
+         *
+         * @param buffer Readable buffer starting with a [PlutusData] item.
+         * @param era Cardano era supplying default decoder configuration and size constraints.
+         * @return [KeepRaw] holding the decoded [PlutusData] and the consumed wire slice.
+         * @throws CborException If the leading item is malformed, exceeds limits or `Int.MAX_VALUE`, or violates Plutus CBOR constraints.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirstKeepRaw(
+            buffer: LongByteBuffer,
+            era: CardanoEra = CardanoEra.CONWAY,
+        ): KeepRaw<PlutusData> = KeepRaw.decodeFirst(buffer, era, codecFor(era))
+
+        /**
+         * Decodes the first [PlutusData] item from [buffer] under custom [config] and [maxMessageBytes],
+         * advancing `buffer.position()` past the consumed item and retaining the consumed slice in [KeepRaw].
+         *
+         * Restores `buffer.position()` and `buffer.limit()` on failure.
+         *
+         * @param buffer Readable buffer starting with a [PlutusData] item.
+         * @param config Custom CBOR decoder configuration (adjusted internally for Plutus duplicate-key and bignum rules).
+         * @param era Cardano era retained for API symmetry.
+         * @param maxMessageBytes Maximum permitted item byte length (must be `>= 0`).
+         * @return [KeepRaw] holding the decoded [PlutusData] and the consumed wire slice.
+         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
+         * @throws CborException If the leading item is malformed, exceeds [maxMessageBytes] or `Int.MAX_VALUE`, or violates Plutus CBOR constraints.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirstKeepRaw(
+            buffer: LongByteBuffer,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.CONWAY,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<PlutusData> = KeepRaw.decodeFirst(buffer, config, maxMessageBytes, codecFor(era))
+
+        /**
+         * Decodes a complete CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) embedded [PlutusData] payload from [bytes],
+         * retaining the inner CBOR bytes in [KeepRaw].
+         *
+         * When [era] is [CardanoEra.CONWAY], indefinite-length (chunked) outer Tag 24 byte strings are rejected.
+         *
+         * @param bytes Complete CBOR bytes encoding a Tag 24 [PlutusData] item.
+         * @param era Cardano era supplying decoder rules and Conway definite-length Tag 24 enforcement.
+         * @return [KeepRaw] holding the decoded inner [PlutusData] and exact inner CBOR bytes.
+         * @throws CborException If [bytes] is malformed, has trailing bytes, is not a valid Tag 24 byte string for [era], exceeds limits, or violates Plutus CBOR constraints.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeTag24(
+            bytes: ByteArray,
+            era: CardanoEra = CardanoEra.CONWAY,
+        ): KeepRaw<PlutusData> = KeepRaw.decodeTag24(bytes, era, codecFor(era))
+
+        /**
+         * Decodes a complete CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) embedded [PlutusData] payload from [bytes]
+         * under custom [config] and [maxMessageBytes], retaining the inner CBOR bytes in [KeepRaw].
+         *
+         * When [era] is [CardanoEra.CONWAY], indefinite-length (chunked) outer Tag 24 byte strings are rejected.
+         *
+         * @param bytes Complete CBOR bytes encoding a Tag 24 [PlutusData] item.
+         * @param config Custom CBOR decoder configuration.
+         * @param era Cardano era controlling Conway definite-length Tag 24 validation.
+         * @param maxMessageBytes Maximum permitted outer and inner payload length in bytes (must be `>= 0`).
+         * @return [KeepRaw] holding the decoded inner [PlutusData] and exact inner CBOR bytes.
+         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
+         * @throws CborException If [bytes] is malformed, has trailing bytes, is not a valid Tag 24 byte string for [era], exceeds [maxMessageBytes] or nesting depth, or violates Plutus CBOR constraints.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeTag24(
+            bytes: ByteArray,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.CONWAY,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<PlutusData> = KeepRaw.decodeTag24(bytes, config, era, maxMessageBytes, codecFor(era))
+
+        /**
+         * Decodes a complete CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) embedded [PlutusData] payload from [buffer],
+         * retaining the inner CBOR bytes in [KeepRaw].
+         *
+         * Advances `buffer.position()` to `buffer.limit()` on success and restores the cursor on failure.
+         * When [era] is [CardanoEra.CONWAY], indefinite-length outer Tag 24 byte strings are rejected.
+         *
+         * @param buffer Readable buffer containing a complete Tag 24 [PlutusData] item.
+         * @param era Cardano era supplying decoder rules and Conway definite-length Tag 24 enforcement.
+         * @return [KeepRaw] holding the decoded inner [PlutusData] and exact inner CBOR bytes.
+         * @throws CborException If [buffer] is malformed, has trailing bytes, is not a valid Tag 24 byte string for [era], exceeds limits, or violates Plutus CBOR constraints.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeTag24(
+            buffer: LongByteBuffer,
+            era: CardanoEra = CardanoEra.CONWAY,
+        ): KeepRaw<PlutusData> = KeepRaw.decodeTag24(buffer, era, codecFor(era))
+
+        /**
+         * Decodes a complete CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) embedded [PlutusData] payload from [buffer]
+         * under custom [config] and [maxMessageBytes], retaining the inner CBOR bytes in [KeepRaw].
+         *
+         * Advances `buffer.position()` to `buffer.limit()` on success and restores the cursor on failure.
+         * When [era] is [CardanoEra.CONWAY], indefinite-length outer Tag 24 byte strings are rejected.
+         *
+         * @param buffer Readable buffer containing a complete Tag 24 [PlutusData] item.
+         * @param config Custom CBOR decoder configuration.
+         * @param era Cardano era controlling Conway definite-length Tag 24 validation.
+         * @param maxMessageBytes Maximum permitted outer and inner payload length in bytes (must be `>= 0`).
+         * @return [KeepRaw] holding the decoded inner [PlutusData] and exact inner CBOR bytes.
+         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
+         * @throws CborException If [buffer] is malformed, has trailing bytes, is not a valid Tag 24 byte string for [era], exceeds [maxMessageBytes] or `Int.MAX_VALUE`, or violates Plutus CBOR constraints.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeTag24(
+            buffer: LongByteBuffer,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.CONWAY,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<PlutusData> = KeepRaw.decodeTag24(buffer, config, era, maxMessageBytes, codecFor(era))
+
+        /**
+         * Decodes the first CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) item from [bytes], ignoring trailing bytes
+         * and retaining the inner CBOR bytes in [KeepRaw].
+         *
+         * When [era] is [CardanoEra.CONWAY], indefinite-length (chunked) outer Tag 24 byte strings are rejected.
+         *
+         * @param bytes CBOR bytes starting with a Tag 24 [PlutusData] item.
+         * @param era Cardano era supplying decoder rules and Conway definite-length Tag 24 enforcement.
+         * @return [KeepRaw] holding the decoded inner [PlutusData] and exact inner CBOR bytes.
+         * @throws CborException If the leading item is malformed, is not a valid Tag 24 byte string for [era], exceeds limits, or violates Plutus CBOR constraints.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirstTag24(
+            bytes: ByteArray,
+            era: CardanoEra = CardanoEra.CONWAY,
+        ): KeepRaw<PlutusData> = KeepRaw.decodeFirstTag24(bytes, era, codecFor(era))
+
+        /**
+         * Decodes the first CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) item from [bytes] under custom [config]
+         * and [maxMessageBytes], ignoring trailing bytes and retaining the inner CBOR bytes in [KeepRaw].
+         *
+         * When [era] is [CardanoEra.CONWAY], indefinite-length (chunked) outer Tag 24 byte strings are rejected.
+         *
+         * @param bytes CBOR bytes starting with a Tag 24 [PlutusData] item.
+         * @param config Custom CBOR decoder configuration.
+         * @param era Cardano era controlling Conway definite-length Tag 24 validation.
+         * @param maxMessageBytes Maximum permitted outer and inner payload length in bytes (must be `>= 0`).
+         * @return [KeepRaw] holding the decoded inner [PlutusData] and exact inner CBOR bytes.
+         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
+         * @throws CborException If the leading item is malformed, is not a valid Tag 24 byte string for [era], exceeds [maxMessageBytes] or nesting depth, or violates Plutus CBOR constraints.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirstTag24(
+            bytes: ByteArray,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.CONWAY,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<PlutusData> = KeepRaw.decodeFirstTag24(bytes, config, era, maxMessageBytes, codecFor(era))
+
+        /**
+         * Decodes the first CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) item from [buffer], advancing `buffer.position()`
+         * past the consumed Tag 24 item and retaining the inner CBOR bytes in [KeepRaw].
+         *
+         * Restores `buffer.position()` on failure. When [era] is [CardanoEra.CONWAY], indefinite-length outer Tag 24
+         * byte strings are rejected.
+         *
+         * @param buffer Readable buffer starting with a Tag 24 [PlutusData] item.
+         * @param era Cardano era supplying decoder rules and Conway definite-length Tag 24 enforcement.
+         * @return [KeepRaw] holding the decoded inner [PlutusData] and exact inner CBOR bytes.
+         * @throws CborException If the leading item is malformed, is not a valid Tag 24 byte string for [era], exceeds limits, or violates Plutus CBOR constraints.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirstTag24(
+            buffer: LongByteBuffer,
+            era: CardanoEra = CardanoEra.CONWAY,
+        ): KeepRaw<PlutusData> = KeepRaw.decodeFirstTag24(buffer, era, codecFor(era))
+
+        /**
+         * Decodes the first CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) item from [buffer] under custom [config]
+         * and [maxMessageBytes], advancing `buffer.position()` past the consumed item and retaining the inner CBOR bytes in [KeepRaw].
+         *
+         * Restores `buffer.position()` on failure. When [era] is [CardanoEra.CONWAY], indefinite-length outer Tag 24
+         * byte strings are rejected.
+         *
+         * @param buffer Readable buffer starting with a Tag 24 [PlutusData] item.
+         * @param config Custom CBOR decoder configuration.
+         * @param era Cardano era controlling Conway definite-length Tag 24 validation.
+         * @param maxMessageBytes Maximum permitted outer and inner payload length in bytes (must be `>= 0`).
+         * @return [KeepRaw] holding the decoded inner [PlutusData] and exact inner CBOR bytes.
+         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
+         * @throws CborException If the leading item is malformed, is not a valid Tag 24 byte string for [era], exceeds [maxMessageBytes] or `Int.MAX_VALUE`, or violates Plutus CBOR constraints.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirstTag24(
+            buffer: LongByteBuffer,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.CONWAY,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<PlutusData> = KeepRaw.decodeFirstTag24(buffer, config, era, maxMessageBytes, codecFor(era))
 
         /**
          * Reads the next [PlutusData] item from [parser] as a streaming token sequence without building
@@ -2219,6 +2588,16 @@ public sealed class PlutusData : Comparable<PlutusData> {
             var indices: IntArray = IntArray(16)
             var flags: ByteArray = ByteArray(16)
             var top: kotlin.Int = 0
+            var bufferStaging: ByteArray? = null
+
+            fun ensureBufferStaging(): ByteArray {
+                var s = bufferStaging
+                if (s == null) {
+                    s = ByteArray(DIRECT_BUFFER_STAGING_SIZE)
+                    bufferStaging = s
+                }
+                return s
+            }
 
             fun push(
                 container: Any,
@@ -2606,159 +2985,636 @@ public sealed class PlutusData : Comparable<PlutusData> {
         }
 
         // =========================================================================================
-        // Iterative CborDataItem <-> PlutusData tree conversion (preserving duplicate Map keys & wire forms)
+        // Exact-length two-pass iterative ByteArray & LongByteBuffer writer + slice-locked bridge
         // =========================================================================================
 
-        private sealed class ToDataItemFrame {
-            class ListFrame(
-                val source: kotlin.collections.List<PlutusData>,
-                val out: ArrayList<CborDataItem>,
-                val tag: CborTag?,
-                val generalDisc: CborInteger?,
-                val generalOuterChunked: Boolean,
-                val chunked: Boolean,
-                var nextIndex: kotlin.Int,
-            ) : ToDataItemFrame()
+        private const val DIRECT_BUFFER_STAGING_SIZE: kotlin.Int = 8192
+        private const val DIRECT_LIST_BREAKS_0: Byte = 10
+        private const val DIRECT_LIST_BREAKS_1: Byte = 11
+        private const val DIRECT_LIST_BREAKS_2: Byte = 12
+        private const val DIRECT_MAP_KEY_DEF: Byte = 13
+        private const val DIRECT_MAP_VAL_DEF: Byte = 14
+        private const val DIRECT_MAP_KEY_INDEF: Byte = 15
+        private const val DIRECT_MAP_VAL_INDEF: Byte = 16
 
-            class MapFrame(
-                val source: kotlin.collections.List<Pair<PlutusData, PlutusData>>,
-                val out: ArrayList<Pair<CborDataItem, CborDataItem>>,
-                val chunked: Boolean,
-                var nextIndex: kotlin.Int,
-                var pendingKey: CborDataItem? = null,
-            ) : ToDataItemFrame()
-        }
-
-        private fun toDataItemIterative(
+        private fun toSliceLockedDataItem(
             root: PlutusData,
             mode: WireMode,
         ): CborDataItem {
-            val stack = ArrayDeque<ToDataItemFrame>()
-            var current: PlutusData = root
-            while (true) {
-                var completed: CborDataItem =
-                    when (current) {
-                        is Int -> plutusIntToDataItem(current)
-                        is Bytes -> encodeBoundedBytes(current.rawBytes)
-                        is List -> {
-                            val listChunked = current.effectiveChunked(mode)
-                            if (current.items.isEmpty()) {
-                                CborArray(mutableListOf(), chunked = listChunked)
-                            } else {
-                                stack.addLast(
-                                    ToDataItemFrame.ListFrame(
-                                        source = current.items,
-                                        out = ArrayList(current.items.size),
-                                        tag = null,
-                                        generalDisc = null,
-                                        generalOuterChunked = false,
-                                        chunked = listChunked,
-                                        nextIndex = 1,
-                                    ),
-                                )
-                                current = current.items[0]
-                                continue
-                            }
-                        }
-                        is Constr -> {
-                            val alt = current.ulongAlternative
-                            val use102 = current.effectiveUseGeneralTag102(mode)
-                            val outerChunked = current.effectiveGeneralOuterChunked(mode)
-                            val fieldsChunked = current.effectiveFieldsChunked(mode)
-                            val (constrTag, generalDisc) =
-                                when {
-                                    use102 -> CborTag(GENERAL_CONSTR_TAG_ULONG) to CborInteger(alt)
-                                    alt <= 6uL -> CborTag(COMPACT_CONSTR_FIRST + alt) to null
-                                    else -> CborTag(EXTENDED_CONSTR_FIRST + (alt - 7uL)) to null
-                                }
-                            if (current.fields.isEmpty()) {
-                                if (generalDisc != null) {
-                                    CborArray(
-                                        mutableListOf(generalDisc, CborArray(mutableListOf(), chunked = fieldsChunked)),
-                                        tag = constrTag,
-                                        chunked = outerChunked,
-                                    )
-                                } else {
-                                    CborArray(mutableListOf(), tag = constrTag, chunked = fieldsChunked)
-                                }
-                            } else {
-                                stack.addLast(
-                                    ToDataItemFrame.ListFrame(
-                                        source = current.fields,
-                                        out = ArrayList(current.fields.size),
-                                        tag = constrTag,
-                                        generalDisc = generalDisc,
-                                        generalOuterChunked = outerChunked,
-                                        chunked = fieldsChunked,
-                                        nextIndex = 1,
-                                    ),
-                                )
-                                current = current.fields[0]
-                                continue
-                            }
-                        }
-                        is Map -> {
-                            val mapChunked = current.effectiveChunked(mode)
-                            if (current.entries.isEmpty()) {
-                                CborMap.fromEntries(emptyList(), chunked = mapChunked)
-                            } else {
-                                stack.addLast(
-                                    ToDataItemFrame.MapFrame(
-                                        source = current.entries,
-                                        out = ArrayList(current.entries.size),
-                                        chunked = mapChunked,
-                                        nextIndex = 0,
-                                        pendingKey = null,
-                                    ),
-                                )
-                                current = current.entries[0].first
-                                continue
-                            }
-                        }
-                    }
+            val wireBytes = encodeToByteArrayDirect(root, mode)
+            return Cbor.decodeLazyFull(wireBytes, PLUTUS_LAZY_DATA_ITEM_CONFIG)
+        }
 
-                while (true) {
-                    if (stack.isEmpty()) return completed
-                    when (val parent = stack.last()) {
-                        is ToDataItemFrame.ListFrame -> {
-                            parent.out.add(completed)
-                            if (parent.nextIndex < parent.source.size) {
-                                current = parent.source[parent.nextIndex++]
-                                break
-                            }
-                            stack.removeLast()
-                            completed =
-                                if (parent.generalDisc != null) {
-                                    val fieldsArr = CborArray(parent.out, chunked = parent.chunked)
-                                    CborArray(
-                                        mutableListOf(parent.generalDisc, fieldsArr),
-                                        tag = parent.tag,
-                                        chunked = parent.generalOuterChunked,
-                                    )
-                                } else {
-                                    CborArray(parent.out, tag = parent.tag, chunked = parent.chunked)
-                                }
+        private fun encodeToByteArrayDirect(
+            root: PlutusData,
+            mode: WireMode,
+        ): ByteArray {
+            val cursor = acquirePlutusWriteCursor()
+            try {
+                val exactBytes = computeEncodedSizeWithCursor(cursor, root, mode)
+                if (exactBytes > kotlin.Int.MAX_VALUE.toLong()) {
+                    throw CborException("Encoded PlutusData length ($exactBytes bytes) exceeds ByteArray capacity (${kotlin.Int.MAX_VALUE})")
+                }
+                val out = ByteArray(exactBytes.toInt())
+                writeDirectToByteArrayWithCursor(cursor, root, mode, out)
+                return out
+            } finally {
+                releasePlutusWriteCursor(cursor)
+            }
+        }
+
+        private fun encodeToBufferDirect(
+            root: PlutusData,
+            buffer: LongByteBuffer?,
+            mode: WireMode,
+        ): LongByteBuffer {
+            if (buffer == null) {
+                return LongByteBuffer.wrap(encodeToByteArrayDirect(root, mode))
+            }
+            if (buffer.isReadOnly) {
+                throw UnsupportedOperationException("LongByteBuffer is read-only")
+            }
+            val cursor = acquirePlutusWriteCursor()
+            try {
+                val exactBytes = computeEncodedSizeWithCursor(cursor, root, mode)
+                if (buffer.remaining() < exactBytes) {
+                    throw CborException(
+                        "LongByteBuffer overflow: attempted to write $exactBytes byte(s) with ${buffer.remaining()} byte(s) remaining (position=${buffer.position()}, limit=${buffer.limit()})",
+                    )
+                }
+                if (exactBytes <= DIRECT_BUFFER_STAGING_SIZE.toLong()) {
+                    val staging = cursor.ensureBufferStaging()
+                    val written = writeDirectToByteArrayWithCursor(cursor, root, mode, staging)
+                    buffer.put(staging, 0, written)
+                } else {
+                    writeDirectToBufferWithCursor(cursor, root, mode, buffer)
+                }
+                return buffer
+            } finally {
+                releasePlutusWriteCursor(cursor)
+            }
+        }
+
+        private fun cborHeaderByteCount(uBits: Long): kotlin.Int =
+            when {
+                uBits in 0L..23L -> 1
+                uBits in 24L..0xffL -> 2
+                uBits in 0x100L..0xffffL -> 3
+                uBits in 0x10000L..0xffffffffL -> 5
+                else -> 9
+            }
+
+        private fun boundedBytesEncodedSize(length: kotlin.Int): Long {
+            if (length <= MAX_CHUNK_BYTES) {
+                return cborHeaderByteCount(length.toLong()).toLong() + length.toLong()
+            }
+            val fullChunks = length / MAX_CHUNK_BYTES
+            val rem = length % MAX_CHUNK_BYTES
+            var total = 2L + fullChunks.toLong() * (2L + MAX_CHUNK_BYTES.toLong())
+            if (rem > 0) {
+                total += cborHeaderByteCount(rem.toLong()).toLong() + rem.toLong()
+            }
+            return total
+        }
+
+        private fun plutusIntEncodedSize(item: Int): Long =
+            when (item.rawKind) {
+                Int.KIND_UNSIGNED, Int.KIND_NEGATIVE -> cborHeaderByteCount(item.rawUnsignedBits).toLong()
+                else -> {
+                    val big = item.value
+                    val negative = big.signum() < 0
+                    val magnitude = unsignedMagnitudeBytes(if (negative) big.not() else big)
+                    1L + boundedBytesEncodedSize(magnitude.size)
+                }
+            }
+
+        private fun computeEncodedSizeWithCursor(
+            cursor: PlutusWriteCursor,
+            root: PlutusData,
+            mode: WireMode,
+        ): Long {
+            var total = addNodeSizeAndPushChildren(cursor, root, mode)
+            while (cursor.top > 0) {
+                val slot = cursor.top - 1
+                when (cursor.flags[slot]) {
+                    PLUTUS_CURSOR_LIST_1 -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val items = cursor.containers[slot] as kotlin.collections.List<PlutusData>
+                        val idx = cursor.indices[slot]
+                        val elem = items[idx]
+                        if (idx + 1 < items.size) {
+                            cursor.indices[slot] = idx + 1
+                        } else {
+                            cursor.pop(slot)
                         }
-                        is ToDataItemFrame.MapFrame -> {
-                            val k = parent.pendingKey
-                            if (k == null) {
-                                parent.pendingKey = completed
-                                current = parent.source[parent.nextIndex].second
-                                break
+                        total += addNodeSizeAndPushChildren(cursor, elem, mode)
+                    }
+                    else -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val entries = cursor.containers[slot] as kotlin.collections.List<Pair<PlutusData, PlutusData>>
+                        val idx = cursor.indices[slot]
+                        val pair = entries[idx]
+                        if (cursor.flags[slot] == PLUTUS_CURSOR_MAP_KEY) {
+                            cursor.flags[slot] = PLUTUS_CURSOR_MAP_VAL
+                            total += addNodeSizeAndPushChildren(cursor, pair.first, mode)
+                        } else {
+                            if (idx + 1 < entries.size) {
+                                cursor.indices[slot] = idx + 1
+                                cursor.flags[slot] = PLUTUS_CURSOR_MAP_KEY
                             } else {
-                                parent.out.add(k to completed)
-                                parent.pendingKey = null
-                                parent.nextIndex++
-                                if (parent.nextIndex < parent.source.size) {
-                                    current = parent.source[parent.nextIndex].first
-                                    break
-                                }
-                                stack.removeLast()
-                                completed = CborMap.fromEntries(parent.out, chunked = parent.chunked)
+                                cursor.pop(slot)
                             }
+                            total += addNodeSizeAndPushChildren(cursor, pair.second, mode)
                         }
                     }
                 }
+            }
+            return total
+        }
+
+        private fun addNodeSizeAndPushChildren(
+            cursor: PlutusWriteCursor,
+            d: PlutusData,
+            mode: WireMode,
+        ): Long =
+            when (d) {
+                is Int -> plutusIntEncodedSize(d)
+                is Bytes -> boundedBytesEncodedSize(d.rawBytes.size)
+                is List -> {
+                    val items = d.items
+                    val hdr = if (d.effectiveChunked(mode)) 2L else cborHeaderByteCount(items.size.toLong()).toLong()
+                    if (items.isNotEmpty()) {
+                        cursor.push(items, 0, PLUTUS_CURSOR_LIST_1)
+                    }
+                    hdr
+                }
+                is Constr -> {
+                    val alt = d.ulongAlternative
+                    val altBits = d.rawAlternativeBits
+                    val use102 = d.effectiveUseGeneralTag102(mode)
+                    val fields = d.fields
+                    val fieldsHdr = if (d.effectiveFieldsChunked(mode)) 2L else cborHeaderByteCount(fields.size.toLong()).toLong()
+                    val prefix =
+                        when {
+                            use102 -> {
+                                val outerHdr = if (d.effectiveGeneralOuterChunked(mode)) 2L else 1L
+                                2L + outerHdr + cborHeaderByteCount(altBits).toLong()
+                            }
+                            alt <= 6uL -> 2L
+                            else -> 3L
+                        }
+                    if (fields.isNotEmpty()) {
+                        cursor.push(fields, 0, PLUTUS_CURSOR_LIST_1)
+                    }
+                    prefix + fieldsHdr
+                }
+                is Map -> {
+                    val entries = d.entries
+                    val hdr = if (d.effectiveChunked(mode)) 2L else cborHeaderByteCount(entries.size.toLong()).toLong()
+                    if (entries.isNotEmpty()) {
+                        cursor.push(entries, 0, PLUTUS_CURSOR_MAP_KEY)
+                    }
+                    hdr
+                }
+            }
+
+        private fun writeCborHeaderToArray(
+            out: ByteArray,
+            pos: kotlin.Int,
+            majorShift: kotlin.Int,
+            uBits: Long,
+        ): kotlin.Int =
+            when {
+                uBits in 0L..23L -> {
+                    out[pos] = (majorShift or uBits.toInt()).toByte()
+                    pos + 1
+                }
+                uBits in 24L..0xffL -> {
+                    out[pos] = (majorShift or 24).toByte()
+                    out[pos + 1] = uBits.toByte()
+                    pos + 2
+                }
+                uBits in 0x100L..0xffffL -> {
+                    out[pos] = (majorShift or 25).toByte()
+                    out[pos + 1] = (uBits ushr 8).toByte()
+                    out[pos + 2] = uBits.toByte()
+                    pos + 3
+                }
+                uBits in 0x10000L..0xffffffffL -> {
+                    out[pos] = (majorShift or 26).toByte()
+                    val v = uBits.toInt()
+                    out[pos + 1] = (v ushr 24).toByte()
+                    out[pos + 2] = (v ushr 16).toByte()
+                    out[pos + 3] = (v ushr 8).toByte()
+                    out[pos + 4] = v.toByte()
+                    pos + 5
+                }
+                else -> {
+                    out[pos] = (majorShift or 27).toByte()
+                    out[pos + 1] = (uBits ushr 56).toByte()
+                    out[pos + 2] = (uBits ushr 48).toByte()
+                    out[pos + 3] = (uBits ushr 40).toByte()
+                    out[pos + 4] = (uBits ushr 32).toByte()
+                    out[pos + 5] = (uBits ushr 24).toByte()
+                    out[pos + 6] = (uBits ushr 16).toByte()
+                    out[pos + 7] = (uBits ushr 8).toByte()
+                    out[pos + 8] = uBits.toByte()
+                    pos + 9
+                }
+            }
+
+        private fun writeBoundedBytesToArray(
+            out: ByteArray,
+            startPos: kotlin.Int,
+            bytes: ByteArray,
+        ): kotlin.Int {
+            val len = bytes.size
+            if (len <= MAX_CHUNK_BYTES) {
+                val p = writeCborHeaderToArray(out, startPos, 0x40, len.toLong())
+                if (len > 0) {
+                    System.arraycopy(bytes, 0, out, p, len)
+                }
+                return p + len
+            }
+            var pos = startPos
+            out[pos++] = 0x5f
+            var offset = 0
+            while (len - offset >= MAX_CHUNK_BYTES) {
+                out[pos] = 0x58
+                out[pos + 1] = 0x40
+                System.arraycopy(bytes, offset, out, pos + 2, MAX_CHUNK_BYTES)
+                pos += 2 + MAX_CHUNK_BYTES
+                offset += MAX_CHUNK_BYTES
+            }
+            val rem = len - offset
+            if (rem > 0) {
+                pos = writeCborHeaderToArray(out, pos, 0x40, rem.toLong())
+                System.arraycopy(bytes, offset, out, pos, rem)
+                pos += rem
+            }
+            out[pos++] = 0xff.toByte()
+            return pos
+        }
+
+        private fun writeDirectToByteArrayWithCursor(
+            cursor: PlutusWriteCursor,
+            root: PlutusData,
+            mode: WireMode,
+            out: ByteArray,
+        ): kotlin.Int {
+            var pos = writeOrPushArrayNode(cursor, root, mode, out, 0)
+            while (cursor.top > 0) {
+                val slot = cursor.top - 1
+                when (val f = cursor.flags[slot]) {
+                    DIRECT_LIST_BREAKS_0, DIRECT_LIST_BREAKS_1, DIRECT_LIST_BREAKS_2 -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val items = cursor.containers[slot] as kotlin.collections.List<PlutusData>
+                        val idx = cursor.indices[slot]
+                        if (idx < items.size) {
+                            cursor.indices[slot] = idx + 1
+                            pos = writeOrPushArrayNode(cursor, items[idx], mode, out, pos)
+                        } else {
+                            cursor.pop(slot)
+                            if (f >= DIRECT_LIST_BREAKS_1) {
+                                out[pos++] = 0xff.toByte()
+                                if (f == DIRECT_LIST_BREAKS_2) {
+                                    out[pos++] = 0xff.toByte()
+                                }
+                            }
+                        }
+                    }
+                    DIRECT_MAP_KEY_DEF, DIRECT_MAP_KEY_INDEF -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val entries = cursor.containers[slot] as kotlin.collections.List<Pair<PlutusData, PlutusData>>
+                        val idx = cursor.indices[slot]
+                        if (idx < entries.size) {
+                            cursor.flags[slot] = if (f == DIRECT_MAP_KEY_INDEF) DIRECT_MAP_VAL_INDEF else DIRECT_MAP_VAL_DEF
+                            pos = writeOrPushArrayNode(cursor, entries[idx].first, mode, out, pos)
+                        } else {
+                            cursor.pop(slot)
+                            if (f == DIRECT_MAP_KEY_INDEF) {
+                                out[pos++] = 0xff.toByte()
+                            }
+                        }
+                    }
+                    else -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val entries = cursor.containers[slot] as kotlin.collections.List<Pair<PlutusData, PlutusData>>
+                        val idx = cursor.indices[slot]
+                        cursor.indices[slot] = idx + 1
+                        cursor.flags[slot] = if (f == DIRECT_MAP_VAL_INDEF) DIRECT_MAP_KEY_INDEF else DIRECT_MAP_KEY_DEF
+                        pos = writeOrPushArrayNode(cursor, entries[idx].second, mode, out, pos)
+                    }
+                }
+            }
+            return pos
+        }
+
+        private fun writeOrPushArrayNode(
+            cursor: PlutusWriteCursor,
+            d: PlutusData,
+            mode: WireMode,
+            out: ByteArray,
+            startPos: kotlin.Int,
+        ): kotlin.Int {
+            var pos = startPos
+            when (d) {
+                is Int -> {
+                    pos =
+                        when (d.rawKind) {
+                            Int.KIND_UNSIGNED -> writeCborHeaderToArray(out, pos, 0x00, d.rawUnsignedBits)
+                            Int.KIND_NEGATIVE -> writeCborHeaderToArray(out, pos, 0x20, d.rawUnsignedBits)
+                            else -> {
+                                val big = d.value
+                                val negative = big.signum() < 0
+                                val magnitude = unsignedMagnitudeBytes(if (negative) big.not() else big)
+                                out[pos++] = if (negative) 0xc3.toByte() else 0xc2.toByte()
+                                writeBoundedBytesToArray(out, pos, magnitude)
+                            }
+                        }
+                }
+                is Bytes -> pos = writeBoundedBytesToArray(out, pos, d.rawBytes)
+                is List -> {
+                    val items = d.items
+                    val chunked = d.effectiveChunked(mode)
+                    pos = writeListOpenToArray(cursor, items, chunked, outerChunked = false, out, pos)
+                }
+                is Constr -> {
+                    val alt = d.ulongAlternative
+                    val use102 = d.effectiveUseGeneralTag102(mode)
+                    val fieldsIndef = d.effectiveFieldsChunked(mode)
+                    when {
+                        use102 -> {
+                            out[pos] = 0xd8.toByte()
+                            out[pos + 1] = 0x66
+                            pos += 2
+                            val outerIndef = d.effectiveGeneralOuterChunked(mode)
+                            out[pos++] = if (outerIndef) 0x9f.toByte() else 0x82.toByte()
+                            pos = writeCborHeaderToArray(out, pos, 0x00, d.rawAlternativeBits)
+                            pos = writeListOpenToArray(cursor, d.fields, fieldsIndef, outerChunked = outerIndef, out, pos)
+                        }
+                        alt <= 6uL -> {
+                            out[pos] = 0xd8.toByte()
+                            out[pos + 1] = (121 + d.rawAlternativeBits.toInt()).toByte()
+                            pos += 2
+                            pos = writeListOpenToArray(cursor, d.fields, fieldsIndef, outerChunked = false, out, pos)
+                        }
+                        else -> {
+                            val tagVal = 1280 + (d.rawAlternativeBits.toInt() - 7)
+                            out[pos] = 0xd9.toByte()
+                            out[pos + 1] = (tagVal ushr 8).toByte()
+                            out[pos + 2] = tagVal.toByte()
+                            pos += 3
+                            pos = writeListOpenToArray(cursor, d.fields, fieldsIndef, outerChunked = false, out, pos)
+                        }
+                    }
+                }
+                is Map -> {
+                    val entries = d.entries
+                    val chunked = d.effectiveChunked(mode)
+                    if (chunked) {
+                        out[pos++] = 0xbf.toByte()
+                        if (entries.isEmpty()) {
+                            out[pos++] = 0xff.toByte()
+                        } else {
+                            cursor.push(entries, 0, DIRECT_MAP_KEY_INDEF)
+                        }
+                    } else {
+                        pos = writeCborHeaderToArray(out, pos, 0xa0, entries.size.toLong())
+                        if (entries.isNotEmpty()) {
+                            cursor.push(entries, 0, DIRECT_MAP_KEY_DEF)
+                        }
+                    }
+                }
+            }
+            return pos
+        }
+
+        private fun writeListOpenToArray(
+            cursor: PlutusWriteCursor,
+            items: kotlin.collections.List<PlutusData>,
+            chunked: Boolean,
+            outerChunked: Boolean,
+            out: ByteArray,
+            startPos: kotlin.Int,
+        ): kotlin.Int {
+            var pos = startPos
+            if (chunked) {
+                out[pos++] = 0x9f.toByte()
+            } else {
+                pos = writeCborHeaderToArray(out, pos, 0x80, items.size.toLong())
+            }
+            if (items.isEmpty()) {
+                if (chunked) out[pos++] = 0xff.toByte()
+                if (outerChunked) out[pos++] = 0xff.toByte()
+            } else {
+                val listFlag =
+                    when ((if (chunked) 1 else 0) + (if (outerChunked) 1 else 0)) {
+                        0 -> DIRECT_LIST_BREAKS_0
+                        1 -> DIRECT_LIST_BREAKS_1
+                        else -> DIRECT_LIST_BREAKS_2
+                    }
+                cursor.push(items, 0, listFlag)
+            }
+            return pos
+        }
+
+        private fun writeCborHeaderToBuffer(
+            buffer: LongByteBuffer,
+            majorShift: kotlin.Int,
+            uBits: Long,
+        ) {
+            when {
+                uBits in 0L..23L -> buffer.put((majorShift or uBits.toInt()).toByte())
+                uBits in 24L..0xffL -> {
+                    buffer.put((majorShift or 24).toByte())
+                    buffer.put(uBits.toByte())
+                }
+                uBits in 0x100L..0xffffL -> {
+                    buffer.put((majorShift or 25).toByte())
+                    buffer.putShort(uBits.toShort())
+                }
+                uBits in 0x10000L..0xffffffffL -> {
+                    buffer.put((majorShift or 26).toByte())
+                    buffer.putInt(uBits.toInt())
+                }
+                else -> {
+                    buffer.put((majorShift or 27).toByte())
+                    buffer.putLong(uBits)
+                }
+            }
+        }
+
+        private fun writeBoundedBytesToBuffer(
+            buffer: LongByteBuffer,
+            bytes: ByteArray,
+        ) {
+            val len = bytes.size
+            if (len <= MAX_CHUNK_BYTES) {
+                writeCborHeaderToBuffer(buffer, 0x40, len.toLong())
+                if (len > 0) buffer.put(bytes, 0, len)
+                return
+            }
+            buffer.put(0x5f)
+            var offset = 0
+            while (len - offset >= MAX_CHUNK_BYTES) {
+                buffer.put(0x58)
+                buffer.put(0x40)
+                buffer.put(bytes, offset, MAX_CHUNK_BYTES)
+                offset += MAX_CHUNK_BYTES
+            }
+            val rem = len - offset
+            if (rem > 0) {
+                writeCborHeaderToBuffer(buffer, 0x40, rem.toLong())
+                buffer.put(bytes, offset, rem)
+            }
+            buffer.put(0xff.toByte())
+        }
+
+        private fun writeDirectToBufferWithCursor(
+            cursor: PlutusWriteCursor,
+            root: PlutusData,
+            mode: WireMode,
+            buffer: LongByteBuffer,
+        ) {
+            writeOrPushBufferNode(cursor, root, mode, buffer)
+            while (cursor.top > 0) {
+                val slot = cursor.top - 1
+                when (val f = cursor.flags[slot]) {
+                    DIRECT_LIST_BREAKS_0, DIRECT_LIST_BREAKS_1, DIRECT_LIST_BREAKS_2 -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val items = cursor.containers[slot] as kotlin.collections.List<PlutusData>
+                        val idx = cursor.indices[slot]
+                        if (idx < items.size) {
+                            cursor.indices[slot] = idx + 1
+                            writeOrPushBufferNode(cursor, items[idx], mode, buffer)
+                        } else {
+                            cursor.pop(slot)
+                            if (f >= DIRECT_LIST_BREAKS_1) {
+                                buffer.put(0xff.toByte())
+                                if (f == DIRECT_LIST_BREAKS_2) {
+                                    buffer.put(0xff.toByte())
+                                }
+                            }
+                        }
+                    }
+                    DIRECT_MAP_KEY_DEF, DIRECT_MAP_KEY_INDEF -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val entries = cursor.containers[slot] as kotlin.collections.List<Pair<PlutusData, PlutusData>>
+                        val idx = cursor.indices[slot]
+                        if (idx < entries.size) {
+                            cursor.flags[slot] = if (f == DIRECT_MAP_KEY_INDEF) DIRECT_MAP_VAL_INDEF else DIRECT_MAP_VAL_DEF
+                            writeOrPushBufferNode(cursor, entries[idx].first, mode, buffer)
+                        } else {
+                            cursor.pop(slot)
+                            if (f == DIRECT_MAP_KEY_INDEF) {
+                                buffer.put(0xff.toByte())
+                            }
+                        }
+                    }
+                    else -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val entries = cursor.containers[slot] as kotlin.collections.List<Pair<PlutusData, PlutusData>>
+                        val idx = cursor.indices[slot]
+                        cursor.indices[slot] = idx + 1
+                        cursor.flags[slot] = if (f == DIRECT_MAP_VAL_INDEF) DIRECT_MAP_KEY_INDEF else DIRECT_MAP_KEY_DEF
+                        writeOrPushBufferNode(cursor, entries[idx].second, mode, buffer)
+                    }
+                }
+            }
+        }
+
+        private fun writeOrPushBufferNode(
+            cursor: PlutusWriteCursor,
+            d: PlutusData,
+            mode: WireMode,
+            buffer: LongByteBuffer,
+        ) {
+            when (d) {
+                is Int -> {
+                    when (d.rawKind) {
+                        Int.KIND_UNSIGNED -> writeCborHeaderToBuffer(buffer, 0x00, d.rawUnsignedBits)
+                        Int.KIND_NEGATIVE -> writeCborHeaderToBuffer(buffer, 0x20, d.rawUnsignedBits)
+                        else -> {
+                            val big = d.value
+                            val negative = big.signum() < 0
+                            val magnitude = unsignedMagnitudeBytes(if (negative) big.not() else big)
+                            buffer.put(if (negative) 0xc3.toByte() else 0xc2.toByte())
+                            writeBoundedBytesToBuffer(buffer, magnitude)
+                        }
+                    }
+                }
+                is Bytes -> writeBoundedBytesToBuffer(buffer, d.rawBytes)
+                is List -> writeListOpenToBuffer(cursor, d.items, d.effectiveChunked(mode), outerChunked = false, buffer)
+                is Constr -> {
+                    val alt = d.ulongAlternative
+                    val use102 = d.effectiveUseGeneralTag102(mode)
+                    val fieldsIndef = d.effectiveFieldsChunked(mode)
+                    when {
+                        use102 -> {
+                            buffer.put(0xd8.toByte())
+                            buffer.put(0x66)
+                            val outerIndef = d.effectiveGeneralOuterChunked(mode)
+                            buffer.put(if (outerIndef) 0x9f.toByte() else 0x82.toByte())
+                            writeCborHeaderToBuffer(buffer, 0x00, d.rawAlternativeBits)
+                            writeListOpenToBuffer(cursor, d.fields, fieldsIndef, outerChunked = outerIndef, buffer)
+                        }
+                        alt <= 6uL -> {
+                            buffer.put(0xd8.toByte())
+                            buffer.put((121 + d.rawAlternativeBits.toInt()).toByte())
+                            writeListOpenToBuffer(cursor, d.fields, fieldsIndef, outerChunked = false, buffer)
+                        }
+                        else -> {
+                            val tagVal = 1280 + (d.rawAlternativeBits.toInt() - 7)
+                            buffer.put(0xd9.toByte())
+                            buffer.putShort(tagVal.toShort())
+                            writeListOpenToBuffer(cursor, d.fields, fieldsIndef, outerChunked = false, buffer)
+                        }
+                    }
+                }
+                is Map -> {
+                    val entries = d.entries
+                    val chunked = d.effectiveChunked(mode)
+                    if (chunked) {
+                        buffer.put(0xbf.toByte())
+                        if (entries.isEmpty()) {
+                            buffer.put(0xff.toByte())
+                        } else {
+                            cursor.push(entries, 0, DIRECT_MAP_KEY_INDEF)
+                        }
+                    } else {
+                        writeCborHeaderToBuffer(buffer, 0xa0, entries.size.toLong())
+                        if (entries.isNotEmpty()) {
+                            cursor.push(entries, 0, DIRECT_MAP_KEY_DEF)
+                        }
+                    }
+                }
+            }
+        }
+
+        private fun writeListOpenToBuffer(
+            cursor: PlutusWriteCursor,
+            items: kotlin.collections.List<PlutusData>,
+            chunked: Boolean,
+            outerChunked: Boolean,
+            buffer: LongByteBuffer,
+        ) {
+            if (chunked) {
+                buffer.put(0x9f.toByte())
+            } else {
+                writeCborHeaderToBuffer(buffer, 0x80, items.size.toLong())
+            }
+            if (items.isEmpty()) {
+                if (chunked) buffer.put(0xff.toByte())
+                if (outerChunked) buffer.put(0xff.toByte())
+            } else {
+                val listFlag =
+                    when ((if (chunked) 1 else 0) + (if (outerChunked) 1 else 0)) {
+                        0 -> DIRECT_LIST_BREAKS_0
+                        1 -> DIRECT_LIST_BREAKS_1
+                        else -> DIRECT_LIST_BREAKS_2
+                    }
+                cursor.push(items, 0, listFlag)
             }
         }
 
@@ -4327,36 +5183,6 @@ public sealed class PlutusData : Comparable<PlutusData> {
             }
         }
 
-        private fun plutusIntToDataItem(item: Int): CborDataItem =
-            when (item.rawKind) {
-                Int.KIND_UNSIGNED -> CborInteger(item.rawUnsignedBits.toULong())
-                Int.KIND_NEGATIVE -> {
-                    val u = item.rawUnsignedBits
-                    if (u >= 0L) {
-                        CborInteger(u.inv())
-                    } else {
-                        decodeNegativeU64CborInteger(u)
-                    }
-                }
-                else -> CborBignum.encodeChunked(item.value, maxChunkBytes = MAX_CHUNK_BYTES, preferBasicInteger = true)
-            }
-
-        private fun decodeNegativeU64CborInteger(u: Long): CborDataItem {
-            val raw =
-                byteArrayOf(
-                    0x3b,
-                    (u ushr 56).toByte(),
-                    (u ushr 48).toByte(),
-                    (u ushr 40).toByte(),
-                    (u ushr 32).toByte(),
-                    (u ushr 24).toByte(),
-                    (u ushr 16).toByte(),
-                    (u ushr 8).toByte(),
-                    u.toByte(),
-                )
-            return Cbor.decodeFull(raw)
-        }
-
         private fun decodePlutusBignum(
             tagNum: ULong,
             mag: ByteArray,
@@ -4410,20 +5236,6 @@ public sealed class PlutusData : Comparable<PlutusData> {
             if (nonNegative.signum() == 0) return ByteArray(0)
             val raw = nonNegative.toByteArray()
             return if (raw.size > 1 && raw[0] == 0.toByte()) raw.copyOfRange(1, raw.size) else raw
-        }
-
-        private fun encodeBoundedBytes(bytes: ByteArray): CborByteString {
-            if (bytes.size <= MAX_CHUNK_BYTES) {
-                return CborByteString(LongByteBuffer.wrap(bytes))
-            }
-            val chunks = ArrayList<CborByteString>((bytes.size + MAX_CHUNK_BYTES - 1) / MAX_CHUNK_BYTES)
-            var offset = 0
-            while (offset < bytes.size) {
-                val end = minOf(offset + MAX_CHUNK_BYTES, bytes.size)
-                chunks.add(CborByteString(LongByteBuffer.wrap(bytes.copyOfRange(offset, end))))
-                offset = end
-            }
-            return CborByteString(chunked = true, chunks = chunks)
         }
     }
 }

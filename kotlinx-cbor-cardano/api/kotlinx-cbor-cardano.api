@@ -173,6 +173,9 @@ public final class technology/westberg/kotlinx/cbor/cardano/CardanoEra$Companion
 	public final fun fromHfcBlockTag (I)Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;
 }
 
+public abstract interface class technology/westberg/kotlinx/cbor/cardano/CborItemCodec : technology/westberg/kotlinx/cbor/cardano/CborItemDecoder, technology/westberg/kotlinx/cbor/cardano/CborItemEncoder {
+}
+
 public abstract interface class technology/westberg/kotlinx/cbor/cardano/CborItemDecoder {
 	public abstract fun decode (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Ljava/lang/Object;
 }
@@ -449,6 +452,8 @@ public final class technology/westberg/kotlinx/cbor/cardano/KeepRaw {
 	public final fun toEmbeddedCborTag24 ()Ltechnology/westberg/kotlinx/cbor/model/CborByteString;
 	public fun toString ()Ljava/lang/String;
 	public static final fun unsafeFromRawBytes (Ljava/lang/Object;[B)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun writeTo (Ltechnology/westberg/kotlinx/cbor/CborGenerator;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun writeToBlocking (Ltechnology/westberg/kotlinx/cbor/CborGenerator;)V
 }
 
 public final class technology/westberg/kotlinx/cbor/cardano/KeepRaw$Companion {
@@ -583,6 +588,7 @@ public final class technology/westberg/kotlinx/cbor/cardano/NonNegativeInterval$
 }
 
 public abstract class technology/westberg/kotlinx/cbor/cardano/PlutusData : java/lang/Comparable {
+	public static final field CODEC Ltechnology/westberg/kotlinx/cbor/cardano/CborItemCodec;
 	public static final field Companion Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Companion;
 	public static final field GENERAL_CONSTR_TAG J
 	public static final field MAX_CHUNK_BYTES I
@@ -591,6 +597,7 @@ public abstract class technology/westberg/kotlinx/cbor/cardano/PlutusData : java
 	public static final fun I (Ljava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Int;
 	public static final fun bytesFromHex (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Bytes;
 	public static final fun bytesOf ([B)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Bytes;
+	public static final fun codecFor (Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/CborItemCodec;
 	public synthetic fun compareTo (Ljava/lang/Object;)I
 	public fun compareTo (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData;)I
 	public static final fun constr (J)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
@@ -617,6 +624,46 @@ public abstract class technology/westberg/kotlinx/cbor/cardano/PlutusData : java
 	public static final fun decodeFirst ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData;
 	public static final fun decodeFirst ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData;
 	public static final fun decodeFirst ([BLtechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData;
+	public static final fun decodeFirstKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw ([B)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw ([BLtechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstTag24 (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstTag24 (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstTag24 (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstTag24 (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstTag24 (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstTag24 ([B)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstTag24 ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstTag24 ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstTag24 ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstTag24 ([BLtechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw ([B)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw ([BLtechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeTag24 (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeTag24 (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeTag24 (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeTag24 (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeTag24 (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeTag24 ([B)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeTag24 ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeTag24 ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeTag24 ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeTag24 ([BLtechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
 	public final fun encode ()Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;
 	public final fun encode (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;
 	public final fun encode (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Z)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;
@@ -665,6 +712,7 @@ public final class technology/westberg/kotlinx/cbor/cardano/PlutusData$Companion
 	public final fun I (Ljava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Int;
 	public final fun bytesFromHex (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Bytes;
 	public final fun bytesOf ([B)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Bytes;
+	public final fun codecFor (Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/CborItemCodec;
 	public final fun constr (J)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
 	public final fun constr (JLjava/util/List;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
 	public static synthetic fun constr$default (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Companion;JLjava/util/List;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
@@ -698,6 +746,62 @@ public final class technology/westberg/kotlinx/cbor/cardano/PlutusData$Companion
 	public static synthetic fun decodeFirst$default (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Companion;Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData;
 	public static synthetic fun decodeFirst$default (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Companion;[BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;JILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData;
 	public static synthetic fun decodeFirst$default (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Companion;[BLtechnology/westberg/kotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData;
+	public final fun decodeFirstKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw ([B)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw ([BLtechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeFirstKeepRaw$default (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Companion;Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;JILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeFirstKeepRaw$default (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Companion;Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeFirstKeepRaw$default (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Companion;[BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;JILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeFirstKeepRaw$default (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Companion;[BLtechnology/westberg/kotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstTag24 (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstTag24 (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstTag24 (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstTag24 (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstTag24 (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstTag24 ([B)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstTag24 ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstTag24 ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstTag24 ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstTag24 ([BLtechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeFirstTag24$default (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Companion;Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;JILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeFirstTag24$default (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Companion;Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeFirstTag24$default (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Companion;[BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;JILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeFirstTag24$default (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Companion;[BLtechnology/westberg/kotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw ([B)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw ([BLtechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeKeepRaw$default (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Companion;Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;JILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeKeepRaw$default (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Companion;Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeKeepRaw$default (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Companion;[BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;JILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeKeepRaw$default (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Companion;[BLtechnology/westberg/kotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeTag24 (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeTag24 (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeTag24 (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeTag24 (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeTag24 (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeTag24 ([B)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeTag24 ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeTag24 ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeTag24 ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeTag24 ([BLtechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeTag24$default (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Companion;Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;JILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeTag24$default (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Companion;Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeTag24$default (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Companion;[BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;JILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeTag24$default (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Companion;[BLtechnology/westberg/kotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
 	public final fun fromDataItem (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData;
 	public final fun fromDataItem (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData;
 	public static synthetic fun fromDataItem$default (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Companion;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData;
@@ -1030,10 +1134,60 @@ public final class technology/westberg/kotlinx/cbor/cardano/ledger/CardanoCreden
 }
 
 public abstract class technology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript {
+	public static final field CODEC Ltechnology/westberg/kotlinx/cbor/cardano/CborItemCodec;
 	public static final field Companion Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$Companion;
+	public static final fun codecFor (Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/CborItemCodec;
+	public static final fun decode (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static final fun decode (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static final fun decode (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static final fun decode (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static final fun decode (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static final fun decode ([B)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static final fun decode ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static final fun decode ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static final fun decode ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static final fun decode ([BLtechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static final fun decodeFirst (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static final fun decodeFirst (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static final fun decodeFirst (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static final fun decodeFirst (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static final fun decodeFirst (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static final fun decodeFirst ([B)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static final fun decodeFirst ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static final fun decodeFirst ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static final fun decodeFirst ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static final fun decodeFirst ([BLtechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static final fun decodeFirstKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw ([B)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeFirstKeepRaw ([BLtechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw ([B)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static final fun decodeKeepRaw ([BLtechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun encode ()Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;
+	public final fun encode (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;
+	public static synthetic fun encode$default (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;
+	public final fun encodeToByteArray ()[B
 	public static final fun fromDataItem (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
 	public static final fun fromDataItem (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static final fun readFromBlocking (Ltechnology/westberg/kotlinx/cbor/CborParser;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static final fun readFromBlocking (Ltechnology/westberg/kotlinx/cbor/CborParser;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
 	public abstract fun toDataItem ()Ltechnology/westberg/kotlinx/cbor/model/CborArray;
+	public final fun writeTo (Ltechnology/westberg/kotlinx/cbor/CborGenerator;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun writeToBlocking (Ltechnology/westberg/kotlinx/cbor/CborGenerator;)V
 }
 
 public final class technology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$All : technology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript {
@@ -1053,9 +1207,71 @@ public final class technology/westberg/kotlinx/cbor/cardano/ledger/CardanoNative
 }
 
 public final class technology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$Companion {
+	public final fun codecFor (Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/CborItemCodec;
+	public final fun decode (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public final fun decode (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public final fun decode (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public final fun decode (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public final fun decode (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public final fun decode ([B)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public final fun decode ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public final fun decode ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public final fun decode ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public final fun decode ([BLtechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static synthetic fun decode$default (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$Companion;Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;JILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static synthetic fun decode$default (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$Companion;Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static synthetic fun decode$default (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$Companion;[BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;JILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static synthetic fun decode$default (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$Companion;[BLtechnology/westberg/kotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public final fun decodeFirst (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public final fun decodeFirst (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public final fun decodeFirst (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public final fun decodeFirst (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public final fun decodeFirst (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public final fun decodeFirst ([B)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public final fun decodeFirst ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public final fun decodeFirst ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public final fun decodeFirst ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public final fun decodeFirst ([BLtechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static synthetic fun decodeFirst$default (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$Companion;Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;JILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static synthetic fun decodeFirst$default (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$Companion;Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static synthetic fun decodeFirst$default (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$Companion;[BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;JILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static synthetic fun decodeFirst$default (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$Companion;[BLtechnology/westberg/kotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public final fun decodeFirstKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw ([B)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeFirstKeepRaw ([BLtechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeFirstKeepRaw$default (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$Companion;Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;JILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeFirstKeepRaw$default (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$Companion;Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeFirstKeepRaw$default (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$Companion;[BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;JILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeFirstKeepRaw$default (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$Companion;[BLtechnology/westberg/kotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw (Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw ([B)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;J)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public final fun decodeKeepRaw ([BLtechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeKeepRaw$default (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$Companion;Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;JILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeKeepRaw$default (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$Companion;Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeKeepRaw$default (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$Companion;[BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;JILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
+	public static synthetic fun decodeKeepRaw$default (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$Companion;[BLtechnology/westberg/kotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;
 	public final fun fromDataItem (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
 	public final fun fromDataItem (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
 	public static synthetic fun fromDataItem$default (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$Companion;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public final fun readFrom (Ltechnology/westberg/kotlinx/cbor/CborParser;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun readFrom$default (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$Companion;Ltechnology/westberg/kotlinx/cbor/CborParser;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun readFromBlocking (Ltechnology/westberg/kotlinx/cbor/CborParser;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public final fun readFromBlocking (Ltechnology/westberg/kotlinx/cbor/CborParser;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public static synthetic fun readFromBlocking$default (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$Companion;Ltechnology/westberg/kotlinx/cbor/CborParser;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
 }
 
 public final class technology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidBefore : technology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript {

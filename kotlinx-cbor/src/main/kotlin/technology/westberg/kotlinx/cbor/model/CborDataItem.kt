@@ -408,98 +408,12 @@ public sealed class CborDataItem protected constructor(
         while (true) {
             when (current) {
                 is CborArray -> {
-                    val arr = current.rawArrayOrNull()
-                    if (arr != null) {
-                        for (i in 0 until arr.size) {
-                            val child = arr[i]
-                            if (child.canPropagateInvalidation() && child.addCachedParent(current)) {
-                                if (singleNext == null && pending == null) {
-                                    singleNext = child
-                                } else {
-                                    val q =
-                                        pending ?: ArrayDeque<CborDataItem>(4).also {
-                                            val prev = singleNext
-                                            if (prev != null) {
-                                                it.addLast(prev)
-                                                singleNext = null
-                                            }
-                                            pending = it
-                                        }
-                                    q.addLast(child)
-                                }
-                            }
-                        }
-                    } else {
-                        val children = current.rawListOrNull()!!
-                        for (i in 0 until children.size) {
-                            val child = children[i]
-                            if (child.canPropagateInvalidation() && child.addCachedParent(current)) {
-                                if (singleNext == null && pending == null) {
-                                    singleNext = child
-                                } else {
-                                    val q =
-                                        pending ?: ArrayDeque<CborDataItem>(4).also {
-                                            val prev = singleNext
-                                            if (prev != null) {
-                                                it.addLast(prev)
-                                                singleNext = null
-                                            }
-                                            pending = it
-                                        }
-                                    q.addLast(child)
-                                }
-                            }
-                        }
-                    }
-                }
-                is CborMap -> {
-                    val backing = current.mapStorageOrNull()
-                    if (backing is CanonicalMap) {
-                        backing.addEnclosingWrapper(current)
-                    }
-                    val pairs = current.internalEntryPairs()
-                    if (pairs != null) {
-                        for (i in 0 until pairs.size) {
-                            val (k, v) = pairs[i]
-                            if (k.canPropagateInvalidation() && k.addCachedParent(current)) {
-                                if (singleNext == null && pending == null) {
-                                    singleNext = k
-                                } else {
-                                    val q =
-                                        pending ?: ArrayDeque<CborDataItem>(4).also {
-                                            val prev = singleNext
-                                            if (prev != null) {
-                                                it.addLast(prev)
-                                                singleNext = null
-                                            }
-                                            pending = it
-                                        }
-                                    q.addLast(k)
-                                }
-                            }
-                            if (v.canPropagateInvalidation() && v.addCachedParent(current)) {
-                                if (singleNext == null && pending == null) {
-                                    singleNext = v
-                                } else {
-                                    val q =
-                                        pending ?: ArrayDeque<CborDataItem>(4).also {
-                                            val prev = singleNext
-                                            if (prev != null) {
-                                                it.addLast(prev)
-                                                singleNext = null
-                                            }
-                                            pending = it
-                                        }
-                                    q.addLast(v)
-                                }
-                            }
-                        }
-                    } else {
-                        val kvs = current.flatKvsOrNull()
-                        if (kvs != null) {
-                            var i = 0
-                            while (i < kvs.size) {
-                                val child = kvs[i]
+                    val lazy = current.lazyStorageOrNull()
+                    if (lazy == null || lazy.isMaterialized) {
+                        val arr = current.rawArrayOrNull()
+                        if (arr != null) {
+                            for (i in 0 until arr.size) {
+                                val child = arr[i]
                                 if (child.canPropagateInvalidation() && child.addCachedParent(current)) {
                                     if (singleNext == null && pending == null) {
                                         singleNext = child
@@ -516,15 +430,42 @@ public sealed class CborDataItem protected constructor(
                                         q.addLast(child)
                                     }
                                 }
-                                i++
                             }
-                        } else if (backing is CanonicalMap && backing.hasCleanSnapshot()) {
-                            val snapKeys = backing.cleanSnapshotKeysOrNull()!!
-                            val snapVals = backing.cleanSnapshotValuesOrNull()!!
-                            val snapCount = backing.cleanSnapshotCount()
-                            for (i in 0 until snapCount) {
-                                val k = snapKeys[i]!!
-                                val v = snapVals[i]!!
+                        } else {
+                            val children = current.rawListOrNull()!!
+                            for (i in 0 until children.size) {
+                                val child = children[i]
+                                if (child.canPropagateInvalidation() && child.addCachedParent(current)) {
+                                    if (singleNext == null && pending == null) {
+                                        singleNext = child
+                                    } else {
+                                        val q =
+                                            pending ?: ArrayDeque<CborDataItem>(4).also {
+                                                val prev = singleNext
+                                                if (prev != null) {
+                                                    it.addLast(prev)
+                                                    singleNext = null
+                                                }
+                                                pending = it
+                                            }
+                                        q.addLast(child)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                is CborMap -> {
+                    val lazy = current.lazyStorageOrNull()
+                    if (lazy == null || lazy.isMaterialized) {
+                        val backing = current.mapStorageOrNull()
+                        if (backing is CanonicalMap) {
+                            backing.addEnclosingWrapper(current)
+                        }
+                        val pairs = current.internalEntryPairs()
+                        if (pairs != null) {
+                            for (i in 0 until pairs.size) {
+                                val (k, v) = pairs[i]
                                 if (k.canPropagateInvalidation() && k.addCachedParent(current)) {
                                     if (singleNext == null && pending == null) {
                                         singleNext = k
@@ -558,38 +499,103 @@ public sealed class CborDataItem protected constructor(
                                     }
                                 }
                             }
-                        } else if (backing != null && backing.isNotEmpty()) {
-                            for ((k, v) in backing) {
-                                if (k.canPropagateInvalidation() && k.addCachedParent(current)) {
-                                    if (singleNext == null && pending == null) {
-                                        singleNext = k
-                                    } else {
-                                        val q =
-                                            pending ?: ArrayDeque<CborDataItem>(4).also {
-                                                val prev = singleNext
-                                                if (prev != null) {
-                                                    it.addLast(prev)
-                                                    singleNext = null
+                        } else {
+                            val kvs = current.flatKvsOrNull()
+                            if (kvs != null) {
+                                var i = 0
+                                while (i < kvs.size) {
+                                    val child = kvs[i]
+                                    if (child.canPropagateInvalidation() && child.addCachedParent(current)) {
+                                        if (singleNext == null && pending == null) {
+                                            singleNext = child
+                                        } else {
+                                            val q =
+                                                pending ?: ArrayDeque<CborDataItem>(4).also {
+                                                    val prev = singleNext
+                                                    if (prev != null) {
+                                                        it.addLast(prev)
+                                                        singleNext = null
+                                                    }
+                                                    pending = it
                                                 }
-                                                pending = it
-                                            }
-                                        q.addLast(k)
+                                            q.addLast(child)
+                                        }
+                                    }
+                                    i++
+                                }
+                            } else if (backing is CanonicalMap && backing.hasCleanSnapshot()) {
+                                val snapKeys = backing.cleanSnapshotKeysOrNull()!!
+                                val snapVals = backing.cleanSnapshotValuesOrNull()!!
+                                val snapCount = backing.cleanSnapshotCount()
+                                for (i in 0 until snapCount) {
+                                    val k = snapKeys[i]!!
+                                    val v = snapVals[i]!!
+                                    if (k.canPropagateInvalidation() && k.addCachedParent(current)) {
+                                        if (singleNext == null && pending == null) {
+                                            singleNext = k
+                                        } else {
+                                            val q =
+                                                pending ?: ArrayDeque<CborDataItem>(4).also {
+                                                    val prev = singleNext
+                                                    if (prev != null) {
+                                                        it.addLast(prev)
+                                                        singleNext = null
+                                                    }
+                                                    pending = it
+                                                }
+                                            q.addLast(k)
+                                        }
+                                    }
+                                    if (v.canPropagateInvalidation() && v.addCachedParent(current)) {
+                                        if (singleNext == null && pending == null) {
+                                            singleNext = v
+                                        } else {
+                                            val q =
+                                                pending ?: ArrayDeque<CborDataItem>(4).also {
+                                                    val prev = singleNext
+                                                    if (prev != null) {
+                                                        it.addLast(prev)
+                                                        singleNext = null
+                                                    }
+                                                    pending = it
+                                                }
+                                            q.addLast(v)
+                                        }
                                     }
                                 }
-                                if (v.canPropagateInvalidation() && v.addCachedParent(current)) {
-                                    if (singleNext == null && pending == null) {
-                                        singleNext = v
-                                    } else {
-                                        val q =
-                                            pending ?: ArrayDeque<CborDataItem>(4).also {
-                                                val prev = singleNext
-                                                if (prev != null) {
-                                                    it.addLast(prev)
-                                                    singleNext = null
+                            } else if (backing != null && backing.isNotEmpty()) {
+                                for ((k, v) in backing) {
+                                    if (k.canPropagateInvalidation() && k.addCachedParent(current)) {
+                                        if (singleNext == null && pending == null) {
+                                            singleNext = k
+                                        } else {
+                                            val q =
+                                                pending ?: ArrayDeque<CborDataItem>(4).also {
+                                                    val prev = singleNext
+                                                    if (prev != null) {
+                                                        it.addLast(prev)
+                                                        singleNext = null
+                                                    }
+                                                    pending = it
                                                 }
-                                                pending = it
-                                            }
-                                        q.addLast(v)
+                                            q.addLast(k)
+                                        }
+                                    }
+                                    if (v.canPropagateInvalidation() && v.addCachedParent(current)) {
+                                        if (singleNext == null && pending == null) {
+                                            singleNext = v
+                                        } else {
+                                            val q =
+                                                pending ?: ArrayDeque<CborDataItem>(4).also {
+                                                    val prev = singleNext
+                                                    if (prev != null) {
+                                                        it.addLast(prev)
+                                                        singleNext = null
+                                                    }
+                                                    pending = it
+                                                }
+                                            q.addLast(v)
+                                        }
                                     }
                                 }
                             }
@@ -598,7 +604,7 @@ public sealed class CborDataItem protected constructor(
                 }
                 is CborByteString -> {
                     val children = current.rawChunks
-                    if (children != null) {
+                    if (children != null && (children !is LazySliceByteChunkList || children.isMaterialized)) {
                         for (i in 0 until children.size) {
                             val child = children[i]
                             if (child.canPropagateInvalidation() && child.addCachedParent(current)) {

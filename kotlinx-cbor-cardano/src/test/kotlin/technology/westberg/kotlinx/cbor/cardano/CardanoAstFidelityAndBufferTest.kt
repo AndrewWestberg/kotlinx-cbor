@@ -80,12 +80,25 @@ class CardanoAstFidelityAndBufferTest {
             }
         }
 
-        // Mutating the container returned by KeepRaw.toDataItem() clears the slice lock
+        // Mutating the container returned by KeepRaw.toDataItem() unlocks only the mutated ancestor path
+        // while keeping untouched child slices (1805 and a2020a0114) locked
         val mutableItem = keepRaw.toDataItem() as CborArray
         assertTrue(mutableItem.isRawSliceLocked)
         mutableItem.add(CborInteger(99))
         assertFalse(mutableItem.isRawSliceLocked)
-        assertEquals("8305a20114020a1863", CardanoCbor.CONWAY.encodeToByteArray(mutableItem).toHexString())
+        assertTrue(mutableItem[0].isRawSliceLocked)
+        assertTrue(mutableItem[1].isRawSliceLocked)
+        assertEquals("831805a2020a01141863", CardanoCbor.CONWAY.encodeToByteArray(mutableItem).toHexString())
+
+        // Mutating the child map unlocks that child map so Conway canonicalizes its keys while keeping sibling 1805 locked
+        val childMap = mutableItem[1] as CborMap
+        childMap[CborInteger(3)] = CborInteger(30)
+        assertFalse(childMap.isRawSliceLocked)
+        assertTrue(mutableItem[0].isRawSliceLocked)
+        assertEquals("831805a30114020a03181e1863", CardanoCbor.CONWAY.encodeToByteArray(mutableItem).toHexString())
+
+        // Separate toDataItem() callers remain unaliased and slice-locked
+        assertEquals(rawBodyHex, CardanoCbor.CONWAY.encodeToByteArray(keepRaw.toDataItem()).toHexString())
     }
 
     @Test
