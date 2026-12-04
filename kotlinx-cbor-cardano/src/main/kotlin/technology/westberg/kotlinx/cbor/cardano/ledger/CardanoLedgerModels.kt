@@ -29,17 +29,31 @@ public sealed class CardanoBlockHeader {
     @get:JvmName("getSlotOrBoundaryIndexU64")
     public val slotOrBoundaryIndexU64: ULong
         get() = slotOrBoundaryIndex.toULong()
+
+    /** Lossless unsigned [BigInteger] view of [slotOrBoundaryIndex]. */
+    public open val slotOrBoundaryIndexValue: BigInteger
+        get() = ulongToBigInteger(slotOrBoundaryIndexU64)
+
+    /**
+     * Returns [slotOrBoundaryIndexValue] as a signed `Long` if it fits in `0..Long.MAX_VALUE`.
+     *
+     * @return Signed 64-bit slot or boundary index in `0..Long.MAX_VALUE`.
+     * @throws CborException If [slotOrBoundaryIndexValue] exceeds `Long.MAX_VALUE`.
+     */
+    @Throws(CborException::class)
+    public fun slotOrBoundaryIndexExactLong(): Long =
+        uint64ExactLong(slotOrBoundaryIndexValue, "CardanoBlockHeader.slotOrBoundaryIndex")
 }
 
 /**
  * Byron main or epoch-boundary block header.
  *
- * @constructor Creates a Byron block header, defensively copying `prevBlockHash`.
- * @property protocolMagic Network protocol magic identifying the Byron chain.
+ * @constructor Creates a Byron block header from raw 64-bit integer bits, defensively copying `prevBlockHash`.
+ * @property protocolMagic Network protocol magic identifying the Byron chain (use [protocolMagicU64] or [protocolMagicValue] for unsigned access).
  * @param prevBlockHash 32-byte previous block header hash (defensively copied).
- * @property epoch Byron epoch number.
- * @property relativeSlot Slot offset within [epoch] (`0` for epoch-boundary headers).
- * @property chainDifficulty Byron chain difficulty (block count) value.
+ * @property epoch Byron epoch number (use [epochU64] or [epochValue] for full unsigned `0..2^64 - 1` access).
+ * @property relativeSlot Slot offset within [epoch] (`0` for epoch-boundary headers; use [relativeSlotU64] or [relativeSlotValue] for unsigned access).
+ * @property chainDifficulty Byron chain difficulty value (use [chainDifficultyU64] or [chainDifficultyValue] for full unsigned `0..2^64 - 1` access).
  * @property isEpochBoundary `true` for a Byron epoch-boundary block (EBB) header, `false` for a main block header.
  */
 public class ByronBlockHeader(
@@ -52,35 +66,122 @@ public class ByronBlockHeader(
 ) : CardanoBlockHeader() {
     private val prevHashBytes = prevBlockHash.copyOf()
 
+    /**
+     * Creates a Byron block header from validated unsigned `0..2^64 - 1` [BigInteger] fields.
+     *
+     * @param protocolMagic Unsigned 64-bit network protocol magic (`0..2^64 - 1`).
+     * @param prevBlockHash 32-byte previous block header hash (defensively copied).
+     * @param epoch Unsigned 64-bit Byron epoch number (`0..2^64 - 1`).
+     * @param relativeSlot Unsigned 64-bit slot offset within `epoch` (`0..2^64 - 1`).
+     * @param chainDifficulty Unsigned 64-bit Byron chain difficulty (`0..2^64 - 1`).
+     * @param isEpochBoundary `true` for a Byron epoch-boundary block (EBB) header, `false` for a main block header.
+     * @throws CborException If any numeric parameter is negative or exceeds `2^64 - 1`.
+     */
+    @JvmOverloads
+    @Throws(CborException::class)
+    public constructor(
+        protocolMagic: BigInteger,
+        prevBlockHash: ByteArray,
+        epoch: BigInteger,
+        relativeSlot: BigInteger,
+        chainDifficulty: BigInteger,
+        isEpochBoundary: Boolean = false,
+    ) : this(
+        protocolMagic = validateUint64BigInt(protocolMagic, "ByronBlockHeader.protocolMagic").toLong(),
+        prevBlockHash = prevBlockHash,
+        epoch = validateUint64BigInt(epoch, "ByronBlockHeader.epoch").toLong(),
+        relativeSlot = validateUint64BigInt(relativeSlot, "ByronBlockHeader.relativeSlot").toLong(),
+        chainDifficulty = validateUint64BigInt(chainDifficulty, "ByronBlockHeader.chainDifficulty").toLong(),
+        isEpochBoundary = isEpochBoundary,
+    )
+
     /** Always returns [CardanoEra.BYRON]. */
     override val era: CardanoEra
         get() = CardanoEra.BYRON
 
     /**
-     * Linearized Byron slot index computed as `epoch * 21_600L + relativeSlot`.
+     * Linearized Byron slot index computed as `epoch * 21_600L + relativeSlot` (low 64 bits; see [slotOrBoundaryIndexValue] for arbitrary-precision unsigned value).
      */
     override val slotOrBoundaryIndex: Long
         get() = epoch * 21_600L + relativeSlot
+
+    /**
+     * Lossless arbitrary-precision linearized Byron slot index computed as `epochValue * 21_600 + relativeSlotValue`.
+     */
+    override val slotOrBoundaryIndexValue: BigInteger
+        get() = epochValue.multiply(BigInteger.valueOf(21_600L)).add(relativeSlotValue)
 
     /** Unsigned 64-bit view of [protocolMagic]. */
     @get:JvmName("getProtocolMagicU64")
     public val protocolMagicU64: ULong
         get() = protocolMagic.toULong()
 
+    /** Lossless unsigned `0..2^64 - 1` [BigInteger] view of [protocolMagic]. */
+    public val protocolMagicValue: BigInteger
+        get() = ulongToBigInteger(protocolMagicU64)
+
     /** Unsigned 64-bit view of [epoch]. */
     @get:JvmName("getEpochU64")
     public val epochU64: ULong
         get() = epoch.toULong()
+
+    /** Lossless unsigned `0..2^64 - 1` [BigInteger] view of [epoch]. */
+    public val epochValue: BigInteger
+        get() = ulongToBigInteger(epochU64)
 
     /** Unsigned 64-bit view of [relativeSlot]. */
     @get:JvmName("getRelativeSlotU64")
     public val relativeSlotU64: ULong
         get() = relativeSlot.toULong()
 
+    /** Lossless unsigned `0..2^64 - 1` [BigInteger] view of [relativeSlot]. */
+    public val relativeSlotValue: BigInteger
+        get() = ulongToBigInteger(relativeSlotU64)
+
     /** Unsigned 64-bit view of [chainDifficulty]. */
     @get:JvmName("getChainDifficultyU64")
     public val chainDifficultyU64: ULong
         get() = chainDifficulty.toULong()
+
+    /** Lossless unsigned `0..2^64 - 1` [BigInteger] view of [chainDifficulty]. */
+    public val chainDifficultyValue: BigInteger
+        get() = ulongToBigInteger(chainDifficultyU64)
+
+    /**
+     * Returns [protocolMagicValue] as a signed `Long` if it fits in `0..Long.MAX_VALUE`.
+     *
+     * @return Signed 64-bit protocol magic in `0..Long.MAX_VALUE`.
+     * @throws CborException If [protocolMagicValue] exceeds `Long.MAX_VALUE`.
+     */
+    @Throws(CborException::class)
+    public fun protocolMagicExactLong(): Long = uint64ExactLong(protocolMagicValue, "ByronBlockHeader.protocolMagic")
+
+    /**
+     * Returns [epochValue] as a signed `Long` if it fits in `0..Long.MAX_VALUE`.
+     *
+     * @return Signed 64-bit epoch in `0..Long.MAX_VALUE`.
+     * @throws CborException If [epochValue] exceeds `Long.MAX_VALUE`.
+     */
+    @Throws(CborException::class)
+    public fun epochExactLong(): Long = uint64ExactLong(epochValue, "ByronBlockHeader.epoch")
+
+    /**
+     * Returns [relativeSlotValue] as a signed `Long` if it fits in `0..Long.MAX_VALUE`.
+     *
+     * @return Signed 64-bit relative slot in `0..Long.MAX_VALUE`.
+     * @throws CborException If [relativeSlotValue] exceeds `Long.MAX_VALUE`.
+     */
+    @Throws(CborException::class)
+    public fun relativeSlotExactLong(): Long = uint64ExactLong(relativeSlotValue, "ByronBlockHeader.relativeSlot")
+
+    /**
+     * Returns [chainDifficultyValue] as a signed `Long` if it fits in `0..Long.MAX_VALUE`.
+     *
+     * @return Signed 64-bit chain difficulty in `0..Long.MAX_VALUE`.
+     * @throws CborException If [chainDifficultyValue] exceeds `Long.MAX_VALUE`.
+     */
+    @Throws(CborException::class)
+    public fun chainDifficultyExactLong(): Long = uint64ExactLong(chainDifficultyValue, "ByronBlockHeader.chainDifficulty")
 
     /**
      * Returns a defensive copy of the 32-byte previous block header hash.
@@ -124,6 +225,35 @@ public class ByronBlockHeader(
 
     /** Factory and decoding helpers for [ByronBlockHeader]. */
     public companion object {
+        /**
+         * Kotlin-only (`@JvmSynthetic`) factory creating a [ByronBlockHeader] from unsigned 64-bit [ULong] fields.
+         *
+         * @param protocolMagic Unsigned 64-bit network protocol magic.
+         * @param prevBlockHash 32-byte previous block header hash (defensively copied).
+         * @param epoch Unsigned 64-bit Byron epoch number.
+         * @param relativeSlot Unsigned 64-bit slot offset within [epoch].
+         * @param chainDifficulty Unsigned 64-bit Byron chain difficulty.
+         * @param isEpochBoundary `true` for a Byron epoch-boundary block (EBB) header, `false` for a main block header.
+         * @return Newly constructed [ByronBlockHeader].
+         */
+        @JvmSynthetic
+        public operator fun invoke(
+            protocolMagic: ULong,
+            prevBlockHash: ByteArray,
+            epoch: ULong,
+            relativeSlot: ULong,
+            chainDifficulty: ULong,
+            isEpochBoundary: Boolean = false,
+        ): ByronBlockHeader =
+            ByronBlockHeader(
+                protocolMagic = protocolMagic.toLong(),
+                prevBlockHash = prevBlockHash,
+                epoch = epoch.toLong(),
+                relativeSlot = relativeSlot.toLong(),
+                chainDifficulty = chainDifficulty.toLong(),
+                isEpochBoundary = isEpochBoundary,
+            )
+
         /**
          * Decodes a Byron main header `[protocol_magic, prev_block, body_proof, [slot_id, pubkey, difficulty, sig], extra]`
          * or EBB header `[protocol_magic, prev_block, body_proof, [epoch, difficulty], extra]`.
@@ -207,20 +337,106 @@ public class ShelleyFamilyHeaderBody
         private val vrfBytes = vrfVkey.copyOf()
         private val bodyHashBytes = blockBodyHash.copyOf()
 
+        /**
+         * Creates a Shelley-family header body from validated unsigned `0..2^64 - 1` [BigInteger] numeric fields.
+         *
+         * @param era Cardano ledger era for this header body (Shelley through Dijkstra).
+         * @param blockNumber Unsigned 64-bit block number (`0..2^64 - 1`).
+         * @param slot Unsigned 64-bit absolute slot number (`0..2^64 - 1`).
+         * @param prevHash 32-byte previous block header hash, or `null` for the first block after genesis (defensively copied).
+         * @param issuerVkey 32-byte block issuer cold verification key (defensively copied).
+         * @param vrfVkey 32-byte VRF verification key (defensively copied).
+         * @param blockBodySize Unsigned 64-bit serialized block body byte size (`0..2^64 - 1`).
+         * @param blockBodyHash 32-byte hash of the block body (defensively copied).
+         * @param protocolMajor Protocol major version, or Dijkstra `highest_supported_major_version`.
+         * @param protocolMinor Protocol minor version, or Dijkstra `self_reported_software_tag` (see [softwareTag]).
+         * @param containsLeiosCert Dijkstra `block_body_contains_leios_cert` flag, or `null` for pre-Dijkstra eras.
+         * @param ebReferencesAnnouncement Optional Dijkstra Leios endorsement-block announcement, or `null` when absent.
+         * @throws CborException If `blockNumber`, `slot`, or `blockBodySize` is negative or exceeds `2^64 - 1`.
+         */
+        @JvmOverloads
+        @Throws(CborException::class)
+        public constructor(
+            era: CardanoEra,
+            blockNumber: BigInteger,
+            slot: BigInteger,
+            prevHash: ByteArray?,
+            issuerVkey: ByteArray,
+            vrfVkey: ByteArray,
+            blockBodySize: BigInteger,
+            blockBodyHash: ByteArray,
+            protocolMajor: Int,
+            protocolMinor: Int,
+            containsLeiosCert: Boolean? = null,
+            ebReferencesAnnouncement: EbReferencesAnnouncement? = null,
+        ) : this(
+            era = era,
+            blockNumber = validateUint64BigInt(blockNumber, "ShelleyFamilyHeaderBody.blockNumber").toLong(),
+            slot = validateUint64BigInt(slot, "ShelleyFamilyHeaderBody.slot").toLong(),
+            prevHash = prevHash,
+            issuerVkey = issuerVkey,
+            vrfVkey = vrfVkey,
+            blockBodySize = validateUint64BigInt(blockBodySize, "ShelleyFamilyHeaderBody.blockBodySize").toLong(),
+            blockBodyHash = blockBodyHash,
+            protocolMajor = protocolMajor,
+            protocolMinor = protocolMinor,
+            containsLeiosCert = containsLeiosCert,
+            ebReferencesAnnouncement = ebReferencesAnnouncement,
+        )
+
         /** Unsigned 64-bit view of [blockNumber]. */
         @get:JvmName("getBlockNumberU64")
         public val blockNumberU64: ULong
             get() = blockNumber.toULong()
+
+        /** Lossless unsigned `0..2^64 - 1` [BigInteger] view of [blockNumber]. */
+        public val blockNumberValue: BigInteger
+            get() = ulongToBigInteger(blockNumberU64)
 
         /** Unsigned 64-bit view of [slot]. */
         @get:JvmName("getSlotU64")
         public val slotU64: ULong
             get() = slot.toULong()
 
+        /** Lossless unsigned `0..2^64 - 1` [BigInteger] view of [slot]. */
+        public val slotValue: BigInteger
+            get() = ulongToBigInteger(slotU64)
+
         /** Unsigned 64-bit view of [blockBodySize]. */
         @get:JvmName("getBlockBodySizeU64")
         public val blockBodySizeU64: ULong
             get() = blockBodySize.toULong()
+
+        /** Lossless unsigned `0..2^64 - 1` [BigInteger] view of [blockBodySize]. */
+        public val blockBodySizeValue: BigInteger
+            get() = ulongToBigInteger(blockBodySizeU64)
+
+        /**
+         * Returns [blockNumberValue] as a signed `Long` if it fits in `0..Long.MAX_VALUE`.
+         *
+         * @return Signed 64-bit block number in `0..Long.MAX_VALUE`.
+         * @throws CborException If [blockNumberValue] exceeds `Long.MAX_VALUE`.
+         */
+        @Throws(CborException::class)
+        public fun blockNumberExactLong(): Long = uint64ExactLong(blockNumberValue, "ShelleyFamilyHeaderBody.blockNumber")
+
+        /**
+         * Returns [slotValue] as a signed `Long` if it fits in `0..Long.MAX_VALUE`.
+         *
+         * @return Signed 64-bit slot in `0..Long.MAX_VALUE`.
+         * @throws CborException If [slotValue] exceeds `Long.MAX_VALUE`.
+         */
+        @Throws(CborException::class)
+        public fun slotExactLong(): Long = uint64ExactLong(slotValue, "ShelleyFamilyHeaderBody.slot")
+
+        /**
+         * Returns [blockBodySizeValue] as a signed `Long` if it fits in `0..Long.MAX_VALUE`.
+         *
+         * @return Signed 64-bit block body size in `0..Long.MAX_VALUE`.
+         * @throws CborException If [blockBodySizeValue] exceeds `Long.MAX_VALUE`.
+         */
+        @Throws(CborException::class)
+        public fun blockBodySizeExactLong(): Long = uint64ExactLong(blockBodySizeValue, "ShelleyFamilyHeaderBody.blockBodySize")
 
         /** Unsigned 32-bit view of `self_reported_software_tag` (Dijkstra `header_version_info[1]`) or [protocolMinor]. */
         public val softwareTag: Long
@@ -307,6 +523,53 @@ public class ShelleyFamilyHeaderBody
         /** Factory and decoding helpers for [ShelleyFamilyHeaderBody]. */
         public companion object {
             /**
+             * Kotlin-only (`@JvmSynthetic`) factory creating a [ShelleyFamilyHeaderBody] from unsigned 64-bit [ULong] fields.
+             *
+             * @param era Cardano ledger era for this header body (Shelley through Dijkstra).
+             * @param blockNumber Unsigned 64-bit block number.
+             * @param slot Unsigned 64-bit absolute slot number.
+             * @param prevHash 32-byte previous block header hash, or `null` for the first block after genesis (defensively copied).
+             * @param issuerVkey 32-byte block issuer cold verification key (defensively copied).
+             * @param vrfVkey 32-byte VRF verification key (defensively copied).
+             * @param blockBodySize Unsigned 64-bit serialized block body byte size.
+             * @param blockBodyHash 32-byte hash of the block body (defensively copied).
+             * @param protocolMajor Protocol major version, or Dijkstra `highest_supported_major_version`.
+             * @param protocolMinor Protocol minor version, or Dijkstra `self_reported_software_tag` (see [softwareTag]).
+             * @param containsLeiosCert Dijkstra `block_body_contains_leios_cert` flag, or `null` for pre-Dijkstra eras.
+             * @param ebReferencesAnnouncement Optional Dijkstra Leios endorsement-block announcement, or `null` when absent.
+             * @return Newly constructed [ShelleyFamilyHeaderBody].
+             */
+            @JvmSynthetic
+            public operator fun invoke(
+                era: CardanoEra,
+                blockNumber: ULong,
+                slot: ULong,
+                prevHash: ByteArray?,
+                issuerVkey: ByteArray,
+                vrfVkey: ByteArray,
+                blockBodySize: ULong,
+                blockBodyHash: ByteArray,
+                protocolMajor: Int,
+                protocolMinor: Int,
+                containsLeiosCert: Boolean? = null,
+                ebReferencesAnnouncement: EbReferencesAnnouncement? = null,
+            ): ShelleyFamilyHeaderBody =
+                ShelleyFamilyHeaderBody(
+                    era = era,
+                    blockNumber = blockNumber.toLong(),
+                    slot = slot.toLong(),
+                    prevHash = prevHash,
+                    issuerVkey = issuerVkey,
+                    vrfVkey = vrfVkey,
+                    blockBodySize = blockBodySize.toLong(),
+                    blockBodyHash = blockBodyHash,
+                    protocolMajor = protocolMajor,
+                    protocolMinor = protocolMinor,
+                    containsLeiosCert = containsLeiosCert,
+                    ebReferencesAnnouncement = ebReferencesAnnouncement,
+                )
+
+            /**
              * Decodes a Shelley through Dijkstra `header_body` CBOR array under [era] rules.
              *
              * Expects 15 elements for Shelley through Alonzo, 10 elements for Babbage and Conway,
@@ -360,7 +623,8 @@ public class ShelleyFamilyHeaderBody
                         val bodyHash = requireBytes(arr[7], "DijkstraHeaderBody.blockBodyHash", expectedSize = 32)
                         requireArray(arr[8], "DijkstraHeaderBody.operationalCert", minSize = 4, maxSize = 4)
                         val verInfo = requireArray(arr[9], "DijkstraHeaderBody.headerVersionInfo", minSize = 2, maxSize = 2)
-                        val highestMajor = requireUint32(verInfo[0], "DijkstraHeaderBody.highestSupportedMajorVersion").toInt()
+                        val highestMajor =
+                            requireBoundedInt(verInfo[0], 0, Int.MAX_VALUE, "DijkstraHeaderBody.highestSupportedMajorVersion")
                         val softwareTag = requireUint32(verInfo[1], "DijkstraHeaderBody.selfReportedSoftwareTag").toInt()
                         val hasLeiosCert = requireBool(arr[10], "DijkstraHeaderBody.blockBodyContainsLeiosCert")
                         val ebAnn = if (isCborNull(arr[11])) null else EbReferencesAnnouncement.fromDataItem(arr[11])
@@ -388,8 +652,8 @@ public class ShelleyFamilyHeaderBody
                         val bodyHash = requireBytes(arr[7], "PraosHeaderBody.blockBodyHash", expectedSize = 32)
                         requireArray(arr[8], "PraosHeaderBody.operationalCert", minSize = 4, maxSize = 4)
                         val protoVer = requireArray(arr[9], "PraosHeaderBody.protocolVersion", minSize = 2, maxSize = 2)
-                        val major = requireUint(protoVer[0], "PraosHeaderBody.protoMajor").toInt()
-                        val minor = requireUint(protoVer[1], "PraosHeaderBody.protoMinor").toInt()
+                        val major = requireBoundedInt(protoVer[0], 0, Int.MAX_VALUE, "PraosHeaderBody.protoMajor")
+                        val minor = requireBoundedInt(protoVer[1], 0, Int.MAX_VALUE, "PraosHeaderBody.protoMinor")
                         ShelleyFamilyHeaderBody(era, blockNo, slot, prevHash, issuerVkey, vrfVkey, bodySize, bodyHash, major, minor)
                     }
                     else -> {
@@ -398,8 +662,8 @@ public class ShelleyFamilyHeaderBody
                         requireArray(arr[6], "TpraosHeaderBody.leaderVrf", minSize = 2, maxSize = 2)
                         val bodySize = requireUint(arr[7], "TpraosHeaderBody.blockBodySize")
                         val bodyHash = requireBytes(arr[8], "TpraosHeaderBody.blockBodyHash", expectedSize = 32)
-                        val major = requireUint(arr[13], "TpraosHeaderBody.protoMajor").toInt()
-                        val minor = requireUint(arr[14], "TpraosHeaderBody.protoMinor").toInt()
+                        val major = requireBoundedInt(arr[13], 0, Int.MAX_VALUE, "TpraosHeaderBody.protoMajor")
+                        val minor = requireBoundedInt(arr[14], 0, Int.MAX_VALUE, "TpraosHeaderBody.protoMinor")
                         ShelleyFamilyHeaderBody(era, blockNo, slot, prevHash, issuerVkey, vrfVkey, bodySize, bodyHash, major, minor)
                     }
                 }
@@ -670,8 +934,7 @@ public class MultiEraHeaderEnvelope(
          *
          * @param item Parsed 2-element CBOR array `[era_id, header_or_tag24]`.
          * @return Decoded [MultiEraHeaderEnvelope].
-         * @throws IllegalArgumentException If the envelope `era_id` is not a recognized [CardanoEra] ID.
-         * @throws CborException If [item] or the embedded block header is malformed.
+         * @throws CborException If [item], its `era_id`, or the embedded block header is malformed or unrecognized.
          */
         @JvmStatic
         @Throws(CborException::class)
@@ -684,14 +947,14 @@ public class MultiEraHeaderEnvelope(
             maxMessageBytes: Long,
         ): MultiEraHeaderEnvelope {
             val outer = requireArray(item, "MultiEraHeaderEnvelope", minSize = 2, maxSize = 2)
-            val eraTag = requireUint(outer[0], "MultiEraHeaderEnvelope.eraTag").toInt()
+            val eraTag = requireBoundedInt(outer[0], 0, Int.MAX_VALUE, "MultiEraHeaderEnvelope.eraTag")
             if (eraTag == 0) {
                 // Byron N2N ChainSync wrapped header: [0, [[variant, subtag], #6.24(header_bytes)]] or [0, #6.24(header_bytes)]
                 val second = outer[1]
                 val (isEbb, embeddedItem) =
                     if (second is CborArray && second.tag == null && second.size == 2) {
                         val prefix = requireArray(second[0], "ByronHeaderPrefix", minSize = 1, maxSize = 2)
-                        val variant = requireUint(prefix[0], "ByronHeaderPrefix.variant").toInt()
+                        val variant = requireBoundedInt(prefix[0], 0, 1, "ByronHeaderPrefix.variant")
                         (variant == 0) to second[1]
                     } else {
                         false to second
@@ -711,7 +974,12 @@ public class MultiEraHeaderEnvelope(
                 return MultiEraHeaderEnvelope(CardanoEra.BYRON, rawHeader)
             }
 
-            val era = CardanoEra.fromEraId(eraTag)
+            val era =
+                try {
+                    CardanoEra.fromEraId(eraTag)
+                } catch (e: IllegalArgumentException) {
+                    throw CborException(e.message ?: "Unknown Cardano era ID: $eraTag", cause = e)
+                }
             val payload = outer[1]
             val eraConfig = customConfig ?: era.decoderConfig
             val eraMax = minOf(maxMessageBytes, eraConfig.streamConstraints.maxDocumentBytes)
@@ -735,10 +1003,10 @@ public class CardanoTxInput private constructor(
     @Suppress("UNUSED_PARAMETER")
     unsignedMarker: Boolean,
 ) {
-    /** Signed 64-bit representation of the output index (use [indexU64] for full unsigned `uint64` range). */
+    /** Signed 64-bit representation of the output index (`0` through `2^32 - 1`). */
     public val index: Long = rawIndexBits
 
-    /** Unsigned 64-bit view of the output index spanning `0` through `2^64 - 1`. */
+    /** Unsigned 64-bit view of the output index (`0` through `2^32 - 1`). */
     @get:JvmName("getIndexU64")
     public val indexU64: ULong
         get() = index.toULong()
@@ -748,12 +1016,11 @@ public class CardanoTxInput private constructor(
     }
 
     /**
-     * Creates a [CardanoTxInput] from a 32-byte transaction hash and non-negative output `index`.
+     * Creates a [CardanoTxInput] from a 32-byte transaction hash and bounded `uint32` output `index` (`0..4294967295`).
      *
      * @param txHash 32-byte transaction ID hash (defensively copied).
-     * @param index Non-negative output index within the referenced transaction.
-     * @throws IllegalArgumentException If `index < 0`.
-     * @throws CborException If `txHash.size != 32`.
+     * @param index Output index within the referenced transaction (`0..4294967295`).
+     * @throws CborException If `txHash.size != 32` or `index` is outside `0..4294967295`.
      */
     @Throws(CborException::class)
     public constructor(
@@ -762,7 +1029,9 @@ public class CardanoTxInput private constructor(
     ) : this(
         txHash.copyOf(),
         run {
-            require(index >= 0L) { "CardanoTxInput.index must be non-negative, got $index" }
+            if (index < 0L || index > MAX_UINT32) {
+                throw CborException("CardanoTxInput.index expected uint32 (0..$MAX_UINT32), got $index")
+            }
             index
         },
         true,
@@ -817,18 +1086,24 @@ public class CardanoTxInput private constructor(
     /** Factory and decoding helpers for [CardanoTxInput]. */
     public companion object {
         /**
-         * Kotlin-only (`@JvmSynthetic`) factory creating a [CardanoTxInput] with a full unsigned 64-bit [index].
+         * Kotlin-only (`@JvmSynthetic`) factory creating a [CardanoTxInput] with a bounded `uint32` unsigned [index].
          *
          * @param txHash 32-byte transaction ID hash (defensively copied).
-         * @param index Unsigned 64-bit output index.
+         * @param index Unsigned output index (`0..4294967295`).
          * @return Newly constructed [CardanoTxInput].
-         * @throws CborException If `txHash.size != 32`.
+         * @throws CborException If `txHash.size != 32` or `index` exceeds `4294967295`.
          */
         @JvmSynthetic
+        @Throws(CborException::class)
         public operator fun invoke(
             txHash: ByteArray,
             index: ULong,
-        ): CardanoTxInput = CardanoTxInput(txHash.copyOf(), index.toLong(), true)
+        ): CardanoTxInput {
+            if (index > MAX_UINT32.toULong()) {
+                throw CborException("CardanoTxInput.index expected uint32 (0..$MAX_UINT32), got $index")
+            }
+            return CardanoTxInput(txHash.copyOf(), index.toLong(), true)
+        }
 
         @JvmSynthetic
         internal fun trusted(
@@ -839,17 +1114,17 @@ public class CardanoTxInput private constructor(
         /**
          * Decodes a `[transaction_id, index]` CBOR array into a [CardanoTxInput].
          *
-         * @param item Parsed 2-element CBOR array containing a 32-byte hash and an unsigned 64-bit index.
+         * @param item Parsed 2-element CBOR array containing a 32-byte hash and an unsigned `uint32` index (`0..4294967295`).
          * @return Decoded [CardanoTxInput].
-         * @throws CborException If [item] is not a valid 2-element transaction input.
+         * @throws CborException If [item] is not a valid 2-element transaction input or `index` is out of `uint32` bounds.
          */
         @JvmStatic
         @Throws(CborException::class)
         public fun fromDataItem(item: CborDataItem): CardanoTxInput {
             val arr = requireArray(item, "CardanoTxInput", minSize = 2, maxSize = 2)
             val txHash = requireBytes(arr[0], "CardanoTxInput.txHash", expectedSize = 32)
-            val ix = requireUintULong(arr[1], "CardanoTxInput.index")
-            return CardanoTxInput(txHash, ix.toLong(), true)
+            val ix = requireUint32(arr[1], "CardanoTxInput.index")
+            return CardanoTxInput(txHash, ix, true)
         }
     }
 }
@@ -958,14 +1233,14 @@ public sealed class DatumOption {
  * `{0: address, 1: amount, 2?: datum_option, 3?: script_ref}`, retaining `multiasset` CBOR maps
  * and raw map entries without loss.
  *
- * @property lovelace Coin amount in lovelace as signed 64-bit bits (use [lovelaceU64] for unsigned 64-bit access).
+ * @property lovelace Validated unsigned 64-bit coin amount in lovelace (`0` through `2^64 - 1`; see [lovelaceExactLong] and [lovelaceU64]).
  * @property datumOption Optional datum hash or inline datum attached to the output, or `null` when absent.
  * @property scriptRef Optional Tag 24 reference script payload preserved in [KeepRaw], or `null` when absent.
  * @property multiAsset Optional multi-asset CBOR map when the output carries native tokens, or `null` for coin-only outputs.
  */
 public class CardanoTxOutput private constructor(
     private val addressBytes: ByteArray,
-    public val lovelace: Long,
+    public val lovelace: BigInteger,
     public val datumOption: DatumOption?,
     public val scriptRef: KeepRaw<CborDataItem>?,
     public val multiAsset: CborMap?,
@@ -975,16 +1250,50 @@ public class CardanoTxOutput private constructor(
     trustedMarker: Boolean,
 ) {
     /**
-     * Creates a [CardanoTxOutput], defensively copying `address` and wrapping `rawFields` in an unmodifiable map.
+     * Creates a [CardanoTxOutput] from a validated `0..2^64 - 1` [BigInteger] `lovelace` amount, defensively copying `address`
+     * and wrapping `rawFields` in an unmodifiable map.
      *
      * @param address Raw Cardano address bytes (defensively copied).
-     * @param lovelace Lovelace coin amount (stored as raw 64-bit bits; see [lovelaceU64]).
+     * @param lovelace Lovelace coin amount (`0` through `2^64 - 1`).
      * @param datumOption Optional datum hash or inline datum.
      * @param scriptRef Optional Tag 24 reference script payload preserved in [KeepRaw].
      * @param multiAsset Optional multi-asset CBOR map for native tokens.
      * @param rawFields Integer-keyed map entries from a post-Alonzo map output (defaults to empty).
+     * @throws CborException If `lovelace` is negative or exceeds `2^64 - 1`.
      */
     @JvmOverloads
+    @Throws(CborException::class)
+    public constructor(
+        address: ByteArray,
+        lovelace: BigInteger,
+        datumOption: DatumOption? = null,
+        scriptRef: KeepRaw<CborDataItem>? = null,
+        multiAsset: CborMap? = null,
+        rawFields: Map<Long, CborDataItem> = emptyMap(),
+    ) : this(
+        addressBytes = address.copyOf(),
+        lovelace = validateUint64BigInt(lovelace, "CardanoTxOutput.lovelace"),
+        datumOption = datumOption,
+        scriptRef = scriptRef,
+        multiAsset = multiAsset,
+        rawFields = if (rawFields.isEmpty()) emptyMap() else Collections.unmodifiableMap(LinkedHashMap(rawFields)),
+        trustedMarker = true,
+    )
+
+    /**
+     * Creates a [CardanoTxOutput] from a non-negative `Long` `lovelace` amount, defensively copying `address`
+     * and wrapping `rawFields` in an unmodifiable map.
+     *
+     * @param address Raw Cardano address bytes (defensively copied).
+     * @param lovelace Non-negative lovelace coin amount (`0` through `Long.MAX_VALUE`).
+     * @param datumOption Optional datum hash or inline datum.
+     * @param scriptRef Optional Tag 24 reference script payload preserved in [KeepRaw].
+     * @param multiAsset Optional multi-asset CBOR map for native tokens.
+     * @param rawFields Integer-keyed map entries from a post-Alonzo map output (defaults to empty).
+     * @throws CborException If `lovelace < 0`.
+     */
+    @JvmOverloads
+    @Throws(CborException::class)
     public constructor(
         address: ByteArray,
         lovelace: Long,
@@ -993,19 +1302,36 @@ public class CardanoTxOutput private constructor(
         multiAsset: CborMap? = null,
         rawFields: Map<Long, CborDataItem> = emptyMap(),
     ) : this(
-        addressBytes = address.copyOf(),
-        lovelace = lovelace,
+        address = address,
+        lovelace = nonNegativeLongToBigInt(lovelace, "CardanoTxOutput.lovelace"),
         datumOption = datumOption,
         scriptRef = scriptRef,
         multiAsset = multiAsset,
-        rawFields = if (rawFields.isEmpty()) emptyMap() else Collections.unmodifiableMap(LinkedHashMap(rawFields)),
-        trustedMarker = true,
+        rawFields = rawFields,
     )
 
     /** Unsigned 64-bit view of [lovelace] spanning `0` through `2^64 - 1`. */
     @get:JvmName("getLovelaceU64")
     public val lovelaceU64: ULong
-        get() = lovelace.toULong()
+        get() = lovelace.toLong().toULong()
+
+    /**
+     * Returns [lovelace] as a signed `Long` if it fits in `0..Long.MAX_VALUE`.
+     *
+     * @return Signed 64-bit lovelace amount in `0..Long.MAX_VALUE`.
+     * @throws CborException If [lovelace] exceeds `Long.MAX_VALUE`.
+     */
+    @Throws(CborException::class)
+    public fun lovelaceExactLong(): Long = uint64ExactLong(lovelace, "CardanoTxOutput.lovelace")
+
+    /**
+     * Alias for [lovelaceExactLong] returning [lovelace] as a signed `Long` when it fits in `0..Long.MAX_VALUE`.
+     *
+     * @return Signed 64-bit lovelace amount in `0..Long.MAX_VALUE`.
+     * @throws CborException If [lovelace] exceeds `Long.MAX_VALUE`.
+     */
+    @Throws(CborException::class)
+    public fun exactLong(): Long = lovelaceExactLong()
 
     /**
      * Returns a defensive copy of the raw output address bytes.
@@ -1048,19 +1374,48 @@ public class CardanoTxOutput private constructor(
     }
 
     /**
-     * Returns a string summary containing the lowercase hex address, [lovelaceU64], and whether [multiAsset] is present.
+     * Returns a string summary containing the lowercase hex address, [lovelace], and whether [multiAsset] is present.
      *
      * @return Human-readable summary of this [CardanoTxOutput].
      */
     override fun toString(): String =
-        "CardanoTxOutput(address=${addressBytes.toHexString()}, lovelace=$lovelaceU64, hasMultiAsset=${multiAsset != null})"
+        "CardanoTxOutput(address=${addressBytes.toHexString()}, lovelace=$lovelace, hasMultiAsset=${multiAsset != null})"
 
     /** Factory and decoding helpers for [CardanoTxOutput]. */
     public companion object {
+        /**
+         * Kotlin-only (`@JvmSynthetic`) factory creating a [CardanoTxOutput] with an unsigned 64-bit [lovelace] amount.
+         *
+         * @param address Raw Cardano address bytes (defensively copied).
+         * @param lovelace Unsigned 64-bit lovelace coin amount (`0..2^64 - 1`).
+         * @param datumOption Optional datum hash or inline datum.
+         * @param scriptRef Optional Tag 24 reference script payload preserved in [KeepRaw].
+         * @param multiAsset Optional multi-asset CBOR map for native tokens.
+         * @param rawFields Integer-keyed map entries from a post-Alonzo map output (defaults to empty).
+         * @return Newly constructed [CardanoTxOutput].
+         */
+        @JvmSynthetic
+        public operator fun invoke(
+            address: ByteArray,
+            lovelace: ULong,
+            datumOption: DatumOption? = null,
+            scriptRef: KeepRaw<CborDataItem>? = null,
+            multiAsset: CborMap? = null,
+            rawFields: Map<Long, CborDataItem> = emptyMap(),
+        ): CardanoTxOutput =
+            CardanoTxOutput(
+                address = address,
+                lovelace = ulongToBigInteger(lovelace),
+                datumOption = datumOption,
+                scriptRef = scriptRef,
+                multiAsset = multiAsset,
+                rawFields = rawFields,
+            )
+
         @JvmSynthetic
         internal fun trusted(
             address: ByteArray,
-            lovelace: Long,
+            lovelace: BigInteger,
             datumOption: DatumOption?,
             scriptRef: KeepRaw<CborDataItem>?,
             multiAsset: CborMap?,
@@ -1104,14 +1459,14 @@ public class CardanoTxOutput private constructor(
  * @property era Cardano ledger era under which this transaction body was decoded or constructed.
  * @property inputs Set of transaction inputs spent by this transaction (key `0`).
  * @property outputs Ordered list of transaction outputs produced by this transaction (key `1`).
- * @property fee Explicit transaction fee in lovelace (key `2`; `0L` for Byron transactions, use [feeU64] for unsigned 64-bit access).
- * @property ttl Optional upper validity slot bound (key `3`; use [ttlU64] for unsigned 64-bit access).
- * @property validityIntervalStart Optional lower validity slot bound (key `8`; use [validityIntervalStartU64] for unsigned 64-bit access).
+ * @property fee Validated unsigned 64-bit transaction fee in lovelace (key `2`; `BigInteger.ZERO` for Byron transactions; see [feeExactLong] and [feeU64]).
+ * @property ttl Optional upper validity slot bound (key `3`; use [ttlU64] or [ttlValue] for unsigned 64-bit access).
+ * @property validityIntervalStart Optional lower validity slot bound (key `8`; use [validityIntervalStartU64] or [validityIntervalStartValue] for unsigned 64-bit access).
  * @property collateralInputs Optional set of collateral inputs for Plutus execution (key `13`).
  * @property requiredSigners Optional set of lowercase hex-encoded 28-byte required signer key hashes (key `14` in Alonzo through Conway, or legacy Dijkstra key-hash form).
  * @property referenceInputs Optional set of reference UTxO inputs (key `18`).
- * @property currentTreasuryValue Optional current treasury value in lovelace (key `21`; use [currentTreasuryValueU64] for unsigned 64-bit access).
- * @property treasuryDonation Optional positive treasury donation in lovelace (key `22`; use [treasuryDonationU64] for unsigned 64-bit access).
+ * @property currentTreasuryValue Optional validated `0..2^64 - 1` current treasury value in lovelace (key `21`; see [currentTreasuryValueExactLong] and [currentTreasuryValueU64]).
+ * @property treasuryDonation Optional validated `1..2^64 - 1` positive treasury donation in lovelace (key `22`; see [treasuryDonationExactLong] and [treasuryDonationU64]).
  * @property governanceThreshold Optional governance proposal [UnitInterval] extracted from key `20`, when present.
  * @property guards Optional set of required guard credentials (Dijkstra key `14`).
  * @property subTransactions Optional set of wire-preserving [DijkstraSubTransaction] entries (Dijkstra key `23`).
@@ -1124,15 +1479,15 @@ public class CardanoTxBody private constructor(
     public val era: CardanoEra,
     public val inputs: CborSet<CardanoTxInput>,
     public val outputs: List<CardanoTxOutput>,
-    public val fee: Long,
+    public val fee: BigInteger,
     public val ttl: Long?,
     public val validityIntervalStart: Long?,
     private val scriptDataHashBytes: ByteArray?,
     public val collateralInputs: CborSet<CardanoTxInput>?,
     public val requiredSigners: CborSet<String>?,
     public val referenceInputs: CborSet<CardanoTxInput>?,
-    public val currentTreasuryValue: Long?,
-    public val treasuryDonation: Long?,
+    public val currentTreasuryValue: BigInteger?,
+    public val treasuryDonation: BigInteger?,
     public val governanceThreshold: UnitInterval?,
     public val guards: CborSet<CardanoCredential>?,
     public val subTransactions: CborSet<KeepRaw<DijkstraSubTransaction>>?,
@@ -1146,20 +1501,94 @@ public class CardanoTxBody private constructor(
     trustedMarker: Boolean,
 ) {
     /**
-     * Creates a [CardanoTxBody], defensively copying `scriptDataHash` and wrapping `rawFields` in an unmodifiable map.
+     * Creates a [CardanoTxBody] from validated `0..2^64 - 1` [BigInteger] coin amounts, defensively copying `scriptDataHash`
+     * and wrapping `rawFields` in an unmodifiable map.
      *
      * @param era Cardano ledger era for this transaction body.
      * @param inputs Transaction inputs (key `0`).
      * @param outputs Transaction outputs (key `1`).
-     * @param fee Explicit fee in lovelace (key `2`; `0L` for Byron).
+     * @param fee Explicit fee in lovelace (`0` through `2^64 - 1`; `BigInteger.ZERO` for Byron).
+     * @param ttl Optional time-to-live slot (key `3`, raw 64-bit unsigned bits; see [ttlU64] and [ttlValue]).
+     * @param validityIntervalStart Optional validity interval start slot (key `8`, raw 64-bit unsigned bits; see [validityIntervalStartU64] and [validityIntervalStartValue]).
+     * @param scriptDataHash Optional 32-byte script data integrity hash (key `11`, defensively copied).
+     * @param collateralInputs Optional collateral input set (key `13`).
+     * @param requiredSigners Optional required signer hex key-hash set (key `14`).
+     * @param referenceInputs Optional reference input set (key `18`).
+     * @param currentTreasuryValue Optional current treasury value in lovelace (`0` through `2^64 - 1`, key `21`).
+     * @param treasuryDonation Optional strictly positive treasury donation in lovelace (`1` through `2^64 - 1`, key `22`).
+     * @param governanceThreshold Optional governance proposal [UnitInterval] threshold.
+     * @param guards Optional Dijkstra guard credential set (key `14`).
+     * @param subTransactions Optional Dijkstra sub-transaction set (key `23`).
+     * @param requiredTopLevelGuards Optional Dijkstra required top-level guards map (key `24`).
+     * @param directDeposits Optional Dijkstra direct deposits map (`0` through `2^64 - 1` coin values, key `25`).
+     * @param accountBalanceIntervals Optional Dijkstra ending account balance intervals map (key `26`).
+     * @param startingAccountBalanceIntervals Optional Dijkstra starting account balance intervals map (key `27`).
+     * @param rawFields Integer-keyed raw CBOR entries from the `transaction_body` map (defaults to empty).
+     * @throws CborException If `fee`, `currentTreasuryValue`, `treasuryDonation`, or any `directDeposits` entry is out of valid coin bounds.
+     */
+    @JvmOverloads
+    @Throws(CborException::class)
+    public constructor(
+        era: CardanoEra,
+        inputs: CborSet<CardanoTxInput>,
+        outputs: List<CardanoTxOutput>,
+        fee: BigInteger,
+        ttl: Long? = null,
+        validityIntervalStart: Long? = null,
+        scriptDataHash: ByteArray? = null,
+        collateralInputs: CborSet<CardanoTxInput>? = null,
+        requiredSigners: CborSet<String>? = null,
+        referenceInputs: CborSet<CardanoTxInput>? = null,
+        currentTreasuryValue: BigInteger? = null,
+        treasuryDonation: BigInteger? = null,
+        governanceThreshold: UnitInterval? = null,
+        guards: CborSet<CardanoCredential>? = null,
+        subTransactions: CborSet<KeepRaw<DijkstraSubTransaction>>? = null,
+        requiredTopLevelGuards: Map<CardanoCredential, PlutusData?>? = null,
+        directDeposits: Map<String, BigInteger>? = null,
+        accountBalanceIntervals: Map<String, AccountBalanceInterval>? = null,
+        startingAccountBalanceIntervals: Map<String, AccountBalanceInterval>? = null,
+        rawFields: Map<Long, CborDataItem> = emptyMap(),
+    ) : this(
+        era = era,
+        inputs = inputs,
+        outputs = outputs,
+        fee = validateUint64BigInt(fee, "CardanoTxBody.fee"),
+        ttl = ttl,
+        validityIntervalStart = validityIntervalStart,
+        scriptDataHashBytes = scriptDataHash?.copyOf(),
+        collateralInputs = collateralInputs,
+        requiredSigners = requiredSigners,
+        referenceInputs = referenceInputs,
+        currentTreasuryValue = currentTreasuryValue?.let { validateUint64BigInt(it, "CardanoTxBody.currentTreasuryValue") },
+        treasuryDonation = treasuryDonation?.let { validatePositiveCoinBigInt(it, "CardanoTxBody.treasuryDonation") },
+        governanceThreshold = governanceThreshold,
+        guards = guards,
+        subTransactions = subTransactions,
+        requiredTopLevelGuards = requiredTopLevelGuards,
+        directDeposits = validateDirectDepositsMap(directDeposits, "CardanoTxBody.directDeposits"),
+        accountBalanceIntervals = accountBalanceIntervals,
+        startingAccountBalanceIntervals = startingAccountBalanceIntervals,
+        rawFields = if (rawFields.isEmpty()) emptyMap() else Collections.unmodifiableMap(LinkedHashMap(rawFields)),
+        trustedMarker = true,
+    )
+
+    /**
+     * Creates a [CardanoTxBody] from non-negative `Long` coin amounts (`fee`, `currentTreasuryValue`) and positive `Long`
+     * `treasuryDonation`, defensively copying `scriptDataHash` and wrapping `rawFields` in an unmodifiable map.
+     *
+     * @param era Cardano ledger era for this transaction body.
+     * @param inputs Transaction inputs (key `0`).
+     * @param outputs Transaction outputs (key `1`).
+     * @param fee Non-negative explicit fee in lovelace (key `2`; `0L` for Byron).
      * @param ttl Optional time-to-live slot (key `3`).
      * @param validityIntervalStart Optional validity interval start slot (key `8`).
      * @param scriptDataHash Optional 32-byte script data integrity hash (key `11`, defensively copied).
      * @param collateralInputs Optional collateral input set (key `13`).
      * @param requiredSigners Optional required signer hex key-hash set (key `14`).
      * @param referenceInputs Optional reference input set (key `18`).
-     * @param currentTreasuryValue Optional current treasury value in lovelace (key `21`).
-     * @param treasuryDonation Optional positive treasury donation in lovelace (key `22`).
+     * @param currentTreasuryValue Optional non-negative current treasury value in lovelace (key `21`).
+     * @param treasuryDonation Optional strictly positive treasury donation in lovelace (`> 0`, key `22`).
      * @param governanceThreshold Optional governance proposal [UnitInterval] threshold.
      * @param guards Optional Dijkstra guard credential set (key `14`).
      * @param subTransactions Optional Dijkstra sub-transaction set (key `23`).
@@ -1168,8 +1597,10 @@ public class CardanoTxBody private constructor(
      * @param accountBalanceIntervals Optional Dijkstra ending account balance intervals map (key `26`).
      * @param startingAccountBalanceIntervals Optional Dijkstra starting account balance intervals map (key `27`).
      * @param rawFields Integer-keyed raw CBOR entries from the `transaction_body` map (defaults to empty).
+     * @throws CborException If `fee < 0`, `currentTreasuryValue < 0`, `treasuryDonation <= 0`, or any `directDeposits` entry is out of bounds.
      */
     @JvmOverloads
+    @Throws(CborException::class)
     public constructor(
         era: CardanoEra,
         inputs: CborSet<CardanoTxInput>,
@@ -1195,15 +1626,15 @@ public class CardanoTxBody private constructor(
         era = era,
         inputs = inputs,
         outputs = outputs,
-        fee = fee,
+        fee = nonNegativeLongToBigInt(fee, "CardanoTxBody.fee"),
         ttl = ttl,
         validityIntervalStart = validityIntervalStart,
-        scriptDataHashBytes = scriptDataHash?.copyOf(),
+        scriptDataHash = scriptDataHash,
         collateralInputs = collateralInputs,
         requiredSigners = requiredSigners,
         referenceInputs = referenceInputs,
-        currentTreasuryValue = currentTreasuryValue,
-        treasuryDonation = treasuryDonation,
+        currentTreasuryValue = currentTreasuryValue?.let { nonNegativeLongToBigInt(it, "CardanoTxBody.currentTreasuryValue") },
+        treasuryDonation = treasuryDonation?.let { positiveLongToBigInt(it, "CardanoTxBody.treasuryDonation") },
         governanceThreshold = governanceThreshold,
         guards = guards,
         subTransactions = subTransactions,
@@ -1211,34 +1642,89 @@ public class CardanoTxBody private constructor(
         directDeposits = directDeposits,
         accountBalanceIntervals = accountBalanceIntervals,
         startingAccountBalanceIntervals = startingAccountBalanceIntervals,
-        rawFields = if (rawFields.isEmpty()) emptyMap() else Collections.unmodifiableMap(LinkedHashMap(rawFields)),
-        trustedMarker = true,
+        rawFields = rawFields,
     )
 
     /** Unsigned 64-bit view of [fee] spanning `0` through `2^64 - 1`. */
     @get:JvmName("getFeeU64")
     public val feeU64: ULong
-        get() = fee.toULong()
+        get() = fee.toLong().toULong()
 
     /** Unsigned 64-bit view of [ttl] spanning `0` through `2^64 - 1`. */
     @get:JvmName("getTtlU64")
     public val ttlU64: ULong?
         get() = ttl?.toULong()
 
+    /** Lossless unsigned `0..2^64 - 1` [BigInteger] view of [ttl], or `null` when absent. */
+    public val ttlValue: BigInteger?
+        get() = ttlU64?.let(::ulongToBigInteger)
+
     /** Unsigned 64-bit view of [validityIntervalStart] spanning `0` through `2^64 - 1`. */
     @get:JvmName("getValidityIntervalStartU64")
     public val validityIntervalStartU64: ULong?
         get() = validityIntervalStart?.toULong()
 
+    /** Lossless unsigned `0..2^64 - 1` [BigInteger] view of [validityIntervalStart], or `null` when absent. */
+    public val validityIntervalStartValue: BigInteger?
+        get() = validityIntervalStartU64?.let(::ulongToBigInteger)
+
     /** Unsigned 64-bit view of [currentTreasuryValue] spanning `0` through `2^64 - 1`. */
     @get:JvmName("getCurrentTreasuryValueU64")
     public val currentTreasuryValueU64: ULong?
-        get() = currentTreasuryValue?.toULong()
+        get() = currentTreasuryValue?.toLong()?.toULong()
 
     /** Unsigned 64-bit view of [treasuryDonation] spanning `1` through `2^64 - 1`. */
     @get:JvmName("getTreasuryDonationU64")
     public val treasuryDonationU64: ULong?
-        get() = treasuryDonation?.toULong()
+        get() = treasuryDonation?.toLong()?.toULong()
+
+    /**
+     * Returns [fee] as a signed `Long` if it fits in `0..Long.MAX_VALUE`.
+     *
+     * @return Signed 64-bit fee in `0..Long.MAX_VALUE`.
+     * @throws CborException If [fee] exceeds `Long.MAX_VALUE`.
+     */
+    @Throws(CborException::class)
+    public fun feeExactLong(): Long = uint64ExactLong(fee, "CardanoTxBody.fee")
+
+    /**
+     * Returns [ttlValue] as a signed `Long` if it fits in `0..Long.MAX_VALUE`, or `null` when [ttl] is absent.
+     *
+     * @return Signed 64-bit TTL slot in `0..Long.MAX_VALUE`, or `null`.
+     * @throws CborException If [ttlValue] exceeds `Long.MAX_VALUE`.
+     */
+    @Throws(CborException::class)
+    public fun ttlExactLong(): Long? = ttlValue?.let { uint64ExactLong(it, "CardanoTxBody.ttl") }
+
+    /**
+     * Returns [validityIntervalStartValue] as a signed `Long` if it fits in `0..Long.MAX_VALUE`, or `null` when absent.
+     *
+     * @return Signed 64-bit validity start slot in `0..Long.MAX_VALUE`, or `null`.
+     * @throws CborException If [validityIntervalStartValue] exceeds `Long.MAX_VALUE`.
+     */
+    @Throws(CborException::class)
+    public fun validityIntervalStartExactLong(): Long? =
+        validityIntervalStartValue?.let { uint64ExactLong(it, "CardanoTxBody.validityIntervalStart") }
+
+    /**
+     * Returns [currentTreasuryValue] as a signed `Long` if it fits in `0..Long.MAX_VALUE`, or `null` when absent.
+     *
+     * @return Signed 64-bit current treasury value in `0..Long.MAX_VALUE`, or `null`.
+     * @throws CborException If [currentTreasuryValue] exceeds `Long.MAX_VALUE`.
+     */
+    @Throws(CborException::class)
+    public fun currentTreasuryValueExactLong(): Long? =
+        currentTreasuryValue?.let { uint64ExactLong(it, "CardanoTxBody.currentTreasuryValue") }
+
+    /**
+     * Returns [treasuryDonation] as a signed `Long` if it fits in `1..Long.MAX_VALUE`, or `null` when absent.
+     *
+     * @return Signed 64-bit treasury donation in `1..Long.MAX_VALUE`, or `null`.
+     * @throws CborException If [treasuryDonation] exceeds `Long.MAX_VALUE`.
+     */
+    @Throws(CborException::class)
+    public fun treasuryDonationExactLong(): Long? =
+        treasuryDonation?.let { uint64ExactLong(it, "CardanoTxBody.treasuryDonation") }
 
     /**
      * Returns a defensive copy of the 32-byte `script_data_hash` (key `11`), or `null` when absent.
@@ -1319,20 +1805,93 @@ public class CardanoTxBody private constructor(
         @get:JvmSynthetic
         internal val DIJKSTRA_ONLY_KEYS = setOf(23L, 24L, 25L, 26L, 27L)
 
+        /**
+         * Kotlin-only (`@JvmSynthetic`) factory creating a [CardanoTxBody] from unsigned 64-bit [ULong] coin and slot fields.
+         *
+         * @param era Cardano ledger era for this transaction body.
+         * @param inputs Transaction inputs (key `0`).
+         * @param outputs Transaction outputs (key `1`).
+         * @param fee Unsigned 64-bit explicit fee in lovelace (key `2`).
+         * @param ttl Optional unsigned 64-bit time-to-live slot (key `3`).
+         * @param validityIntervalStart Optional unsigned 64-bit validity interval start slot (key `8`).
+         * @param scriptDataHash Optional 32-byte script data integrity hash (key `11`, defensively copied).
+         * @param collateralInputs Optional collateral input set (key `13`).
+         * @param requiredSigners Optional required signer hex key-hash set (key `14`).
+         * @param referenceInputs Optional reference input set (key `18`).
+         * @param currentTreasuryValue Optional unsigned 64-bit current treasury value in lovelace (key `21`).
+         * @param treasuryDonation Optional strictly positive unsigned 64-bit treasury donation in lovelace (`> 0u`, key `22`).
+         * @param governanceThreshold Optional governance proposal [UnitInterval] threshold.
+         * @param guards Optional Dijkstra guard credential set (key `14`).
+         * @param subTransactions Optional Dijkstra sub-transaction set (key `23`).
+         * @param requiredTopLevelGuards Optional Dijkstra required top-level guards map (key `24`).
+         * @param directDeposits Optional Dijkstra direct deposits map (key `25`).
+         * @param accountBalanceIntervals Optional Dijkstra ending account balance intervals map (key `26`).
+         * @param startingAccountBalanceIntervals Optional Dijkstra starting account balance intervals map (key `27`).
+         * @param rawFields Integer-keyed raw CBOR entries from the `transaction_body` map (defaults to empty).
+         * @return Newly constructed [CardanoTxBody].
+         * @throws CborException If `treasuryDonation == 0uL` or any [directDeposits] value is out of bounds.
+         */
+        @JvmSynthetic
+        @Throws(CborException::class)
+        public operator fun invoke(
+            era: CardanoEra,
+            inputs: CborSet<CardanoTxInput>,
+            outputs: List<CardanoTxOutput>,
+            fee: ULong,
+            ttl: ULong? = null,
+            validityIntervalStart: ULong? = null,
+            scriptDataHash: ByteArray? = null,
+            collateralInputs: CborSet<CardanoTxInput>? = null,
+            requiredSigners: CborSet<String>? = null,
+            referenceInputs: CborSet<CardanoTxInput>? = null,
+            currentTreasuryValue: ULong? = null,
+            treasuryDonation: ULong? = null,
+            governanceThreshold: UnitInterval? = null,
+            guards: CborSet<CardanoCredential>? = null,
+            subTransactions: CborSet<KeepRaw<DijkstraSubTransaction>>? = null,
+            requiredTopLevelGuards: Map<CardanoCredential, PlutusData?>? = null,
+            directDeposits: Map<String, BigInteger>? = null,
+            accountBalanceIntervals: Map<String, AccountBalanceInterval>? = null,
+            startingAccountBalanceIntervals: Map<String, AccountBalanceInterval>? = null,
+            rawFields: Map<Long, CborDataItem> = emptyMap(),
+        ): CardanoTxBody =
+            CardanoTxBody(
+                era = era,
+                inputs = inputs,
+                outputs = outputs,
+                fee = ulongToBigInteger(fee),
+                ttl = ttl?.toLong(),
+                validityIntervalStart = validityIntervalStart?.toLong(),
+                scriptDataHash = scriptDataHash,
+                collateralInputs = collateralInputs,
+                requiredSigners = requiredSigners,
+                referenceInputs = referenceInputs,
+                currentTreasuryValue = currentTreasuryValue?.let(::ulongToBigInteger),
+                treasuryDonation = treasuryDonation?.let { validatePositiveCoinBigInt(ulongToBigInteger(it), "CardanoTxBody.treasuryDonation") },
+                governanceThreshold = governanceThreshold,
+                guards = guards,
+                subTransactions = subTransactions,
+                requiredTopLevelGuards = requiredTopLevelGuards,
+                directDeposits = directDeposits,
+                accountBalanceIntervals = accountBalanceIntervals,
+                startingAccountBalanceIntervals = startingAccountBalanceIntervals,
+                rawFields = rawFields,
+            )
+
         @JvmSynthetic
         internal fun trusted(
             era: CardanoEra,
             inputs: CborSet<CardanoTxInput>,
             outputs: List<CardanoTxOutput>,
-            fee: Long,
+            fee: BigInteger,
             ttl: Long? = null,
             validityIntervalStart: Long? = null,
             scriptDataHash: ByteArray? = null,
             collateralInputs: CborSet<CardanoTxInput>? = null,
             requiredSigners: CborSet<String>? = null,
             referenceInputs: CborSet<CardanoTxInput>? = null,
-            currentTreasuryValue: Long? = null,
-            treasuryDonation: Long? = null,
+            currentTreasuryValue: BigInteger? = null,
+            treasuryDonation: BigInteger? = null,
             governanceThreshold: UnitInterval? = null,
             guards: CborSet<CardanoCredential>? = null,
             subTransactions: CborSet<KeepRaw<DijkstraSubTransaction>>? = null,
@@ -1703,10 +2262,10 @@ public class CardanoTxBody private constructor(
                     rawOut.map { outEntry ->
                         val outArr = requireArray(outEntry, "ByronTxOut", minSize = 2, maxSize = 2)
                         val addrBytes = Cbor.rawBytesOrNull(outArr[0]) ?: Cbor.encodeToByteArray(outArr[0])
-                        val coin = requireUint(outArr[1], "ByronTxOut.coin")
-                        CardanoTxOutput(addrBytes, coin)
+                        val coin = requireCoinBigInt(outArr[1], "ByronTxOut.coin")
+                        CardanoTxOutput.trusted(addrBytes, coin, null, null, null, emptyMap())
                     }
-                return CardanoTxBody(era = CardanoEra.BYRON, inputs = inputs, outputs = outputs, fee = 0L)
+                return trusted(era = CardanoEra.BYRON, inputs = inputs, outputs = outputs, fee = BigInteger.ZERO)
             }
 
             val map = requireMap(item, "$era transaction_body")
@@ -1741,7 +2300,7 @@ public class CardanoTxBody private constructor(
             val inputs = CborSet.fromDataItem(inputsItem, era, nonEmpty = nonEmptyInputs) { CardanoTxInput.fromDataItem(it) }
             val outputsArr = requireArray(outputsItem, "$era transaction_body.outputs")
             val outputs = outputsArr.map { CardanoTxOutput.fromDataItem(it, era) }
-            val fee = requireUint(feeItem, "$era transaction_body.fee")
+            val fee = requireCoinBigInt(feeItem, "$era transaction_body.fee")
             val ttl = map[CborInteger(3)]?.let { requireUint(it, "transaction_body.ttl") }
             val validityStart = map[CborInteger(8)]?.let { requireUint(it, "transaction_body.validity_interval_start") }
             val scriptDataHash = map[CborInteger(11)]?.let { requireBytes(it, "transaction_body.script_data_hash", 32) }
@@ -1759,10 +2318,10 @@ public class CardanoTxBody private constructor(
                 map[CborInteger(18)]?.let {
                     CborSet.fromDataItem(it, era, nonEmpty = enforceNonEmptySets) { elem -> CardanoTxInput.fromDataItem(elem) }
                 }
-            val currentTreasury = map[CborInteger(21)]?.let { requireUint(it, "transaction_body.current_treasury_value") }
+            val currentTreasury = map[CborInteger(21)]?.let { requireCoinBigInt(it, "transaction_body.current_treasury_value") }
             val treasuryDonation =
                 map[CborInteger(22)]?.let {
-                    requirePositiveCoinBigInt(it, "transaction_body.treasury_donation").toLong()
+                    requirePositiveCoinBigInt(it, "transaction_body.treasury_donation")
                 }
             // Optional Conway/Dijkstra governance proposal parameter threshold under key 20 if present
             val govThreshold =
@@ -3217,13 +3776,14 @@ public object CardanoTransactionReader {
         val auxMapItem = requireMap(blockArr[3], "$era Block.auxiliaryDataSet")
         requireNoDuplicateMapEntriesForEra(auxMapItem, era, "Block.auxiliaryDataSet")
         val auxByTxIndex = HashMap<Int, KeepRaw<CardanoAuxiliaryData>>(auxMapItem.size)
+        val txCountU64 = txBodies.size.toULong()
         for ((keyItem, auxItem) in auxMapItem.entryPairs) {
             requireNoDuplicateMapKeysDeepForEra(keyItem, era, "Block.auxiliaryDataSet.key")
-            val txIdxLong = requireUint(keyItem, "$era Block.auxiliaryDataSet.txIndex")
-            if (txIdxLong < 0L || txIdxLong >= txBodies.size.toLong()) {
-                throw CborException("$era Block.auxiliaryDataSet index $txIdxLong out of range 0..<${txBodies.size}")
+            val txIdxU64 = requireUintULong(keyItem, "$era Block.auxiliaryDataSet.txIndex")
+            if (txIdxU64 >= txCountU64) {
+                throw CborException("$era Block.auxiliaryDataSet index $txIdxU64 out of range 0..<${txBodies.size}")
             }
-            val txIdx = txIdxLong.toInt()
+            val txIdx = txIdxU64.toInt()
             if (auxByTxIndex.containsKey(txIdx)) {
                 throw CborException("Duplicate auxiliary_data_set transaction index $txIdx in $era Block")
             }
@@ -3237,11 +3797,11 @@ public object CardanoTransactionReader {
                 val invalidArr = requireArray(blockArr[4], "$era Block.invalidTransactions")
                 val set = HashSet<Int>(invalidArr.size)
                 for (invItem in invalidArr) {
-                    val idxLong = requireUint(invItem, "$era Block.invalidTransactions.txIndex")
-                    if (idxLong < 0L || idxLong >= txBodies.size.toLong()) {
-                        throw CborException("$era Block.invalidTransactions index $idxLong out of range 0..<${txBodies.size}")
+                    val idxU64 = requireUintULong(invItem, "$era Block.invalidTransactions.txIndex")
+                    if (idxU64 >= txCountU64) {
+                        throw CborException("$era Block.invalidTransactions index $idxU64 out of range 0..<${txBodies.size}")
                     }
-                    set.add(idxLong.toInt())
+                    set.add(idxU64.toInt())
                 }
                 set
             } else {
@@ -3368,6 +3928,97 @@ internal fun extractRawFields(
     CardanoStreamDecoders.extractDetachedRawFields(map, era, plutusBodyFields)
 
 internal const val MAX_UINT32: Long = 0xffffffffL
+private val LONG_MAX_BIGINT: BigInteger = BigInteger.valueOf(Long.MAX_VALUE)
+
+@JvmSynthetic
+internal fun ulongToBigInteger(u64: ULong): BigInteger =
+    if (u64 <= Long.MAX_VALUE.toULong()) {
+        BigInteger.valueOf(u64.toLong())
+    } else {
+        BigInteger.valueOf(u64.toLong() and Long.MAX_VALUE).setBit(63)
+    }
+
+@JvmSynthetic
+internal fun validateUint64BigInt(
+    value: BigInteger,
+    context: String,
+): BigInteger {
+    if (value < BigInteger.ZERO || value > CborInteger.MAX_VALUE) {
+        throw CborException("$context must be in 0..2^64-1, got $value")
+    }
+    return value
+}
+
+@JvmSynthetic
+internal fun validatePositiveCoinBigInt(
+    value: BigInteger,
+    context: String,
+): BigInteger {
+    if (value <= BigInteger.ZERO || value > CborInteger.MAX_VALUE) {
+        throw CborException("$context positive_coin must be in 1..2^64-1, got $value")
+    }
+    return value
+}
+
+@JvmSynthetic
+internal fun nonNegativeLongToBigInt(
+    value: Long,
+    context: String,
+): BigInteger {
+    if (value < 0L) {
+        throw CborException("$context must be non-negative, got $value")
+    }
+    return BigInteger.valueOf(value)
+}
+
+@JvmSynthetic
+internal fun positiveLongToBigInt(
+    value: Long,
+    context: String,
+): BigInteger {
+    if (value <= 0L) {
+        throw CborException("$context positive_coin must be > 0, got $value")
+    }
+    return BigInteger.valueOf(value)
+}
+
+@JvmSynthetic
+internal fun uint64ExactLong(
+    value: BigInteger,
+    context: String,
+): Long {
+    if (value < BigInteger.ZERO || value > LONG_MAX_BIGINT) {
+        throw CborException("$context ($value) overflows signed Long (0..${Long.MAX_VALUE})")
+    }
+    return value.toLong()
+}
+
+@JvmSynthetic
+internal fun validateDirectDepositsMap(
+    deposits: Map<String, BigInteger>?,
+    context: String,
+): Map<String, BigInteger>? {
+    if (deposits == null) return null
+    val copy = LinkedHashMap<String, BigInteger>(deposits.size)
+    for ((acct, coin) in deposits) {
+        copy[acct] = validateUint64BigInt(coin, "$context[$acct]")
+    }
+    return Collections.unmodifiableMap(copy)
+}
+
+@JvmSynthetic
+internal fun requireBoundedInt(
+    item: CborDataItem,
+    min: Int,
+    max: Int,
+    context: String,
+): Int {
+    val u64 = requireUintULong(item, context)
+    if (u64 < min.toULong() || u64 > max.toULong()) {
+        throw CborException("Invalid $context $u64 (expected $min..$max)")
+    }
+    return u64.toInt()
+}
 
 @JvmSynthetic
 internal fun isCborNull(item: CborDataItem): Boolean =

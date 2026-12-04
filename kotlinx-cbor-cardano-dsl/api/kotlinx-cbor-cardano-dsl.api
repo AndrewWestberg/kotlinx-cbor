@@ -69,9 +69,11 @@ public final class technology/westberg/kotlinx/cbor/cardano/dsl/CardanoTxBodyBui
 	public final fun collateralInputs (ZLkotlin/jvm/functions/Function1;)V
 	public static synthetic fun collateralInputs$default (Ltechnology/westberg/kotlinx/cbor/cardano/dsl/CardanoTxBodyBuilder;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)V
 	public final fun currentTreasuryValue (J)V
+	public final fun currentTreasuryValue (Ljava/math/BigInteger;)V
 	public final synthetic fun currentTreasuryValue-VKZWuLQ (J)V
 	public final fun directDeposits (Lkotlin/jvm/functions/Function1;)V
 	public final fun fee (J)V
+	public final fun fee (Ljava/math/BigInteger;)V
 	public final synthetic fun fee-VKZWuLQ (J)V
 	public final fun getEra ()Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;
 	public final fun governanceThreshold (JJ)V
@@ -84,11 +86,17 @@ public final class technology/westberg/kotlinx/cbor/cardano/dsl/CardanoTxBodyBui
 	public static synthetic fun inputs$default (Ltechnology/westberg/kotlinx/cbor/cardano/dsl/CardanoTxBodyBuilder;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)V
 	public final fun output (Ljava/lang/String;J)V
 	public final fun output (Ljava/lang/String;JLkotlin/jvm/functions/Function1;)V
+	public final fun output (Ljava/lang/String;Ljava/math/BigInteger;)V
+	public final fun output (Ljava/lang/String;Ljava/math/BigInteger;Lkotlin/jvm/functions/Function1;)V
 	public final fun output (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoTxOutput;)V
 	public final fun output ([BJ)V
 	public final fun output ([BJLkotlin/jvm/functions/Function1;)V
+	public final fun output ([BLjava/math/BigInteger;)V
+	public final fun output ([BLjava/math/BigInteger;Lkotlin/jvm/functions/Function1;)V
 	public static synthetic fun output$default (Ltechnology/westberg/kotlinx/cbor/cardano/dsl/CardanoTxBodyBuilder;Ljava/lang/String;JLkotlin/jvm/functions/Function1;ILjava/lang/Object;)V
+	public static synthetic fun output$default (Ltechnology/westberg/kotlinx/cbor/cardano/dsl/CardanoTxBodyBuilder;Ljava/lang/String;Ljava/math/BigInteger;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)V
 	public static synthetic fun output$default (Ltechnology/westberg/kotlinx/cbor/cardano/dsl/CardanoTxBodyBuilder;[BJLkotlin/jvm/functions/Function1;ILjava/lang/Object;)V
+	public static synthetic fun output$default (Ltechnology/westberg/kotlinx/cbor/cardano/dsl/CardanoTxBodyBuilder;[BLjava/math/BigInteger;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)V
 	public final synthetic fun output-z13BHRw (Ljava/lang/String;JLkotlin/jvm/functions/Function1;)V
 	public final synthetic fun output-z13BHRw ([BJLkotlin/jvm/functions/Function1;)V
 	public static synthetic fun output-z13BHRw$default (Ltechnology/westberg/kotlinx/cbor/cardano/dsl/CardanoTxBodyBuilder;Ljava/lang/String;JLkotlin/jvm/functions/Function1;ILjava/lang/Object;)V
@@ -108,10 +116,13 @@ public final class technology/westberg/kotlinx/cbor/cardano/dsl/CardanoTxBodyBui
 	public final fun subTransactions (ZLkotlin/jvm/functions/Function1;)V
 	public static synthetic fun subTransactions$default (Ltechnology/westberg/kotlinx/cbor/cardano/dsl/CardanoTxBodyBuilder;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)V
 	public final fun treasuryDonation (J)V
+	public final fun treasuryDonation (Ljava/math/BigInteger;)V
 	public final synthetic fun treasuryDonation-VKZWuLQ (J)V
 	public final fun ttl (J)V
+	public final fun ttl (Ljava/math/BigInteger;)V
 	public final synthetic fun ttl-VKZWuLQ (J)V
 	public final fun validityIntervalStart (J)V
+	public final fun validityIntervalStart (Ljava/math/BigInteger;)V
 	public final synthetic fun validityIntervalStart-VKZWuLQ (J)V
 }
 
@@ -164,8 +175,10 @@ public final class technology/westberg/kotlinx/cbor/cardano/dsl/NativeScriptList
 	public fun allOf (Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$All;
 	public fun anyOf (Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$AnyScript;
 	public fun invalidBefore (J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidBefore;
+	public fun invalidBefore (Ljava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidBefore;
 	public synthetic fun invalidBefore-VKZWuLQ (J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidBefore;
 	public fun invalidHereafter (J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidHereafter;
+	public fun invalidHereafter (Ljava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidHereafter;
 	public synthetic fun invalidHereafter-VKZWuLQ (J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidHereafter;
 	public fun nOfK (ILkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$NOfK;
 	public fun nOfK (JLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$NOfK;
@@ -181,8 +194,10 @@ public class technology/westberg/kotlinx/cbor/cardano/dsl/NativeScriptScope {
 	public fun allOf (Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$All;
 	public fun anyOf (Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$AnyScript;
 	public fun invalidBefore (J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidBefore;
+	public fun invalidBefore (Ljava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidBefore;
 	public synthetic fun invalidBefore-VKZWuLQ (J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidBefore;
 	public fun invalidHereafter (J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidHereafter;
+	public fun invalidHereafter (Ljava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidHereafter;
 	public synthetic fun invalidHereafter-VKZWuLQ (J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidHereafter;
 	public fun nOfK (ILkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$NOfK;
 	public fun nOfK (JLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$NOfK;

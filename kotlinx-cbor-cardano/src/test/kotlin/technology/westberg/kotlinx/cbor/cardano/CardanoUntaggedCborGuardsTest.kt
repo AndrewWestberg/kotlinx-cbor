@@ -97,7 +97,7 @@ class CardanoUntaggedCborGuardsTest {
                 "0181a200581d" + "22".repeat(29) + "011a001e8480" +
                 "021a00030d40"
         val cleanDecoded = CardanoTxBody.decodeKeepRaw(cleanBodyHex.hexToByteArray(), CardanoEra.CONWAY)
-        assertEquals(200_000L, cleanDecoded.value.fee)
+        assertEquals(200_000L, cleanDecoded.value.feeExactLong())
         assertEquals(1, cleanDecoded.value.outputs.size)
 
         // Isolate each injected tag individually so no earlier failure masks a downstream gap
@@ -303,7 +303,7 @@ class CardanoUntaggedCborGuardsTest {
     fun `rejects injected tags on CardanoTxOutput CardanoRedeemer DijkstraSubTxBody CardanoAuxiliaryData and TransactionReader`() {
         // 1. CardanoTxOutput.fromDataItem with #6.24 / #6.999 on array, map, lovelace, and multiasset
         val legacyOutBytes = ("82581d" + "22".repeat(29) + "1a001e8480").hexToByteArray()
-        assertEquals(2_000_000L, CardanoTxOutput.fromDataItem(Cbor.decodeFull(legacyOutBytes), CardanoEra.CONWAY).lovelace)
+        assertEquals(2_000_000L, CardanoTxOutput.fromDataItem(Cbor.decodeFull(legacyOutBytes), CardanoEra.CONWAY).lovelaceExactLong())
 
         val taggedLegacyOut = Cbor.decodeFull(("d818" + "82581d" + "22".repeat(29) + "1a001e8480").hexToByteArray())
         assertFailsWith<CborException> { CardanoTxOutput.fromDataItem(taggedLegacyOut, CardanoEra.CONWAY) }

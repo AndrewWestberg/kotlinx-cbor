@@ -926,7 +926,7 @@ class CardanoPatchConformanceTest {
                 linkedMapOf<CborDataItem, CborDataItem>(
                     CborInteger(0) to
                         CborArray(
-                            mutableListOf(CardanoTxInput(hash32A, ULong.MAX_VALUE).toDataItem()),
+                            mutableListOf(CardanoTxInput(hash32A, 0xffff_ffffuL).toDataItem()),
                             tag = CborTag(CborSet.SET_TAG),
                         ),
                     CborInteger(1) to CborArray(mutableListOf(mapMultiAssetOutItem)),
@@ -952,8 +952,14 @@ class CardanoPatchConformanceTest {
         }
         assertEquals(multiAssetMap, body.rawFields[9L])
 
-        // Full 2^64 - 1 ULong preservation across inputs, outputs, txBody, native scripts, and DijkstraSubTxBody
-        assertEquals(ULong.MAX_VALUE, body.inputs.single().indexU64)
+        // Full uint32 input index and full 2^64 - 1 ULong/BigInteger preservation across outputs, txBody, native scripts, and DijkstraSubTxBody
+        assertEquals(0xffff_ffffuL, body.inputs.single().indexU64)
+        assertFailsWith<CborException> { CardanoTxInput(hash32A, 0x1_0000_0000uL) }
+        assertFailsWith<CborException> { CardanoTxInput(hash32A, ULong.MAX_VALUE) }
+        assertEquals(maxCoinItem.value, body.outputs.single().lovelace)
+        assertEquals(maxCoinItem.value, body.fee)
+        assertEquals(maxCoinItem.value, body.currentTreasuryValue)
+        assertEquals(maxCoinItem.value, body.treasuryDonation)
         assertEquals(ULong.MAX_VALUE, body.outputs.single().lovelaceU64)
         assertEquals(ULong.MAX_VALUE, body.feeU64)
         assertEquals(ULong.MAX_VALUE, body.ttlU64)
