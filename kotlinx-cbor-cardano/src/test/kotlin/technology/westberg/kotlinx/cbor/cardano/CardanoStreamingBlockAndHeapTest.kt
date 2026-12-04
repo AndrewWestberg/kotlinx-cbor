@@ -7,6 +7,7 @@ import technology.westberg.kotlinx.cbor.CborDecoderConfig
 import technology.westberg.kotlinx.cbor.CborException
 import technology.westberg.kotlinx.cbor.CborStreamConstraints
 import technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy
+import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer
 import technology.westberg.kotlinx.cbor.cardano.ledger.AccountBalanceInterval
 import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoCredential
 import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoNativeScript
@@ -172,6 +173,170 @@ class CardanoStreamingBlockAndHeapTest {
 
         // Verify heap & parent detachment on Preprod block transactions too
         assertDetachedAndParentFree(streamedTag24, preprodBlockFetchTag24)
+    }
+
+    @Test
+    fun `Block Tag 24 envelopes unwrap 1-layer and 2-layer frames iteratively and reject 5000-layer nesting with CborException`() {
+        val conwayHfcBytes = buildSyntheticEraBlockAndHeaderBytes(CardanoEra.CONWAY, wrapHfc = true).first
+        val conwayUnwrappedBytes = buildSyntheticEraBlockAndHeaderBytes(CardanoEra.CONWAY, wrapHfc = false).first
+        val expectedTxs = CardanoTransactionReader.decodeBlockTransactions(conwayHfcBytes)
+
+        // 1-layer envelopes: #6.24(block), #6.24([7, block]), [7, #6.24(block)], [4, #6.24([7, block])]
+        val oneLayerUnwrappedTag24 = Cbor.encodeToByteArray(KeepRaw.encodeTag24(conwayUnwrappedBytes), CardanoEra.CONWAY.encoderConfig)
+        val oneLayerHfcTag24Outer = Cbor.encodeToByteArray(KeepRaw.encodeTag24(conwayHfcBytes), CardanoEra.CONWAY.encoderConfig)
+        val oneLayerHfcTag24Inner =
+            Cbor.encodeToByteArray(
+                CborArray(mutableListOf<CborDataItem>(CborInteger(7), KeepRaw.encodeTag24(conwayUnwrappedBytes))),
+                CardanoEra.CONWAY.encoderConfig,
+            )
+        val oneLayerBlockFetch =
+            Cbor.encodeToByteArray(
+                CborArray(mutableListOf<CborDataItem>(CborInteger(4), KeepRaw.encodeTag24(conwayHfcBytes))),
+                CardanoEra.CONWAY.encoderConfig,
+            )
+
+        // 2-layer envelopes: #6.24([4, #6.24([7, block])]), [4, #6.24([7, #6.24(block)])], #6.24([7, #6.24(block)])
+        val twoLayerTag24AroundBlockFetch =
+            Cbor.encodeToByteArray(KeepRaw.encodeTag24(oneLayerBlockFetch), CardanoEra.CONWAY.encoderConfig)
+        val twoLayerBlockFetchAroundHfcTag24 =
+            Cbor.encodeToByteArray(
+                CborArray(mutableListOf<CborDataItem>(CborInteger(4), KeepRaw.encodeTag24(oneLayerHfcTag24Inner))),
+                CardanoEra.CONWAY.encoderConfig,
+            )
+        val twoLayerTag24AroundHfcTag24 =
+            Cbor.encodeToByteArray(KeepRaw.encodeTag24(oneLayerHfcTag24Inner), CardanoEra.CONWAY.encoderConfig)
+
+        val validEnvelopes =
+            listOf(
+                "1-layer #6.24(block)" to oneLayerUnwrappedTag24,
+                "1-layer #6.24([7, block])" to oneLayerHfcTag24Outer,
+                "1-layer [7, #6.24(block)]" to oneLayerHfcTag24Inner,
+                "1-layer [4, #6.24([7, block])]" to oneLayerBlockFetch,
+                "2-layer #6.24([4, #6.24([7, block])])" to twoLayerTag24AroundBlockFetch,
+                "2-layer [4, #6.24([7, #6.24(block)])]" to twoLayerBlockFetchAroundHfcTag24,
+                "2-layer #6.24([7, #6.24(block)])" to twoLayerTag24AroundHfcTag24,
+            )
+
+        for ((label, envBytes) in validEnvelopes) {
+            assertBlockTransactionsParity(
+                expectedTxs,
+                CardanoTransactionReader.decodeBlockTransactions(envBytes),
+                "$label stream auto",
+            )
+            assertBlockTransactionsParity(
+                expectedTxs,
+                CardanoTransactionReader.decodeBlockTransactions(envBytes, CardanoEra.CONWAY),
+                "$label stream explicit CONWAY",
+            )
+            val parsedAst = Cbor.decodeFull(envBytes, CardanoEra.CONWAY.decoderConfig)
+            assertBlockTransactionsParity(
+                expectedTxs,
+                CardanoTransactionReader.fromBlockDataItem(parsedAst),
+                "$label AST auto",
+            )
+            assertBlockTransactionsParity(
+                expectedTxs,
+                CardanoTransactionReader.fromBlockDataItem(parsedAst, CardanoEra.CONWAY),
+                "$label AST explicit CONWAY",
+            )
+
+            // Verify decodeFirstBlockTransactions over LongByteBuffer consumes only the outer frame
+            val withTrailing = envBytes + byteArrayOf(0x01, 0x02)
+            val buf = LongByteBuffer.wrap(withTrailing)
+            val firstDecoded = CardanoTransactionReader.decodeFirstBlockTransactions(buf)
+            assertEquals(envBytes.size.toLong(), buf.position(), "$label buffer position after decodeFirstBlockTransactions")
+            assertBlockTransactionsParity(expectedTxs, firstDecoded, "$label decodeFirstBlockTransactions")
+        }
+
+        // Stricter caller CborDecoderConfig depth caps must fail with CborException on valid envelopes
+        val strictDepth2 =
+            CardanoEra.CONWAY.decoderConfig.copy(
+                maxNestingDepth = 2,
+                streamConstraints = CardanoEra.CONWAY.decoderConfig.streamConstraints.copy(maxNestingDepth = 2),
+            )
+        assertFailsWith<CborException> {
+            CardanoTransactionReader.decodeBlockTransactions(oneLayerBlockFetch, strictDepth2)
+        }
+        assertFailsWith<CborException> {
+            CardanoTransactionReader.decodeBlockTransactions(twoLayerBlockFetchAroundHfcTag24, CardanoEra.CONWAY, strictDepth2)
+        }
+
+        // Chunked indefinite-length #6.24 byte strings must fail in Conway across all block envelope shapes
+        val chunkedBlockFetchConway = wrapChunkedBlockFetchEnvelope(conwayHfcBytes)
+        val chunkedTopTag24Conway = wrapChunkedTag24Bytes(conwayHfcBytes)
+        for (badConwayBytes in listOf(chunkedBlockFetchConway, chunkedTopTag24Conway)) {
+            assertFailsWith<CborException> {
+                CardanoTransactionReader.decodeBlockTransactions(badConwayBytes)
+            }
+            assertFailsWith<CborException> {
+                CardanoTransactionReader.decodeBlockTransactions(badConwayBytes, CardanoEra.CONWAY)
+            }
+            val badAst = Cbor.decodeFull(badConwayBytes, CardanoEra.CONWAY.decoderConfig)
+            assertFailsWith<CborException> {
+                CardanoTransactionReader.fromBlockDataItem(badAst)
+            }
+            assertFailsWith<CborException> {
+                CardanoTransactionReader.fromBlockDataItem(badAst, CardanoEra.CONWAY)
+            }
+        }
+
+        // Babbage permits chunked #6.24 byte strings in BlockFetch envelopes on both streaming and AST paths
+        val babbageHfcBytes = buildSyntheticEraBlockAndHeaderBytes(CardanoEra.BABBAGE, wrapHfc = true).first
+        val chunkedBlockFetchBabbage = wrapChunkedBlockFetchEnvelope(babbageHfcBytes)
+        val expectedBabbageTxs = CardanoTransactionReader.decodeBlockTransactions(babbageHfcBytes)
+        assertBlockTransactionsParity(
+            expectedBabbageTxs,
+            CardanoTransactionReader.decodeBlockTransactions(chunkedBlockFetchBabbage),
+            "Babbage chunked BlockFetch stream",
+        )
+        assertBlockTransactionsParity(
+            expectedBabbageTxs,
+            CardanoTransactionReader.fromBlockDataItem(Cbor.decodeFull(chunkedBlockFetchBabbage, CardanoEra.BABBAGE.decoderConfig)),
+            "Babbage chunked BlockFetch AST",
+        )
+
+        // Exceeding MAX_BLOCK_TAG24_ENVELOPES (5 layers around a valid block, and 5,000 nested [4, #6.24(bstr)] layers around [7, 0])
+        val fiveLayerValidBlock = wrapNestedBlockFetchEnvelope(5, conwayHfcBytes)
+        assertFailsWith<CborException> {
+            CardanoTransactionReader.decodeBlockTransactions(fiveLayerValidBlock)
+        }
+        assertFailsWith<CborException> {
+            CardanoTransactionReader.fromBlockDataItem(Cbor.decodeFull(fiveLayerValidBlock, CardanoEra.CONWAY.decoderConfig))
+        }
+
+        val nested5000 = wrapNestedBlockFetchEnvelope(5_000)
+        assertFailsWith<CborException> {
+            CardanoTransactionReader.decodeBlockTransactions(nested5000)
+        }
+        assertFailsWith<CborException> {
+            CardanoTransactionReader.decodeBlockTransactions(nested5000, CardanoEra.CONWAY)
+        }
+        assertFailsWith<CborException> {
+            CardanoTransactionReader.decodeFirstBlockTransactions(nested5000)
+        }
+        val nestedBuf = LongByteBuffer.wrap(nested5000)
+        nestedBuf.position(0L)
+        assertFailsWith<CborException> {
+            CardanoTransactionReader.decodeBlockTransactions(nestedBuf)
+        }
+        assertEquals(0L, nestedBuf.position(), "Buffer position must roll back to 0 on rejected nested envelope")
+
+        val outerAst = Cbor.decodeFull(nested5000, CardanoEra.CONWAY.decoderConfig)
+        assertFailsWith<CborException> {
+            CardanoTransactionReader.fromBlockDataItem(outerAst)
+        }
+        assertFailsWith<CborException> {
+            CardanoTransactionReader.fromBlockDataItem(outerAst, CardanoEra.CONWAY)
+        }
+
+        val nestedBareTag24 = wrapNestedBareTag24Envelope(5_000)
+        assertFailsWith<CborException> {
+            CardanoTransactionReader.decodeBlockTransactions(nestedBareTag24)
+        }
+        val bareOuterAst = Cbor.decodeFull(nestedBareTag24, CardanoEra.CONWAY.decoderConfig)
+        assertFailsWith<CborException> {
+            CardanoTransactionReader.fromBlockDataItem(bareOuterAst)
+        }
     }
 
     @Test
@@ -708,6 +873,90 @@ class CardanoStreamingBlockAndHeapTest {
     // =========================================================================
     // Test fixtures & reflection heap/parity helpers
     // =========================================================================
+
+    private fun writeCborByteStringHeader(
+        out: ByteArrayOutputStream,
+        length: Int,
+    ) {
+        when {
+            length < 24 -> out.write(0x40 or length)
+            length <= 0xff -> {
+                out.write(0x58)
+                out.write(length)
+            }
+            length <= 0xffff -> {
+                out.write(0x59)
+                out.write((length ushr 8) and 0xff)
+                out.write(length and 0xff)
+            }
+            else -> {
+                out.write(0x5a)
+                out.write((length ushr 24) and 0xff)
+                out.write((length ushr 16) and 0xff)
+                out.write((length ushr 8) and 0xff)
+                out.write(length and 0xff)
+            }
+        }
+    }
+
+    private fun wrapNestedBlockFetchEnvelope(
+        layers: Int,
+        innerPayload: ByteArray = byteArrayOf(0x82.toByte(), 0x07, 0x00),
+    ): ByteArray {
+        var current = innerPayload
+        val out = ByteArrayOutputStream()
+        repeat(layers) {
+            out.reset()
+            out.write(0x82) // 2-element array
+            out.write(0x04) // BlockFetch MsgBlock tag 4
+            out.write(0xd8) // Tag 24 (#6.24)
+            out.write(0x18)
+            writeCborByteStringHeader(out, current.size)
+            out.write(current)
+            current = out.toByteArray()
+        }
+        return current
+    }
+
+    private fun wrapNestedBareTag24Envelope(
+        layers: Int,
+        innerPayload: ByteArray = byteArrayOf(0x82.toByte(), 0x07, 0x00),
+    ): ByteArray {
+        var current = innerPayload
+        val out = ByteArrayOutputStream()
+        repeat(layers) {
+            out.reset()
+            out.write(0xd8) // Tag 24 (#6.24)
+            out.write(0x18)
+            writeCborByteStringHeader(out, current.size)
+            out.write(current)
+            current = out.toByteArray()
+        }
+        return current
+    }
+
+    private fun wrapChunkedTag24Bytes(innerBytes: ByteArray): ByteArray {
+        val split = minOf(8, innerBytes.size)
+        return ByteArrayOutputStream(innerBytes.size + 16).apply {
+            write(0xd8)
+            write(0x18)
+            write(0x5f) // start indefinite-length byte string
+            writeCborByteStringHeader(this, split)
+            write(innerBytes, 0, split)
+            writeCborByteStringHeader(this, innerBytes.size - split)
+            write(innerBytes, split, innerBytes.size - split)
+            write(0xff) // break
+        }.toByteArray()
+    }
+
+    private fun wrapChunkedBlockFetchEnvelope(innerBytes: ByteArray): ByteArray {
+        val chunkedTag24 = wrapChunkedTag24Bytes(innerBytes)
+        return ByteArrayOutputStream(chunkedTag24.size + 2).apply {
+            write(0x82)
+            write(0x04)
+            write(chunkedTag24)
+        }.toByteArray()
+    }
 
     private fun measureNativeScriptDepth(root: CardanoNativeScript): Int {
         var maxDepth = 1
