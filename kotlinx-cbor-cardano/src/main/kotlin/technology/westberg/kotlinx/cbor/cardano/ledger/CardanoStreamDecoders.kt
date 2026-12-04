@@ -1966,8 +1966,8 @@ internal object CardanoStreamDecoders {
         val prevHash: ByteArray? =
             when {
                 prevTok == CborTokenType.SIMPLE_VALUE -> {
-                    if (parser.ulongValue != 22uL) {
-                        throw CborException("HeaderBody.prevHash simple value must be null")
+                    if (parser.hasCurrentTag || parser.ulongValue != 22uL) {
+                        throw CborException("HeaderBody.prevHash simple value must be untagged null")
                     }
                     null
                 }
@@ -2308,8 +2308,20 @@ internal object CardanoStreamDecoders {
             val elemTok = parser.nextTokenBlocking() ?: throw CborException("Truncated ByronTxBody.inputs")
             if (elemTok == CborTokenType.END_ARRAY) break
             inputCount++
-            requireUntaggedFixedArrayStart(parser, elemTok, 2, "ByronTxIn")
-            parser.nextTokenBlocking() ?: throw CborException("Truncated ByronTxIn[0]")
+            val txInTag = consumeOptionalSingleTag(parser, elemTok, "ByronTxIn")
+            if (txInTag != null && txInTag != 0uL) {
+                throw CborException("ByronTxIn expected untagged or #6.0 CBOR array, got tag #$txInTag")
+            }
+            if (parser.currentToken != CborTokenType.START_ARRAY) {
+                throw CborException("ByronTxIn expected CBOR array, got ${parser.currentToken}")
+            }
+            if (!parser.isCurrentIndefinite && parser.currentLength != 2L) {
+                throw CborException("ByronTxIn expected array size in 2..2, got ${parser.currentLength}")
+            }
+            val txInTypeTok = parser.nextTokenBlocking() ?: throw CborException("Truncated ByronTxIn[0]")
+            if (txInTypeTok == CborTokenType.TAG || parser.hasCurrentTag) {
+                throw CborException("ByronTxIn[0] expected untagged discriminant")
+            }
             parser.skipChildrenBlocking()
             val ptrTok = parser.nextTokenBlocking() ?: throw CborException("Truncated ByronTxIn[1]")
             if (ptrTok != CborTokenType.TAG || parser.tagValue != TAG24_ULONG) {
@@ -2715,14 +2727,14 @@ internal object CardanoStreamDecoders {
     ): Pair<CborSet<CardanoCredential>, CborSet<String>?> {
         val hasTag258 = openWitnessListOrSet(parser, era, isStrictSet = true)
         val initialCap = boundedCollectionCap(parser, 4)
-        var firstCur =
+        val firstCur =
             parser.nextTokenBlocking()
                 ?: throw CborException("Truncated $era guards", offset = parser.streamOffset)
         if (firstCur == CborTokenType.END_ARRAY) {
             throw CborException("$era guards must be non-empty")
         }
-        while (firstCur == CborTokenType.TAG) {
-            firstCur = parser.nextTokenBlocking() ?: throw CborException("Truncated $era guards[0]")
+        if (firstCur == CborTokenType.TAG || parser.hasCurrentTag) {
+            throw CborException("Unexpected CBOR tag on $era guards element")
         }
 
         val rejectDuplicates = era.rejectDuplicateSetElements
@@ -2737,11 +2749,10 @@ internal object CardanoStreamDecoders {
             val creds = LinkedHashSet<CardanoCredential>(maxOf(2, initialCap))
             creds.add(firstCred)
             while (true) {
-                var elemCur = nextTok
-                while (elemCur == CborTokenType.TAG) {
-                    elemCur = parser.nextTokenBlocking() ?: throw CborException("Truncated $era guards")
+                if (nextTok == CborTokenType.TAG || parser.hasCurrentTag) {
+                    throw CborException("Unexpected CBOR tag on $era guards element")
                 }
-                if (elemCur != CborTokenType.START_ARRAY) {
+                if (nextTok != CborTokenType.START_ARRAY) {
                     throw CborException("Dijkstra guards cannot mix credential tuples and raw addr_keyhash byte strings")
                 }
                 val cred = streamCredentialAtCurrentToken(parser)
@@ -2769,11 +2780,10 @@ internal object CardanoStreamDecoders {
             creds.add(firstCred)
             keyHashes.add(firstHex)
             while (true) {
-                var elemCur = nextTok
-                while (elemCur == CborTokenType.TAG) {
-                    elemCur = parser.nextTokenBlocking() ?: throw CborException("Truncated $era guards")
+                if (nextTok == CborTokenType.TAG || parser.hasCurrentTag) {
+                    throw CborException("Unexpected CBOR tag on $era guards element")
                 }
-                if (elemCur == CborTokenType.START_ARRAY) {
+                if (nextTok == CborTokenType.START_ARRAY) {
                     throw CborException("Dijkstra guards cannot mix raw addr_keyhash byte strings and credential tuples")
                 }
                 val hashBytes = readBytesAtCurrentToken(parser, "guards.addrKeyHash", expectedSize = 28)
@@ -2796,8 +2806,16 @@ internal object CardanoStreamDecoders {
         era: CardanoEra,
     ): UnitInterval? {
         var outerCur = parser.currentToken ?: throw CborException("Missing proposal_procedures")
-        while (outerCur == CborTokenType.TAG) {
+        if (outerCur == CborTokenType.TAG) {
+            val outerTag = parser.tagValue
             outerCur = parser.nextTokenBlocking() ?: throw CborException("Truncated proposal_procedures")
+            if (outerCur == CborTokenType.TAG || !era.allowSetTag258 || outerTag != SET_TAG_ULONG) {
+                parser.skipChildrenBlocking()
+                return null
+            }
+        } else if (parser.hasCurrentTag) {
+            parser.skipChildrenBlocking()
+            return null
         }
         if (outerCur != CborTokenType.START_ARRAY) {
             parser.skipChildrenBlocking()
@@ -2809,11 +2827,7 @@ internal object CardanoStreamDecoders {
             return null
         }
 
-        var propCur = elem0Tok
-        while (propCur == CborTokenType.TAG) {
-            propCur = parser.nextTokenBlocking() ?: throw CborException("Truncated proposal_procedure")
-        }
-        if (propCur != CborTokenType.START_ARRAY) {
+        if (elem0Tok != CborTokenType.START_ARRAY || parser.hasCurrentTag) {
             parser.skipChildrenBlocking()
             skipRemainingArrayElements(parser, "proposal_procedures")
             return null
@@ -2895,9 +2909,9 @@ internal object CardanoStreamDecoders {
         parser: CborParser,
         era: CardanoEra,
     ): Map<CardanoCredential, PlutusData?> {
-        var cur = parser.currentToken ?: throw CborException("Missing required_top_level_guards")
-        while (cur == CborTokenType.TAG) {
-            cur = parser.nextTokenBlocking() ?: throw CborException("Truncated required_top_level_guards")
+        val cur = parser.currentToken ?: throw CborException("Missing required_top_level_guards")
+        if (cur == CborTokenType.TAG || parser.hasCurrentTag) {
+            throw CborException("required_top_level_guards expected untagged CBOR map, got tag")
         }
         if (cur != CborTokenType.START_MAP) {
             throw CborException("required_top_level_guards must be a CBOR map, got $cur")
@@ -2929,9 +2943,9 @@ internal object CardanoStreamDecoders {
     }
 
     private fun streamDirectDepositsAtCurrentToken(parser: CborParser): Map<String, BigInteger> {
-        var cur = parser.currentToken ?: throw CborException("Missing direct_deposits")
-        while (cur == CborTokenType.TAG) {
-            cur = parser.nextTokenBlocking() ?: throw CborException("Truncated direct_deposits")
+        val cur = parser.currentToken ?: throw CborException("Missing direct_deposits")
+        if (cur == CborTokenType.TAG || parser.hasCurrentTag) {
+            throw CborException("direct_deposits expected untagged CBOR map, got tag")
         }
         if (cur != CborTokenType.START_MAP) {
             throw CborException("direct_deposits must be a CBOR map, got $cur")
@@ -2960,9 +2974,9 @@ internal object CardanoStreamDecoders {
         parser: CborParser,
         context: String,
     ): Map<String, AccountBalanceInterval> {
-        var cur = parser.currentToken ?: throw CborException("Missing $context")
-        while (cur == CborTokenType.TAG) {
-            cur = parser.nextTokenBlocking() ?: throw CborException("Truncated $context")
+        val cur = parser.currentToken ?: throw CborException("Missing $context")
+        if (cur == CborTokenType.TAG || parser.hasCurrentTag) {
+            throw CborException("$context expected untagged CBOR map, got tag")
         }
         if (cur != CborTokenType.START_MAP) {
             throw CborException("$context must be a CBOR map, got $cur")
@@ -3068,9 +3082,9 @@ internal object CardanoStreamDecoders {
         era: CardanoEra,
         effectiveConfig: CborDecoderConfig,
     ): List<CardanoTxOutput> {
-        var cur = parser.currentToken ?: throw CborException("Missing $era transaction_body.outputs")
-        while (cur == CborTokenType.TAG) {
-            cur = parser.nextTokenBlocking() ?: throw CborException("Truncated $era transaction_body.outputs")
+        val cur = parser.currentToken ?: throw CborException("Missing $era transaction_body.outputs")
+        if (cur == CborTokenType.TAG || parser.hasCurrentTag) {
+            throw CborException("$era transaction_body.outputs expected untagged CBOR array, got tag")
         }
         if (cur != CborTokenType.START_ARRAY) {
             throw CborException("$era transaction_body.outputs expected CBOR array, got $cur")
@@ -3147,9 +3161,9 @@ internal object CardanoStreamDecoders {
         effectiveConfig: CborDecoderConfig,
     ): CardanoTxOutput {
         val outStart = baseOffset + parser.currentOffset
-        var cur = parser.currentToken ?: throw CborException("Missing CardanoTxOutput")
-        while (cur == CborTokenType.TAG) {
-            cur = parser.nextTokenBlocking() ?: throw CborException("Truncated CardanoTxOutput")
+        val cur = parser.currentToken ?: throw CborException("Missing CardanoTxOutput")
+        if (cur == CborTokenType.TAG || parser.hasCurrentTag) {
+            throw CborException("CardanoTxOutput expected untagged CBOR array or map, got tag")
         }
         return when (cur) {
             CborTokenType.START_ARRAY -> {
@@ -3238,19 +3252,15 @@ internal object CardanoStreamDecoders {
     }
 
     private fun streamTxOutAmountAtCurrentToken(parser: CborParser): Pair<Long, CborMap?> {
-        var cur = parser.currentToken ?: throw CborException("Missing TxOutput.amount")
+        val cur = parser.currentToken ?: throw CborException("Missing TxOutput.amount")
+        if (cur == CborTokenType.TAG || parser.hasCurrentTag) {
+            throw CborException("TxOutput.amount expected untagged integer or [coin, multiasset] array, got tag")
+        }
         if (cur == CborTokenType.UNSIGNED_INTEGER) {
             return requireUintAtCurrentToken(parser, "TxOutput.lovelace") to null
         }
         if (cur == CborTokenType.NEGATIVE_INTEGER) {
             throw CborException("TxOutput.lovelace expected untagged unsigned 64-bit integer, got $cur")
-        }
-        while (cur == CborTokenType.TAG) {
-            val tagVal = parser.tagValue
-            cur = parser.nextTokenBlocking() ?: throw CborException("Truncated TxOutput.amount")
-            if (cur == CborTokenType.UNSIGNED_INTEGER || cur == CborTokenType.NEGATIVE_INTEGER) {
-                throw CborException("TxOutput.lovelace expected untagged unsigned 64-bit integer, got tag #$tagVal")
-            }
         }
         if (cur == CborTokenType.START_ARRAY) {
             if (!parser.isCurrentIndefinite && parser.currentLength != 2L) {
@@ -3260,9 +3270,7 @@ internal object CardanoStreamDecoders {
             val coin = requireUintAtCurrentToken(parser, "TxOutput.lovelace")
             parser.nextTokenBlocking() ?: throw CborException("Truncated Multi-asset value[1]")
             val maItem = parser.readCurrentDetachedUnmodifiableDataItemBlocking()
-            val multiAsset =
-                maItem as? CborMap
-                    ?: throw CborException("Multi-asset value[1] expected CBOR map, got ${maItem.majorType}")
+            val multiAsset = requireMap(maItem, "Multi-asset value[1]")
             requireArrayEnd(parser, "Multi-asset value", 2)
             return coin to multiAsset
         }
@@ -5515,23 +5523,22 @@ internal object CardanoStreamDecoders {
     ): CardanoTxOutput =
         when (item) {
             is CborArray -> {
-                if (item.size !in 2..3) {
-                    throw CborException("Legacy TxOutput array expects 2 or 3 elements, got ${item.size}")
-                }
-                val addr = requireBytes(item[0], "TxOutput.address")
-                val (coin, multiAsset) = extractDetachedAmount(item[1], era)
-                val datum = if (item.size == 3) DatumOption.Hash.trusted(requireBytes(item[2], "TxOutput.datumHash", 32)) else null
+                val arr = requireArray(item, "Legacy TxOutput", minSize = 2, maxSize = 3)
+                val addr = requireBytes(arr[0], "TxOutput.address")
+                val (coin, multiAsset) = extractDetachedAmount(arr[1], era)
+                val datum = if (arr.size == 3) DatumOption.Hash.trusted(requireBytes(arr[2], "TxOutput.datumHash", 32)) else null
                 CardanoTxOutput.trusted(addr, coin, datum, null, multiAsset, emptyMap())
             }
             is CborMap -> {
-                requireNoDuplicateMapEntriesForEra(item, era, "transaction_output")
-                val addrItem = item[CborInteger(0)] ?: throw CborException("Post-Alonzo TxOutput missing key 0 (address)")
-                val valItem = item[CborInteger(1)] ?: throw CborException("Post-Alonzo TxOutput missing key 1 (amount)")
+                val map = requireMap(item, "Post-Alonzo TxOutput")
+                requireNoDuplicateMapEntriesForEra(map, era, "transaction_output")
+                val addrItem = map[CborInteger(0)] ?: throw CborException("Post-Alonzo TxOutput missing key 0 (address)")
+                val valItem = map[CborInteger(1)] ?: throw CborException("Post-Alonzo TxOutput missing key 1 (amount)")
                 val (coin, multiAsset) = extractDetachedAmount(valItem, era)
                 val entryConfig = KeepRaw.reduceNestingDepth(config, 1)
-                val datum = item[CborInteger(2)]?.let { decodeDatumOptionSinglePass(it, era, entryConfig) }
+                val datum = map[CborInteger(2)]?.let { decodeDatumOptionSinglePass(it, era, entryConfig) }
                 val scriptRef =
-                    item[CborInteger(3)]?.let { refItem ->
+                    map[CborInteger(3)]?.let { refItem ->
                         decodeEmbeddedTag24SinglePass(refItem, era, entryConfig)
                     }
                 CardanoTxOutput.trusted(
@@ -5540,7 +5547,7 @@ internal object CardanoStreamDecoders {
                     datumOption = datum,
                     scriptRef = scriptRef,
                     multiAsset = multiAsset,
-                    rawFields = extractDetachedRawFields(item),
+                    rawFields = extractDetachedRawFields(map),
                 )
             }
             else -> throw CborException("Expected array or map for CardanoTxOutput, got ${item.majorType}")
@@ -5608,13 +5615,9 @@ internal object CardanoStreamDecoders {
         when (valueItem) {
             is CborInteger -> requireUint(valueItem, "TxOutput.lovelace") to null
             is CborArray -> {
-                if (valueItem.size != 2) {
-                    throw CborException("Multi-asset value expects [coin, multiasset], got ${valueItem.size}")
-                }
-                val coin = requireUint(valueItem[0], "TxOutput.lovelace")
-                val rawMultiAsset =
-                    valueItem[1] as? CborMap
-                        ?: throw CborException("Multi-asset value[1] expected CBOR map, got ${valueItem[1].majorType}")
+                val arr = requireArray(valueItem, "Multi-asset value", minSize = 2, maxSize = 2)
+                val coin = requireUint(arr[0], "TxOutput.lovelace")
+                val rawMultiAsset = requireMap(arr[1], "Multi-asset value[1]")
                 if (era != null) {
                     requireNoDuplicateMapEntriesForEra(rawMultiAsset, era, "TxOutput.multiasset")
                 }
@@ -5869,19 +5872,13 @@ internal object CardanoStreamDecoders {
             val elemTok = parser.nextTokenBlocking() ?: throw CborException("Truncated $witnessName list")
             if (elemTok == CborTokenType.END_ARRAY) break
             val elemStartRel = parser.currentOffset
-            val elemTag = consumeOptionalSingleTag(parser, elemTok, witnessName)
-            if (parser.currentToken != CborTokenType.START_ARRAY) {
-                throw CborException("$witnessName expected CBOR array, got ${parser.currentToken}")
-            }
-            if (!parser.isCurrentIndefinite && parser.currentLength != expectedArity.toLong()) {
-                throw CborException("$witnessName expected array size in $expectedArity..$expectedArity, got ${parser.currentLength}")
-            }
+            requireUntaggedFixedArrayStart(parser, elemTok, expectedArity, witnessName)
 
             if (seenDijkstra == null) {
                 skipPreDijkstraFields()
                 requireArrayEnd(parser, witnessName, expectedArity)
             } else {
-                val key = readDijkstraKey(elemStartRel, elemTag)
+                val key = readDijkstraKey(elemStartRel, null)
                 if (!seenDijkstra.add(key)) {
                     throw CborException("Duplicate $witnessName in $era CborSet")
                 }
@@ -6190,9 +6187,9 @@ internal object CardanoStreamDecoders {
         var stackDepth = 0
         try {
             while (true) {
-                var curTok = parser.currentToken ?: throw CborException("Missing CardanoNativeScript")
-                while (curTok == CborTokenType.TAG) {
-                    curTok = parser.nextTokenBlocking() ?: throw CborException("Truncated tagged CardanoNativeScript")
+                val curTok = parser.currentToken ?: throw CborException("Missing CardanoNativeScript")
+                if (curTok == CborTokenType.TAG || parser.hasCurrentTag) {
+                    throw CborException("CardanoNativeScript expected untagged CBOR array, got tag")
                 }
                 if (curTok != CborTokenType.START_ARRAY) {
                     throw CborException("CardanoNativeScript expected CBOR array, got $curTok")
@@ -6226,9 +6223,9 @@ internal object CardanoStreamDecoders {
                             if (!outerIndef && outerExpected != 2L) {
                                 throw CborException("$ctx expected 2 elements, got $outerExpected")
                             }
-                            var childrenTok = parser.nextTokenBlocking() ?: throw CborException("Truncated $ctx.scripts")
-                            while (childrenTok == CborTokenType.TAG) {
-                                childrenTok = parser.nextTokenBlocking() ?: throw CborException("Truncated $ctx.scripts")
+                            val childrenTok = parser.nextTokenBlocking() ?: throw CborException("Truncated $ctx.scripts")
+                            if (childrenTok == CborTokenType.TAG || parser.hasCurrentTag) {
+                                throw CborException("$ctx.scripts expected untagged CBOR array, got tag")
                             }
                             if (childrenTok != CborTokenType.START_ARRAY) {
                                 throw CborException("$ctx.scripts expected CBOR array, got $childrenTok")
@@ -6251,17 +6248,17 @@ internal object CardanoStreamDecoders {
                             if (!outerIndef && outerExpected != 3L) {
                                 throw CborException("script_n_of_k expected 3 elements, got $outerExpected")
                             }
-                            var nTok = parser.nextTokenBlocking() ?: throw CborException("Truncated script_n_of_k.n")
-                            while (nTok == CborTokenType.TAG) {
-                                nTok = parser.nextTokenBlocking() ?: throw CborException("Truncated script_n_of_k.n")
+                            val nTok = parser.nextTokenBlocking() ?: throw CborException("Truncated script_n_of_k.n")
+                            if (nTok == CborTokenType.TAG || parser.hasCurrentTag) {
+                                throw CborException("script_n_of_k.n expected untagged int64, got tag")
                             }
                             if (nTok != CborTokenType.UNSIGNED_INTEGER && nTok != CborTokenType.NEGATIVE_INTEGER) {
                                 throw CborException("script_n_of_k.n must be int64, got $nTok")
                             }
                             val nVal = parser.longValue
-                            var childrenTok = parser.nextTokenBlocking() ?: throw CborException("Truncated script_n_of_k.scripts")
-                            while (childrenTok == CborTokenType.TAG) {
-                                childrenTok = parser.nextTokenBlocking() ?: throw CborException("Truncated script_n_of_k.scripts")
+                            val childrenTok = parser.nextTokenBlocking() ?: throw CborException("Truncated script_n_of_k.scripts")
+                            if (childrenTok == CborTokenType.TAG || parser.hasCurrentTag) {
+                                throw CborException("script_n_of_k.scripts expected untagged CBOR array, got tag")
                             }
                             if (childrenTok != CborTokenType.START_ARRAY) {
                                 throw CborException("script_n_of_k.scripts expected CBOR array, got $childrenTok")
@@ -6403,9 +6400,9 @@ internal object CardanoStreamDecoders {
         val scratch = NativeScriptScratch()
         var stackDepth = 0
         while (true) {
-            var curTok = parser.currentToken ?: throw CborException("Missing CardanoNativeScript")
-            while (curTok == CborTokenType.TAG) {
-                curTok = parser.nextToken() ?: throw CborException("Truncated tagged CardanoNativeScript")
+            val curTok = parser.currentToken ?: throw CborException("Missing CardanoNativeScript")
+            if (curTok == CborTokenType.TAG || parser.hasCurrentTag) {
+                throw CborException("CardanoNativeScript expected untagged CBOR array, got tag")
             }
             if (curTok != CborTokenType.START_ARRAY) {
                 throw CborException("CardanoNativeScript expected CBOR array, got $curTok")
@@ -6442,9 +6439,9 @@ internal object CardanoStreamDecoders {
                         if (!outerIndef && outerExpected != 2L) {
                             throw CborException("$ctx expected 2 elements, got $outerExpected")
                         }
-                        var childrenTok = parser.nextToken() ?: throw CborException("Truncated $ctx.scripts")
-                        while (childrenTok == CborTokenType.TAG) {
-                            childrenTok = parser.nextToken() ?: throw CborException("Truncated $ctx.scripts")
+                        val childrenTok = parser.nextToken() ?: throw CborException("Truncated $ctx.scripts")
+                        if (childrenTok == CborTokenType.TAG || parser.hasCurrentTag) {
+                            throw CborException("$ctx.scripts expected untagged CBOR array, got tag")
                         }
                         if (childrenTok != CborTokenType.START_ARRAY) {
                             throw CborException("$ctx.scripts expected CBOR array, got $childrenTok")
@@ -6466,17 +6463,17 @@ internal object CardanoStreamDecoders {
                         if (!outerIndef && outerExpected != 3L) {
                             throw CborException("script_n_of_k expected 3 elements, got $outerExpected")
                         }
-                        var nTok = parser.nextToken() ?: throw CborException("Truncated script_n_of_k.n")
-                        while (nTok == CborTokenType.TAG) {
-                            nTok = parser.nextToken() ?: throw CborException("Truncated script_n_of_k.n")
+                        val nTok = parser.nextToken() ?: throw CborException("Truncated script_n_of_k.n")
+                        if (nTok == CborTokenType.TAG || parser.hasCurrentTag) {
+                            throw CborException("script_n_of_k.n expected untagged int64, got tag")
                         }
                         if (nTok != CborTokenType.UNSIGNED_INTEGER && nTok != CborTokenType.NEGATIVE_INTEGER) {
                             throw CborException("script_n_of_k.n must be int64, got $nTok")
                         }
                         val nVal = parser.longValue
-                        var childrenTok = parser.nextToken() ?: throw CborException("Truncated script_n_of_k.scripts")
-                        while (childrenTok == CborTokenType.TAG) {
-                            childrenTok = parser.nextToken() ?: throw CborException("Truncated script_n_of_k.scripts")
+                        val childrenTok = parser.nextToken() ?: throw CborException("Truncated script_n_of_k.scripts")
+                        if (childrenTok == CborTokenType.TAG || parser.hasCurrentTag) {
+                            throw CborException("script_n_of_k.scripts expected untagged CBOR array, got tag")
                         }
                         if (childrenTok != CborTokenType.START_ARRAY) {
                             throw CborException("script_n_of_k.scripts expected CBOR array, got $childrenTok")
@@ -6578,9 +6575,9 @@ internal object CardanoStreamDecoders {
         context: String,
         expectedSize: Int? = null,
     ): ByteArray {
-        var cur = parser.currentToken ?: throw CborException("Missing $context")
-        while (cur == CborTokenType.TAG) {
-            cur = parser.nextToken() ?: throw CborException("Truncated $context")
+        val cur = parser.currentToken ?: throw CborException("Missing $context")
+        if (cur == CborTokenType.TAG || parser.hasCurrentTag) {
+            throw CborException("$context expected untagged CBOR byte string, got tag")
         }
         if (cur != CborTokenType.BYTE_STRING && cur != CborTokenType.START_INDEFINITE_BYTE_STRING) {
             throw CborException("$context expected CBOR byte string, got $cur")
@@ -6639,9 +6636,9 @@ internal object CardanoStreamDecoders {
         era: CardanoEra,
         config: CborDecoderConfig,
     ): List<CardanoRedeemer> {
-        var tok = parser.currentToken ?: throw CborException("Missing redeemers")
-        while (tok == CborTokenType.TAG) {
-            tok = parser.nextTokenBlocking() ?: throw CborException("Truncated redeemers")
+        val tok = parser.currentToken ?: throw CborException("Missing redeemers")
+        if (tok == CborTokenType.TAG || parser.hasCurrentTag) {
+            throw CborException("Expected untagged CBOR map or array for redeemers, got tag")
         }
         return when (tok) {
             CborTokenType.START_MAP -> {
@@ -6792,7 +6789,7 @@ internal object CardanoStreamDecoders {
                 when (k) {
                     0 -> {
                         val detached = parser.readCurrentDetachedDataItemBlocking()
-                        metadata = detached as? CborMap ?: throw CborException("auxiliary_data_map.metadata must be a map")
+                        metadata = requireMap(detached, "auxiliary_data_map.metadata")
                     }
                     1 -> nativeScripts = streamNativeScriptListAtCurrentToken(parser, valTok, era, "auxiliary_data_map.native_scripts")
                     2 -> v1 = streamCountByteScriptsAtCurrentToken(parser, valTok, "auxiliary_data_map.plutus_v1_scripts")
@@ -6829,7 +6826,7 @@ internal object CardanoStreamDecoders {
                         null
                     } else {
                         val detached = parser.readCurrentDetachedDataItemBlocking()
-                        detached as? CborMap ?: throw CborException("auxiliary_data_array[0] must be metadata map or null")
+                        requireMap(detached, "auxiliary_data_array[0]")
                     }
                 val scriptsTok = parser.nextTokenBlocking() ?: throw CborException("Truncated auxiliary_data_array[1]")
                 val scripts = streamNativeScriptListAtCurrentToken(parser, scriptsTok, era, "auxiliary_data_array.scripts")
@@ -6846,12 +6843,11 @@ internal object CardanoStreamDecoders {
         era: CardanoEra,
         context: String,
     ): List<CardanoNativeScript> {
-        var cur = tok
-        while (cur == CborTokenType.TAG) {
-            cur = parser.nextTokenBlocking() ?: throw CborException("Truncated $context")
+        if (tok == CborTokenType.TAG || parser.hasCurrentTag) {
+            throw CborException("$context expected untagged CBOR array, got tag")
         }
-        if (cur != CborTokenType.START_ARRAY) {
-            throw CborException("$context expected CBOR array, got $cur")
+        if (tok != CborTokenType.START_ARRAY) {
+            throw CborException("$context expected CBOR array, got $tok")
         }
         val out = ArrayList<CardanoNativeScript>(boundedCollectionCap(parser, 4))
         while (true) {
@@ -6867,12 +6863,11 @@ internal object CardanoStreamDecoders {
         tok: CborTokenType,
         context: String,
     ): Int {
-        var cur = tok
-        while (cur == CborTokenType.TAG) {
-            cur = parser.nextTokenBlocking() ?: throw CborException("Truncated $context")
+        if (tok == CborTokenType.TAG || parser.hasCurrentTag) {
+            throw CborException("$context expected untagged CBOR array, got tag")
         }
-        if (cur != CborTokenType.START_ARRAY) {
-            throw CborException("$context expected CBOR array, got $cur")
+        if (tok != CborTokenType.START_ARRAY) {
+            throw CborException("$context expected CBOR array, got $tok")
         }
         var count = 0
         while (true) {
@@ -7010,11 +7005,10 @@ internal object CardanoStreamDecoders {
         expectedSize: Int?,
         context: String,
     ): ByteSliceRef {
-        var cur = tok
-        while (cur == CborTokenType.TAG) {
-            cur = parser.nextTokenBlocking() ?: throw CborException("Truncated $context")
+        if (tok == CborTokenType.TAG || parser.hasCurrentTag) {
+            throw CborException("$context expected untagged CBOR byte string, got tag")
         }
-        if (cur == CborTokenType.BYTE_STRING) {
+        if (tok == CborTokenType.BYTE_STRING) {
             val lenLong = parser.currentLength
             val payloadOffset = baseOffset + parser.streamOffset
             parser.skipChildrenBlocking()
@@ -7037,14 +7031,14 @@ internal object CardanoStreamDecoders {
                 ByteSliceRef(source.copyRange(payloadOffset, lenInt), 0, lenInt)
             }
         }
-        if (cur == CborTokenType.START_INDEFINITE_BYTE_STRING) {
+        if (tok == CborTokenType.START_INDEFINITE_BYTE_STRING) {
             val copied = parser.readBytesBlocking()
             if (expectedSize != null) {
                 checkHashSize(copied, expectedSize, context)
             }
             return ByteSliceRef(copied, 0, copied.size)
         }
-        throw CborException("$context expected CBOR byte string, got $cur")
+        throw CborException("$context expected CBOR byte string, got $tok")
     }
 
     private fun skipByteStringExactLength(
@@ -7069,9 +7063,9 @@ internal object CardanoStreamDecoders {
         parser: CborParser,
         context: String,
     ): Long {
-        var cur = parser.currentToken ?: throw CborException("Missing $context")
-        while (cur == CborTokenType.TAG) {
-            cur = parser.nextTokenBlocking() ?: throw CborException("Truncated $context")
+        val cur = parser.currentToken ?: throw CborException("Missing $context")
+        if (cur == CborTokenType.TAG || parser.hasCurrentTag) {
+            throw CborException("$context expected untagged CBOR byte string, got tag")
         }
         if (cur == CborTokenType.BYTE_STRING) {
             val len = parser.currentLength
@@ -7100,9 +7094,9 @@ internal object CardanoStreamDecoders {
         context: String,
         expectedSize: Int? = null,
     ): ByteArray {
-        var cur = parser.currentToken ?: throw CborException("Missing $context")
-        while (cur == CborTokenType.TAG) {
-            cur = parser.nextTokenBlocking() ?: throw CborException("Truncated $context")
+        val cur = parser.currentToken ?: throw CborException("Missing $context")
+        if (cur == CborTokenType.TAG || parser.hasCurrentTag) {
+            throw CborException("$context expected untagged CBOR byte string, got tag")
         }
         if (cur != CborTokenType.BYTE_STRING && cur != CborTokenType.START_INDEFINITE_BYTE_STRING) {
             throw CborException("$context expected CBOR byte string, got $cur")
@@ -7174,12 +7168,11 @@ internal object CardanoStreamDecoders {
         expectedSize: Int,
         context: String,
     ) {
-        var cur = tok
-        while (cur == CborTokenType.TAG) {
-            cur = parser.nextTokenBlocking() ?: throw CborException("Truncated $context")
+        if (tok == CborTokenType.TAG || parser.hasCurrentTag) {
+            throw CborException("$context expected untagged CBOR array, got tag")
         }
-        if (cur != CborTokenType.START_ARRAY) {
-            throw CborException("$context expected CBOR array, got $cur")
+        if (tok != CborTokenType.START_ARRAY) {
+            throw CborException("$context expected CBOR array, got $tok")
         }
         if (!parser.isCurrentIndefinite && parser.currentLength != expectedSize.toLong()) {
             throw CborException("$context expected array size in $expectedSize..$expectedSize, got ${parser.currentLength}")
@@ -7441,11 +7434,8 @@ internal object CardanoStreamDecoders {
         config: CborDecoderConfig,
     ): Long {
         withBorrowedSourceParser<Unit>(source, offset, length, config) { p ->
-            var tok = p.nextTokenBlocking() ?: return 0L
-            while (tok == CborTokenType.TAG) {
-                tok = p.nextTokenBlocking() ?: return 0L
-            }
-            if (tok != CborTokenType.START_ARRAY) return -1L
+            val tok = p.nextTokenBlocking() ?: return 0L
+            if (tok != CborTokenType.START_ARRAY || p.hasCurrentTag) return -1L
             if (!p.isCurrentIndefinite) return p.currentLength
             var count = 0L
             while (true) {
@@ -7590,8 +7580,12 @@ internal object CardanoStreamDecoders {
         era: CardanoEra,
         config: CborDecoderConfig,
     ): CborDataItem {
-        if (payload.tag?.ulongValue != TAG24_ULONG) {
+        val tag = payload.tag
+        if (tag == null || tag.ulongValue != TAG24_ULONG) {
             return payload
+        }
+        if (tag.tag != null) {
+            throw CborException("Expected single CBOR Tag 24 (#6.24), got nested tag=$tag")
         }
         val bstr =
             payload as? CborByteString
@@ -7609,8 +7603,13 @@ internal object CardanoStreamDecoders {
         validateElement: (CborDataItem) -> Unit,
     ): Int {
         val isDijkstra = era >= CardanoEra.DIJKSTRA
-        validateAstWitnessListOrSet(item, era, isStrictSet = isDijkstra)
-        val arr = requireArray(item, if (isDijkstra) "$era witness set" else "$era witness list")
+        val hasTag258 = validateAstWitnessListOrSet(item, era, isStrictSet = isDijkstra)
+        val arr =
+            requireArray(
+                item,
+                if (isDijkstra) "$era witness set" else "$era witness list",
+                allowedTag = if (hasTag258) SET_TAG_ULONG else null,
+            )
         if (nonEmpty && arr.isEmpty()) {
             throwEmptySetOrList(era, isDijkstra)
         }
@@ -7657,6 +7656,9 @@ internal object CardanoStreamDecoders {
         expectedSize: Int?,
     ) {
         val bstr = item as? CborByteString ?: throw CborException("$context expected CBOR byte string, got ${item.majorType}")
+        if (bstr.tag != null) {
+            throw CborException("$context expected untagged CBOR byte string, got tag=${bstr.tag}")
+        }
         if (expectedSize != null) {
             val len = bstr.byteLength
             if (len != expectedSize.toLong()) {

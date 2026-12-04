@@ -1856,6 +1856,9 @@ public sealed class CardanoNativeScript {
                         3 -> {
                             requireArity(arr, 3, "script_n_of_k")
                             val nItem = arr[1] as? CborInteger ?: throw CborException("script_n_of_k.n must be int64, got ${arr[1].majorType}")
+                            if (nItem.tag != null) {
+                                throw CborException("script_n_of_k.n expected untagged int64, got tag=${nItem.tag}")
+                            }
                             val nVal = nItem.value
                             if (nVal < BigInteger.valueOf(Long.MIN_VALUE) || nVal > BigInteger.valueOf(Long.MAX_VALUE)) {
                                 throw CborException("script_n_of_k.n must fit in signed int64, got $nVal")
@@ -2853,15 +2856,16 @@ public data class CardanoRedeemer(
         ): List<CardanoRedeemer> =
             when (item) {
                 is CborMap -> {
+                    val map = requireMap(item, "$era redeemers")
                     if (era < CardanoEra.CONWAY) {
                         throw CborException("Map-encoded redeemers require CONWAY or DIJKSTRA era, got $era")
                     }
-                    requireNoDuplicateMapEntriesForEra(item, era, "redeemers")
-                    if (item.isEmpty()) {
+                    requireNoDuplicateMapEntriesForEra(map, era, "redeemers")
+                    if (map.isEmpty()) {
                         throw CborException("$era redeemers map must be non-empty")
                     }
-                    val seenPointers = HashSet<Pair<RedeemerTag, Long>>(item.size)
-                    item.entries.map { (keyItem, valItem) ->
+                    val seenPointers = HashSet<Pair<RedeemerTag, Long>>(map.size)
+                    map.entries.map { (keyItem, valItem) ->
                         val keyArr = requireArray(keyItem, "redeemer_key", minSize = 2, maxSize = 2)
                         val rTag = RedeemerTag.fromTagId(requireUint(keyArr[0], "redeemer.tag").toInt(), era)
                         val rIdx = requireUint32(keyArr[1], "redeemer.index")
@@ -2875,13 +2879,14 @@ public data class CardanoRedeemer(
                     }
                 }
                 is CborArray -> {
+                    val arrItem = requireArray(item, "$era redeemers")
                     if (era >= CardanoEra.DIJKSTRA) {
                         throw CborException("Dijkstra redeemers must use map format; flat array format was removed in dijkstra.cddl")
                     }
-                    if (era == CardanoEra.CONWAY && item.isEmpty()) {
+                    if (era == CardanoEra.CONWAY && arrItem.isEmpty()) {
                         throw CborException("Conway redeemers array must be non-empty")
                     }
-                    item.map { elem ->
+                    arrItem.map { elem ->
                         val arr = requireArray(elem, "redeemer", minSize = 4, maxSize = 4)
                         val rTag = RedeemerTag.fromTagId(requireUint(arr[0], "redeemer.tag").toInt(), era)
                         val rIdx = requireUint32(arr[1], "redeemer.index")
@@ -3218,9 +3223,7 @@ public class CardanoWitnessSet
                 item: CborDataItem,
                 era: CardanoEra = CardanoEra.DIJKSTRA,
             ): CardanoWitnessSet {
-                val map =
-                    item as? CborMap
-                        ?: throw CborException("$era transaction_witness_set must be a CBOR map, got ${item.majorType}")
+                val map = requireMap(item, "$era transaction_witness_set")
                 requireNoDuplicateMapEntriesForEra(map, era, "transaction_witness_set")
                 val enforceNonEmpty = era >= CardanoEra.CONWAY
 
@@ -3322,7 +3325,12 @@ public class CardanoWitnessSet
                     } else {
                         false
                     }
-                val arr = requireArray(item, "$era witness list")
+                val arr =
+                    requireArray(
+                        item,
+                        "$era witness list",
+                        allowedTag = if (hasTag258) CborSet.SET_TAG.toULong() else null,
+                    )
                 if (nonEmpty && arr.isEmpty()) {
                     throw CborException("$era witness nonempty_list must not be empty")
                 }
@@ -3415,7 +3423,7 @@ public class CardanoAuxiliaryData
                     requireNoDuplicateMapEntriesForEra(map, era, "auxiliary_data_map")
                     val meta =
                         map[CborInteger(0)]?.let {
-                            val rawMeta = it as? CborMap ?: throw CborException("auxiliary_data_map.metadata must be a map")
+                            val rawMeta = requireMap(it, "auxiliary_data_map.metadata")
                             requireNoDuplicateMapEntriesForEra(rawMeta, era, "auxiliary_data_map.metadata")
                             Cbor.detachRawSlice(rawMeta)
                         }
@@ -3448,7 +3456,7 @@ public class CardanoAuxiliaryData
                             if (isCborNull(arr[0])) {
                                 null
                             } else {
-                                val rawMeta = arr[0] as? CborMap ?: throw CborException("auxiliary_data_array[0] must be metadata map or nil")
+                                val rawMeta = requireMap(arr[0], "auxiliary_data_array[0]")
                                 requireNoDuplicateMapEntriesForEra(rawMeta, era, "auxiliary_data_array.metadata")
                                 Cbor.detachRawSlice(rawMeta)
                             }
@@ -3719,9 +3727,7 @@ public class DijkstraSubTxBody private constructor(
         @JvmStatic
         @Throws(CborException::class)
         public fun fromDataItem(item: CborDataItem): DijkstraSubTxBody {
-            val map =
-                item as? CborMap
-                    ?: throw CborException("Dijkstra sub_transaction_body must be a CBOR map, got ${item.majorType}")
+            val map = requireMap(item, "Dijkstra sub_transaction_body")
             requireNoDuplicateMapEntriesForEra(map, CardanoEra.DIJKSTRA, "sub_transaction_body")
             for (forbiddenKey in FORBIDDEN_TOP_LEVEL_KEYS) {
                 if (map.containsKey(CborInteger(forbiddenKey))) {
@@ -3750,8 +3756,12 @@ public class DijkstraSubTxBody private constructor(
                 }
             val govThreshold =
                 (map[CborInteger(20)] as? CborArray)
+                    ?.takeIf {
+                        val t = it.tag
+                        t == null || (t.ulongValue == CborSet.SET_TAG.toULong() && t.tag == null)
+                    }
                     ?.firstOrNull()
-                    ?.let { proposal -> (proposal as? CborArray)?.getOrNull(2) }
+                    ?.let { proposal -> (proposal as? CborArray)?.takeIf { it.tag == null }?.getOrNull(2) }
                     ?.takeIf { it.tag?.ulongValue == CborTag.RATIONAL.toULong() }
                     ?.let { UnitInterval.fromDataItem(it, era) }
             val currentTreasury = map[CborInteger(21)]?.let { requireCoinBigInt(it, "sub_transaction_body.current_treasury_value") }
@@ -4698,7 +4708,7 @@ internal fun decodeRequiredTopLevelGuards(
     item: CborDataItem,
     era: CardanoEra,
 ): Map<CardanoCredential, PlutusData?> {
-    val map = item as? CborMap ?: throw CborException("required_top_level_guards must be a CBOR map, got ${item.majorType}")
+    val map = requireMap(item, "required_top_level_guards")
     requireNoDuplicateMapEntriesForEra(map, era, "required_top_level_guards")
     if (map.isEmpty()) {
         throw CborException("Dijkstra required_top_level_guards ({+ credential => plutus_data / nil}) must be non-empty")
@@ -4716,7 +4726,7 @@ internal fun decodeRequiredTopLevelGuards(
 
 @JvmSynthetic
 internal fun decodeDirectDeposits(item: CborDataItem): Map<String, BigInteger> {
-    val map = item as? CborMap ?: throw CborException("direct_deposits must be a CBOR map, got ${item.majorType}")
+    val map = requireMap(item, "direct_deposits")
     requireNoDuplicateMapEntriesForEra(map, CardanoEra.DIJKSTRA, "direct_deposits")
     if (map.isEmpty()) {
         throw CborException("Dijkstra direct_deposits ({+ reward_account => coin}) must be non-empty")
@@ -4737,7 +4747,7 @@ internal fun decodeAccountBalanceIntervals(
     item: CborDataItem,
     context: String,
 ): Map<String, AccountBalanceInterval> {
-    val map = item as? CborMap ?: throw CborException("$context must be a CBOR map, got ${item.majorType}")
+    val map = requireMap(item, context)
     requireNoDuplicateMapEntriesForEra(map, CardanoEra.DIJKSTRA, context)
     if (map.isEmpty()) {
         throw CborException("Dijkstra $context ({+ reward_account => account_balance_interval}) must be non-empty")
