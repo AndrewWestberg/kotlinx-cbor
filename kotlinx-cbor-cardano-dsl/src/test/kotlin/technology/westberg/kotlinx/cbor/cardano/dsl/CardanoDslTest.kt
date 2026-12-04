@@ -503,4 +503,22 @@ class CardanoDslTest {
             nativeScript { invalidHereafter(overMax) }
         }
     }
+
+    @Test
+    fun `plutusData DSL supports BigInteger unsigned 64-bit constructor alternatives`() {
+        val maxU64 = BigInteger("18446744073709551615")
+        val built =
+            plutusData {
+                constr(maxU64) {
+                    constr(BigInteger.valueOf(128L)) {
+                        int(7)
+                    }
+                }
+            }
+        val root = assertIs<PlutusData.Constr>(CardanoCbor.CONWAY.decodePlutusData(built.encodeToByteArray()))
+        assertEquals(maxU64, root.bigIntegerAlternative)
+        assertEquals(ULong.MAX_VALUE, root.ulongAlternative)
+        val child = assertIs<PlutusData.Constr>(root.fields.single())
+        assertEquals(BigInteger.valueOf(128L), child.bigIntegerAlternative)
+    }
 }

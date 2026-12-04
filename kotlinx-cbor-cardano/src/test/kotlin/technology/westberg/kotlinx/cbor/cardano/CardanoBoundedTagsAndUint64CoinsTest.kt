@@ -33,6 +33,7 @@ import technology.westberg.kotlinx.cbor.model.CborSimpleValue
 import technology.westberg.kotlinx.cbor.model.CborSimpleValueType
 import technology.westberg.kotlinx.cbor.model.CborTag
 import java.math.BigInteger
+import java.util.zip.CRC32
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -123,11 +124,14 @@ class CardanoBoundedTagsAndUint64CoinsTest {
         assertEquals(expectedLovelace, shelleyOut.lovelace)
         assertFailsWith<CborException> { shelleyOut.lovelaceExactLong() }
 
+        val byronAddrInner = Cbor.encodeToByteArray(CborArray(mutableListOf(cborBytes(hash28), CborMap(), CborInteger(0))))
+        val byronAddrCrc = CRC32().apply { update(byronAddrInner) }.value
+        val byronAddrTuple = CborArray(mutableListOf(KeepRaw.encodeTag24(byronAddrInner), CborInteger(byronAddrCrc)))
         val byronTxItem =
             CborArray(
                 mutableListOf(
                     CborArray(mutableListOf(CborArray(mutableListOf(CborInteger(0), KeepRaw.encodeTag24(Cbor.encodeToByteArray(CborArray(mutableListOf(cborBytes(hash32), CborInteger(7))))))))),
-                    CborArray(mutableListOf(CborArray(mutableListOf(cborBytes(addr29), CborInteger(maxUint64))))),
+                    CborArray(mutableListOf(CborArray(mutableListOf(byronAddrTuple, CborInteger(maxUint64))))),
                     CborMap(),
                 ),
             )

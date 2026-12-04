@@ -574,16 +574,24 @@ class CardanoBufferStreamingAndGapsTest {
                         mutableListOf<CborDataItem>(
                             CborInteger(500_000_000L),
                             CborByteString(stakeCred1),
-                            UnitInterval.of(3L, 5L).toDataItem(),
-                            CborArray(mutableListOf(CborByteString(ByteArray(32) { 0x77 }), CborTextString("ipfs://gov"))),
+                            CborArray(
+                                mutableListOf<CborDataItem>(
+                                    CborInteger(4L),
+                                    CborSimpleValue(CborSimpleValueType.NULL),
+                                    CborArray(mutableListOf(), tag = CborTag(CborSet.SET_TAG)),
+                                    CborMap(),
+                                    UnitInterval.of(3L, 5L).toDataItem(),
+                                ),
+                            ),
+                            CborArray(mutableListOf(CborTextString("ipfs://gov"), CborByteString(ByteArray(32) { 0x77 }))),
                         ),
                     ),
                     CborArray(
                         mutableListOf<CborDataItem>(
                             CborInteger(500_000_000L),
                             CborByteString(stakeCred2),
-                            CborArray(mutableListOf(CborInteger(1L))), // non-rational action in 2nd proposal
-                            CborSimpleValue(CborSimpleValueType.NULL),
+                            CborArray(mutableListOf(CborInteger(6L))), // non-rational info_action in 2nd proposal
+                            CborArray(mutableListOf(CborTextString("ipfs://info"), CborByteString(ByteArray(32) { 0x88.toByte() }))),
                         ),
                     ),
                 ),
@@ -1171,6 +1179,14 @@ class CardanoBufferStreamingAndGapsTest {
                 ),
             )
 
+        val byronAddrPayload =
+            Cbor.encodeToByteArray(
+                CborArray(mutableListOf<CborDataItem>(CborByteString(ByteArray(28) { 0x09 }), CborMap(), CborInteger(0L))),
+            )
+        val byronAddrCrc =
+            java.util.zip.CRC32().apply { update(byronAddrPayload) }.value
+        val validByronAddress =
+            CborArray(mutableListOf<CborDataItem>(KeepRaw.encodeTag24(byronAddrPayload), CborInteger(byronAddrCrc)))
         val byronBodyItem =
             CborArray(
                 mutableListOf<CborDataItem>(
@@ -1188,7 +1204,7 @@ class CardanoBufferStreamingAndGapsTest {
                     ),
                     CborArray(
                         mutableListOf<CborDataItem>(
-                            CborArray(mutableListOf<CborDataItem>(CborByteString(byteArrayOf(1, 2, 3, 4)), CborInteger(1_000_000L))),
+                            CborArray(mutableListOf<CborDataItem>(validByronAddress, CborInteger(1_000_000L))),
                         ),
                     ),
                     CborMap(),
