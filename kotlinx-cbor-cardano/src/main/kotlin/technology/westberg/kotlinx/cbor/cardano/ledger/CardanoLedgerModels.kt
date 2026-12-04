@@ -337,8 +337,8 @@ public class ShelleyFamilyHeaderBody
                 val prevHash =
                     when (val prev = arr[2]) {
                         is CborSimpleValue -> {
-                            if (prev.cborSimpleValueType != CborSimpleValueType.NULL) {
-                                throw CborException("HeaderBody.prevHash simple value must be null, got $prev")
+                            if (!isCborNull(prev)) {
+                                throw CborException("HeaderBody.prevHash simple value must be untagged null, got $prev")
                             }
                             null
                         }
@@ -689,7 +689,7 @@ public class MultiEraHeaderEnvelope(
                 // Byron N2N ChainSync wrapped header: [0, [[variant, subtag], #6.24(header_bytes)]] or [0, #6.24(header_bytes)]
                 val second = outer[1]
                 val (isEbb, embeddedItem) =
-                    if (second is CborArray && second.size == 2) {
+                    if (second is CborArray && second.tag == null && second.size == 2) {
                         val prefix = requireArray(second[0], "ByronHeaderPrefix", minSize = 1, maxSize = 2)
                         val variant = requireUint(prefix[0], "ByronHeaderPrefix.variant").toInt()
                         (variant == 0) to second[1]
@@ -1688,7 +1688,10 @@ public class CardanoTxBody private constructor(
                 val inputs =
                     CborSet.of(
                         rawIn.map { inEntry ->
-                            val pair = requireArray(inEntry, "ByronTxIn", minSize = 2, maxSize = 2)
+                            val pair = requireArray(inEntry, "ByronTxIn", minSize = 2, maxSize = 2, allowedTag = 0uL)
+                            if (pair[0].tag != null) {
+                                throw CborException("ByronTxIn[0] expected untagged discriminant, got tag=${pair[0].tag}")
+                            }
                             val ptr = KeepRaw.decodeEmbeddedTag24(pair[1], CardanoEra.BYRON) { CardanoTxInput.fromDataItem(it) }
                             ptr.value
                         },
@@ -1706,9 +1709,7 @@ public class CardanoTxBody private constructor(
                 return CardanoTxBody(era = CardanoEra.BYRON, inputs = inputs, outputs = outputs, fee = 0L)
             }
 
-            val map =
-                item as? CborMap
-                    ?: throw CborException("$era transaction_body must be a CBOR map, got ${item.majorType}")
+            val map = requireMap(item, "$era transaction_body")
             requireNoDuplicateMapEntriesForEra(map, era, "transaction_body")
             if (era < CardanoEra.DIJKSTRA) {
                 for (dijkstraKey in DIJKSTRA_ONLY_KEYS) {
@@ -1753,8 +1754,12 @@ public class CardanoTxBody private constructor(
             // Optional Conway/Dijkstra governance proposal parameter threshold under key 20 if present
             val govThreshold =
                 (map[CborInteger(20)] as? CborArray)
+                    ?.takeIf {
+                        val t = it.tag
+                        t == null || (era.allowSetTag258 && t.ulongValue == CborSet.SET_TAG.toULong() && t.tag == null)
+                    }
                     ?.firstOrNull()
-                    ?.let { proposal -> (proposal as? CborArray)?.getOrNull(2) }
+                    ?.let { proposal -> (proposal as? CborArray)?.takeIf { it.tag == null }?.getOrNull(2) }
                     ?.takeIf { it.tag?.ulongValue == CborTag.RATIONAL.toULong() }
                     ?.let { UnitInterval.fromDataItem(it, era) }
 
@@ -2436,7 +2441,7 @@ public object CardanoTransactionReader {
     @JvmStatic
     @Throws(CborException::class)
     public fun fromDataItem(item: CborDataItem): CardanoTransaction {
-        if (item is CborArray && item.size == 2 && item[0] is CborInteger) {
+        if (item is CborArray && item.tag == null && item.size == 2 && item[0] is CborInteger) {
             val tagEra = parseHfcTagEra(item[0], "CardanoTransaction.hfcTag")
             if (tagEra == CardanoEra.BYRON) {
                 throw CborException("Byron transactions are not supported by CardanoTransactionReader")
@@ -2467,7 +2472,7 @@ public object CardanoTransactionReader {
         if (era == CardanoEra.BYRON) {
             throw CborException("Byron transactions are not supported by CardanoTransactionReader")
         }
-        if (item is CborArray && item.size == 2 && item[0] is CborInteger) {
+        if (item is CborArray && item.tag == null && item.size == 2 && item[0] is CborInteger) {
             val tagEra = parseHfcTagEra(item[0], "CardanoTransaction.hfcTag")
             if (tagEra != era) {
                 throw CborException("Expected $era HFC transaction wrapper, got $tagEra")
@@ -3046,7 +3051,7 @@ public object CardanoTransactionReader {
                 }
                 val probeEra = outerEraOrNull?.takeIf { it != CardanoEra.CONWAY } ?: CardanoEra.BYRON
                 val inner = unwrapTag24IfPresent(arr[1], probeEra, probeEra.readerDecoderConfig)
-                if (inner is CborArray && inner.size == 2 && inner[0] is CborInteger) {
+                if (inner is CborArray && inner.tag == null && inner.size == 2 && inner[0] is CborInteger) {
                     return fromBlockDataItem(inner)
                 }
                 val tagEra = outerEraOrNull ?: parseHfcTagEra(arr[0], "CardanoBlock.hfcTag")
@@ -3118,7 +3123,7 @@ public object CardanoTransactionReader {
                 }
                 val probeEra = if (tagU64 == 4uL && era != CardanoEra.ALONZO) CardanoEra.BYRON else era
                 val inner = unwrapTag24IfPresent(arr[1], probeEra, config)
-                if (inner is CborArray && inner.size == 2 && inner[0] is CborInteger) {
+                if (inner is CborArray && inner.tag == null && inner.size == 2 && inner[0] is CborInteger) {
                     return fromBlockDataItem(inner, era, config)
                 }
                 val tagEra = outerEraOrNull ?: parseHfcTagEra(arr[0], "CardanoBlock.hfcTag")
@@ -3157,9 +3162,7 @@ public object CardanoTransactionReader {
                 "$era Block transaction_bodies count (${txBodies.size}) != transaction_witness_sets count (${witnessSets.size})",
             )
         }
-        val auxMapItem =
-            blockArr[3] as? CborMap
-                ?: throw CborException("$era Block.auxiliaryDataSet expected CBOR map, got ${blockArr[3].majorType}")
+        val auxMapItem = requireMap(blockArr[3], "$era Block.auxiliaryDataSet")
         requireNoDuplicateMapEntriesForEra(auxMapItem, era, "Block.auxiliaryDataSet")
         val auxByTxIndex = HashMap<Int, KeepRaw<CardanoAuxiliaryData>>(auxMapItem.size)
         for ((keyItem, auxItem) in auxMapItem) {
@@ -3335,12 +3338,29 @@ internal fun requireArray(
     context: String,
     minSize: Int = 0,
     maxSize: Int = Int.MAX_VALUE,
+    allowedTag: ULong? = null,
 ): CborArray {
     val arr = item as? CborArray ?: throw CborException("$context expected CBOR array, got ${item.majorType}")
+    val tag = arr.tag
+    if (tag != null && (allowedTag == null || tag.ulongValue != allowedTag || tag.tag != null)) {
+        throw CborException("$context expected untagged CBOR array, got tag=$tag")
+    }
     if (arr.size < minSize || arr.size > maxSize) {
         throw CborException("$context expected array size in $minSize..$maxSize, got ${arr.size}")
     }
     return arr
+}
+
+@JvmSynthetic
+internal fun requireMap(
+    item: CborDataItem,
+    context: String,
+): CborMap {
+    val map = item as? CborMap ?: throw CborException("$context expected CBOR map, got ${item.majorType}")
+    if (map.tag != null) {
+        throw CborException("$context expected untagged CBOR map, got tag=${map.tag}")
+    }
+    return map
 }
 
 @JvmSynthetic
@@ -3416,6 +3436,9 @@ internal fun requireBytes(
     expectedSize: Int? = null,
 ): ByteArray {
     val bstr = item as? CborByteString ?: throw CborException("$context expected CBOR byte string, got ${item.majorType}")
+    if (bstr.tag != null) {
+        throw CborException("$context expected untagged CBOR byte string, got tag=${bstr.tag}")
+    }
     val bytes = if (bstr.chunked) bstr.unchunked().longByteBuffer.toByteArray() else bstr.longByteBuffer.toByteArray()
     if (expectedSize != null) {
         checkHashSize(bytes, expectedSize, context)
