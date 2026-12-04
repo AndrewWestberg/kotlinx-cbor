@@ -39,7 +39,8 @@ fun main() {
             inputs {
                 input("aa".repeat(32), 0L)
             }
-            output(ByteArray(29), 2_000_000L) {
+            val enterpriseAddr = ByteArray(29) { if (it == 0) 0x61 else 0 }
+            output(enterpriseAddr, 2_000_000L) {
                 inlineDatum(datum)
             }
             fee(180_000L)

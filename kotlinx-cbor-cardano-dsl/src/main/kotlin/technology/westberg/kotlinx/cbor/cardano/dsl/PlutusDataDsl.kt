@@ -81,6 +81,25 @@ public open class PlutusDataScope internal constructor() {
     }
 
     /**
+     * Builds a [PlutusData.Constr] node with unsigned 64-bit [BigInteger] constructor [alternative] (`0` through `2^64 - 1`)
+     * and optional fields populated by [block].
+     *
+     * @param alternative Unsigned 64-bit constructor alternative index (`0` through `18446744073709551615`).
+     * @param block Optional list builder lambda appending constructor fields.
+     * @return Constructed [PlutusData.Constr].
+     * @throws IllegalArgumentException If [alternative] is negative or exceeds `2^64 - 1`.
+     */
+    @JvmOverloads
+    public open fun constr(
+        alternative: BigInteger,
+        block: PlutusListBuilder.() -> Unit = {},
+    ): PlutusData.Constr {
+        val builder = PlutusListBuilder()
+        builder.block()
+        return PlutusData.Constr(alternative, builder.buildElements())
+    }
+
+    /**
      * Builds a [PlutusData.List] node whose elements are populated by [block].
      *
      * @param block List builder lambda appending [PlutusData] elements.
@@ -267,6 +286,12 @@ public class PlutusListBuilder internal constructor() : PlutusDataScope() {
     @JvmSynthetic
     override fun constr(
         alternative: ULong,
+        block: PlutusListBuilder.() -> Unit,
+    ): PlutusData.Constr = recordAutoAdded(super.constr(alternative, block))
+
+    /** Builds a [PlutusData.Constr] with unsigned 64-bit [BigInteger] [alternative], appends it to this list, and returns it. */
+    override fun constr(
+        alternative: BigInteger,
         block: PlutusListBuilder.() -> Unit,
     ): PlutusData.Constr = recordAutoAdded(super.constr(alternative, block))
 

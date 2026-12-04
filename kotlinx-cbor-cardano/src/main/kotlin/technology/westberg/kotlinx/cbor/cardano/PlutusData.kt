@@ -300,11 +300,55 @@ public sealed class PlutusData : Comparable<PlutusData> {
             get() = rawAlternativeBits.toULong()
 
         /**
+         * Arbitrary-precision view of the unsigned 64-bit constructor alternative (`0` through `2^64 - 1`).
+         */
+        public val bigIntegerAlternative: BigInteger
+            get() =
+                if (rawAlternativeBits >= 0L) {
+                    BigInteger.valueOf(rawAlternativeBits)
+                } else {
+                    BigInteger.valueOf(rawAlternativeBits ushr 1).shiftLeft(1)
+                        .or(BigInteger.valueOf(rawAlternativeBits and 1L))
+                }
+
+        /**
          * Returns the unsigned decimal string representation of the 64-bit constructor alternative.
          *
          * @return Unsigned decimal string for this constructor's alternative index.
          */
         public fun alternativeDecimal(): String = rawAlternativeBits.toULong().toString()
+
+        /**
+         * Returns a copy of this [Constr] node retaining its exact unsigned 64-bit alternative and
+         * general Tag `102` preference while replacing [fields] with a defensive copy of [newFields].
+         *
+         * @param newFields Replacement ordered constructor field arguments.
+         * @return New [Constr] with the same unsigned 64-bit alternative and [newFields].
+         */
+        public fun withFields(newFields: kotlin.collections.List<PlutusData>): Constr =
+            Constr(
+                rawAlternativeBits = rawAlternativeBits,
+                fields = newFields,
+                useGeneralTag102 = useGeneralTag102,
+                generalOuterChunked = generalOuterChunked,
+                fieldsChunked =
+                    when {
+                        newFields.isEmpty() -> false
+                        fields.isEmpty() -> true
+                        else -> fieldsChunked
+                    },
+                unsignedMarker = true,
+                copyFields = true,
+            )
+
+        /**
+         * Returns a copy of this [Constr] node retaining its exact unsigned 64-bit alternative and
+         * general Tag `102` preference while replacing [fields] with [newFields].
+         *
+         * @param newFields Replacement ordered constructor field arguments.
+         * @return New [Constr] with the same unsigned 64-bit alternative and [newFields].
+         */
+        public fun withFields(vararg newFields: PlutusData): Constr = withFields(newFields.toList())
 
         /**
          * Creates a [Constr] node with a non-negative `alternative` and a defensive copy of `fields`.
@@ -329,6 +373,30 @@ public sealed class PlutusData : Comparable<PlutusData> {
             },
             fields,
             useGeneralTag102 = alternative.toULong() > 127uL,
+            generalOuterChunked = false,
+            fieldsChunked = fields.isNotEmpty(),
+            unsignedMarker = true,
+        )
+
+        /**
+         * Creates a [Constr] node from an unsigned 64-bit [BigInteger] `alternative` (`0` through `2^64 - 1`)
+         * and a defensive copy of `fields`.
+         *
+         * Defaults to compact/extended CBOR constructor tags for alternatives `0` through `127`, general
+         * Tag `102` above `127`, and canonical Plutus Core array framing for `fields`.
+         *
+         * @param alternative Unsigned 64-bit constructor alternative index (`0` through `18446744073709551615`).
+         * @param fields Ordered constructor field arguments (defaults to an empty list).
+         * @throws IllegalArgumentException If `alternative` is negative or exceeds `2^64 - 1`.
+         */
+        @JvmOverloads
+        public constructor(
+            alternative: BigInteger,
+            fields: kotlin.collections.List<PlutusData> = emptyList(),
+        ) : this(
+            parseUnsigned64Alternative(alternative),
+            fields,
+            useGeneralTag102 = parseUnsigned64Alternative(alternative).toULong() > 127uL,
             generalOuterChunked = false,
             fieldsChunked = fields.isNotEmpty(),
             unsignedMarker = true,
@@ -366,7 +434,43 @@ public sealed class PlutusData : Comparable<PlutusData> {
          */
         override fun toString(): String = plutusToStringIterative(this)
 
-        internal companion object {
+        /**
+         * Kotlin-idiomatic unsigned 64-bit factory helpers for [Constr].
+         */
+        public companion object {
+            private val MAX_UINT64_BIG_INTEGER: BigInteger =
+                BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE)
+
+            private fun parseUnsigned64Alternative(alternative: BigInteger): Long {
+                require(alternative >= BigInteger.ZERO && alternative <= MAX_UINT64_BIG_INTEGER) {
+                    "PlutusData.Constr alternative must be in 0..18446744073709551615, got $alternative"
+                }
+                return alternative.toLong()
+            }
+
+            /**
+             * Creates an empty-field [Constr] node with unsigned 64-bit [alternative] (`0uL` through `ULong.MAX_VALUE`).
+             *
+             * @param alternative Unsigned 64-bit constructor alternative index.
+             * @return New [Constr] node with empty fields.
+             */
+            @JvmSynthetic
+            public operator fun invoke(alternative: ULong): Constr = fromULong(alternative, emptyList())
+
+            /**
+             * Creates a [Constr] node with unsigned 64-bit [alternative] (`0uL` through `ULong.MAX_VALUE`)
+             * and a defensive copy of [fields].
+             *
+             * @param alternative Unsigned 64-bit constructor alternative index.
+             * @param fields Ordered constructor field arguments.
+             * @return New [Constr] node.
+             */
+            @JvmSynthetic
+            public operator fun invoke(
+                alternative: ULong,
+                fields: kotlin.collections.List<PlutusData>,
+            ): Constr = fromULong(alternative, fields)
+
             @JvmSynthetic
             internal fun fromULong(
                 alternative: ULong,
@@ -1019,6 +1123,74 @@ public sealed class PlutusData : Comparable<PlutusData> {
         ): Constr = Constr(alternative, fields.toList())
 
         /**
+         * Creates a [Constr] node with an unsigned 64-bit [BigInteger] [alternative] (`0` through `2^64 - 1`)
+         * and optional [fields].
+         *
+         * @param alternative Unsigned 64-bit constructor alternative index (`0` through `18446744073709551615`).
+         * @param fields Ordered constructor field arguments (defaults to an empty list).
+         * @return New [Constr] node.
+         * @throws IllegalArgumentException If [alternative] is negative or exceeds `2^64 - 1`.
+         */
+        @JvmStatic
+        @JvmOverloads
+        public fun constr(
+            alternative: BigInteger,
+            fields: kotlin.collections.List<PlutusData> = emptyList(),
+        ): Constr = Constr(alternative, fields)
+
+        /**
+         * Creates a [Constr] node with an unsigned 64-bit [BigInteger] [alternative] (`0` through `2^64 - 1`)
+         * and vararg [fields].
+         *
+         * @param alternative Unsigned 64-bit constructor alternative index (`0` through `18446744073709551615`).
+         * @param fields Ordered constructor field arguments.
+         * @return New [Constr] node.
+         * @throws IllegalArgumentException If [alternative] is negative or exceeds `2^64 - 1`.
+         */
+        @JvmStatic
+        public fun constrOf(
+            alternative: BigInteger,
+            vararg fields: PlutusData,
+        ): Constr = Constr(alternative, fields.toList())
+
+        /**
+         * Creates an empty-field [Constr] node with unsigned 64-bit [alternative] (`0uL` through `ULong.MAX_VALUE`).
+         *
+         * @param alternative Unsigned 64-bit constructor alternative index.
+         * @return New [Constr] node with empty fields.
+         */
+        @JvmSynthetic
+        public fun constr(alternative: ULong): Constr = Constr.fromULong(alternative, emptyList())
+
+        /**
+         * Creates a [Constr] node with unsigned 64-bit [alternative] (`0uL` through `ULong.MAX_VALUE`)
+         * and [fields].
+         *
+         * @param alternative Unsigned 64-bit constructor alternative index.
+         * @param fields Ordered constructor field arguments.
+         * @return New [Constr] node.
+         */
+        @JvmSynthetic
+        public fun constr(
+            alternative: ULong,
+            fields: kotlin.collections.List<PlutusData>,
+        ): Constr = Constr.fromULong(alternative, fields)
+
+        /**
+         * Creates a [Constr] node with unsigned 64-bit [alternative] (`0uL` through `ULong.MAX_VALUE`)
+         * and vararg [fields].
+         *
+         * @param alternative Unsigned 64-bit constructor alternative index.
+         * @param fields Ordered constructor field arguments.
+         * @return New [Constr] node.
+         */
+        @JvmSynthetic
+        public fun constrOf(
+            alternative: ULong,
+            vararg fields: PlutusData,
+        ): Constr = Constr.fromULong(alternative, fields.toList())
+
+        /**
          * Creates a [Map] node from a Kotlin or Java map in its iteration order.
          *
          * @param entries Source map whose entries are copied in iteration order.
@@ -1561,182 +1733,6 @@ public sealed class PlutusData : Comparable<PlutusData> {
         ): KeepRaw<PlutusData> = KeepRaw.decodeFirst(buffer, config, maxMessageBytes, codecFor(era))
 
         /**
-         * Decodes a complete CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) embedded [PlutusData] payload from [bytes],
-         * retaining the inner CBOR bytes in [KeepRaw].
-         *
-         * When [era] is [CardanoEra.CONWAY], indefinite-length (chunked) outer Tag 24 byte strings are rejected.
-         *
-         * @param bytes Complete CBOR bytes encoding a Tag 24 [PlutusData] item.
-         * @param era Cardano era supplying decoder rules and Conway definite-length Tag 24 enforcement.
-         * @return [KeepRaw] holding the decoded inner [PlutusData] and exact inner CBOR bytes.
-         * @throws CborException If [bytes] is malformed, has trailing bytes, is not a valid Tag 24 byte string for [era], exceeds limits, or violates Plutus CBOR constraints.
-         */
-        @JvmStatic
-        @JvmOverloads
-        @Throws(CborException::class)
-        public fun decodeTag24(
-            bytes: ByteArray,
-            era: CardanoEra = CardanoEra.CONWAY,
-        ): KeepRaw<PlutusData> = KeepRaw.decodeTag24(bytes, era, codecFor(era))
-
-        /**
-         * Decodes a complete CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) embedded [PlutusData] payload from [bytes]
-         * under custom [config] and [maxMessageBytes], retaining the inner CBOR bytes in [KeepRaw].
-         *
-         * When [era] is [CardanoEra.CONWAY], indefinite-length (chunked) outer Tag 24 byte strings are rejected.
-         *
-         * @param bytes Complete CBOR bytes encoding a Tag 24 [PlutusData] item.
-         * @param config Custom CBOR decoder configuration.
-         * @param era Cardano era controlling Conway definite-length Tag 24 validation.
-         * @param maxMessageBytes Maximum permitted outer and inner payload length in bytes (must be `>= 0`).
-         * @return [KeepRaw] holding the decoded inner [PlutusData] and exact inner CBOR bytes.
-         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
-         * @throws CborException If [bytes] is malformed, has trailing bytes, is not a valid Tag 24 byte string for [era], exceeds [maxMessageBytes] or nesting depth, or violates Plutus CBOR constraints.
-         */
-        @JvmStatic
-        @JvmOverloads
-        @Throws(CborException::class)
-        public fun decodeTag24(
-            bytes: ByteArray,
-            config: CborDecoderConfig,
-            era: CardanoEra = CardanoEra.CONWAY,
-            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
-        ): KeepRaw<PlutusData> = KeepRaw.decodeTag24(bytes, config, era, maxMessageBytes, codecFor(era))
-
-        /**
-         * Decodes a complete CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) embedded [PlutusData] payload from [buffer],
-         * retaining the inner CBOR bytes in [KeepRaw].
-         *
-         * Advances `buffer.position()` to `buffer.limit()` on success and restores the cursor on failure.
-         * When [era] is [CardanoEra.CONWAY], indefinite-length outer Tag 24 byte strings are rejected.
-         *
-         * @param buffer Readable buffer containing a complete Tag 24 [PlutusData] item.
-         * @param era Cardano era supplying decoder rules and Conway definite-length Tag 24 enforcement.
-         * @return [KeepRaw] holding the decoded inner [PlutusData] and exact inner CBOR bytes.
-         * @throws CborException If [buffer] is malformed, has trailing bytes, is not a valid Tag 24 byte string for [era], exceeds limits, or violates Plutus CBOR constraints.
-         */
-        @JvmStatic
-        @JvmOverloads
-        @Throws(CborException::class)
-        public fun decodeTag24(
-            buffer: LongByteBuffer,
-            era: CardanoEra = CardanoEra.CONWAY,
-        ): KeepRaw<PlutusData> = KeepRaw.decodeTag24(buffer, era, codecFor(era))
-
-        /**
-         * Decodes a complete CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) embedded [PlutusData] payload from [buffer]
-         * under custom [config] and [maxMessageBytes], retaining the inner CBOR bytes in [KeepRaw].
-         *
-         * Advances `buffer.position()` to `buffer.limit()` on success and restores the cursor on failure.
-         * When [era] is [CardanoEra.CONWAY], indefinite-length outer Tag 24 byte strings are rejected.
-         *
-         * @param buffer Readable buffer containing a complete Tag 24 [PlutusData] item.
-         * @param config Custom CBOR decoder configuration.
-         * @param era Cardano era controlling Conway definite-length Tag 24 validation.
-         * @param maxMessageBytes Maximum permitted outer and inner payload length in bytes (must be `>= 0`).
-         * @return [KeepRaw] holding the decoded inner [PlutusData] and exact inner CBOR bytes.
-         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
-         * @throws CborException If [buffer] is malformed, has trailing bytes, is not a valid Tag 24 byte string for [era], exceeds [maxMessageBytes] or `Int.MAX_VALUE`, or violates Plutus CBOR constraints.
-         */
-        @JvmStatic
-        @JvmOverloads
-        @Throws(CborException::class)
-        public fun decodeTag24(
-            buffer: LongByteBuffer,
-            config: CborDecoderConfig,
-            era: CardanoEra = CardanoEra.CONWAY,
-            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
-        ): KeepRaw<PlutusData> = KeepRaw.decodeTag24(buffer, config, era, maxMessageBytes, codecFor(era))
-
-        /**
-         * Decodes the first CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) item from [bytes], ignoring trailing bytes
-         * and retaining the inner CBOR bytes in [KeepRaw].
-         *
-         * When [era] is [CardanoEra.CONWAY], indefinite-length (chunked) outer Tag 24 byte strings are rejected.
-         *
-         * @param bytes CBOR bytes starting with a Tag 24 [PlutusData] item.
-         * @param era Cardano era supplying decoder rules and Conway definite-length Tag 24 enforcement.
-         * @return [KeepRaw] holding the decoded inner [PlutusData] and exact inner CBOR bytes.
-         * @throws CborException If the leading item is malformed, is not a valid Tag 24 byte string for [era], exceeds limits, or violates Plutus CBOR constraints.
-         */
-        @JvmStatic
-        @JvmOverloads
-        @Throws(CborException::class)
-        public fun decodeFirstTag24(
-            bytes: ByteArray,
-            era: CardanoEra = CardanoEra.CONWAY,
-        ): KeepRaw<PlutusData> = KeepRaw.decodeFirstTag24(bytes, era, codecFor(era))
-
-        /**
-         * Decodes the first CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) item from [bytes] under custom [config]
-         * and [maxMessageBytes], ignoring trailing bytes and retaining the inner CBOR bytes in [KeepRaw].
-         *
-         * When [era] is [CardanoEra.CONWAY], indefinite-length (chunked) outer Tag 24 byte strings are rejected.
-         *
-         * @param bytes CBOR bytes starting with a Tag 24 [PlutusData] item.
-         * @param config Custom CBOR decoder configuration.
-         * @param era Cardano era controlling Conway definite-length Tag 24 validation.
-         * @param maxMessageBytes Maximum permitted outer and inner payload length in bytes (must be `>= 0`).
-         * @return [KeepRaw] holding the decoded inner [PlutusData] and exact inner CBOR bytes.
-         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
-         * @throws CborException If the leading item is malformed, is not a valid Tag 24 byte string for [era], exceeds [maxMessageBytes] or nesting depth, or violates Plutus CBOR constraints.
-         */
-        @JvmStatic
-        @JvmOverloads
-        @Throws(CborException::class)
-        public fun decodeFirstTag24(
-            bytes: ByteArray,
-            config: CborDecoderConfig,
-            era: CardanoEra = CardanoEra.CONWAY,
-            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
-        ): KeepRaw<PlutusData> = KeepRaw.decodeFirstTag24(bytes, config, era, maxMessageBytes, codecFor(era))
-
-        /**
-         * Decodes the first CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) item from [buffer], advancing `buffer.position()`
-         * past the consumed Tag 24 item and retaining the inner CBOR bytes in [KeepRaw].
-         *
-         * Restores `buffer.position()` on failure. When [era] is [CardanoEra.CONWAY], indefinite-length outer Tag 24
-         * byte strings are rejected.
-         *
-         * @param buffer Readable buffer starting with a Tag 24 [PlutusData] item.
-         * @param era Cardano era supplying decoder rules and Conway definite-length Tag 24 enforcement.
-         * @return [KeepRaw] holding the decoded inner [PlutusData] and exact inner CBOR bytes.
-         * @throws CborException If the leading item is malformed, is not a valid Tag 24 byte string for [era], exceeds limits, or violates Plutus CBOR constraints.
-         */
-        @JvmStatic
-        @JvmOverloads
-        @Throws(CborException::class)
-        public fun decodeFirstTag24(
-            buffer: LongByteBuffer,
-            era: CardanoEra = CardanoEra.CONWAY,
-        ): KeepRaw<PlutusData> = KeepRaw.decodeFirstTag24(buffer, era, codecFor(era))
-
-        /**
-         * Decodes the first CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) item from [buffer] under custom [config]
-         * and [maxMessageBytes], advancing `buffer.position()` past the consumed item and retaining the inner CBOR bytes in [KeepRaw].
-         *
-         * Restores `buffer.position()` on failure. When [era] is [CardanoEra.CONWAY], indefinite-length outer Tag 24
-         * byte strings are rejected.
-         *
-         * @param buffer Readable buffer starting with a Tag 24 [PlutusData] item.
-         * @param config Custom CBOR decoder configuration.
-         * @param era Cardano era controlling Conway definite-length Tag 24 validation.
-         * @param maxMessageBytes Maximum permitted outer and inner payload length in bytes (must be `>= 0`).
-         * @return [KeepRaw] holding the decoded inner [PlutusData] and exact inner CBOR bytes.
-         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
-         * @throws CborException If the leading item is malformed, is not a valid Tag 24 byte string for [era], exceeds [maxMessageBytes] or `Int.MAX_VALUE`, or violates Plutus CBOR constraints.
-         */
-        @JvmStatic
-        @JvmOverloads
-        @Throws(CborException::class)
-        public fun decodeFirstTag24(
-            buffer: LongByteBuffer,
-            config: CborDecoderConfig,
-            era: CardanoEra = CardanoEra.CONWAY,
-            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
-        ): KeepRaw<PlutusData> = KeepRaw.decodeFirstTag24(buffer, config, era, maxMessageBytes, codecFor(era))
-
-        /**
          * Reads the next [PlutusData] item from [parser] as a streaming token sequence without building
          * intermediate [CborDataItem] or [CborMap] trees.
          *
@@ -1800,6 +1796,288 @@ public sealed class PlutusData : Comparable<PlutusData> {
             return fromDataItemIterative(item, era)
         }
 
+        /**
+         * Streams a complete CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) item from [bytes] directly into
+         * [PlutusData] via [readFromBlocking], retaining the exact inner CBOR bytes in [KeepRaw].
+         *
+         * Preserves duplicate [Map] keys, wire entry order, and container wire forms across all eras.
+         * When [era] is [CardanoEra.CONWAY], indefinite-length (chunked) Tag 24 byte strings are rejected.
+         *
+         * @param bytes Complete CBOR bytes encoding a Tag 24 [PlutusData] item.
+         * @param era Cardano era supplying default decoder limits and Conway definite-length Tag 24 enforcement.
+         * @return [KeepRaw] holding the streamed [PlutusData] value and exact inner CBOR bytes.
+         * @throws CborException If [bytes] is malformed, has trailing bytes, is not a valid Tag 24 byte string for [era], exceeds limits, or violates Plutus CBOR rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeTag24(
+            bytes: ByteArray,
+            era: CardanoEra = CardanoEra.CONWAY,
+        ): KeepRaw<PlutusData> = decodeTag24(bytes, era.decoderConfig, era, era.decoderConfig.streamConstraints.maxDocumentBytes)
+
+        /**
+         * Streams a complete CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) item from [bytes] under custom [config]
+         * and [maxMessageBytes] via [readFromBlocking], retaining the inner CBOR bytes in [KeepRaw].
+         *
+         * @param bytes Complete CBOR bytes encoding a Tag 24 [PlutusData] item.
+         * @param config Custom CBOR decoder configuration.
+         * @param era Cardano era controlling Conway definite-length Tag 24 validation.
+         * @param maxMessageBytes Maximum permitted outer and inner payload length in bytes (must be `>= 0`).
+         * @return [KeepRaw] holding the streamed [PlutusData] value and exact inner CBOR bytes.
+         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
+         * @throws CborException If [bytes] is malformed, has trailing bytes, is not a valid Tag 24 byte string for [era], exceeds [maxMessageBytes], or violates Plutus CBOR rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeTag24(
+            bytes: ByteArray,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.CONWAY,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<PlutusData> {
+            requirePlutusEra(era)
+            val effectiveConfig = KeepRaw.constrainMaxMessageBytes(config, maxMessageBytes)
+            if (bytes.size.toLong() > maxMessageBytes) {
+                throw CborException("CBOR Tag 24 outer payload length (${bytes.size} bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+            }
+            val innerBytes = KeepRaw.unwrapTag24Bytes(bytes, effectiveConfig, era, maxMessageBytes, requireFullInput = true)
+            val innerConfig = KeepRaw.reduceNestingDepth(effectiveConfig, 1)
+            val decoded = decodeOwnedSlice(innerBytes, 0, innerBytes.size, innerConfig, era, maxMessageBytes)
+            return KeepRaw.trustedFromOwnedBytes(decoded, innerBytes)
+        }
+
+        /**
+         * Streams a complete CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) item from [buffer] via
+         * [readFromBlocking], advancing `buffer.position()` to `buffer.limit()` and retaining the inner CBOR bytes.
+         *
+         * Restores `buffer.position()` and `buffer.limit()` on failure.
+         *
+         * @param buffer Readable buffer containing a complete Tag 24 [PlutusData] item.
+         * @param era Cardano era supplying default decoder limits and Conway definite-length Tag 24 enforcement.
+         * @return [KeepRaw] holding the streamed [PlutusData] value and exact inner CBOR bytes.
+         * @throws CborException If [buffer] is malformed, has trailing bytes, is not a valid Tag 24 byte string for [era], exceeds limits, or violates Plutus CBOR rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeTag24(
+            buffer: LongByteBuffer,
+            era: CardanoEra = CardanoEra.CONWAY,
+        ): KeepRaw<PlutusData> = decodeTag24(buffer, era.decoderConfig, era, era.decoderConfig.streamConstraints.maxDocumentBytes)
+
+        /**
+         * Streams a complete CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) item from [buffer] under custom [config]
+         * and [maxMessageBytes] via [readFromBlocking], advancing `buffer.position()` to `buffer.limit()`.
+         *
+         * Restores `buffer.position()` and `buffer.limit()` on failure.
+         *
+         * @param buffer Readable buffer containing a complete Tag 24 [PlutusData] item.
+         * @param config Custom CBOR decoder configuration.
+         * @param era Cardano era controlling Conway definite-length Tag 24 validation.
+         * @param maxMessageBytes Maximum permitted outer and inner payload length in bytes (must be `>= 0`).
+         * @return [KeepRaw] holding the streamed [PlutusData] value and exact inner CBOR bytes.
+         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
+         * @throws CborException If [buffer] is malformed, has trailing bytes, is not a valid Tag 24 byte string for [era], exceeds [maxMessageBytes], or violates Plutus CBOR rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeTag24(
+            buffer: LongByteBuffer,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.CONWAY,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<PlutusData> {
+            requirePlutusEra(era)
+            val effectiveConfig = KeepRaw.constrainMaxMessageBytes(config, maxMessageBytes)
+            val startPos = buffer.position()
+            val oldLimit = buffer.limit()
+            try {
+                val innerBytes = KeepRaw.unwrapTag24Buffer(buffer, effectiveConfig, era, maxMessageBytes, requireFullInput = true)
+                val innerConfig = KeepRaw.reduceNestingDepth(effectiveConfig, 1)
+                val decoded = decodeOwnedSlice(innerBytes, 0, innerBytes.size, innerConfig, era, maxMessageBytes)
+                return KeepRaw.trustedFromOwnedBytes(decoded, innerBytes)
+            } catch (t: Throwable) {
+                buffer.limit(oldLimit)
+                buffer.position(startPos)
+                throw t
+            }
+        }
+
+        /**
+         * Streams the first CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) item from [bytes] via
+         * [readFromBlocking], ignoring trailing bytes and retaining the inner CBOR bytes in [KeepRaw].
+         *
+         * @param bytes CBOR bytes starting with a Tag 24 [PlutusData] item.
+         * @param era Cardano era supplying default decoder limits and Conway definite-length Tag 24 enforcement.
+         * @return [KeepRaw] holding the streamed [PlutusData] value and exact inner CBOR bytes.
+         * @throws CborException If the leading item is malformed, is not a valid Tag 24 byte string for [era], exceeds limits, or violates Plutus CBOR rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirstTag24(
+            bytes: ByteArray,
+            era: CardanoEra = CardanoEra.CONWAY,
+        ): KeepRaw<PlutusData> = decodeFirstTag24(bytes, era.decoderConfig, era, era.decoderConfig.streamConstraints.maxDocumentBytes)
+
+        /**
+         * Streams the first CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) item from [bytes] under custom [config]
+         * and [maxMessageBytes] via [readFromBlocking], ignoring trailing bytes.
+         *
+         * @param bytes CBOR bytes starting with a Tag 24 [PlutusData] item.
+         * @param config Custom CBOR decoder configuration.
+         * @param era Cardano era controlling Conway definite-length Tag 24 validation.
+         * @param maxMessageBytes Maximum permitted outer and inner payload length in bytes (must be `>= 0`).
+         * @return [KeepRaw] holding the streamed [PlutusData] value and exact inner CBOR bytes.
+         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
+         * @throws CborException If the leading item is malformed, is not a valid Tag 24 byte string for [era], exceeds [maxMessageBytes], or violates Plutus CBOR rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirstTag24(
+            bytes: ByteArray,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.CONWAY,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<PlutusData> {
+            requirePlutusEra(era)
+            val effectiveConfig = KeepRaw.constrainMaxMessageBytes(config, maxMessageBytes)
+            val innerBytes = KeepRaw.unwrapTag24Bytes(bytes, effectiveConfig, era, maxMessageBytes, requireFullInput = false)
+            val innerConfig = KeepRaw.reduceNestingDepth(effectiveConfig, 1)
+            val decoded = decodeOwnedSlice(innerBytes, 0, innerBytes.size, innerConfig, era, maxMessageBytes)
+            return KeepRaw.trustedFromOwnedBytes(decoded, innerBytes)
+        }
+
+        /**
+         * Streams the first CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) item from [buffer] via
+         * [readFromBlocking], advancing `buffer.position()` past the consumed item.
+         *
+         * Restores `buffer.position()` and `buffer.limit()` on failure.
+         *
+         * @param buffer Readable buffer starting with a Tag 24 [PlutusData] item.
+         * @param era Cardano era supplying default decoder limits and Conway definite-length Tag 24 enforcement.
+         * @return [KeepRaw] holding the streamed [PlutusData] value and exact inner CBOR bytes.
+         * @throws CborException If the leading item is malformed, is not a valid Tag 24 byte string for [era], exceeds limits, or violates Plutus CBOR rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirstTag24(
+            buffer: LongByteBuffer,
+            era: CardanoEra = CardanoEra.CONWAY,
+        ): KeepRaw<PlutusData> = decodeFirstTag24(buffer, era.decoderConfig, era, era.decoderConfig.streamConstraints.maxDocumentBytes)
+
+        /**
+         * Streams the first CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) item from [buffer] under custom [config]
+         * and [maxMessageBytes] via [readFromBlocking], advancing `buffer.position()` past the consumed item.
+         *
+         * Restores `buffer.position()` and `buffer.limit()` on failure.
+         *
+         * @param buffer Readable buffer starting with a Tag 24 [PlutusData] item.
+         * @param config Custom CBOR decoder configuration.
+         * @param era Cardano era controlling Conway definite-length Tag 24 validation.
+         * @param maxMessageBytes Maximum permitted outer and inner payload length in bytes (must be `>= 0`).
+         * @return [KeepRaw] holding the streamed [PlutusData] value and exact inner CBOR bytes.
+         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
+         * @throws CborException If the leading item is malformed, is not a valid Tag 24 byte string for [era], exceeds [maxMessageBytes], or violates Plutus CBOR rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirstTag24(
+            buffer: LongByteBuffer,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.CONWAY,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<PlutusData> {
+            requirePlutusEra(era)
+            val effectiveConfig = KeepRaw.constrainMaxMessageBytes(config, maxMessageBytes)
+            val startPos = buffer.position()
+            val oldLimit = buffer.limit()
+            try {
+                val innerBytes = KeepRaw.unwrapTag24Buffer(buffer, effectiveConfig, era, maxMessageBytes, requireFullInput = false)
+                val innerConfig = KeepRaw.reduceNestingDepth(effectiveConfig, 1)
+                val decoded = decodeOwnedSlice(innerBytes, 0, innerBytes.size, innerConfig, era, maxMessageBytes)
+                return KeepRaw.trustedFromOwnedBytes(decoded, innerBytes)
+            } catch (t: Throwable) {
+                buffer.limit(oldLimit)
+                buffer.position(startPos)
+                throw t
+            }
+        }
+
+        /**
+         * Streams a parsed CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) item directly into [PlutusData] via
+         * [readFromBlocking], retaining the exact inner CBOR bytes in [KeepRaw].
+         *
+         * @param item Parsed [CborByteString] tagged with [CborTag.ENCODED_CBOR].
+         * @param era Cardano era supplying default decoder limits and Conway definite-length Tag 24 enforcement.
+         * @return [KeepRaw] holding the streamed [PlutusData] value and exact inner CBOR bytes.
+         * @throws CborException If [item] is not a valid Tag 24 byte string for [era], exceeds limits, or violates Plutus CBOR rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeEmbeddedTag24(
+            item: CborDataItem,
+            era: CardanoEra = CardanoEra.CONWAY,
+        ): KeepRaw<PlutusData> = decodeEmbeddedTag24(item, era.decoderConfig, era, era.decoderConfig.streamConstraints.maxDocumentBytes)
+
+        /**
+         * Streams a parsed CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) item under custom [config] and
+         * [maxMessageBytes] via [readFromBlocking], retaining the inner CBOR bytes in [KeepRaw].
+         *
+         * @param item Parsed [CborByteString] tagged with [CborTag.ENCODED_CBOR].
+         * @param config Custom CBOR decoder configuration.
+         * @param era Cardano era controlling Conway definite-length Tag 24 validation.
+         * @param maxMessageBytes Maximum permitted embedded payload length in bytes (must be `>= 0`).
+         * @return [KeepRaw] holding the streamed [PlutusData] value and exact inner CBOR bytes.
+         * @throws IllegalArgumentException If [maxMessageBytes] is negative.
+         * @throws CborException If [item] is not a valid Tag 24 byte string for [era], exceeds [maxMessageBytes], or violates Plutus CBOR rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeEmbeddedTag24(
+            item: CborDataItem,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.CONWAY,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): KeepRaw<PlutusData> {
+            requirePlutusEra(era)
+            val effectiveConfig = KeepRaw.constrainMaxMessageBytes(config, maxMessageBytes)
+            val tag = item.tag
+            if (tag == null || tag.ulongValue != CborTag.ENCODED_CBOR.toULong() || tag.tag != null) {
+                throw CborException("Expected CBOR Tag 24 (#6.24) embedded CBOR byte string, got tag=$tag on ${item.majorType}")
+            }
+            val bstr =
+                item as? CborByteString
+                    ?: throw CborException("CBOR Tag 24 (#6.24) must wrap a byte string, got ${item.majorType}")
+            if (bstr.chunked && (era.requireDefiniteTag24Bytes || !effectiveConfig.allowIndefiniteLength)) {
+                throw CborException(
+                    if (era.requireDefiniteTag24Bytes) {
+                        "$era embedded CBOR (#6.24) requires a definite-length byte string"
+                    } else {
+                        "Indefinite-length CBOR Tag 24 (#6.24) byte string is not allowed when allowIndefiniteLength=false"
+                    },
+                )
+            }
+            val innerLen = bstr.byteLength
+            if (innerLen > maxMessageBytes) {
+                throw CborException("Embedded CBOR Tag 24 payload length ($innerLen bytes) exceeds maxMessageBytes ($maxMessageBytes)")
+            }
+            if (innerLen > kotlin.Int.MAX_VALUE.toLong()) {
+                throw CborException("KeepRaw retained slice length ($innerLen bytes) exceeds ByteArray capacity (${kotlin.Int.MAX_VALUE})")
+            }
+            val innerBytes = bstr.toByteArray()
+            val decoded = decodeOwnedSlice(innerBytes, 0, innerBytes.size, effectiveConfig, era, maxMessageBytes)
+            return KeepRaw.trustedFromOwnedBytes(decoded, innerBytes)
+        }
+
         @JvmSynthetic
         internal fun decodeOwnedSlice(
             bytes: ByteArray,
@@ -1842,6 +2120,16 @@ public sealed class PlutusData : Comparable<PlutusData> {
                 result
             }
         }
+
+        private val UNBOUNDED_PLUTUS_SLICE_CONFIG: CborDecoderConfig =
+            CborDecoderConfig(
+                duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_ALL,
+                allowIndefiniteLength = true,
+                validateBignumTags = false,
+                maxNestingDepth = kotlin.Int.MAX_VALUE,
+                mapKeyTracking = MapKeyTracking.NONE,
+                streamConstraints = CborStreamConstraints.UNBOUNDED,
+            )
 
         @JvmSynthetic
         internal fun plutusDecoderConfig(
@@ -4164,7 +4452,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
                     if (item.hasCachedHash()) {
                         packResolvedHash(item.rawCachedHash())
                     } else if (item.fields.isEmpty()) {
-                        packResolvedHash(item.storeCachedHash(31 * item.ulongAlternative.hashCode() + 1))
+                        packResolvedHash(item.storeCachedHash(31 * java.lang.Long.hashCode(item.rawAlternativeBits) + 1))
                     } else {
                         UNRESOLVED_HASH_PACKED
                     }
@@ -4231,7 +4519,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
                             if (current.hasCachedHash()) {
                                 current.rawCachedHash()
                             } else {
-                                val altHash = current.ulongAlternative.hashCode()
+                                val altHash = java.lang.Long.hashCode(current.rawAlternativeBits)
                                 val fields = current.fields
                                 var acc = 1
                                 var idx = 0

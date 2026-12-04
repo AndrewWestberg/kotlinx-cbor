@@ -219,7 +219,10 @@ public class technology/westberg/kotlinx/cbor/cardano/dsl/PlutusDataScope {
 	public fun bytes ([B)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Bytes;
 	public final fun constr (J)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
 	public fun constr (JLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
+	public final fun constr (Ljava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
+	public fun constr (Ljava/math/BigInteger;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
 	public static synthetic fun constr$default (Ltechnology/westberg/kotlinx/cbor/cardano/dsl/PlutusDataScope;JLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
+	public static synthetic fun constr$default (Ltechnology/westberg/kotlinx/cbor/cardano/dsl/PlutusDataScope;Ljava/math/BigInteger;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
 	public synthetic fun constr-4PLdz1A (JLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
 	public static synthetic fun constr-4PLdz1A$default (Ltechnology/westberg/kotlinx/cbor/cardano/dsl/PlutusDataScope;JLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
 	public fun hexBytes (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Bytes;
@@ -236,6 +239,7 @@ public final class technology/westberg/kotlinx/cbor/cardano/dsl/PlutusListBuilde
 	public fun bytes (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Bytes;
 	public fun bytes ([B)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Bytes;
 	public fun constr (JLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
+	public fun constr (Ljava/math/BigInteger;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
 	public synthetic fun constr-4PLdz1A (JLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
 	public fun hexBytes (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Bytes;
 	public fun int (I)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Int;

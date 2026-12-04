@@ -63,6 +63,7 @@ class CardanoPatchConformanceTest {
         fee: ULong = 200_000uL,
         lovelace: ULong = 2_000_000uL,
         taggedInputs: Boolean = true,
+        mapOutput: Boolean = true,
         extraFields: Map<Long, CborDataItem> = emptyMap(),
     ): CborMap {
         val txIn = CardanoTxInput(hash32A, 0).toDataItem()
@@ -72,17 +73,26 @@ class CardanoPatchConformanceTest {
             } else {
                 CborArray(mutableListOf(txIn))
             }
-        val outputMap =
-            CborMap(
-                linkedMapOf<CborDataItem, CborDataItem>(
-                    CborInteger(0) to cborBytes(addrBytes),
-                    CborInteger(1) to CborInteger(BigInteger(1, u64BigEndian(lovelace))),
-                ),
-            )
+        val outputItem: CborDataItem =
+            if (mapOutput) {
+                CborMap(
+                    linkedMapOf<CborDataItem, CborDataItem>(
+                        CborInteger(0) to cborBytes(addrBytes),
+                        CborInteger(1) to CborInteger(BigInteger(1, u64BigEndian(lovelace))),
+                    ),
+                )
+            } else {
+                CborArray(
+                    mutableListOf<CborDataItem>(
+                        cborBytes(addrBytes),
+                        CborInteger(BigInteger(1, u64BigEndian(lovelace))),
+                    ),
+                )
+            }
         val entries =
             linkedMapOf<CborDataItem, CborDataItem>(
                 CborInteger(0) to inputsItem,
-                CborInteger(1) to CborArray(mutableListOf(outputMap)),
+                CborInteger(1) to CborArray(mutableListOf(outputItem)),
                 CborInteger(2) to CborInteger(BigInteger(1, u64BigEndian(fee))),
             )
         for ((k, v) in extraFields) {
@@ -201,11 +211,11 @@ class CardanoPatchConformanceTest {
                     mapOf(
                         14L to CborArray(mutableListOf(CardanoCredential.KeyHash(hash28A).toDataItem()), tag = CborTag(CborSet.SET_TAG)),
                         23L to CborArray(mutableListOf(subTx)),
-                        25L to CborMap(linkedMapOf<CborDataItem, CborDataItem>(cborBytes(ByteArray(29) { 9 }) to CborInteger(500L))),
+                        25L to CborMap(linkedMapOf<CborDataItem, CborDataItem>(cborBytes(ByteArray(29) { if (it == 0) 0xe1.toByte() else 9 }) to CborInteger(500L))),
                         26L to
                             CborMap(
                                 linkedMapOf<CborDataItem, CborDataItem>(
-                                    cborBytes(ByteArray(29) { 9 }) to CborArray(mutableListOf(CborInteger(100L), CborSimpleValue.NULL)),
+                                    cborBytes(ByteArray(29) { if (it == 0) 0xe1.toByte() else 9 }) to CborArray(mutableListOf(CborInteger(100L), CborSimpleValue.NULL)),
                                 ),
                             ),
                     ),
@@ -478,6 +488,7 @@ class CardanoPatchConformanceTest {
         val bodyUntagged =
             sampleTxBodyMap(
                 taggedInputs = false,
+                mapOutput = false,
                 extraFields =
                     mapOf(
                         13L to CborArray(mutableListOf(CardanoTxInput(hash32B, 2).toDataItem())),
@@ -898,24 +909,62 @@ class CardanoPatchConformanceTest {
             )
         }
 
+        val mintMap =
+            CborMap(
+                linkedMapOf<CborDataItem, CborDataItem>(
+                    cborBytes(hash28A) to
+                        CborMap(
+                            linkedMapOf<CborDataItem, CborDataItem>(
+                                cborBytes("HOSKY".encodeToByteArray()) to CborInteger(Long.MAX_VALUE),
+                            ),
+                        ),
+                ),
+            )
+
         // CardanoTxBody retaining keys 4, 5, 6, 7, 9, 15, 16, 17, 19, 20 and ULong.MAX_VALUE uint64 fields
         val unmodeledEntries =
             mapOf<Long, CborDataItem>(
                 3L to maxCoinItem, // ttl = 2^64 - 1
                 4L to CborArray(mutableListOf(CborArray(mutableListOf(CborInteger(0L), CardanoCredential.KeyHash(hash28A).toDataItem())))),
-                5L to CborMap(linkedMapOf<CborDataItem, CborDataItem>(cborBytes(ByteArray(29) { 1 }) to CborInteger(500L))),
+                5L to CborMap(linkedMapOf<CborDataItem, CborDataItem>(cborBytes(ByteArray(29) { if (it == 0) 0xe1.toByte() else 1 }) to CborInteger(500L))),
                 6L to CborArray(mutableListOf(CborMap(), CborInteger(100L))),
                 7L to cborBytes(hash32A),
                 8L to maxCoinItem, // validity_interval_start = 2^64 - 1
-                9L to multiAssetMap,
+                9L to mintMap,
                 15L to CborInteger(1L),
                 16L to mapMultiAssetOutItem,
                 17L to maxCoinItem,
-                19L to CborMap(linkedMapOf<CborDataItem, CborDataItem>(CborInteger(0L) to CborMap())),
+                19L to
+                    CborMap(
+                        linkedMapOf<CborDataItem, CborDataItem>(
+                            CborArray(mutableListOf(CborInteger(0L), cborBytes(hash28A))) to
+                                CborMap(
+                                    linkedMapOf<CborDataItem, CborDataItem>(
+                                        CborArray(mutableListOf(cborBytes(hash32A), CborInteger(0L))) to
+                                            CborArray(mutableListOf(CborInteger(1L), CborSimpleValue.NULL)),
+                                    ),
+                                ),
+                        ),
+                    ),
                 20L to
                     CborArray(
                         mutableListOf(
-                            CborArray(mutableListOf(CborInteger(0L), CborInteger(1L), UnitInterval.of(1L, 2L).toDataItem())),
+                            CborArray(
+                                mutableListOf(
+                                    CborInteger(0L),
+                                    cborBytes(ByteArray(29) { if (it == 0) 0xe1.toByte() else 2 }),
+                                    CborArray(
+                                        mutableListOf(
+                                            CborInteger(4L),
+                                            CborSimpleValue.NULL,
+                                            CborArray(mutableListOf(), tag = CborTag(CborSet.SET_TAG)),
+                                            CborMap(),
+                                            UnitInterval.of(1L, 2L).toDataItem(),
+                                        ),
+                                    ),
+                                    CborArray(mutableListOf(CborTextString("https://gov"), cborBytes(hash32A))),
+                                ),
+                            ),
                         ),
                     ),
                 21L to maxCoinItem,
@@ -950,7 +999,7 @@ class CardanoPatchConformanceTest {
             assertTrue(key in body.rawFields, "Expected CardanoTxBody.rawFields to retain key $key")
             assertEquals(unmodeledEntries.getValue(key), body.rawFields[key], "Mismatch on rawFields[$key]")
         }
-        assertEquals(multiAssetMap, body.rawFields[9L])
+        assertEquals(mintMap, body.rawFields[9L])
 
         // Full uint32 input index and full 2^64 - 1 ULong/BigInteger preservation across outputs, txBody, native scripts, and DijkstraSubTxBody
         assertEquals(0xffff_ffffuL, body.inputs.single().indexU64)
@@ -984,7 +1033,7 @@ class CardanoPatchConformanceTest {
                         CborInteger(1) to CborArray(mutableListOf(mapMultiAssetOutItem)),
                         CborInteger(3) to maxCoinItem,
                         CborInteger(8) to maxCoinItem,
-                        CborInteger(9) to multiAssetMap,
+                        CborInteger(9) to mintMap,
                         CborInteger(21) to maxCoinItem,
                         CborInteger(22) to maxCoinItem,
                     ),
@@ -994,6 +1043,6 @@ class CardanoPatchConformanceTest {
         assertEquals(ULong.MAX_VALUE, subBodyMax.validityIntervalStartU64)
         assertEquals(ULong.MAX_VALUE, subBodyMax.currentTreasuryValueU64)
         assertEquals(ULong.MAX_VALUE, subBodyMax.treasuryDonationU64)
-        assertEquals(multiAssetMap, subBodyMax.rawFields[9L])
+        assertEquals(mintMap, subBodyMax.rawFields[9L])
     }
 }
