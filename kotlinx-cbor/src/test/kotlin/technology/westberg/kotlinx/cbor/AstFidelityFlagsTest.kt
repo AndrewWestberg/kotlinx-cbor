@@ -1,14 +1,14 @@
 package technology.westberg.kotlinx.cbor
 
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer
-import technology.westberg.kotlinx.cbor.io.CborByteArrayOutputPipe
 import technology.westberg.kotlinx.cbor.model.CborArray
 import technology.westberg.kotlinx.cbor.model.CborBignum
 import technology.westberg.kotlinx.cbor.model.CborByteString
 import technology.westberg.kotlinx.cbor.model.CborDataItem
 import technology.westberg.kotlinx.cbor.model.CborInteger
 import technology.westberg.kotlinx.cbor.model.CborMap
+import java.io.ByteArrayOutputStream
 import java.math.BigInteger
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -18,19 +18,49 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class AstFidelityFlagsTest {
+    private suspend fun encodeViaPipe(
+        item: CborDataItem,
+        config: CborEncoderConfig,
+    ): ByteArray {
+        val pipe = CborBytePipe(64)
+        val out = ByteArrayOutputStream()
+        kotlinx.coroutines.coroutineScope {
+            val writer =
+                launch {
+                    CborGenerator(pipe, config = config, closePipeOnClose = true).use { gen ->
+                        gen.writeDataItem(item)
+                    }
+                }
+            val buf = ByteArray(64)
+            while (true) {
+                val n = pipe.readAvailable(buf)
+                if (n < 0) break
+                out.write(buf, 0, n)
+            }
+            writer.join()
+        }
+        return out.toByteArray()
+    }
+
     @Test
     fun `preserveChunkedFraming on CborByteString and CborBignum bypasses canonical unchunking and bignum collapse`(): Unit =
         runBlocking {
             val c0 = ByteArray(64) { (it + 1).toByte() }
             val c1 = byteArrayOf(0x7f)
-            val defaultChunked = CborByteString.chunked(c0, c1)
+            val defaultChunked =
+                CborByteString(
+                    chunked = true,
+                    chunks = mutableListOf(CborByteString(c0), CborByteString(c1)),
+                )
+            assertTrue(defaultChunked.chunked)
             assertFalse(defaultChunked.preserveChunkedFraming)
 
             val preservedChunked =
-                CborByteString.chunked(
-                    listOf(LongByteBuffer.wrap(c0), LongByteBuffer.wrap(c1)),
+                CborByteString(
+                    chunks = mutableListOf(CborByteString(c0), CborByteString(c1)),
                     preserveChunkedFraming = true,
                 )
+            assertTrue(preservedChunked.chunked)
             assertTrue(preservedChunked.preserveChunkedFraming)
 
             val expectedChunkedBytes =
@@ -54,23 +84,27 @@ class AstFidelityFlagsTest {
                 assertContentEquals(expectedChunkedBytes, cbor.encodeToByteArray(preservedChunked))
             }
             for (cfg in listOf(CborEncoderConfig.CORE_DETERMINISTIC, CborEncoderConfig.LENGTH_FIRST_CANONICAL)) {
-                val syncPipe = CborByteArrayOutputPipe()
-                CborGenerator.create(syncPipe, cfg).use { gen ->
-                    gen.writeDataItemBlocking(preservedChunked)
-                }
-                assertContentEquals(expectedChunkedBytes, syncPipe.toByteArray())
+                val syncBytes =
+                    CborGenerator.toByteArray(cfg) {
+                        writeDataItemBlocking(preservedChunked)
+                    }
+                assertContentEquals(expectedChunkedBytes, syncBytes)
 
-                val suspendPipe = CborByteArrayOutputPipe()
-                CborGenerator.create(suspendPipe, cfg).use { gen ->
-                    gen.writeDataItem(preservedChunked)
-                }
-                assertContentEquals(expectedChunkedBytes, suspendPipe.toByteArray())
+                val suspendSyncTarget =
+                    CborGenerator(config = cfg).use { gen ->
+                        gen.writeDataItem(preservedChunked)
+                        gen.toByteArray()
+                    }
+                assertContentEquals(expectedChunkedBytes, suspendSyncTarget)
+
+                val suspendPipeBytes = encodeViaPipe(preservedChunked, cfg)
+                assertContentEquals(expectedChunkedBytes, suspendPipeBytes)
             }
 
             // CborBignum.encodeChunked with preserveChunkedFraming bypasses definiteLengthsOnly AND normalizeBignums
             val big70Mag = ByteArray(70) { ((it % 250) + 1).toByte() }
             val big70 = BigInteger(1, big70Mag)
-            val bignumPreserved = CborBignum.encodeChunked(big70, maxChunkBytes = 64, preserveChunkedFraming = true)
+            val bignumPreserved = CborBignum.encodeChunked(big70, maxChunkBytes = 64, preserveChunkedFraming = true) as CborByteString
             assertTrue(bignumPreserved.preserveChunkedFraming)
 
             val encodedBignumCanonical = Cbor.LENGTH_FIRST_CANONICAL.encodeToByteArray(bignumPreserved)
@@ -78,10 +112,19 @@ class AstFidelityFlagsTest {
             assertEquals(0x5f.toByte(), encodedBignumCanonical[1])
             assertEquals(0xff.toByte(), encodedBignumCanonical.last())
 
-            val smallBignumPreserved = CborBignum.encodeChunked(BigInteger.valueOf(42L), maxChunkBytes = 64, preserveChunkedFraming = true)
+            // Even a chunked bignum whose value fits in 64-bit integer range retains its chunked Tag 2 framing when opted in
+            val smallBignumPreserved =
+                CborBignum.encodeChunked(
+                    BigInteger.valueOf(0x0102L),
+                    maxChunkBytes = 1,
+                    preferBasicInteger = false,
+                    preserveChunkedFraming = true,
+                )
             val encodedSmallBignum = Cbor.CORE_DETERMINISTIC.encodeToByteArray(smallBignumPreserved)
-            // Retains Tag 2 instead of collapsing to major type 0 integer 42!
-            assertContentEquals(byteArrayOf(0xc2.toByte(), 0x41, 42), encodedSmallBignum)
+            assertContentEquals(
+                byteArrayOf(0xc2.toByte(), 0x5f, 0x41, 0x01, 0x41, 0x02, 0xff.toByte()),
+                encodedSmallBignum,
+            )
         }
 
     @Test
@@ -94,15 +137,15 @@ class AstFidelityFlagsTest {
                     CborInteger(10) to CborInteger(3),
                 )
 
-            val defaultFromEntries = CborMap.fromEntries(entries, canonical = false)
+            val defaultFromEntries = CborMap.fromEntries(entries, preserveEntryOrder = true)
             assertFalse(defaultFromEntries.allowDuplicateKeys)
             assertTrue(defaultFromEntries.preserveEntryOrder)
             assertFailsWith<CborException> {
                 Cbor.LENGTH_FIRST_CANONICAL.encodeToByteArray(defaultFromEntries)
             }
 
-            // Canonical map cannot bypass duplicate rejection even if allowDuplicateKeys = true
-            val canonicalDup = CborMap.fromEntries(entries, canonical = true, allowDuplicateKeys = true)
+            // Canonical map (preserveEntryOrder = false) cannot bypass duplicate rejection even if allowDuplicateKeys = true
+            val canonicalDup = CborMap.fromEntries(entries, preserveEntryOrder = false, allowDuplicateKeys = true)
             assertFalse(canonicalDup.preserveEntryOrder)
             assertTrue(canonicalDup.allowDuplicateKeys)
             assertFailsWith<CborException> {
@@ -110,7 +153,7 @@ class AstFidelityFlagsTest {
             }
 
             // Opt-in preserveEntryOrder = true + allowDuplicateKeys = true retains duplicate keys and order
-            val fidelityMap = CborMap.fromEntries(entries, canonical = false, allowDuplicateKeys = true)
+            val fidelityMap = CborMap.fromEntries(entries, preserveEntryOrder = true, allowDuplicateKeys = true)
             assertTrue(fidelityMap.preserveEntryOrder)
             assertTrue(fidelityMap.allowDuplicateKeys)
             val expectedBytes = byteArrayOf(0xa3.toByte(), 0x0a, 0x01, 0x02, 0x02, 0x0a, 0x03)
@@ -129,17 +172,14 @@ class AstFidelityFlagsTest {
                 )
             val syncBytes = Cbor.LENGTH_FIRST_CANONICAL.encodeToByteArray(outerCanonical)
 
-            val genPipe = CborByteArrayOutputPipe()
-            CborGenerator.create(genPipe, CborEncoderConfig.LENGTH_FIRST_CANONICAL).use { gen ->
-                gen.writeDataItemBlocking(outerCanonical)
-            }
-            assertContentEquals(syncBytes, genPipe.toByteArray())
+            val genBytes =
+                CborGenerator.toByteArray(CborEncoderConfig.LENGTH_FIRST_CANONICAL) {
+                    writeDataItemBlocking(outerCanonical)
+                }
+            assertContentEquals(syncBytes, genBytes)
 
-            val suspendPipe = CborByteArrayOutputPipe()
-            CborGenerator.create(suspendPipe, CborEncoderConfig.LENGTH_FIRST_CANONICAL).use { gen ->
-                gen.writeDataItem(outerCanonical)
-            }
-            assertContentEquals(syncBytes, suspendPipe.toByteArray())
+            val suspendPipeBytes = encodeViaPipe(outerCanonical, CborEncoderConfig.LENGTH_FIRST_CANONICAL)
+            assertContentEquals(syncBytes, suspendPipeBytes)
 
             val decodedKeepAll =
                 Cbor.decodeFull(

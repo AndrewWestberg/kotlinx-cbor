@@ -72,9 +72,15 @@ class CardanoConstraintsAndPlutusStreamingTest {
             )
 
         for (indefLists in listOf(false, true)) {
-            // 1. encodeToByteArray + decode across all CardanoEras
+            // 1. encodeToByteArray + decode across Plutus-supporting CardanoEras (and rejected pre-Alonzo)
             val wire = datumWithDuplicates.encodeToByteArray(indefiniteNonEmptyLists = indefLists)
             for (era in CardanoEra.entries) {
+                if (!era.supportsPlutus) {
+                    assertFailsWith<CborException>("Expected pre-Alonzo rejection in $era") {
+                        PlutusData.decode(wire, era)
+                    }
+                    continue
+                }
                 val decoded = PlutusData.decode(wire, era)
                 assertEquals(datumWithDuplicates, decoded, "Round-trip failed for $era (indef=$indefLists)")
                 val topMap = decoded.let { (it as PlutusData.Constr).fields[0] as PlutusData.Map }
