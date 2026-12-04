@@ -11,6 +11,9 @@ internal fun containerHashCode(root: CborDataItem): Int {
             var h = 1
             for (i in 0 until arr.size) {
                 val c = arr[i]
+                if (c.canPropagateInvalidation()) {
+                    c.addCachedParent(root)
+                }
                 if (c is CborArray || c is CborMap) {
                     allScalars = false
                     break
@@ -18,7 +21,10 @@ internal fun containerHashCode(root: CborDataItem): Int {
                 h = 31 * h + c.hashCode()
             }
             if (allScalars) {
-                return 31 * root.headerHashCode() + h
+                val computed = 31 * root.headerHashCode() + h
+                root.cachedHash = computed
+                root.hasCachedHash = true
+                return computed
             }
         }
     } else if (root is CborMap) {
@@ -683,12 +689,14 @@ private fun cachedHashMismatch(
 ): Boolean {
     val hashA =
         when (a) {
+            is CborByteString -> if (a.hasCachedHash) a.cachedHash else return false
             is CborArray -> if (a.hasCachedHash) a.cachedHash else return false
             is CborMap -> if (a.hasCachedHash) a.cachedHash else return false
             else -> return false
         }
     val hashB =
         when (b) {
+            is CborByteString -> if (b.hasCachedHash) b.cachedHash else return false
             is CborArray -> if (b.hasCachedHash) b.cachedHash else return false
             is CborMap -> if (b.hasCachedHash) b.cachedHash else return false
             else -> return false

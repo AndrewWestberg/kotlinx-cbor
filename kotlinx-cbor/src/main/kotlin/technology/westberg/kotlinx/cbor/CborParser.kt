@@ -191,7 +191,7 @@ public class CborParser private constructor(
     private var activeFrameKeyCaptures: Int = 0
     private var activeComplexSpoolCaptures: Int = 0
     private var activeFullMapFrames: Int = 0
-    private var sharedComplexKeySpool: ByteSpool? = null
+    private var sharedComplexKeyPool: KeySlabPool? = null
     private var activeSemanticHashers: Int = 0
     private val parserSemanticHasher = SemanticKeyHasher()
     private var activeStringKeyFrame: ParserFrame? = null
@@ -775,7 +775,9 @@ public class CborParser private constructor(
             if (pendingTagRawSpool.size != 0) {
                 pendingTagRawSpool.reset()
             }
-            if (initial != 0xff && parentMajor == 5) {
+            if (initial != 0xff && parentMajor == 5 &&
+                (!suppressMapKeyStateForTreeBuild || parentIdx < activeTreeBuildBaseDepth)
+            ) {
                 onItemStartingInParent(tokenStartOffset, initial)
             }
         }
@@ -895,7 +897,9 @@ public class CborParser private constructor(
             currentItemStartOffset = tokenStartOffset
             currentItemWindowStart = windowPos
             pendingTagRawSpool.reset()
-            if (initial != 0xff && parentMajor == 5) {
+            if (initial != 0xff && parentMajor == 5 &&
+                (!suppressMapKeyStateForTreeBuild || parentIdx < activeTreeBuildBaseDepth)
+            ) {
                 onItemStartingInParent(tokenStartOffset, initial)
             }
         }
@@ -1044,7 +1048,9 @@ public class CborParser private constructor(
             currentItemStartOffset = tokenStartOffset
             currentItemWindowStart = windowPos
             pendingTagRawSpool.reset()
-            if (initialPeek != 0xff && parentMajor == 5) {
+            if (initialPeek != 0xff && parentMajor == 5 &&
+                (!suppressMapKeyStateForTreeBuild || parentIdx < activeTreeBuildBaseDepth)
+            ) {
                 onItemStartingInParent(tokenStartOffset, initialPeek)
             }
         }
@@ -1282,6 +1288,14 @@ public class CborParser private constructor(
             if (nextTagDepth > effectiveMaxDepth) {
                 fail("CBOR tag nesting depth exceeds maxNestingDepth ($effectiveMaxDepth)", tokenStartOffset, initial)
             }
+            if (pendingTagDepth == 1 && parentMajor == 5 && !stackInValue[parentIdx] &&
+                (!suppressMapKeyStateForTreeBuild || parentIdx < activeTreeBuildBaseDepth)
+            ) {
+                val parent = frameAt(parentIdx)
+                if (parent.isPendingSingleTagKey) {
+                    promotePendingSingleTagToComplex(parent, innermostPendingTag)
+                }
+            }
             val uTag = arg.toULong()
             pushPendingTag(uTag)
             pendingTagRawSpool.append(currentHeaderBytes, 0, currentHeaderLen)
@@ -1317,15 +1331,19 @@ public class CborParser private constructor(
                 currentLength = -1L
                 isCurrentIndefinite = false
                 currentToken = CborTokenType.UNSIGNED_INTEGER
-                if (!hadTags && parentMajor == 5 && !stackInValue[parentIdx] &&
+                if ((!hadTags || itemTagCount == 1) && parentMajor == 5 && !stackInValue[parentIdx] &&
                     (!suppressMapKeyStateForTreeBuild || parentIdx < activeTreeBuildBaseDepth)
                 ) {
                     val parent = frameAt(parentIdx)
-                    if (uArg <= Long.MAX_VALUE.toULong()) {
-                        parent.hasFieldId = true
-                        parent.fieldIdValue = uArg.toLong()
+                    if (!hadTags) {
+                        if (uArg <= Long.MAX_VALUE.toULong()) {
+                            parent.hasFieldId = true
+                            parent.fieldIdValue = uArg.toLong()
+                        }
+                        parent.setScalarKey(KEY_UINT, uArg.toLong(), uArg.toLong(), false, 0L)
+                    } else if (parent.isPendingSingleTagKey) {
+                        parent.setScalarKey(KEY_UINT, uArg.toLong(), uArg.toLong(), true, innerTag.toLong())
                     }
-                    parent.setScalarKey(KEY_UINT, uArg.toLong(), uArg.toLong())
                 }
                 if (activeSemanticHashers > 0) {
                     notifySemanticScalar(0, uArg)
@@ -1339,15 +1357,19 @@ public class CborParser private constructor(
                 currentLength = -1L
                 isCurrentIndefinite = false
                 currentToken = CborTokenType.NEGATIVE_INTEGER
-                if (!hadTags && parentMajor == 5 && !stackInValue[parentIdx] &&
+                if ((!hadTags || itemTagCount == 1) && parentMajor == 5 && !stackInValue[parentIdx] &&
                     (!suppressMapKeyStateForTreeBuild || parentIdx < activeTreeBuildBaseDepth)
                 ) {
                     val parent = frameAt(parentIdx)
-                    if (uArg <= Long.MAX_VALUE.toULong()) {
-                        parent.hasFieldId = true
-                        parent.fieldIdValue = uArg.toLong().inv()
+                    if (!hadTags) {
+                        if (uArg <= Long.MAX_VALUE.toULong()) {
+                            parent.hasFieldId = true
+                            parent.fieldIdValue = uArg.toLong().inv()
+                        }
+                        parent.setScalarKey(KEY_NINT, uArg.toLong(), uArg.toLong(), false, 0L)
+                    } else if (parent.isPendingSingleTagKey) {
+                        parent.setScalarKey(KEY_NINT, uArg.toLong(), uArg.toLong(), true, innerTag.toLong())
                     }
-                    parent.setScalarKey(KEY_NINT, uArg.toLong(), uArg.toLong())
                 }
                 if (activeSemanticHashers > 0) {
                     notifySemanticScalar(1, uArg)
@@ -1370,6 +1392,20 @@ public class CborParser private constructor(
                         (innerTag == 2uL || innerTag == 3uL)
                     ) {
                         fail("Non-preferred indefinite-length byte string in bignum tag $innerTag", tokenStartOffset, initial)
+                    }
+                    if (hadTags && itemTagCount == 1 && parentMajor == 5 && !stackInValue[parentIdx] &&
+                        (!suppressMapKeyStateForTreeBuild || parentIdx < activeTreeBuildBaseDepth)
+                    ) {
+                        val parent = frameAt(parentIdx)
+                        if (parent.isPendingSingleTagKey) {
+                            parent.beginStringKey(
+                                major = major,
+                                indefinite = true,
+                                hasSingleTag = true,
+                                singleTag = innerTag.toLong(),
+                            )
+                            activeStringKeyFrame = parent
+                        }
                     }
                     val bignumTag = 0uL
                     val semMark = if (activeSemanticHashers > 0) parserSemanticHasher.currentStackDepth() else 0
@@ -1470,10 +1506,24 @@ public class CborParser private constructor(
                     }
                 }
 
-                if (!hadTags && parentMajor == 5 && !stackInValue[parentIdx] &&
+                if (parentMajor == 5 && !stackInValue[parentIdx] &&
                     (!suppressMapKeyStateForTreeBuild || parentIdx < activeTreeBuildBaseDepth)
                 ) {
-                    frameAt(parentIdx).setDefiniteStringKeyDeclaredLen(arg)
+                    if (!hadTags) {
+                        frameAt(parentIdx).setDefiniteStringKeyDeclaredLen(arg)
+                    } else if (itemTagCount == 1) {
+                        val parent = frameAt(parentIdx)
+                        if (parent.isPendingSingleTagKey) {
+                            parent.beginStringKey(
+                                major = major,
+                                indefinite = false,
+                                hasSingleTag = true,
+                                singleTag = innerTag.toLong(),
+                            )
+                            parent.setDefiniteStringKeyDeclaredLen(arg)
+                            activeStringKeyFrame = parent
+                        }
+                    }
                 }
                 if (activeSemanticHashers > 0) {
                     notifySemanticStartDefiniteString(major)
@@ -1504,6 +1554,14 @@ public class CborParser private constructor(
                         tokenStartOffset,
                         initial,
                     )
+                }
+                if (hadTags && itemTagCount == 1 && parentMajor == 5 && !stackInValue[parentIdx] &&
+                    (!suppressMapKeyStateForTreeBuild || parentIdx < activeTreeBuildBaseDepth)
+                ) {
+                    val parent = frameAt(parentIdx)
+                    if (parent.isPendingSingleTagKey) {
+                        promotePendingSingleTagToComplex(parent, innerTag)
+                    }
                 }
                 val semMark = if (activeSemanticHashers > 0) parserSemanticHasher.currentStackDepth() else 0
                 if (activeSemanticHashers > 0) {
@@ -1555,10 +1613,19 @@ public class CborParser private constructor(
                         currentLength = -1L
                         isCurrentIndefinite = false
                         currentToken = CborTokenType.SIMPLE_VALUE
-                        if (!hadTags && parentMajor == 5 && !stackInValue[parentIdx] &&
+                        if ((!hadTags || itemTagCount == 1) && parentMajor == 5 && !stackInValue[parentIdx] &&
                             (!suppressMapKeyStateForTreeBuild || parentIdx < activeTreeBuildBaseDepth)
                         ) {
-                            frameAt(parentIdx).setScalarKey(KEY_SIMPLE, uArg.toLong(), (uArg and 0xffuL).toLong())
+                            val parent = frameAt(parentIdx)
+                            if (!hadTags || parent.isPendingSingleTagKey) {
+                                parent.setScalarKey(
+                                    KEY_SIMPLE,
+                                    uArg.toLong(),
+                                    (uArg and 0xffuL).toLong(),
+                                    hadTags,
+                                    if (hadTags) innerTag.toLong() else 0L,
+                                )
+                            }
                         }
                         if (activeSemanticHashers > 0) {
                             notifySemanticScalar(6, uArg)
@@ -1579,10 +1646,19 @@ public class CborParser private constructor(
                         currentLength = -1L
                         isCurrentIndefinite = false
                         currentToken = CborTokenType.SIMPLE_VALUE
-                        if (!hadTags && parentMajor == 5 && !stackInValue[parentIdx] &&
+                        if ((!hadTags || itemTagCount == 1) && parentMajor == 5 && !stackInValue[parentIdx] &&
                             (!suppressMapKeyStateForTreeBuild || parentIdx < activeTreeBuildBaseDepth)
                         ) {
-                            frameAt(parentIdx).setScalarKey(KEY_SIMPLE, uArg.toLong(), (uArg and 0xffuL).toLong())
+                            val parent = frameAt(parentIdx)
+                            if (!hadTags || parent.isPendingSingleTagKey) {
+                                parent.setScalarKey(
+                                    KEY_SIMPLE,
+                                    uArg.toLong(),
+                                    (uArg and 0xffuL).toLong(),
+                                    hadTags,
+                                    if (hadTags) innerTag.toLong() else 0L,
+                                )
+                            }
                         }
                         if (activeSemanticHashers > 0) {
                             notifySemanticScalar(6, uArg)
@@ -1606,11 +1682,20 @@ public class CborParser private constructor(
                         currentLength = -1L
                         isCurrentIndefinite = false
                         currentToken = CborTokenType.FLOAT
-                        if (!hadTags && parentMajor == 5 && !stackInValue[parentIdx] &&
+                        if ((!hadTags || itemTagCount == 1) && parentMajor == 5 && !stackInValue[parentIdx] &&
                             (!suppressMapKeyStateForTreeBuild || parentIdx < activeTreeBuildBaseDepth)
                         ) {
-                            val raw = v.toRawBits()
-                            frameAt(parentIdx).setScalarKey(KEY_FLOAT, raw, if (v == 0.0) 0L else raw)
+                            val parent = frameAt(parentIdx)
+                            if (!hadTags || parent.isPendingSingleTagKey) {
+                                val raw = v.toRawBits()
+                                parent.setScalarKey(
+                                    KEY_FLOAT,
+                                    raw,
+                                    if (v == 0.0) 0L else raw,
+                                    hadTags,
+                                    if (hadTags) innerTag.toLong() else 0L,
+                                )
+                            }
                         }
                         if (activeSemanticHashers > 0) {
                             notifySemanticFloat(v)
@@ -1636,11 +1721,20 @@ public class CborParser private constructor(
                         currentLength = -1L
                         isCurrentIndefinite = false
                         currentToken = CborTokenType.FLOAT
-                        if (!hadTags && parentMajor == 5 && !stackInValue[parentIdx] &&
+                        if ((!hadTags || itemTagCount == 1) && parentMajor == 5 && !stackInValue[parentIdx] &&
                             (!suppressMapKeyStateForTreeBuild || parentIdx < activeTreeBuildBaseDepth)
                         ) {
-                            val raw = v.toRawBits()
-                            frameAt(parentIdx).setScalarKey(KEY_FLOAT, raw, if (v == 0.0) 0L else raw)
+                            val parent = frameAt(parentIdx)
+                            if (!hadTags || parent.isPendingSingleTagKey) {
+                                val raw = v.toRawBits()
+                                parent.setScalarKey(
+                                    KEY_FLOAT,
+                                    raw,
+                                    if (v == 0.0) 0L else raw,
+                                    hadTags,
+                                    if (hadTags) innerTag.toLong() else 0L,
+                                )
+                            }
                         }
                         if (activeSemanticHashers > 0) {
                             notifySemanticFloat(v)
@@ -1666,11 +1760,20 @@ public class CborParser private constructor(
                         currentLength = -1L
                         isCurrentIndefinite = false
                         currentToken = CborTokenType.FLOAT
-                        if (!hadTags && parentMajor == 5 && !stackInValue[parentIdx] &&
+                        if ((!hadTags || itemTagCount == 1) && parentMajor == 5 && !stackInValue[parentIdx] &&
                             (!suppressMapKeyStateForTreeBuild || parentIdx < activeTreeBuildBaseDepth)
                         ) {
-                            val raw = v.toRawBits()
-                            frameAt(parentIdx).setScalarKey(KEY_FLOAT, raw, if (v == 0.0) 0L else raw)
+                            val parent = frameAt(parentIdx)
+                            if (!hadTags || parent.isPendingSingleTagKey) {
+                                val raw = v.toRawBits()
+                                parent.setScalarKey(
+                                    KEY_FLOAT,
+                                    raw,
+                                    if (v == 0.0) 0L else raw,
+                                    hadTags,
+                                    if (hadTags) innerTag.toLong() else 0L,
+                                )
+                            }
                         }
                         if (activeSemanticHashers > 0) {
                             notifySemanticFloat(v)
@@ -1759,12 +1862,20 @@ public class CborParser private constructor(
         stackInValue[idx] = false
         stackTagCount[idx] = tagCount
         stackSemanticMark[idx] = semanticStackMark
+        val boundedDeclaredMapEntries =
+            if (major == 5 && !indefinite) {
+                if (pipeOrNull == null) minOf(decl, (windowLen - windowPos).coerceAtLeast(0L) ushr 1) else decl
+            } else {
+                -1L
+            }
         val frame = frameAt(idx)
         frame.resetNonArray(
             major = major,
             bignumTag = bignumTag,
             mapKeyTracking = mapKeyTracking,
             maxTrackedMapKeys = config.maxTrackedMapKeys,
+            declaredMapEntries = boundedDeclaredMapEntries,
+            maxPreallocBytes = config.streamConstraints.maxPreallocationBytes,
             skipMapState = suppressMapKeyStateForTreeBuild && idx >= activeTreeBuildBaseDepth,
         )
         if (mapKeyTracking == MapKeyTracking.FULL) {
@@ -1786,21 +1897,16 @@ public class CborParser private constructor(
             frame.countedInFullMapFrames = false
             if (--activeFullMapFrames <= 0) {
                 activeFullMapFrames = 0
-                resetSharedComplexKeySpool()
+                resetSharedComplexKeyPool()
             }
         }
     }
 
-    private fun ensureSharedComplexKeySpool(): ByteSpool =
-        sharedComplexKeySpool ?: ByteSpool(64).also { sharedComplexKeySpool = it }
+    private fun ensureSharedComplexKeyPool(): KeySlabPool =
+        sharedComplexKeyPool ?: KeySlabPool(maxRetainedSlabs = 4).also { sharedComplexKeyPool = it }
 
-    private fun resetSharedComplexKeySpool() {
-        val spool = sharedComplexKeySpool ?: return
-        if (spool.buffer.size > MAX_RETAINED_ARENA_BYTES) {
-            sharedComplexKeySpool = null
-        } else {
-            spool.reset()
-        }
+    private fun resetSharedComplexKeyPool() {
+        sharedComplexKeyPool?.reset()
     }
 
     private fun registerLazyWindowFrame(frame: ParserFrame) {
@@ -3667,50 +3773,47 @@ public class CborParser private constructor(
             this.arrayCount = 0
             this.smallKvCount = 0
 
-            val cap =
+            val maxArrayCap = maxOf(16L, (maxPreallocBytes.toLong() ushr 2).coerceAtMost(4_194_304L))
+            val boundedCap =
                 if (!indefinite && declaredRemaining > 0L) {
-                    minOf(declaredRemaining, maxOf(16, maxPreallocBytes / 32).toLong(), MAX_DIRECT_ARRAY_LEN).toInt()
+                    if (knownRemainingBytes >= 0L) {
+                        minOf(declaredRemaining, knownRemainingBytes, maxArrayCap).toInt()
+                    } else {
+                        minOf(declaredRemaining, maxArrayCap).toInt()
+                    }
                 } else {
                     0
                 }
-            this.cappedInitCap = cap
+            this.cappedInitCap = boundedCap
             this.byteChunks = if (major == 2) ArrayList() else null
             this.textChunks = if (major == 3) ArrayList() else null
             if (major == 4) {
-                if (!indefinite && declaredRemaining in 0L..cap.toLong()) {
+                if (!indefinite && declaredRemaining <= boundedCap.toLong()) {
                     this.arrayBuf = if (declaredRemaining == 0L) null else arrayOfNulls(declaredRemaining.toInt())
                     this.arrayItems = null
                 } else {
-                    val listCap =
-                        if (!indefinite && declaredRemaining > 0L) {
-                            if (knownRemainingBytes >= 0L && maxPreallocBytes >= CborStreamConstraints.DEFAULT_MAX_PREALLOCATION_BYTES) {
-                                minOf(declaredRemaining, knownRemainingBytes, 4_194_304L).toInt()
-                            } else {
-                                minOf(declaredRemaining, maxOf(16L, (maxPreallocBytes ushr 2).toLong())).toInt()
-                            }
-                        } else {
-                            0
-                        }
                     this.arrayBuf = null
-                    this.arrayItems = ArrayList(listCap)
+                    this.arrayItems = ArrayList(boundedCap)
                 }
             } else {
                 this.arrayBuf = null
                 this.arrayItems = null
             }
             if (major == 5) {
-                // Use inline smallKvs up to SMALL_MAP_LIMIT entries; pre-size LinkedHashMap accurately for larger definite maps.
+                // Use inline smallKvs up to SMALL_MAP_LIMIT entries; pre-size LinkedHashMap within maxPreallocBytes.
+                val maxTableSlots = Integer.highestOneBit(maxOf(16, (maxPreallocBytes ushr 2).coerceAtMost(1 shl 30)))
+                val maxSafeEntries = (maxTableSlots.toLong() * 3L) ushr 2
                 this.mapEntries =
                     if (!indefinite && declaredRemaining > SMALL_MAP_LIMIT.toLong()) {
                         val safeEntries: Long =
-                            if (knownRemainingBytes >= 0L && maxPreallocBytes >= CborStreamConstraints.DEFAULT_MAX_PREALLOCATION_BYTES) {
-                                minOf(declaredRemaining, knownRemainingBytes ushr 1, 4_194_304L)
+                            if (knownRemainingBytes >= 0L) {
+                                minOf(declaredRemaining, knownRemainingBytes ushr 1, maxSafeEntries)
                             } else {
-                                minOf(declaredRemaining, maxOf(16L, (maxPreallocBytes ushr 3).toLong()))
+                                minOf(declaredRemaining, maxSafeEntries)
                             }
                         val mapCap =
                             if (safeEntries > 12L) {
-                                minOf((safeEntries * 4L) / 3L + 2L, 8_388_608L).toInt()
+                                minOf((safeEntries * 4L + 2L) / 3L + 1L, maxTableSlots.toLong()).toInt()
                             } else {
                                 16
                             }
@@ -3718,7 +3821,18 @@ public class CborParser private constructor(
                     } else {
                         null
                     }
-                this.rawPairs = if (keepAllDuplicates) ArrayList(cap) else null
+                val pairCap =
+                    if (keepAllDuplicates && !indefinite && declaredRemaining > 0L) {
+                        val maxPairCap = maxOf(16L, (maxPreallocBytes.toLong() ushr 3).coerceAtMost(4_194_304L))
+                        if (knownRemainingBytes >= 0L) {
+                            minOf(declaredRemaining, knownRemainingBytes ushr 1, maxPairCap).toInt()
+                        } else {
+                            minOf(declaredRemaining, maxPairCap).toInt()
+                        }
+                    } else {
+                        0
+                    }
+                this.rawPairs = if (keepAllDuplicates) ArrayList(pairCap) else null
             } else {
                 this.mapEntries = null
                 this.rawPairs = null
@@ -3726,7 +3840,7 @@ public class CborParser private constructor(
         }
 
         fun promoteSmallMap(): LinkedHashMap<CborDataItem, CborDataItem> {
-            val map = LinkedHashMap<CborDataItem, CborDataItem>(maxOf(16, cappedInitCap))
+            val map = LinkedHashMap<CborDataItem, CborDataItem>(maxOf(32, cappedInitCap))
             val limit = smallKvCount shl 1
             var i = 0
             while (i < limit) {
@@ -3766,7 +3880,16 @@ public class CborParser private constructor(
         ): CborDataItem {
             val out: CborDataItem =
                 when (major) {
-                    2 -> CborByteString.trustedSlice(tag, slice, wireOffset, wireLength, chunked = true, chunks = byteChunks!!)
+                    2 ->
+                        CborByteString.trustedSlice(
+                            tag,
+                            slice,
+                            wireOffset,
+                            wireLength,
+                            chunked = true,
+                            chunks = byteChunks!!,
+                            skipRegisterCachedSubtree = true,
+                        )
                     3 -> CborTextString.trustedSlice(tag, slice, wireOffset, wireLength, chunked = true, chunks = textChunks!!)
                     4 -> {
                         val buf = arrayBuf
@@ -3869,7 +3992,6 @@ public class CborParser private constructor(
 
         companion object {
             const val SMALL_MAP_LIMIT: Int = 8
-            const val MAX_DIRECT_ARRAY_LEN: Long = 64L
         }
     }
 
@@ -4948,7 +5070,7 @@ public class CborParser private constructor(
             val needOrderBytes = config.mapOrderValidation != null
             val tracking = parent.mapKeyTracking
 
-            if (tracking == MapKeyTracking.BOUNDED || (tracking == MapKeyTracking.FULL && keyMajor in 4..6)) {
+            if (tracking == MapKeyTracking.BOUNDED || (tracking == MapKeyTracking.FULL && keyMajor in 4..5)) {
                 if (activeSemanticHashers == 0) {
                     parserSemanticHasher.reset()
                 }
@@ -4970,12 +5092,35 @@ public class CborParser private constructor(
                 }
                 2, 3 -> {
                     val indefinite = (initialByte and 31) == 31
-                    parent.beginUntaggedStringKey(major = keyMajor, indefinite = indefinite)
+                    parent.beginStringKey(major = keyMajor, indefinite = indefinite, hasSingleTag = false, singleTag = 0L)
                     activeStringKeyFrame = parent
                     if (needOrderBytes) {
                         if (isInMemorySlice) {
                             parent.beginLazyWindowKey(window, windowPos)
                         } else {
+                            parent.armKeyByteCapture(captureOrderSpool = true)
+                            activeFrameKeyCaptures++
+                            activeKeyCaptures++
+                        }
+                    }
+                }
+                6 -> {
+                    if (tracking == MapKeyTracking.BOUNDED) {
+                        parent.beginComplexKey()
+                        if (isInMemorySlice) {
+                            parent.beginLazyWindowKey(window, windowPos)
+                        } else if (needOrderBytes) {
+                            parent.armKeyByteCapture(captureOrderSpool = true)
+                            activeFrameKeyCaptures++
+                            activeKeyCaptures++
+                        } else {
+                            parent.beginLazyWindowKey(window, windowPos)
+                        }
+                    } else {
+                        parent.beginPendingSingleTagKey()
+                        if (isInMemorySlice) {
+                            parent.beginLazyWindowKey(window, windowPos)
+                        } else if (needOrderBytes) {
                             parent.armKeyByteCapture(captureOrderSpool = true)
                             activeFrameKeyCaptures++
                             activeKeyCaptures++
@@ -4988,7 +5133,7 @@ public class CborParser private constructor(
                         parent.beginLazyWindowKey(window, windowPos)
                     } else {
                         if (tracking == MapKeyTracking.FULL) {
-                            parent.beginSharedComplexSpool(ensureSharedComplexKeySpool().size)
+                            parent.beginSharedComplexSpool(ensureSharedComplexKeyPool().size)
                             parent.capturingComplexSpool = true
                             activeComplexSpoolCaptures++
                             activeKeyCaptures++
@@ -5006,6 +5151,50 @@ public class CborParser private constructor(
         }
     }
 
+    private fun promotePendingSingleTagToComplex(
+        parent: ParserFrame,
+        firstTag: ULong,
+    ) {
+        parent.beginComplexKey()
+        val tracking = parent.mapKeyTracking
+        if (tracking == MapKeyTracking.FULL) {
+            if (activeSemanticHashers == 0) {
+                parserSemanticHasher.reset()
+                parserSemanticHasher.onTag(firstTag)
+            }
+            parent.capturingSemanticKey = true
+            activeSemanticHashers++
+            if (!isInMemorySlice) {
+                val pool = ensureSharedComplexKeyPool()
+                if (activeComplexSpoolCaptures > 0) {
+                    val start =
+                        (pool.size - pendingTagRawSpool.size.toLong() - currentHeaderLen.toLong()).coerceAtLeast(0L)
+                    parent.beginSharedComplexSpool(start)
+                } else {
+                    val start = pool.size
+                    pool.append(pendingTagRawSpool.buffer, 0, pendingTagRawSpool.size)
+                    pool.append(currentHeaderBytes, 0, currentHeaderLen)
+                    parent.beginSharedComplexSpool(start)
+                }
+                parent.capturingComplexSpool = true
+                activeComplexSpoolCaptures++
+                activeKeyCaptures++
+            }
+        } else if (!isInMemorySlice && config.mapOrderValidation == null) {
+            if (parent.seedComplexPreviewPrefix(
+                    pendingTagRawSpool.buffer,
+                    pendingTagRawSpool.size,
+                    currentHeaderBytes,
+                    currentHeaderLen,
+                ) && !parent.capturingKey
+            ) {
+                parent.capturingKey = true
+                activeFrameKeyCaptures++
+                activeKeyCaptures++
+            }
+        }
+    }
+
     private fun appendWindowRangeToActiveKeys(
         startInWin: Long,
         endInWin: Long,
@@ -5013,7 +5202,7 @@ public class CborParser private constructor(
         val len = endInWin - startInWin
         if (len <= 0L) return
         if (activeComplexSpoolCaptures > 0) {
-            ensureSharedComplexKeySpool().appendSegment(window, startInWin, len)
+            ensureSharedComplexKeyPool().appendSegment(window, startInWin, len)
         }
         if (activeFrameKeyCaptures > 0) {
             for (i in 0 until depth) {
@@ -6514,7 +6703,7 @@ public class CborParser private constructor(
         activeFrameKeyCaptures = 0
         activeComplexSpoolCaptures = 0
         activeFullMapFrames = 0
-        resetSharedComplexKeySpool()
+        resetSharedComplexKeyPool()
         activeSemanticHashers = 0
         parserSemanticHasher.reset()
         activeStringKeyFrame = null
@@ -6564,7 +6753,7 @@ public class CborParser private constructor(
             activeFrameKeyCaptures = 0
             activeComplexSpoolCaptures = 0
             activeFullMapFrames = 0
-            sharedComplexKeySpool = null
+            sharedComplexKeyPool = null
             activeSemanticHashers = 0
             parserSemanticHasher.reset()
             activeStringKeyFrame = null
@@ -7238,11 +7427,16 @@ public class CborParser private constructor(
             mapState?.resetUnused()
         }
 
+        val isPendingSingleTagKey: Boolean
+            get() = mapState?.isPendingSingleTagKey == true
+
         fun resetNonArray(
             major: Int,
             bignumTag: ULong,
             mapKeyTracking: MapKeyTracking,
             maxTrackedMapKeys: Int,
+            declaredMapEntries: Long = -1L,
+            maxPreallocBytes: Int = CborStreamConstraints.DEFAULT_MAX_PREALLOCATION_BYTES,
             skipMapState: Boolean = false,
         ) {
             this.cachedCurrentName = null
@@ -7255,7 +7449,7 @@ public class CborParser private constructor(
             this.bignumLeadingZero = false
             if (major == 5) {
                 if (!skipMapState) {
-                    requireMapState().reset(mapKeyTracking, maxTrackedMapKeys)
+                    requireMapState().reset(mapKeyTracking, maxTrackedMapKeys, declaredMapEntries, maxPreallocBytes)
                 }
             } else if (!skipMapState) {
                 mapState?.resetUnused()
@@ -7270,9 +7464,13 @@ public class CborParser private constructor(
         }
 
         fun clearPendingKeyPreview() {
-            this.cachedCurrentName = null
-            this.hasFieldId = false
-            this.fieldIdValue = 0L
+            if (this.cachedCurrentName != null) {
+                this.cachedCurrentName = null
+            }
+            if (this.hasFieldId) {
+                this.hasFieldId = false
+                this.fieldIdValue = 0L
+            }
             mapState?.clearPendingKeyPreview()
         }
 
@@ -7280,16 +7478,31 @@ public class CborParser private constructor(
             kind: Int,
             rawBits: Long,
             eqBits: Long,
+            hasSingleTag: Boolean,
+            singleTag: Long,
         ) {
-            requireMapState().setScalarKey(kind, rawBits, eqBits)
+            requireMapState().setScalarKey(kind, rawBits, eqBits, hasSingleTag, singleTag)
         }
 
-        fun beginUntaggedStringKey(
+        fun beginStringKey(
             major: Int,
             indefinite: Boolean,
+            hasSingleTag: Boolean,
+            singleTag: Long,
         ) {
-            requireMapState().beginUntaggedStringKey(major, indefinite)
+            requireMapState().beginStringKey(major, indefinite, hasSingleTag, singleTag)
         }
+
+        fun beginPendingSingleTagKey() {
+            requireMapState().beginPendingSingleTagKey()
+        }
+
+        fun seedComplexPreviewPrefix(
+            prefix1: ByteArray,
+            len1: Int,
+            prefix2: ByteArray,
+            len2: Int,
+        ): Boolean = requireMapState().seedComplexPreviewPrefix(prefix1, len1, prefix2, len2)
 
         fun setDefiniteStringKeyDeclaredLen(declaredLen: Long) {
             mapState?.setDefiniteStringKeyDeclaredLen(declaredLen)
@@ -7319,7 +7532,7 @@ public class CborParser private constructor(
             requireMapState().beginLazyWindowKey(seg, pos)
         }
 
-        fun beginSharedComplexSpool(spoolStart: Int) {
+        fun beginSharedComplexSpool(spoolStart: Long) {
             requireMapState().beginSharedComplexSpool(spoolStart)
         }
 
@@ -7386,9 +7599,14 @@ public class CborParser private constructor(
     ) {
         var mapKeyTracking: MapKeyTracking = MapKeyTracking.NONE
         var maxTrackedMapKeys: Int = 4096
+        private var declaredMapEntries: Long = -1L
+        private var maxPreallocBytes: Int = CborStreamConstraints.DEFAULT_MAX_PREALLOCATION_BYTES
 
         inline val inValue: Boolean
             get() = frame.inValue
+
+        val isPendingSingleTagKey: Boolean
+            get() = curKeyKind == KEY_PENDING_SINGLE_TAG
 
         // Active map key state (lazily allocated and pooled per nesting depth)
         var keyActive: Boolean = false
@@ -7399,10 +7617,12 @@ public class CborParser private constructor(
         var keyFirstByte: Int = 0
 
         private var curKeyKind: Int = KEY_NONE
+        private var curKeyHasSingleTag: Boolean = false
+        private var curKeySingleTag: Long = 0L
         private var curScalarRawBits: Long = 0L
         private var curScalarEqBits: Long = 0L
 
-        // Untagged string key state
+        // String key state (untagged or single-tagged)
         private var curStrIndefinite: Boolean = false
         private var curStrDeclaredLen: Long = -1L
         private var curStrTotalBytes: Long = 0L
@@ -7410,7 +7630,7 @@ public class CborParser private constructor(
         private var curStrInSlice: Boolean = false
         private var curStrInArena: Boolean = false
         private var curStrOffset: Long = 0L
-        private var curStrArenaStart: Int = 0
+        private var curStrArenaStart: Long = 0L
         private var curStrHashAcc: Long = 0L
         private var curStrHashTail: Long = 0L
         private var curStrHashTailLen: Int = 0
@@ -7423,7 +7643,7 @@ public class CborParser private constructor(
         private var hasComplexSpool: Boolean = false
         private var captureOrderToSpool: Boolean = false
         private var captureStraddlingPrefix: Boolean = false
-        private var curComplexSpoolStart: Int = 0
+        private var curComplexSpoolStart: Long = 0L
         private var curComplexSpoolLen: Int = 0
         private var keyPreviewPrefix: ByteArray? = null
         private var keyPreviewPrefixLen: Int = 0
@@ -7443,13 +7663,14 @@ public class CborParser private constructor(
         private var curOrderSpool: ByteSpool? = null
         private var prevCanonicalKeyBytes: ByteArray? = null
 
-        // MapKeyTracking.FULL pooled open-addressed scalar, string, and 128-bit complex tables + string byte arena
+        // MapKeyTracking.FULL pooled open-addressed scalar, string, and 128-bit complex tables + paged string slabs
         private inline var scalarStates: ByteArray?
             get() = frame.scalarStates
             set(value) {
                 frame.scalarStates = value
             }
         private var scalarBits: LongArray? = null
+        private var scalarTags: LongArray? = null
         private var scalarCount: Int = 0
 
         private inline var strStates: ByteArray?
@@ -7458,17 +7679,18 @@ public class CborParser private constructor(
                 frame.strStates = value
             }
         private var strHashes: LongArray? = null
-        private var strOffsets: LongArray? = null
-        private var strLengths: LongArray? = null
+        private var strSpans: LongArray? = null
+        private var strLargeSpans: LongArray? = null
+        private var strTags: LongArray? = null
         private var strCount: Int = 0
 
-        private var mapArena: ByteSpool? = null
+        private var mapArena: KeySlabPool? = null
 
         private var complexStates: ByteArray? = null
         private var complexH0: LongArray? = null
         private var complexH1: LongArray? = null
-        private var complexOffsets: LongArray? = null
-        private var complexLengths: LongArray? = null
+        private var complexSpans: LongArray? = null
+        private var complexLargeSpans: LongArray? = null
         private var complexDecodedItems: Array<CborDataItem?>? = null
         private var complexCount: Int = 0
 
@@ -7489,9 +7711,13 @@ public class CborParser private constructor(
         fun reset(
             mapKeyTracking: MapKeyTracking,
             maxTrackedMapKeys: Int,
+            declaredMapEntries: Long,
+            maxPreallocBytes: Int,
         ) {
             this.mapKeyTracking = mapKeyTracking
             this.maxTrackedMapKeys = maxTrackedMapKeys
+            this.declaredMapEntries = declaredMapEntries
+            this.maxPreallocBytes = maxPreallocBytes
             this.keyActive = false
             this.capturingKey = false
             this.capturingComplexSpool = false
@@ -7539,13 +7765,75 @@ public class CborParser private constructor(
             prevKeySliceStart = -1L
             prevKeySliceEnd = -1L
             prevCanonicalKeyBytes = null
+            declaredMapEntries = -1L
             resetEntryKeyPreviewFields()
             releaseOrClearPooledTables()
         }
 
         fun clearPendingKeyPreview() {
-            resetEntryKeyPreviewFields()
-            curOrderSpool?.reset()
+            if (lazyKeyStart >= 0L || lazyKeySeg != null) {
+                lazyKeySeg = null
+                lazyKeyStart = -1L
+                lazyKeyEnd = -1L
+            }
+            if (hasBoundedHash) {
+                hasBoundedHash = false
+            }
+            if (captureOrderToSpool || captureStraddlingPrefix) {
+                captureOrderToSpool = false
+                captureStraddlingPrefix = false
+            }
+            val cos = curOrderSpool
+            if (cos != null && cos.size != 0) {
+                cos.reset()
+            }
+            when (curKeyKind) {
+                KEY_NONE -> {}
+                KEY_UINT, KEY_NINT, KEY_SIMPLE, KEY_FLOAT -> {
+                    curScalarRawBits = 0L
+                    curScalarEqBits = 0L
+                    if (curKeyHasSingleTag) {
+                        curKeyHasSingleTag = false
+                        curKeySingleTag = 0L
+                    }
+                    if (keyPreviewPrefixLen != 0) keyPreviewPrefixLen = 0
+                    keyTotalBytes = 0L
+                    curKeyKind = KEY_NONE
+                }
+                KEY_BYTES, KEY_TEXT -> {
+                    curStrInSlice = false
+                    curStrInArena = false
+                    curStrTotalBytes = 0L
+                    curStrFinalHash = 0L
+                    if (curKeyHasSingleTag) {
+                        curKeyHasSingleTag = false
+                        curKeySingleTag = 0L
+                    }
+                    if (lazyPayloadSeg != null) {
+                        lazyPayloadSeg = null
+                        lazyPayloadStart = 0L
+                        lazyPayloadLen = 0L
+                    }
+                    if (keyPreviewPrefixLen != 0) keyPreviewPrefixLen = 0
+                    keyTotalBytes = 0L
+                    curKeyKind = KEY_NONE
+                }
+                else -> {
+                    hasComplexSpool = false
+                    curComplexSpoolStart = 0L
+                    curComplexSpoolLen = 0
+                    if (cachedKeyItem != null) {
+                        cachedKeyItem = null
+                    }
+                    if (curKeyHasSingleTag) {
+                        curKeyHasSingleTag = false
+                        curKeySingleTag = 0L
+                    }
+                    if (keyPreviewPrefixLen != 0) keyPreviewPrefixLen = 0
+                    keyTotalBytes = 0L
+                    curKeyKind = KEY_NONE
+                }
+            }
         }
 
         private fun releaseOrClearPooledTables() {
@@ -7554,6 +7842,7 @@ public class CborParser private constructor(
                 if (scStates.size > MAX_RETAINED_TABLE_CAPACITY) {
                     scalarStates = null
                     scalarBits = null
+                    scalarTags = null
                 } else if (scalarCount > 0) {
                     scStates.fill(0)
                 }
@@ -7564,32 +7853,28 @@ public class CborParser private constructor(
                 if (sStates.size > MAX_RETAINED_TABLE_CAPACITY) {
                     strStates = null
                     strHashes = null
-                    strOffsets = null
-                    strLengths = null
+                    strSpans = null
+                    strLargeSpans = null
+                    strTags = null
                 } else if (strCount > 0) {
                     sStates.fill(0)
+                    strLargeSpans = null
                 }
                 strCount = 0
             }
-            val arena = mapArena
-            if (arena != null) {
-                if (arena.buffer.size > MAX_RETAINED_ARENA_BYTES) {
-                    mapArena = null
-                } else {
-                    arena.reset()
-                }
-            }
+            mapArena?.reset()
             val cStates = complexStates
             if (cStates != null) {
                 if (cStates.size > MAX_RETAINED_TABLE_CAPACITY) {
                     complexStates = null
                     complexH0 = null
                     complexH1 = null
-                    complexOffsets = null
-                    complexLengths = null
+                    complexSpans = null
+                    complexLargeSpans = null
                     complexDecodedItems = null
                 } else if (complexCount > 0) {
                     cStates.fill(0)
+                    complexLargeSpans = null
                     complexDecodedItems?.fill(null)
                 }
                 complexCount = 0
@@ -7610,6 +7895,8 @@ public class CborParser private constructor(
 
         private fun resetEntryKeyPreviewFields() {
             curKeyKind = KEY_NONE
+            curKeyHasSingleTag = false
+            curKeySingleTag = 0L
             curScalarRawBits = 0L
             curScalarEqBits = 0L
             curStrIndefinite = false
@@ -7619,7 +7906,7 @@ public class CborParser private constructor(
             curStrInSlice = false
             curStrInArena = false
             curStrOffset = 0L
-            curStrArenaStart = 0
+            curStrArenaStart = 0L
             curStrHashTail = 0L
             curStrHashTailLen = 0
             curStrFinalHash = 0L
@@ -7629,7 +7916,7 @@ public class CborParser private constructor(
             hasComplexSpool = false
             captureOrderToSpool = false
             captureStraddlingPrefix = false
-            curComplexSpoolStart = 0
+            curComplexSpoolStart = 0L
             curComplexSpoolLen = 0
             keyPreviewPrefixLen = 0
             keyTotalBytes = 0L
@@ -7640,21 +7927,40 @@ public class CborParser private constructor(
             lazyKeyEnd = -1L
         }
 
+        private fun initialFullTableCapacity(bytesPerSlot: Int): Int {
+            val entries = declaredMapEntries
+            if (entries <= 12L) return 16
+            val maxSlotsByBudget = maxOf(16, maxPreallocBytes / bytesPerSlot)
+            val maxPow2 = Integer.highestOneBit(maxSlotsByBudget.coerceAtMost(1 shl 30))
+            val neededSlots = ((entries * 4L + 2L) / 3L).coerceAtMost(maxPow2.toLong()).toInt()
+            if (neededSlots <= 16) return 16
+            val rounded = Integer.highestOneBit(neededSlots - 1) shl 1
+            return minOf(maxOf(16, rounded), maxPow2)
+        }
+
         fun setScalarKey(
             kind: Int,
             rawBits: Long,
             eqBits: Long,
+            hasSingleTag: Boolean,
+            singleTag: Long,
         ) {
             curKeyKind = kind
             curScalarRawBits = rawBits
             curScalarEqBits = eqBits
+            curKeyHasSingleTag = hasSingleTag
+            curKeySingleTag = singleTag
         }
 
-        fun beginUntaggedStringKey(
+        fun beginStringKey(
             major: Int,
             indefinite: Boolean,
+            hasSingleTag: Boolean,
+            singleTag: Long,
         ) {
             curKeyKind = if (major == 2) KEY_BYTES else KEY_TEXT
+            curKeyHasSingleTag = hasSingleTag
+            curKeySingleTag = singleTag
             curStrIndefinite = indefinite
             curStrDeclaredLen = -1L
             curStrTotalBytes = 0L
@@ -7663,10 +7969,40 @@ public class CborParser private constructor(
             curStrInArena = false
             curStrOffset = 0L
             if (mapKeyTracking == MapKeyTracking.FULL) {
-                curStrHashAcc = STR_HASH_SEED xor (major.toLong() * HASH_P0)
+                curStrHashAcc = stringHashSeed(major, hasSingleTag, singleTag)
                 curStrHashTail = 0L
                 curStrHashTailLen = 0
             }
+        }
+
+        fun beginPendingSingleTagKey() {
+            curKeyKind = KEY_PENDING_SINGLE_TAG
+        }
+
+        fun seedComplexPreviewPrefix(
+            prefix1: ByteArray,
+            len1: Int,
+            prefix2: ByteArray,
+            len2: Int,
+        ): Boolean {
+            val total = len1 + len2
+            keyTotalBytes = total.toLong()
+            val prefixBuf = keyPreviewPrefix ?: ByteArray(MAX_PREVIEW_CAPTURE_BYTES).also { keyPreviewPrefix = it }
+            val copy1 = minOf(len1, prefixBuf.size)
+            if (copy1 > 0) {
+                prefix1.copyInto(prefixBuf, 0, 0, copy1)
+            }
+            val copy2 = minOf(len2, prefixBuf.size - copy1)
+            if (copy2 > 0) {
+                prefix2.copyInto(prefixBuf, copy1, 0, copy2)
+            }
+            keyPreviewPrefixLen = copy1 + copy2
+            if (keyPreviewPrefixLen >= prefixBuf.size) {
+                captureStraddlingPrefix = false
+                return false
+            }
+            captureStraddlingPrefix = true
+            return true
         }
 
         fun setDefiniteStringKeyDeclaredLen(declaredLen: Long) {
@@ -7688,10 +8024,11 @@ public class CborParser private constructor(
                     curStrOffset = offset
                     curStrTotalBytes = length
                     curStrChunkCount = 1
-                    curStrFinalHash = hashStringSlice64(curKeyKind, seg, offset, length)
+                    curStrFinalHash =
+                        hashStringSlice64(curKeyKind, curKeyHasSingleTag, curKeySingleTag, seg, offset, length)
                     return
                 }
-                val arena = mapArena ?: ByteSpool(64).also { mapArena = it }
+                val arena = mapArena ?: KeySlabPool(maxRetainedSlabs = 1).also { mapArena = it }
                 if (!curStrInArena) {
                     curStrInArena = true
                     curStrArenaStart = arena.size
@@ -7759,7 +8096,7 @@ public class CborParser private constructor(
             }
         }
 
-        fun beginSharedComplexSpool(spoolStart: Int) {
+        fun beginSharedComplexSpool(spoolStart: Long) {
             hasComplexSpool = true
             curComplexSpoolStart = spoolStart
             curComplexSpoolLen = 0
@@ -7829,15 +8166,15 @@ public class CborParser private constructor(
                 }
             }
             if (hasComplexSpool) {
-                val spool = owner.sharedComplexKeySpool
+                val pool = owner.sharedComplexKeyPool
                 if (suppressError) {
-                    if (spool != null && owner.activeComplexSpoolCaptures == 0) {
-                        spool.truncate(curComplexSpoolStart)
+                    if (pool != null && owner.activeComplexSpoolCaptures == 0) {
+                        pool.truncate(curComplexSpoolStart)
                     }
                     curComplexSpoolLen = 0
                     hasComplexSpool = false
-                } else if (spool != null) {
-                    curComplexSpoolLen = spool.size - curComplexSpoolStart
+                } else if (pool != null) {
+                    curComplexSpoolLen = (pool.size - curComplexSpoolStart).toInt()
                     keyTotalBytes = curComplexSpoolLen.toLong()
                 }
             }
@@ -8005,7 +8342,15 @@ public class CborParser private constructor(
 
         private fun recordFullKey(window: MemorySegment): Boolean =
             when (curKeyKind) {
-                KEY_UINT, KEY_NINT, KEY_SIMPLE, KEY_FLOAT -> recordFullScalarKey(curKeyKind.toByte(), curScalarEqBits)
+                KEY_UINT, KEY_NINT, KEY_SIMPLE, KEY_FLOAT -> {
+                    val state =
+                        if (curKeyHasSingleTag) {
+                            (curKeyKind or KEY_SINGLE_TAG_FLAG).toByte()
+                        } else {
+                            curKeyKind.toByte()
+                        }
+                    recordFullScalarKey(state, curScalarEqBits, curKeyHasSingleTag, curKeySingleTag)
+                }
                 KEY_BYTES, KEY_TEXT -> recordFullStringKey(window)
                 KEY_COMPLEX -> recordFullComplexKey(window)
                 else -> true
@@ -8015,14 +8360,17 @@ public class CborParser private constructor(
             if (!hasBoundedHash) return true
             val h0 = curBoundedH0
             val h1 = curBoundedH1
-            val encodedOff: Long
+            val isSlab: Boolean
+            val rawOff: Long
             val len: Long
             val lSeg = lazyKeySeg
             if (lSeg === window && lazyKeyStart >= 0L && lazyKeyEnd >= lazyKeyStart) {
-                encodedOff = lazyKeyStart
+                isSlab = false
+                rawOff = lazyKeyStart
                 len = lazyKeyEnd - lazyKeyStart
             } else if (hasComplexSpool) {
-                encodedOff = -(curComplexSpoolStart.toLong() + 1L)
+                isSlab = true
+                rawOff = curComplexSpoolStart
                 len = curComplexSpoolLen.toLong()
             } else {
                 return true
@@ -8031,26 +8379,25 @@ public class CborParser private constructor(
             var states = complexStates
             var h0Arr = complexH0
             var h1Arr = complexH1
-            var offsets = complexOffsets
-            var lengths = complexLengths
-            if (states == null || h0Arr == null || h1Arr == null || offsets == null || lengths == null) {
-                states = ByteArray(16)
-                h0Arr = LongArray(16)
-                h1Arr = LongArray(16)
-                offsets = LongArray(16)
-                lengths = LongArray(16)
+            var spans = complexSpans
+            if (states == null || h0Arr == null || h1Arr == null || spans == null) {
+                val initCap = initialFullTableCapacity(bytesPerSlot = 25)
+                states = ByteArray(initCap)
+                h0Arr = LongArray(initCap)
+                h1Arr = LongArray(initCap)
+                spans = LongArray(initCap)
                 complexStates = states
                 complexH0 = h0Arr
                 complexH1 = h1Arr
-                complexOffsets = offsets
-                complexLengths = lengths
+                complexSpans = spans
             } else if ((complexCount + 1) * 4 >= states.size * 3) {
                 val newCap = states.size * 2
                 val newStates = ByteArray(newCap)
                 val newH0 = LongArray(newCap)
                 val newH1 = LongArray(newCap)
-                val newOffsets = LongArray(newCap)
-                val newLengths = LongArray(newCap)
+                val newSpans = LongArray(newCap)
+                val oldLarge = complexLargeSpans
+                val newLarge = if (oldLarge != null) LongArray(newCap shl 1) else null
                 val oldDecoded = complexDecodedItems
                 val newDecoded = if (oldDecoded != null) arrayOfNulls<CborDataItem>(newCap) else null
                 val newMask = newCap - 1
@@ -8065,8 +8412,11 @@ public class CborParser private constructor(
                         newStates[slot] = 1
                         newH0[slot] = eh0
                         newH1[slot] = eh1
-                        newOffsets[slot] = offsets[i]
-                        newLengths[slot] = lengths[i]
+                        newSpans[slot] = spans[i]
+                        if (newLarge != null) {
+                            newLarge[slot shl 1] = oldLarge!![i shl 1]
+                            newLarge[(slot shl 1) + 1] = oldLarge[(i shl 1) + 1]
+                        }
                         if (newDecoded != null) {
                             newDecoded[slot] = oldDecoded!![i]
                         }
@@ -8075,13 +8425,12 @@ public class CborParser private constructor(
                 states = newStates
                 h0Arr = newH0
                 h1Arr = newH1
-                offsets = newOffsets
-                lengths = newLengths
+                spans = newSpans
                 complexStates = newStates
                 complexH0 = newH0
                 complexH1 = newH1
-                complexOffsets = newOffsets
-                complexLengths = newLengths
+                complexSpans = newSpans
+                complexLargeSpans = newLarge
                 complexDecodedItems = newDecoded
             }
 
@@ -8092,17 +8441,28 @@ public class CborParser private constructor(
                     states[idx] = 1
                     h0Arr[idx] = h0
                     h1Arr[idx] = h1
-                    offsets[idx] = encodedOff
-                    lengths[idx] = len
+                    storePackedSpan(spans, idx, isSlab, rawOff, len, isComplex = true)
                     complexCount++
                     return true
                 }
                 if (h0Arr[idx] == h0 && h1Arr[idx] == h1) {
-                    if (lengths[idx] == len && complexWireEquals(window, offsets[idx], encodedOff, len)) {
+                    val packed = spans[idx]
+                    val existSlab = packed < 0L
+                    val existOff: Long
+                    val existLen: Long
+                    if ((packed and SPAN_OVERFLOW_SENTINEL) != SPAN_OVERFLOW_SENTINEL) {
+                        existOff = packed and 0xffff_ffffL
+                        existLen = (packed ushr 32) and 0x7fff_ffffL
+                    } else {
+                        val large = complexLargeSpans!!
+                        existOff = large[idx shl 1]
+                        existLen = large[(idx shl 1) + 1]
+                    }
+                    if (existLen == len && complexWireEquals(window, existSlab, existOff, isSlab, rawOff, len)) {
                         return false
                     }
                     val curItem = tryDecodeComplexItemSafe(window) ?: return true
-                    val existingItem = decodeComplexSlotSafe(window, states.size, idx, offsets[idx], lengths[idx]) ?: return true
+                    val existingItem = decodeComplexSlotSafe(window, states.size, idx, existSlab, existOff, existLen) ?: return true
                     if (existingItem == curItem) {
                         return false
                     }
@@ -8111,31 +8471,51 @@ public class CborParser private constructor(
             }
         }
 
+        private fun storePackedSpan(
+            spans: LongArray,
+            slot: Int,
+            isSlab: Boolean,
+            rawOff: Long,
+            len: Long,
+            isComplex: Boolean,
+        ) {
+            val slabFlag = if (isSlab) SPAN_SLAB_BIT else 0L
+            if (rawOff in 0L..0xffff_fffeL && len in 0L..0x7fff_fffeL) {
+                spans[slot] = slabFlag or (len shl 32) or rawOff
+            } else {
+                spans[slot] = slabFlag or SPAN_OVERFLOW_SENTINEL
+                val large =
+                    if (isComplex) {
+                        complexLargeSpans ?: LongArray(spans.size shl 1).also { complexLargeSpans = it }
+                    } else {
+                        strLargeSpans ?: LongArray(spans.size shl 1).also { strLargeSpans = it }
+                    }
+                large[slot shl 1] = rawOff
+                large[(slot shl 1) + 1] = len
+            }
+        }
+
         private fun complexWireEquals(
             window: MemorySegment,
+            existingIsSlab: Boolean,
             existingOff: Long,
+            curIsSlab: Boolean,
             curOff: Long,
             len: Long,
         ): Boolean {
             if (len == 0L) return true
-            if (existingOff >= 0L && curOff >= 0L) {
+            if (!existingIsSlab && !curIsSlab) {
                 return existingOff == curOff ||
                     MemorySegment.mismatch(window, existingOff, existingOff + len, window, curOff, curOff + len) < 0L
             }
-            val spoolBuf = owner.sharedComplexKeySpool?.buffer ?: return false
-            if (existingOff < 0L && curOff < 0L) {
-                val aOff = (-existingOff - 1L).toInt()
-                val bOff = (-curOff - 1L).toInt()
-                val intLen = len.toInt()
-                return Arrays.mismatch(spoolBuf, aOff, aOff + intLen, spoolBuf, bOff, bOff + intLen) < 0
+            val pool = owner.sharedComplexKeyPool ?: return false
+            if (existingIsSlab && curIsSlab) {
+                return pool.equalsRanges(existingOff, curOff, len)
             }
-            val spoolSeg = MemorySegment.ofArray(spoolBuf)
-            return if (existingOff >= 0L) {
-                val bOff = -curOff - 1L
-                MemorySegment.mismatch(window, existingOff, existingOff + len, spoolSeg, bOff, bOff + len) < 0L
+            return if (!existingIsSlab) {
+                pool.equalsSegment(curOff, window, existingOff, len)
             } else {
-                val aOff = -existingOff - 1L
-                MemorySegment.mismatch(spoolSeg, aOff, aOff + len, window, curOff, curOff + len) < 0L
+                pool.equalsSegment(existingOff, window, curOff, len)
             }
         }
 
@@ -8143,7 +8523,8 @@ public class CborParser private constructor(
             window: MemorySegment,
             tableCap: Int,
             slot: Int,
-            encodedOff: Long,
+            isSlab: Boolean,
+            rawOff: Long,
             len: Long,
         ): CborDataItem? {
             var decodedArr = complexDecodedItems
@@ -8153,11 +8534,11 @@ public class CborParser private constructor(
             val keyDepth = owner.initialDepth + frame.frameIndex + 1
             val decoded =
                 try {
-                    if (encodedOff >= 0L) {
-                        owner.decodePreviewKeySegment(window, encodedOff, len, keyDepth)
+                    if (!isSlab) {
+                        owner.decodePreviewKeySegment(window, rawOff, len, keyDepth)
                     } else {
-                        val spoolBuf = owner.sharedComplexKeySpool?.buffer ?: return null
-                        owner.decodePreviewKeySegment(MemorySegment.ofArray(spoolBuf), -encodedOff - 1L, len, keyDepth)
+                        val pool = owner.sharedComplexKeyPool ?: return null
+                        pool.decodeKeyWith(owner, rawOff, len, keyDepth)
                     }
                 } catch (_: CborException) {
                     return null
@@ -8173,48 +8554,70 @@ public class CborParser private constructor(
         private fun recordFullScalarKey(
             targetState: Byte,
             eqBits: Long,
+            hasSingleTag: Boolean,
+            singleTag: Long,
         ): Boolean {
             var states = scalarStates
             var bits = scalarBits
             if (states == null || bits == null) {
-                states = ByteArray(16)
-                bits = LongArray(16)
+                val initCap = initialFullTableCapacity(bytesPerSlot = if (hasSingleTag) 17 else 9)
+                states = ByteArray(initCap)
+                bits = LongArray(initCap)
                 scalarStates = states
                 scalarBits = bits
+                if (hasSingleTag) {
+                    scalarTags = LongArray(initCap)
+                }
             } else if ((scalarCount + 1) * 4 >= states.size * 3) {
                 val newCap = states.size * 2
                 val newStates = ByteArray(newCap)
                 val newBits = LongArray(newCap)
+                val oldTags = scalarTags
+                val newTags = if (oldTags != null || hasSingleTag) LongArray(newCap) else null
                 val newMask = newCap - 1
                 for (i in states.indices) {
                     val st = states[i]
                     if (st.toInt() != 0) {
                         val b = bits[i]
-                        var slot = mixScalarSlot(st, b) and newMask
+                        val isTagged = (st.toInt() and KEY_SINGLE_TAG_FLAG) != 0
+                        val t = if (isTagged) oldTags!![i] else 0L
+                        var slot =
+                            (if (isTagged) mixTaggedScalarSlot(st, t, b) else mixScalarSlot(st, b)) and newMask
                         while (newStates[slot].toInt() != 0) {
                             slot = (slot + 1) and newMask
                         }
                         newStates[slot] = st
                         newBits[slot] = b
+                        if (isTagged) {
+                            newTags!![slot] = t
+                        }
                     }
                 }
                 states = newStates
                 bits = newBits
                 scalarStates = newStates
                 scalarBits = newBits
+                scalarTags = newTags
+            } else if (hasSingleTag && scalarTags == null) {
+                scalarTags = LongArray(states.size)
             }
 
+            val tags = scalarTags
             val mask = states.size - 1
-            var idx = mixScalarSlot(targetState, eqBits) and mask
+            var idx =
+                (if (hasSingleTag) mixTaggedScalarSlot(targetState, singleTag, eqBits) else mixScalarSlot(targetState, eqBits)) and mask
             while (true) {
                 val st = states[idx]
                 if (st.toInt() == 0) {
                     states[idx] = targetState
                     bits[idx] = eqBits
+                    if (hasSingleTag) {
+                        tags!![idx] = singleTag
+                    }
                     scalarCount++
                     return true
                 }
-                if (st == targetState && bits[idx] == eqBits) {
+                if (st == targetState && bits[idx] == eqBits && (!hasSingleTag || tags!![idx] == singleTag)) {
                     return false
                 }
                 idx = (idx + 1) and mask
@@ -8222,30 +8625,38 @@ public class CborParser private constructor(
         }
 
         private fun recordFullStringKey(window: MemorySegment): Boolean {
-            val targetState: Byte = if (curKeyKind == KEY_BYTES) 2 else 3
+            val baseState = if (curKeyKind == KEY_BYTES) 2 else 3
+            val hasTag = curKeyHasSingleTag
+            val singleTag = curKeySingleTag
+            val targetState: Byte = (if (hasTag) (baseState or KEY_SINGLE_TAG_FLAG) else baseState).toByte()
             val h = curStrFinalHash
             val len = curStrTotalBytes
-            val encodedOff = if (curStrInSlice) curStrOffset else -(curStrArenaStart.toLong() + 1L)
+            val isSlab = !curStrInSlice
+            val rawOff = if (curStrInSlice) curStrOffset else curStrArenaStart
 
             var states = strStates
             var hashes = strHashes
-            var offsets = strOffsets
-            var lengths = strLengths
-            if (states == null || hashes == null || offsets == null || lengths == null) {
-                states = ByteArray(16)
-                hashes = LongArray(16)
-                offsets = LongArray(16)
-                lengths = LongArray(16)
+            var spans = strSpans
+            if (states == null || hashes == null || spans == null) {
+                val initCap = initialFullTableCapacity(bytesPerSlot = if (hasTag) 25 else 17)
+                states = ByteArray(initCap)
+                hashes = LongArray(initCap)
+                spans = LongArray(initCap)
                 strStates = states
                 strHashes = hashes
-                strOffsets = offsets
-                strLengths = lengths
+                strSpans = spans
+                if (hasTag) {
+                    strTags = LongArray(initCap)
+                }
             } else if ((strCount + 1) * 4 >= states.size * 3) {
                 val newCap = states.size * 2
                 val newStates = ByteArray(newCap)
                 val newHashes = LongArray(newCap)
-                val newOffsets = LongArray(newCap)
-                val newLengths = LongArray(newCap)
+                val newSpans = LongArray(newCap)
+                val oldLarge = strLargeSpans
+                val newLarge = if (oldLarge != null) LongArray(newCap shl 1) else null
+                val oldTags = strTags
+                val newTags = if (oldTags != null || hasTag) LongArray(newCap) else null
                 val newMask = newCap - 1
                 for (i in states.indices) {
                     val st = states[i]
@@ -8257,20 +8668,29 @@ public class CborParser private constructor(
                         }
                         newStates[slot] = st
                         newHashes[slot] = eh
-                        newOffsets[slot] = offsets[i]
-                        newLengths[slot] = lengths[i]
+                        newSpans[slot] = spans[i]
+                        if (newLarge != null) {
+                            newLarge[slot shl 1] = oldLarge!![i shl 1]
+                            newLarge[(slot shl 1) + 1] = oldLarge[(i shl 1) + 1]
+                        }
+                        if ((st.toInt() and KEY_SINGLE_TAG_FLAG) != 0) {
+                            newTags!![slot] = oldTags!![i]
+                        }
                     }
                 }
                 states = newStates
                 hashes = newHashes
-                offsets = newOffsets
-                lengths = newLengths
+                spans = newSpans
                 strStates = newStates
                 strHashes = newHashes
-                strOffsets = newOffsets
-                strLengths = newLengths
+                strSpans = newSpans
+                strLargeSpans = newLarge
+                strTags = newTags
+            } else if (hasTag && strTags == null) {
+                strTags = LongArray(states.size)
             }
 
+            val tags = strTags
             val mask = states.size - 1
             var idx = mixHashToSlot(h) and mask
             while (true) {
@@ -8278,15 +8698,29 @@ public class CborParser private constructor(
                 if (st.toInt() == 0) {
                     states[idx] = targetState
                     hashes[idx] = h
-                    offsets[idx] = encodedOff
-                    lengths[idx] = len
+                    storePackedSpan(spans, idx, isSlab, rawOff, len, isComplex = false)
+                    if (hasTag) {
+                        tags!![idx] = singleTag
+                    }
                     strCount++
                     return true
                 }
-                if (st == targetState && hashes[idx] == h && lengths[idx] == len &&
-                    stringPayloadEquals(window, offsets[idx], encodedOff, len)
-                ) {
-                    return false
+                if (st == targetState && hashes[idx] == h && (!hasTag || tags!![idx] == singleTag)) {
+                    val packed = spans[idx]
+                    val existSlab = packed < 0L
+                    val existOff: Long
+                    val existLen: Long
+                    if ((packed and SPAN_OVERFLOW_SENTINEL) != SPAN_OVERFLOW_SENTINEL) {
+                        existOff = packed and 0xffff_ffffL
+                        existLen = (packed ushr 32) and 0x7fff_ffffL
+                    } else {
+                        val large = strLargeSpans!!
+                        existOff = large[idx shl 1]
+                        existLen = large[(idx shl 1) + 1]
+                    }
+                    if (existLen == len && stringPayloadEquals(window, existSlab, existOff, isSlab, rawOff, len)) {
+                        return false
+                    }
                 }
                 idx = (idx + 1) and mask
             }
@@ -8294,29 +8728,25 @@ public class CborParser private constructor(
 
         private fun stringPayloadEquals(
             window: MemorySegment,
+            existingIsSlab: Boolean,
             existingOff: Long,
+            curIsSlab: Boolean,
             curOff: Long,
             len: Long,
         ): Boolean {
             if (len == 0L) return true
-            if (existingOff >= 0L && curOff >= 0L) {
+            if (!existingIsSlab && !curIsSlab) {
                 return existingOff == curOff ||
                     MemorySegment.mismatch(window, existingOff, existingOff + len, window, curOff, curOff + len) < 0L
             }
-            val arenaBuf = mapArena!!.buffer
-            if (existingOff < 0L && curOff < 0L) {
-                val aOff = (-existingOff - 1L).toInt()
-                val bOff = (-curOff - 1L).toInt()
-                val intLen = len.toInt()
-                return Arrays.mismatch(arenaBuf, aOff, aOff + intLen, arenaBuf, bOff, bOff + intLen) < 0
+            val arena = mapArena ?: return false
+            if (existingIsSlab && curIsSlab) {
+                return arena.equalsRanges(existingOff, curOff, len)
             }
-            val arenaSeg = MemorySegment.ofArray(arenaBuf)
-            return if (existingOff >= 0L) {
-                val bOff = -curOff - 1L
-                MemorySegment.mismatch(window, existingOff, existingOff + len, arenaSeg, bOff, bOff + len) < 0L
+            return if (!existingIsSlab) {
+                arena.equalsSegment(curOff, window, existingOff, len)
             } else {
-                val aOff = -existingOff - 1L
-                MemorySegment.mismatch(arenaSeg, aOff, aOff + len, window, curOff, curOff + len) < 0L
+                arena.equalsSegment(existingOff, window, curOff, len)
             }
         }
 
@@ -8369,15 +8799,9 @@ public class CborParser private constructor(
                 }
                 return null
             }
-            val sharedSpool = owner.sharedComplexKeySpool
-            if (hasComplexSpool && sharedSpool != null && curComplexSpoolLen > 0) {
-                val item =
-                    owner.decodePreviewKeySegment(
-                        MemorySegment.ofArray(sharedSpool.buffer),
-                        curComplexSpoolStart.toLong(),
-                        curComplexSpoolLen.toLong(),
-                        keyDepth,
-                    )
+            val sharedPool = owner.sharedComplexKeyPool
+            if (hasComplexSpool && sharedPool != null && curComplexSpoolLen > 0) {
+                val item = sharedPool.decodeKeyWith(owner, curComplexSpoolStart, curComplexSpoolLen.toLong(), keyDepth)
                 cachedKeyItem = item
                 return item
             }
@@ -8430,14 +8854,38 @@ public class CborParser private constructor(
 
         fun resolveCompletedKeyNameOrNull(window: MemorySegment): String? =
             when (curKeyKind) {
-                KEY_UINT, KEY_NINT, KEY_SIMPLE, KEY_FLOAT -> formatScalarKey(curKeyKind, curScalarRawBits)
+                KEY_UINT, KEY_NINT, KEY_SIMPLE, KEY_FLOAT -> {
+                    val base = formatScalarKey(curKeyKind, curScalarRawBits)
+                    if (curKeyHasSingleTag) {
+                        formatTaggedKeyPreview(curKeySingleTag.toULong(), base, MAX_KEY_PREVIEW_CHARS)
+                    } else {
+                        base
+                    }
+                }
                 KEY_TEXT -> {
-                    frame.cachedCurrentName?.let { return it }
-                    extractExactStringBytesOrNull(window)?.decodeToString()
+                    if (curKeyHasSingleTag) {
+                        if (hasCompleteOrPreviewableStringBytes(window)) {
+                            formatTaggedKeyPreview(
+                                curKeySingleTag.toULong(),
+                                formatTextKeyPreview(window, MAX_KEY_PREVIEW_CHARS),
+                                MAX_KEY_PREVIEW_CHARS,
+                            )
+                        } else {
+                            null
+                        }
+                    } else {
+                        frame.cachedCurrentName?.let { return it }
+                        extractExactStringBytesOrNull(window)?.decodeToString()
+                    }
                 }
                 KEY_BYTES -> {
                     if (hasCompleteOrPreviewableStringBytes(window)) {
-                        formatBytesKeyPreview(window, MAX_KEY_PREVIEW_CHARS)
+                        val base = formatBytesKeyPreview(window, MAX_KEY_PREVIEW_CHARS)
+                        if (curKeyHasSingleTag) {
+                            formatTaggedKeyPreview(curKeySingleTag.toULong(), base, MAX_KEY_PREVIEW_CHARS)
+                        } else {
+                            base
+                        }
                     } else {
                         null
                     }
@@ -8459,18 +8907,37 @@ public class CborParser private constructor(
         ) {
             when (curKeyKind) {
                 KEY_UINT, KEY_NINT, KEY_SIMPLE, KEY_FLOAT -> {
-                    sb.append('[').append(formatScalarKey(curKeyKind, curScalarRawBits)).append(']')
+                    val base = formatScalarKey(curKeyKind, curScalarRawBits)
+                    val formatted =
+                        if (curKeyHasSingleTag) {
+                            formatTaggedKeyPreview(curKeySingleTag.toULong(), base, maxChars = 32)
+                        } else {
+                            base
+                        }
+                    sb.append('[').append(formatted).append(']')
                 }
                 KEY_TEXT -> {
-                    val ident = resolveSimpleTextIdentOrNull(window)
-                    if (ident != null) {
-                        sb.append('.').append(ident)
+                    if (curKeyHasSingleTag) {
+                        val preview = formatTextKeyPreview(window, maxChars = 32)
+                        sb.append('[').append(formatTaggedKeyPreview(curKeySingleTag.toULong(), preview, maxChars = 32)).append(']')
                     } else {
-                        sb.append('[').append(formatTextKeyPreview(window, maxChars = 32)).append(']')
+                        val ident = resolveSimpleTextIdentOrNull(window)
+                        if (ident != null) {
+                            sb.append('.').append(ident)
+                        } else {
+                            sb.append('[').append(formatTextKeyPreview(window, maxChars = 32)).append(']')
+                        }
                     }
                 }
                 KEY_BYTES -> {
-                    sb.append('[').append(formatBytesKeyPreview(window, maxChars = 32)).append(']')
+                    val base = formatBytesKeyPreview(window, maxChars = 32)
+                    val formatted =
+                        if (curKeyHasSingleTag) {
+                            formatTaggedKeyPreview(curKeySingleTag.toULong(), base, maxChars = 32)
+                        } else {
+                            base
+                        }
+                    sb.append('[').append(formatted).append(']')
                 }
                 KEY_COMPLEX -> {
                     val item = tryDecodeComplexItemSafe(window)
@@ -8491,9 +8958,30 @@ public class CborParser private constructor(
 
         fun previewCurrentKeySafe(window: MemorySegment): String =
             when (curKeyKind) {
-                KEY_UINT, KEY_NINT, KEY_SIMPLE, KEY_FLOAT -> formatScalarKey(curKeyKind, curScalarRawBits)
-                KEY_TEXT -> formatTextKeyPreview(window, maxChars = MAX_KEY_PREVIEW_CHARS)
-                KEY_BYTES -> formatBytesKeyPreview(window, maxChars = MAX_KEY_PREVIEW_CHARS)
+                KEY_UINT, KEY_NINT, KEY_SIMPLE, KEY_FLOAT -> {
+                    val base = formatScalarKey(curKeyKind, curScalarRawBits)
+                    if (curKeyHasSingleTag) {
+                        formatTaggedKeyPreview(curKeySingleTag.toULong(), base, MAX_KEY_PREVIEW_CHARS)
+                    } else {
+                        base
+                    }
+                }
+                KEY_TEXT -> {
+                    val base = formatTextKeyPreview(window, maxChars = MAX_KEY_PREVIEW_CHARS)
+                    if (curKeyHasSingleTag && !base.startsWith("key@")) {
+                        formatTaggedKeyPreview(curKeySingleTag.toULong(), base, MAX_KEY_PREVIEW_CHARS)
+                    } else {
+                        base
+                    }
+                }
+                KEY_BYTES -> {
+                    val base = formatBytesKeyPreview(window, maxChars = MAX_KEY_PREVIEW_CHARS)
+                    if (curKeyHasSingleTag && !base.startsWith("key@")) {
+                        formatTaggedKeyPreview(curKeySingleTag.toULong(), base, MAX_KEY_PREVIEW_CHARS)
+                    } else {
+                        base
+                    }
+                }
                 KEY_COMPLEX -> {
                     tryDecodeComplexItemSafe(window)?.let { return previewCborItem(it) }
                     "key@$keyStartOffset(${keyTotalBytes}B)"
@@ -8521,7 +9009,7 @@ public class CborParser private constructor(
             }
             if (curStrInArena) {
                 val arena = mapArena ?: return null
-                return arena.buffer.copyOfRange(curStrArenaStart, curStrArenaStart + intLen)
+                return arena.toByteArray(curStrArenaStart, intLen)
             }
             val lpSeg = lazyPayloadSeg
             if (lpSeg != null) {
@@ -8543,16 +9031,23 @@ public class CborParser private constructor(
             val total = curStrTotalBytes
             if (total !in 1L..MAX_KEY_PREVIEW_STRING_CHARS.toLong()) return null
             val intLen = total.toInt()
+            if (curStrInArena) {
+                val arena = mapArena ?: return null
+                val b0 = arena.readByte(curStrArenaStart).toInt() and 0xff
+                if (!isAsciiIdentStart(b0)) return null
+                for (i in 1 until intLen) {
+                    val b = arena.readByte(curStrArenaStart + i.toLong()).toInt() and 0xff
+                    if (!isAsciiIdentPart(b)) return null
+                }
+                val chars = CharArray(intLen) { i -> (arena.readByte(curStrArenaStart + i.toLong()).toInt() and 0xff).toChar() }
+                return String(chars)
+            }
             val seg: MemorySegment
             val base: Long
             when {
                 curStrInSlice -> {
                     seg = window
                     base = curStrOffset
-                }
-                curStrInArena -> {
-                    seg = MemorySegment.ofArray(mapArena!!.buffer)
-                    base = curStrArenaStart.toLong()
                 }
                 lazyPayloadSeg != null -> {
                     seg = lazyPayloadSeg!!
@@ -8578,15 +9073,50 @@ public class CborParser private constructor(
             window: MemorySegment,
             maxChars: Int,
         ): String {
-            frame.cachedCurrentName?.let { cached ->
-                return formatStringSamplePreview(
-                    text = if (cached.length <= MAX_KEY_PREVIEW_STRING_CHARS) cached else cached.substring(0, MAX_KEY_PREVIEW_STRING_CHARS),
-                    truncated = cached.length > MAX_KEY_PREVIEW_STRING_CHARS,
-                    maxChars = maxChars,
-                )
+            if (!curKeyHasSingleTag) {
+                frame.cachedCurrentName?.let { cached ->
+                    return formatStringSamplePreview(
+                        text = if (cached.length <= MAX_KEY_PREVIEW_STRING_CHARS) cached else cached.substring(0, MAX_KEY_PREVIEW_STRING_CHARS),
+                        truncated = cached.length > MAX_KEY_PREVIEW_STRING_CHARS,
+                        maxChars = maxChars,
+                    )
+                }
             }
             val total = curStrTotalBytes
             if (total == 0L) return "\"\""
+            if (curStrInArena) {
+                val arena = mapArena ?: return "key@$keyStartOffset(${total}B)"
+                val maxSampleBytes = minOf(total, (MAX_KEY_PREVIEW_STRING_CHARS.toLong() + 1L) * 4L)
+                var safeEnd = maxSampleBytes
+                if (safeEnd < total) {
+                    var back = safeEnd - 1L
+                    while (back >= 0L && safeEnd - back <= 4L &&
+                        (arena.readByte(curStrArenaStart + back).toInt() and 0xc0) == 0x80
+                    ) {
+                        back--
+                    }
+                    if (back >= 0L) {
+                        val lead = arena.readByte(curStrArenaStart + back).toInt() and 0xff
+                        val seqLen =
+                            when (lead) {
+                                in 0x00..0x7f -> 1L
+                                in 0xc2..0xdf -> 2L
+                                in 0xe0..0xef -> 3L
+                                in 0xf0..0xf4 -> 4L
+                                else -> 1L
+                            }
+                        if (back + seqLen > safeEnd) {
+                            safeEnd = back
+                        }
+                    }
+                }
+                val sampleBytes = arena.toByteArray(curStrArenaStart, safeEnd.toInt())
+                val decoded = sampleBytes.decodeToString()
+                val truncated = decoded.length > MAX_KEY_PREVIEW_STRING_CHARS || safeEnd < total
+                val sampleText =
+                    if (decoded.length <= MAX_KEY_PREVIEW_STRING_CHARS) decoded else decoded.substring(0, MAX_KEY_PREVIEW_STRING_CHARS)
+                return formatStringSamplePreview(sampleText, truncated, maxChars)
+            }
             val seg: MemorySegment
             val base: Long
             val availBytes: Long
@@ -8594,11 +9124,6 @@ public class CborParser private constructor(
                 curStrInSlice -> {
                     seg = window
                     base = curStrOffset
-                    availBytes = total
-                }
-                curStrInArena -> {
-                    seg = MemorySegment.ofArray(mapArena!!.buffer)
-                    base = curStrArenaStart.toLong()
                     availBytes = total
                 }
                 lazyPayloadSeg != null -> {
@@ -8649,6 +9174,26 @@ public class CborParser private constructor(
         ): String {
             val total = curStrTotalBytes
             if (total == 0L) return "h''"
+            if (curStrInArena) {
+                val arena = mapArena ?: return "key@$keyStartOffset(${total}B)"
+                val showCount = minOf(total, MAX_KEY_PREVIEW_BYTES.toLong()).toInt()
+                val sb = StringBuilder(2 + showCount * 2 + 4)
+                sb.append("h'")
+                val digits = HEX_DIGITS
+                for (i in 0 until showCount) {
+                    val b = arena.readByte(curStrArenaStart + i.toLong()).toInt() and 0xff
+                    sb.append(digits[b ushr 4]).append(digits[b and 0x0f])
+                }
+                if (total > showCount.toLong()) {
+                    sb.append("...")
+                }
+                sb.append('\'')
+                if (sb.length > maxChars) {
+                    sb.setLength(maxOf(0, maxChars - 3))
+                    sb.append("...")
+                }
+                return sb.toString()
+            }
             val seg: MemorySegment
             val base: Long
             val availBytes: Long
@@ -8656,11 +9201,6 @@ public class CborParser private constructor(
                 curStrInSlice -> {
                     seg = window
                     base = curStrOffset
-                    availBytes = total
-                }
-                curStrInArena -> {
-                    seg = MemorySegment.ofArray(mapArena!!.buffer)
-                    base = curStrArenaStart.toLong()
                     availBytes = total
                 }
                 lazyPayloadSeg != null -> {
@@ -9281,6 +9821,197 @@ public class CborParser private constructor(
                 }
             }
             buffer = buffer.copyOf(next)
+        }
+    }
+
+    private class KeySlabPool(private val maxRetainedSlabs: Int) {
+        private var slabs: Array<ByteArray?> = arrayOfNulls(8)
+        var size: Long = 0L
+            private set
+
+        fun reset() {
+            val usedSlabs = ((size + SLAB_MASK.toLong()) ushr SLAB_SHIFT).toInt()
+            val limit = minOf(usedSlabs, slabs.size)
+            for (i in maxRetainedSlabs until limit) {
+                slabs[i] = null
+            }
+            size = 0L
+        }
+
+        fun truncate(newSize: Long) {
+            if (newSize in 0L until size) {
+                size = newSize
+            }
+        }
+
+        private fun slabAt(slabIdx: Int): ByteArray {
+            if (slabIdx >= slabs.size) {
+                slabs = slabs.copyOf(maxOf(slabs.size * 2, slabIdx + 1))
+            }
+            return slabs[slabIdx] ?: ByteArray(SLAB_SIZE).also { slabs[slabIdx] = it }
+        }
+
+        fun append(
+            src: ByteArray,
+            offset: Int,
+            length: Int,
+        ) {
+            var rem = length
+            var srcPos = offset
+            while (rem > 0) {
+                val slabIdx = (size ushr SLAB_SHIFT).toInt()
+                val offInSlab = size.toInt() and SLAB_MASK
+                val step = minOf(rem, SLAB_SIZE - offInSlab)
+                src.copyInto(slabAt(slabIdx), offInSlab, srcPos, srcPos + step)
+                srcPos += step
+                size += step.toLong()
+                rem -= step
+            }
+        }
+
+        fun appendSegment(
+            seg: MemorySegment,
+            offset: Long,
+            length: Long,
+        ) {
+            var rem = length
+            var curOff = offset
+            while (rem > 0L) {
+                val slabIdx = (size ushr SLAB_SHIFT).toInt()
+                val offInSlab = size.toInt() and SLAB_MASK
+                val step = minOf(rem, (SLAB_SIZE - offInSlab).toLong()).toInt()
+                MemorySegment.copy(seg, ValueLayout.JAVA_BYTE, curOff, slabAt(slabIdx), offInSlab, step)
+                curOff += step.toLong()
+                size += step.toLong()
+                rem -= step.toLong()
+            }
+        }
+
+        fun readByte(pos: Long): Byte = slabs[(pos ushr SLAB_SHIFT).toInt()]!![pos.toInt() and SLAB_MASK]
+
+        fun equalsRanges(
+            offA: Long,
+            offB: Long,
+            len: Long,
+        ): Boolean {
+            if (len == 0L || offA == offB) return true
+            val offInA = offA.toInt() and SLAB_MASK
+            val offInB = offB.toInt() and SLAB_MASK
+            if (offInA.toLong() + len <= SLAB_SIZE.toLong() && offInB.toLong() + len <= SLAB_SIZE.toLong()) {
+                val intLen = len.toInt()
+                return Arrays.mismatch(
+                    slabs[(offA ushr SLAB_SHIFT).toInt()]!!,
+                    offInA,
+                    offInA + intLen,
+                    slabs[(offB ushr SLAB_SHIFT).toInt()]!!,
+                    offInB,
+                    offInB + intLen,
+                ) < 0
+            }
+            var curA = offA
+            var curB = offB
+            var rem = len
+            while (rem > 0L) {
+                val oa = curA.toInt() and SLAB_MASK
+                val ob = curB.toInt() and SLAB_MASK
+                val step = minOf(rem, minOf((SLAB_SIZE - oa).toLong(), (SLAB_SIZE - ob).toLong())).toInt()
+                if (Arrays.mismatch(
+                        slabs[(curA ushr SLAB_SHIFT).toInt()]!!,
+                        oa,
+                        oa + step,
+                        slabs[(curB ushr SLAB_SHIFT).toInt()]!!,
+                        ob,
+                        ob + step,
+                    ) >= 0
+                ) {
+                    return false
+                }
+                curA += step.toLong()
+                curB += step.toLong()
+                rem -= step.toLong()
+            }
+            return true
+        }
+
+        fun equalsSegment(
+            slabOff: Long,
+            seg: MemorySegment,
+            segOff: Long,
+            len: Long,
+        ): Boolean {
+            if (len == 0L) return true
+            val offInSlab = slabOff.toInt() and SLAB_MASK
+            if (offInSlab.toLong() + len <= SLAB_SIZE.toLong()) {
+                return equalsByteArrayAndSegment(
+                    slabs[(slabOff ushr SLAB_SHIFT).toInt()]!!,
+                    offInSlab,
+                    seg,
+                    segOff,
+                    len.toInt(),
+                )
+            }
+            var curSlab = slabOff
+            var curSeg = segOff
+            var rem = len
+            while (rem > 0L) {
+                val oa = curSlab.toInt() and SLAB_MASK
+                val step = minOf(rem, (SLAB_SIZE - oa).toLong()).toInt()
+                if (!equalsByteArrayAndSegment(slabs[(curSlab ushr SLAB_SHIFT).toInt()]!!, oa, seg, curSeg, step)) {
+                    return false
+                }
+                curSlab += step.toLong()
+                curSeg += step.toLong()
+                rem -= step.toLong()
+            }
+            return true
+        }
+
+        fun toByteArray(
+            start: Long,
+            len: Int,
+        ): ByteArray {
+            if (len <= 0) return EMPTY_BYTES
+            val out = ByteArray(len)
+            var cur = start
+            var dst = 0
+            var rem = len
+            while (rem > 0) {
+                val offInSlab = cur.toInt() and SLAB_MASK
+                val step = minOf(rem, SLAB_SIZE - offInSlab)
+                slabs[(cur ushr SLAB_SHIFT).toInt()]!!.copyInto(out, dst, offInSlab, offInSlab + step)
+                cur += step.toLong()
+                dst += step
+                rem -= step
+            }
+            return out
+        }
+
+        fun decodeKeyWith(
+            owner: CborParser,
+            start: Long,
+            len: Long,
+            keyDepth: Int,
+        ): CborDataItem {
+            val offInSlab = start.toInt() and SLAB_MASK
+            if (offInSlab.toLong() + len <= SLAB_SIZE.toLong()) {
+                return owner.decodePreviewKeySegment(
+                    MemorySegment.ofArray(slabs[(start ushr SLAB_SHIFT).toInt()]!!),
+                    offInSlab.toLong(),
+                    len,
+                    keyDepth,
+                )
+            }
+            if (len > MAX_ARRAY_SIZE.toLong()) {
+                throw CborException("Captured CBOR key exceeds JVM ByteArray capacity")
+            }
+            val bytes = toByteArray(start, len.toInt())
+            return owner.decodePreviewKeySegment(MemorySegment.ofArray(bytes), 0L, len, keyDepth)
+        }
+
+        companion object {
+            const val SLAB_SHIFT: Int = 14
+            const val SLAB_SIZE: Int = 1 shl SLAB_SHIFT
+            const val SLAB_MASK: Int = SLAB_SIZE - 1
         }
     }
 
@@ -10151,6 +10882,11 @@ private const val KEY_FLOAT: Int = 4
 private const val KEY_BYTES: Int = 5
 private const val KEY_TEXT: Int = 6
 private const val KEY_COMPLEX: Int = 7
+private const val KEY_PENDING_SINGLE_TAG: Int = 8
+private const val KEY_SINGLE_TAG_FLAG: Int = 0x10
+
+private const val SPAN_SLAB_BIT: Long = Long.MIN_VALUE
+private const val SPAN_OVERFLOW_SENTINEL: Long = 0x7fff_ffff_ffff_ffffL
 
 private const val MAX_HEAP_SLICE_BYTES: Long = (Int.MAX_VALUE - 8).toLong()
 private const val MAX_RETAINED_TABLE_CAPACITY: Int = 512
@@ -10184,14 +10920,25 @@ private fun avalanche64(v: Long): Long {
     return z xor (z ushr 31)
 }
 
+private fun stringHashSeed(
+    major: Int,
+    hasSingleTag: Boolean,
+    singleTag: Long,
+): Long {
+    val base = STR_HASH_SEED xor ((if (hasSingleTag) (major or KEY_SINGLE_TAG_FLAG) else major).toLong() * HASH_P0)
+    return if (hasSingleTag) mixWord64(base, singleTag) else base
+}
+
 private fun hashStringSlice64(
     keyKind: Int,
+    hasSingleTag: Boolean,
+    singleTag: Long,
     seg: MemorySegment,
     offset: Long,
     length: Long,
 ): Long {
     val major = if (keyKind == KEY_BYTES) 2 else 3
-    var acc = STR_HASH_SEED xor (major.toLong() * HASH_P0)
+    var acc = stringHashSeed(major, hasSingleTag, singleTag)
     var pos = offset
     var rem = length
     while (rem >= 8L) {
@@ -10232,6 +10979,31 @@ private fun mixScalarSlot(
     z = (z xor (z ushr 33)) * -0xae502812aa7333L
     z = (z xor (z ushr 33)) * -0x3b314601e57a13adL
     return (z xor (z ushr 32)).toInt()
+}
+
+private fun mixTaggedScalarSlot(
+    state: Byte,
+    singleTag: Long,
+    bits: Long,
+): Int {
+    var z = mixWord64(singleTag xor (state.toLong() * HASH_P0), bits)
+    z = (z xor (z ushr 33)) * -0xae502812aa7333L
+    return (z xor (z ushr 32)).toInt()
+}
+
+private fun formatTaggedKeyPreview(
+    tag: ULong,
+    innerPreview: String,
+    maxChars: Int,
+): String {
+    val prefix = tag.toString()
+    val sb = StringBuilder(prefix.length + innerPreview.length + 2)
+    sb.append(prefix).append('(').append(innerPreview).append(')')
+    if (sb.length > maxChars) {
+        sb.setLength(maxOf(0, maxChars - 3))
+        sb.append("...")
+    }
+    return sb.toString()
 }
 
 private fun mixHashToSlot(h: Long): Int = (h xor (h ushr 32)).toInt()

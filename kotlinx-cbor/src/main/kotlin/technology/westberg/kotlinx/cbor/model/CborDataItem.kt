@@ -723,6 +723,9 @@ public sealed class CborDataItem protected constructor(
                 node.clearPlainKeyCache()
                 node.headerWidthIndicator = -1
             }
+            is CborByteString -> {
+                node.clearCachedHash()
+            }
             else -> {}
         }
         var q = queue

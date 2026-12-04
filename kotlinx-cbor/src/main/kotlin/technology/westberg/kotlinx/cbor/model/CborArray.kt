@@ -8,10 +8,12 @@ import kotlinx.coroutines.runBlocking
 import java.lang.foreign.MemorySegment
 import java.math.BigInteger
 
+private const val ARRAY_WIDTH_INDICATOR_SHIFT: Int = 12
+private const val ARRAY_WIDTH_INDICATOR_MASK: Int = 0x7 shl ARRAY_WIDTH_INDICATOR_SHIFT
+
 private class ArrayAux(
     cachedParents: Any? = null,
     var chunkWriterFlow: Flow<CborDataItem>? = null,
-    var cachedHash: Int = 0,
 ) : ContainerAux(cachedParents = cachedParents)
 
 /**
@@ -106,6 +108,7 @@ public class CborArray
         private var wireOffset: Int = rawWireOffset
         private var wireLength: Int = rawWireLength
         private var parentState: Any? = null
+        private var cachedHashCode: Int = 0
 
         @get:JvmSynthetic
         override val hasRawWire: Boolean
@@ -251,14 +254,14 @@ public class CborArray
         @get:JvmSynthetic
         @set:JvmSynthetic
         internal var cachedHash: Int
-            get() = (parentState as? ArrayAux)?.cachedHash ?: 0
+            get() = cachedHashCode
             set(value) {
-                (ensureContainerAux() as ArrayAux).cachedHash = value
+                cachedHashCode = value
             }
 
         @JvmSynthetic
         internal fun clearCachedHash() {
-            (parentState as? ArrayAux)?.cachedHash = 0
+            cachedHashCode = 0
         }
 
         private fun chunkWriterFlowOrNull(): Flow<CborDataItem>? = (parentState as? ArrayAux)?.chunkWriterFlow
@@ -317,7 +320,12 @@ public class CborArray
 
         @get:JvmSynthetic
         @set:JvmSynthetic
-        internal var headerWidthIndicator: Byte = -1
+        internal var headerWidthIndicator: Byte
+            get() = (((flags and ARRAY_WIDTH_INDICATOR_MASK) ushr ARRAY_WIDTH_INDICATOR_SHIFT) - 1).toByte()
+            set(value) {
+                val encoded = ((value.toInt() + 1) and 0x7) shl ARRAY_WIDTH_INDICATOR_SHIFT
+                flags = (flags and ARRAY_WIDTH_INDICATOR_MASK.inv()) or encoded
+            }
 
         override val additionalInfo: AdditionalInfo
             get() =

@@ -2,8 +2,10 @@ package technology.westberg.kotlinx.cbor.benchmark
 
 import com.google.iot.cbor.CborArray as TreeArray
 import com.google.iot.cbor.CborByteString as TreeBytes
+import com.google.iot.cbor.CborMap as TreeMap
 import com.google.iot.cbor.CborReader
 import com.sun.management.ThreadMXBean
+import technology.westberg.kotlinx.cbor.Cbor
 import technology.westberg.kotlinx.cbor.CborBytePipe
 import technology.westberg.kotlinx.cbor.CborChannel
 import technology.westberg.kotlinx.cbor.CborDecoderConfig
@@ -12,6 +14,8 @@ import technology.westberg.kotlinx.cbor.CborTokenType
 import technology.westberg.kotlinx.cbor.MapKeyTracking
 import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import technology.westberg.kotlinx.cbor.model.CborArray
+import technology.westberg.kotlinx.cbor.model.CborDataItem
+import technology.westberg.kotlinx.cbor.model.CborMap
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -80,7 +84,7 @@ fun main(args: Array<String>) =
 
         val workloads =
             when (mode) {
-                "generated" -> listOf(integerArray(size), mixedArray(size))
+                "generated" -> listOf(integerArray(size), mixedArray(size), utxoMap(size), bignumMap(size))
                 "mainnet" -> listOf(Workload("mainnet", null, 7, Path.of(options["file"] ?: "build/fixtures/mainnet.cbor")))
                 "guild", "preprod", "file" -> {
                     val path =
@@ -141,8 +145,17 @@ fun main(args: Array<String>) =
                 check(kotlinRoot.majorType.value == treeRoot.majorType)
                 check(kotlinRoot.encodedSize() == length.toULong())
                 workload.rootSize?.let {
-                    check((kotlinRoot as CborArray).size == it)
-                    check((treeRoot as TreeArray).size() == it)
+                    when (kotlinRoot) {
+                        is CborArray -> {
+                            check(kotlinRoot.size == it)
+                            check((treeRoot as TreeArray).size() == it)
+                        }
+                        is CborMap -> {
+                            check(kotlinRoot.size == it)
+                            check((treeRoot as TreeMap).size() == it)
+                        }
+                        else -> error("Unexpected root type: ${kotlinRoot::class}")
+                    }
                 }
             } else {
                 println("Java reads the same mapped input via InputStream; no Java byte-array copy trial.")
@@ -150,9 +163,17 @@ fun main(args: Array<String>) =
 
             val engines =
                 if (mapped == null) {
-                    listOf("channel", "channel-bounded", "token-stream", "cbortree", "cbortree-copy")
+                    listOf(
+                        "decode-full",
+                        "channel",
+                        "channel-bounded",
+                        "token-stream",
+                        "token-stream-full",
+                        "cbortree",
+                        "cbortree-copy",
+                    )
                 } else {
-                    listOf("channel", "token-stream", "cbortree")
+                    listOf("decode-full", "channel", "token-stream", "token-stream-full", "cbortree")
                 }
             val results = engines.associateWith { mutableListOf<Sample>() }
             for (round in 0 until warmup + measurements) {
@@ -173,10 +194,12 @@ fun main(args: Array<String>) =
                             "channel-bounded" -> CborChannel(CborBytePipe.DEFAULT_CAPACITY)
                             else -> null
                         }
-                    val tokenPipe = if (engine == "token-stream") CborBytePipe(CborBytePipe.DEFAULT_CAPACITY) else null
+                    val isTokenStream = engine == "token-stream" || engine == "token-stream-full"
+                    val tokenPipe = if (isTokenStream) CborBytePipe(CborBytePipe.DEFAULT_CAPACITY) else null
                     val tokenParser =
                         tokenPipe?.let {
-                            CborParser(it, CborDecoderConfig(mapKeyTracking = MapKeyTracking.NONE))
+                            val tracking = if (engine == "token-stream-full") MapKeyTracking.FULL else MapKeyTracking.NONE
+                            CborParser(it, CborDecoderConfig(mapKeyTracking = tracking))
                         }
                     val input = bytes?.let(ByteBuffer::wrap)
                     var streamReader: CborReader? = null
@@ -225,7 +248,7 @@ fun main(args: Array<String>) =
                                 }
                             }
                         }
-                        "token-stream" -> {
+                        "token-stream", "token-stream-full" -> {
                             repeat(iterations) {
                                 coroutineScope {
                                     val writer =
@@ -300,6 +323,12 @@ fun main(args: Array<String>) =
                                 copyTime += parseStart - copyStart
                                 consumed =
                                     when {
+                                        engine == "decode-full" ->
+                                            if (mapped != null) {
+                                                Cbor.decodeFull(mapped.asLongByteBuffer())
+                                            } else {
+                                                Cbor.decodeFull(parseInput!!)
+                                            }
                                         channel != null -> channel.read()
                                         mapped != null ->
                                             CborReader.createFromInputStream(SegmentInput(mapped)).let {
@@ -316,15 +345,29 @@ fun main(args: Array<String>) =
                     val allocationEnd = allocated()
                     if (mapped != null) {
                         when (engine) {
-                            "channel" -> {
-                                val root = consumed as CborArray
-                                check(root.encodedSize() == length.toULong() && root.size == workload.rootSize)
+                            "decode-full", "channel" -> {
+                                val root = consumed as CborDataItem
+                                check(root.encodedSize() == length.toULong())
+                                workload.rootSize?.let {
+                                    when (root) {
+                                        is CborArray -> check(root.size == it)
+                                        is CborMap -> check(root.size == it)
+                                        else -> error("Unexpected root type: ${root::class}")
+                                    }
+                                }
                             }
-                            "token-stream" -> {
+                            "token-stream", "token-stream-full" -> {
                                 check(tokenParser!!.streamOffset == length && (consumed as Long) > 0L)
                             }
                             else -> {
-                                check(streamReader!!.bytesParsed() == length && (consumed as TreeArray).size() == workload.rootSize)
+                                check(streamReader!!.bytesParsed() == length)
+                                workload.rootSize?.let {
+                                    when (val root = consumed) {
+                                        is TreeArray -> check(root.size() == it)
+                                        is TreeMap -> check(root.size() == it)
+                                        else -> error("Unexpected tree root: $root")
+                                    }
+                                }
                             }
                         }
                     }
@@ -419,4 +462,43 @@ private fun mixedArray(size: Int): Workload {
         output.header(4, 0)
     }
     return Workload("nested-maps-text-bytes", output.toByteArray(), size)
+}
+
+private fun utxoMap(size: Int): Workload {
+    val output = ByteArrayOutputStream()
+    output.header(5, size.toLong())
+    val txId = ByteArray(32)
+    val address = ByteArray(29) { (0x60 + (it * 17 and 0x1f)).toByte() }
+    repeat(size) { index ->
+        val txGroup = index ushr 2
+        for (b in 0 until 32) {
+            txId[b] = ((txGroup * 0x45d9f3b + b * 37) ushr ((b and 3) * 8)).toByte()
+        }
+        output.header(4, 2)
+        output.header(2, 32)
+        output.write(txId)
+        output.header(0, (index and 3).toLong())
+        output.header(4, 2)
+        output.header(2, 29)
+        output.write(address)
+        output.header(0, 1_000_000L + index)
+    }
+    return Workload("utxo-map", output.toByteArray(), size)
+}
+
+private fun bignumMap(size: Int): Workload {
+    val output = ByteArrayOutputStream()
+    output.header(5, size.toLong())
+    val magnitude = ByteArray(16)
+    magnitude[0] = 0x01
+    repeat(size) { index ->
+        for (b in 1 until 16) {
+            magnitude[b] = ((index * 0x27d4eb2d + b * 53) ushr ((b and 3) * 8)).toByte()
+        }
+        output.header(6, 2)
+        output.header(2, 16)
+        output.write(magnitude)
+        output.header(0, index.toLong())
+    }
+    return Workload("bignum-map", output.toByteArray(), size)
 }
