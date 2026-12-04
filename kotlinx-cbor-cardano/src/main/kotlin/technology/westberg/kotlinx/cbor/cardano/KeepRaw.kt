@@ -76,20 +76,27 @@ public class KeepRaw<out T> private constructor(
     public fun rawHex(): String = retainedBytes.toHexString()
 
     /**
-     * Parses the retained wire bytes back into a slice-locked lazy [CborDataItem] that re-emits [rawBytes] verbatim
-     * without eagerly materializing child AST nodes.
+     * Parses the retained wire bytes back into a slice-locked lazy [CborDataItem] using a permissive inspection
+     * configuration ([DuplicateMapKeyPolicy.KEEP_ALL]) that locks slices while preserving duplicate
+     * [CborMap.entryPairs][technology.westberg.kotlinx.cbor.model.CborMap.entryPairs] and historical wire forms.
      *
-     * Defaults to [CardanoEra.BYRON] (rather than [CardanoEra.CONWAY], which [KeepRaw.decodeFull] defaults to) so
-     * retained historical wire slices containing duplicate map keys or non-canonical encodings parse without
-     * spurious rejection.
+     * @return Slice-locked [CborDataItem] whose locked raw slice reproduces the retained wire bytes verbatim.
+     * @throws CborException If the retained bytes are not valid CBOR.
+     */
+    @Throws(CborException::class)
+    public fun toDataItem(): CborDataItem =
+        toDataItem(KEEP_RAW_INSPECTION_CONFIG, KEEP_RAW_INSPECTION_CONFIG.streamConstraints.maxDocumentBytes)
+
+    /**
+     * Parses the retained wire bytes back into a slice-locked lazy [CborDataItem] under [era]'s [CborDecoderConfig]
+     * without eagerly materializing child AST nodes.
      *
      * @param era Cardano era supplying the [CborDecoderConfig] used to validate the retained wire bytes.
      * @return Slice-locked [CborDataItem] whose locked raw slice reproduces the retained wire bytes verbatim.
      * @throws CborException If the retained bytes are not valid CBOR under [era] rules.
      */
-    @JvmOverloads
     @Throws(CborException::class)
-    public fun toDataItem(era: CardanoEra = CardanoEra.BYRON): CborDataItem =
+    public fun toDataItem(era: CardanoEra): CborDataItem =
         toDataItem(era.decoderConfig, era.decoderConfig.streamConstraints.maxDocumentBytes)
 
     /**
@@ -728,8 +735,18 @@ public class KeepRaw<out T> private constructor(
             era: CardanoEra = CardanoEra.CONWAY,
             decoder: CborItemDecoder<T>,
         ): KeepRaw<T> {
-            val raw = Cbor.rawBytesOrNull(item) ?: Cbor.encodeToByteArray(item, era.encoderConfig)
-            return KeepRaw(decoder.decode(item), raw)
+            val decoded = decoder.decode(item)
+            if (decoded is PlutusData) {
+                PlutusData.requirePlutusEra(era)
+            }
+            val raw =
+                Cbor.rawBytesOrNull(item)
+                    ?: if (decoded is PlutusData) {
+                        encodePlutusItemPreservingChunks(item, era)
+                    } else {
+                        Cbor.encodeToByteArray(item, era.encoderConfig)
+                    }
+            return KeepRaw(decoded, raw)
         }
 
         /**
@@ -1237,8 +1254,14 @@ public class KeepRaw<out T> private constructor(
             val bstr =
                 item as? CborByteString
                     ?: throw CborException("CBOR Tag 24 (#6.24) must wrap a byte string, got ${item.majorType}")
-            if (bstr.chunked && era == CardanoEra.CONWAY) {
-                throw CborException("Conway embedded CBOR (#6.24) requires a definite-length byte string")
+            if (bstr.chunked && (era.requireDefiniteTag24Bytes || !effectiveConfig.allowIndefiniteLength)) {
+                throw CborException(
+                    if (era.requireDefiniteTag24Bytes) {
+                        "$era embedded CBOR (#6.24) requires a definite-length byte string"
+                    } else {
+                        "Indefinite-length CBOR Tag 24 (#6.24) byte string is not allowed when allowIndefiniteLength=false"
+                    },
+                )
             }
             val innerLen = bstr.byteLength
             if (innerLen > maxMessageBytes) {
@@ -1260,11 +1283,15 @@ public class KeepRaw<out T> private constructor(
                     copyInputBytes = false,
                 )
             }
-            if (eraDefaulted && effectiveConfig.duplicateMapKeyPolicy != DuplicateMapKeyPolicy.KEEP_ALL) {
+            if (effectiveConfig.duplicateMapKeyPolicy != DuplicateMapKeyPolicy.KEEP_ALL) {
                 val keepAllCfg = CardanoConfigCache.keepAllConfig(effectiveConfig)
                 val innerKeepAll = CborEmbedded.decode(bstr, keepAllCfg, requireTag = true)
                 val decoded = decoder.decode(innerKeepAll)
-                if (decoded is PlutusData || isPlutusBearingLedgerValue(decoded)) {
+                if (decoded is PlutusData) {
+                    PlutusData.requirePlutusEra(era)
+                    return KeepRaw(decoded, innerBytes)
+                }
+                if (isPlutusBearingLedgerValue(decoded)) {
                     return KeepRaw(decoded, innerBytes)
                 }
                 if (effectiveConfig.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.REJECT) {
@@ -1281,7 +1308,11 @@ public class KeepRaw<out T> private constructor(
                 return KeepRaw(decoded, innerBytes)
             }
             val innerItem = CborEmbedded.decode(bstr, effectiveConfig, requireTag = true)
-            return KeepRaw(decoder.decode(innerItem), innerBytes)
+            val decoded = decoder.decode(innerItem)
+            if (decoded is PlutusData) {
+                PlutusData.requirePlutusEra(era)
+            }
+            return KeepRaw(decoded, innerBytes)
         }
 
         /**
@@ -1304,13 +1335,40 @@ public class KeepRaw<out T> private constructor(
             era: CardanoEra = CardanoEra.CONWAY,
             encoder: CborItemEncoder<T>,
         ): KeepRaw<T> {
+            if (value is PlutusData) {
+                PlutusData.requirePlutusEra(era)
+            }
             val encoded =
                 if (encoder is StreamingCborItemCodec<T>) {
                     encoder.encodeDirectToByteArray(value, era)
                 } else {
-                    Cbor.encodeToByteArray(encoder.encode(value), era.encoderConfig)
+                    val item = encoder.encode(value)
+                    if (value is PlutusData) {
+                        encodePlutusItemPreservingChunks(item, era)
+                    } else {
+                        Cbor.encodeToByteArray(item, era.encoderConfig)
+                    }
                 }
             return KeepRaw(value, encoded)
+        }
+
+        private val KEEP_RAW_INSPECTION_CONFIG: CborDecoderConfig =
+            CardanoConfigCache.keepAllConfig(CardanoEra.BYRON.decoderConfig)
+
+        private fun encodePlutusItemPreservingChunks(
+            item: CborDataItem,
+            era: CardanoEra,
+        ): ByteArray {
+            Cbor.rawBytesOrNull(item)?.let { return it }
+            val cfg =
+                era.encoderConfig.let { base ->
+                    if (!base.definiteLengthsOnly && !base.normalizeBignums) {
+                        base
+                    } else {
+                        base.copy(definiteLengthsOnly = false, normalizeBignums = false)
+                    }
+                }
+            return Cbor.encodeToByteArray(item, cfg)
         }
 
         /**
@@ -1380,11 +1438,15 @@ public class KeepRaw<out T> private constructor(
                 return KeepRaw(value, if (copyInputBytes) inputBytes.copyOf() else inputBytes)
             }
             val retained = if (copyInputBytes) inputBytes.copyOf() else inputBytes
-            if (eraDefaulted && effectiveConfig.duplicateMapKeyPolicy != DuplicateMapKeyPolicy.KEEP_ALL) {
+            if (effectiveConfig.duplicateMapKeyPolicy != DuplicateMapKeyPolicy.KEEP_ALL) {
                 val keepAllCfg = CardanoConfigCache.keepAllConfig(effectiveConfig)
                 val lazyKeepAll = Cbor.decodeLazyFull(retained, keepAllCfg)
                 val decoded = decoder.decode(lazyKeepAll)
-                if (decoded is PlutusData || isPlutusBearingLedgerValue(decoded)) {
+                if (decoded is PlutusData) {
+                    if (eraOverride != null) PlutusData.requirePlutusEra(eraOverride)
+                    return KeepRaw(decoded, retained)
+                }
+                if (isPlutusBearingLedgerValue(decoded)) {
                     return KeepRaw(decoded, retained)
                 }
                 if (effectiveConfig.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.REJECT) {
@@ -1401,7 +1463,11 @@ public class KeepRaw<out T> private constructor(
                 return KeepRaw(decoded, retained)
             }
             val lazyItem = Cbor.decodeLazyFull(retained, effectiveConfig)
-            return KeepRaw(decoder.decode(lazyItem), retained)
+            val decoded = decoder.decode(lazyItem)
+            if (decoded is PlutusData && eraOverride != null) {
+                PlutusData.requirePlutusEra(eraOverride)
+            }
+            return KeepRaw(decoded, retained)
         }
 
         private fun isPlutusBearingLedgerValue(value: Any?): Boolean =
@@ -1453,8 +1519,16 @@ public class KeepRaw<out T> private constructor(
             if (bodyTok != CborTokenType.BYTE_STRING && bodyTok != CborTokenType.START_INDEFINITE_BYTE_STRING) {
                 throw CborException("CBOR Tag 24 (#6.24) must wrap a byte string, got $bodyTok")
             }
-            if (bodyTok == CborTokenType.START_INDEFINITE_BYTE_STRING && era == CardanoEra.CONWAY) {
-                throw CborException("Conway embedded CBOR (#6.24) requires a definite-length byte string")
+            if (bodyTok == CborTokenType.START_INDEFINITE_BYTE_STRING &&
+                (era.requireDefiniteTag24Bytes || !parser.config.allowIndefiniteLength)
+            ) {
+                throw CborException(
+                    if (era.requireDefiniteTag24Bytes) {
+                        "$era embedded CBOR (#6.24) requires a definite-length byte string"
+                    } else {
+                        "Indefinite-length CBOR Tag 24 (#6.24) byte string is not allowed when allowIndefiniteLength=false"
+                    },
+                )
             }
             if (bodyTok == CborTokenType.BYTE_STRING) {
                 val innerLen = parser.currentLength

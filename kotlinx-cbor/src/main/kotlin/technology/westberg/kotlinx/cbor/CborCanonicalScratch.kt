@@ -137,7 +137,8 @@ internal class CanonicalKeyScratch private constructor() {
                 }
             }
 
-            if (!item.preserveEntryOrder || !config.allowDuplicateMapKeys) {
+            val allowDuplicates = item.allowsDuplicateKeysUnder(config)
+            if (!item.preserveEntryOrder || !allowDuplicates) {
                 val sortOrder =
                     if (config.canonicalMode == CanonicalMode.CORE_DETERMINISTIC) {
                         CanonicalSortOrder.CORE_DETERMINISTIC
@@ -145,7 +146,7 @@ internal class CanonicalKeyScratch private constructor() {
                         CanonicalSortOrder.LENGTH_FIRST
                     }
                 sortSlotRange(seg, starts, ends, order, mergeTmp, baseSlot, count, sortOrder)
-                if (!config.allowDuplicateMapKeys) {
+                if (!allowDuplicates) {
                     val dupSlot = findAdjacentDuplicateSlot(seg, starts, ends, order, baseSlot, count)
                     if (dupSlot >= 0) {
                         pendingDuplicatePreview = formatDuplicateCanonicalKeyPreview(buf, starts[dupSlot], ends[dupSlot])

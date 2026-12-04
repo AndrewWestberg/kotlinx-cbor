@@ -162,6 +162,7 @@ public final class technology/westberg/kotlinx/cbor/cardano/CardanoEra : java/la
 	public final fun getEraId ()I
 	public final fun getMaxPlutusVersion ()I
 	public final fun getRejectDuplicateSetElements ()Z
+	public final fun getRequireDefiniteTag24Bytes ()Z
 	public final fun getRequireSetTag258 ()Z
 	public final fun getSupportsPlutus ()Z
 	public static fun valueOf (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;
@@ -448,7 +449,6 @@ public final class technology/westberg/kotlinx/cbor/cardano/KeepRaw {
 	public final fun toDataItem (Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;J)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
 	public final fun toDataItem (Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
 	public static synthetic fun toDataItem$default (Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;JILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
-	public static synthetic fun toDataItem$default (Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;Ltechnology/westberg/kotlinx/cbor/cardano/CardanoEra;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
 	public final fun toEmbeddedCborTag24 ()Ltechnology/westberg/kotlinx/cbor/model/CborByteString;
 	public fun toString ()Ljava/lang/String;
 	public static final fun unsafeFromRawBytes (Ljava/lang/Object;[B)Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;

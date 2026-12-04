@@ -14,9 +14,9 @@ import java.lang.invoke.VarHandle
 import java.nio.ByteOrder
 import java.util.Arrays
 
-private const val BYTE_STRING_DEPTH_SHIFT: Int = 6
+private const val BYTE_STRING_DEPTH_SHIFT: Int = 8
 private const val BYTE_STRING_LOW_FLAGS_MASK: Int = (1 shl BYTE_STRING_DEPTH_SHIFT) - 1
-private const val BYTE_STRING_DEPTH_MAX_INLINE: Int = 0x3FF_FFFF
+private const val BYTE_STRING_DEPTH_MAX_INLINE: Int = 0xFF_FFFF
 
 private class ByteStringChunkState(
     var cachedBuffer: LongByteBuffer?,
@@ -45,15 +45,20 @@ public class CborByteString
         trustedSlice: Boolean,
         bufferEscaped: Boolean = false,
         skipRegisterCachedSubtree: Boolean = false,
+        preserveChunkedFraming: Boolean = false,
     ) : CborDataItem(CborMajorType.BYTE_STRING, tag, rawSlice) {
         /**
          * Creates a definite-length or chunked indefinite-length [CborByteString].
+         *
+         * Passing `preserveChunkedFraming = true` when `buffer` is `null` enables `chunked` framing and prevents
+         * deterministic encoders from unchunking this byte string or collapsing a chunked bignum.
          *
          * @param buffer Optional payload [LongByteBuffer] for definite-length byte strings.
          * @param tag Optional innermost semantic [CborTag] enclosing this byte string.
          * @param chunked Whether to encode this byte string using CBOR indefinite-length chunked framing.
          * @param chunkWriterFlow Optional streaming [Flow] of definite-length untagged [CborByteString] chunks.
          * @param chunks Optional mutable list of definite-length untagged [CborByteString] chunks.
+         * @param preserveChunkedFraming Whether deterministic encoders should keep chunked framing and bypass bignum collapse.
          */
         @JvmOverloads
         public constructor(
@@ -62,17 +67,19 @@ public class CborByteString
             chunked: Boolean = false,
             chunkWriterFlow: Flow<CborByteString>? = null,
             chunks: MutableList<CborByteString>? = null,
+            preserveChunkedFraming: Boolean = false,
         ) : this(
             buffer = buffer,
             tag = tag,
             rawSlice = null,
             rawWireOffset = 0,
             rawWireLength = -1,
-            chunked = chunked,
+            chunked = chunked || (preserveChunkedFraming && buffer == null),
             chunkWriterFlow = chunkWriterFlow,
             rawChunks = chunks,
             trustedSlice = false,
-            bufferEscaped = buffer != null || chunked || chunkWriterFlow != null || chunks != null,
+            bufferEscaped = buffer != null || chunked || preserveChunkedFraming || chunkWriterFlow != null || chunks != null,
+            preserveChunkedFraming = preserveChunkedFraming,
         )
 
         /**
@@ -223,6 +230,13 @@ public class CborByteString
         /** Whether this byte string uses CBOR indefinite-length chunked encoding. */
         public val chunked: Boolean
             get() = (flags and FLAG_CHUNKED) != 0
+
+        /**
+         * Whether deterministic encoders should preserve this byte string's chunked indefinite-length framing
+         * instead of unchunking it or collapsing an enclosing `Tag 2`/`Tag 3` bignum.
+         */
+        public val preserveChunkedFraming: Boolean
+            get() = (flags and FLAG_SUBCLASS_EXTRA) != 0
 
         @get:JvmSynthetic
         @set:JvmSynthetic
@@ -397,9 +411,10 @@ public class CborByteString
             }
 
         init {
-            if (chunked) {
-                flags = flags or FLAG_CHUNKED
-            }
+            var f = flags
+            if (chunked) f = f or FLAG_CHUNKED
+            if (preserveChunkedFraming) f = f or FLAG_SUBCLASS_EXTRA
+            flags = f
             val normalizedBuf = buffer?.normalizedSliceOrSelf()
             if (chunked || chunkWriterFlow != null || rawChunks != null) {
                 payloadState = ByteStringChunkState(normalizedBuf, chunkWriterFlow, rawChunks)
@@ -961,6 +976,7 @@ public class CborByteString
                 rawChunks = chunkState?.rawChunks,
                 trustedSlice = slice != null,
                 bufferEscaped = bufferEscaped || chunked || chunkState != null,
+                preserveChunkedFraming = preserveChunkedFraming,
             ).also { copy ->
                 copy.parsedDepth = parsedDepth
                 if (chunkState != null) {
@@ -1103,6 +1119,7 @@ public class CborByteString
                 chunked: Boolean = false,
                 chunks: MutableList<CborByteString>? = null,
                 skipRegisterCachedSubtree: Boolean = false,
+                preserveChunkedFraming: Boolean = false,
             ): CborByteString =
                 CborByteString(
                     buffer = null,
@@ -1116,6 +1133,7 @@ public class CborByteString
                     trustedSlice = true,
                     bufferEscaped = chunked || chunks != null,
                     skipRegisterCachedSubtree = skipRegisterCachedSubtree,
+                    preserveChunkedFraming = preserveChunkedFraming,
                 )
 
             @JvmSynthetic
@@ -1127,6 +1145,7 @@ public class CborByteString
                 chunked: Boolean = false,
                 chunks: MutableList<CborByteString>? = null,
                 skipRegisterCachedSubtree: Boolean = false,
+                preserveChunkedFraming: Boolean = false,
             ): CborByteString =
                 CborByteString(
                     buffer = null,
@@ -1140,6 +1159,7 @@ public class CborByteString
                     trustedSlice = true,
                     bufferEscaped = chunked || chunks != null,
                     skipRegisterCachedSubtree = skipRegisterCachedSubtree,
+                    preserveChunkedFraming = preserveChunkedFraming,
                 )
         }
     }

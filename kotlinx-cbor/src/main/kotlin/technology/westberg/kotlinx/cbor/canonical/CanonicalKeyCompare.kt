@@ -894,7 +894,9 @@ private class CanonicalPrimitiveCursor(
         }
 
         val innerTag = cur.tag
-        if (cur is CborByteString && innerTag != null &&
+        if (cur is CborByteString &&
+            !(cur.chunked && cur.preserveChunkedFraming) &&
+            innerTag != null &&
             (innerTag.ulongValue == 2uL || innerTag.ulongValue == 3uL)
         ) {
             expandNormalizedBignum(cur, innerTag)
@@ -1027,9 +1029,18 @@ private class CanonicalPrimitiveCursor(
                 }
             }
             is CborByteString -> {
-                val len = CanonicalKeyCompare.byteStringTotalLengthNoValidate(cur)
-                pushByteStringPayloadOntoStack(cur, skipLeadingZeros = false)
-                pushHeaderFrame(2, len.toULong())
+                if (cur.chunked && cur.preserveChunkedFraming) {
+                    val chunks = cur.previewChunks()
+                    pushSingleByteFrame(0xff)
+                    if (chunks.isNotEmpty()) {
+                        pushFrame(FRAME_ARRAY_LIST, 0, chunks.size, 0L, 0L, chunks)
+                    }
+                    pushSingleByteFrame(0x5f)
+                } else {
+                    val len = CanonicalKeyCompare.byteStringTotalLengthNoValidate(cur)
+                    pushByteStringPayloadOntoStack(cur, skipLeadingZeros = false)
+                    pushHeaderFrame(2, len.toULong())
+                }
             }
             is CborTextString -> {
                 val len = CanonicalKeyCompare.textStringTotalUtf8LengthValidating(cur, comparatorName)
@@ -1100,9 +1111,19 @@ private class CanonicalPrimitiveCursor(
                 }
             }
             is CborByteString -> {
-                val len = CanonicalKeyCompare.byteStringTotalLengthNoValidate(cur)
-                pushByteStringPayloadOntoStack(cur, skipLeadingZeros = false)
-                setHeaderSmallBytes(2, len.toULong())
+                if (cur.chunked && cur.preserveChunkedFraming) {
+                    val chunks = cur.previewChunks()
+                    pushSingleByteFrame(0xff)
+                    if (chunks.isNotEmpty()) {
+                        pushFrame(FRAME_ARRAY_LIST, 0, chunks.size, 0L, 0L, chunks)
+                    }
+                    smallBits = 0x5fuL shl 56
+                    smallRem = 1
+                } else {
+                    val len = CanonicalKeyCompare.byteStringTotalLengthNoValidate(cur)
+                    pushByteStringPayloadOntoStack(cur, skipLeadingZeros = false)
+                    setHeaderSmallBytes(2, len.toULong())
+                }
             }
             is CborTextString -> {
                 val len = CanonicalKeyCompare.textStringTotalUtf8LengthValidating(cur, comparatorName)
@@ -2597,7 +2618,9 @@ internal object CanonicalKeyCompare {
                 CborBignum.validateNormalizableTagChain(cur)
             }
 
-            if (cur is CborByteString && innerTag != null &&
+            if (cur is CborByteString &&
+                !(cur.chunked && cur.preserveChunkedFraming) &&
+                innerTag != null &&
                 (innerTag.ulongValue == 2uL || innerTag.ulongValue == 3uL)
             ) {
                 if (childCountRaw) {
@@ -2639,6 +2662,21 @@ internal object CanonicalKeyCompare {
                             canonicalTotal =
                                 addExactCanonicalLen(canonicalTotal, headerByteLength(payloadLen.toULong()).toLong() + payloadLen)
                         }
+                    } else if (cur.preserveChunkedFraming) {
+                        if (childCountRaw) {
+                            rawTotal = addRawByteStringBodySize(scratch, rawTotal, cur, comparatorName)
+                        }
+                        val chunks = cur.previewChunks()
+                        var chunkedWire = 2L
+                        for (i in 0 until chunks.size) {
+                            val chunk = chunks[i]
+                            if (chunk.chunked || chunk.tag != null) {
+                                throw CborException("Byte string chunks must be untagged and definite")
+                            }
+                            val cLen = unchunkedByteStringPayloadLength(chunk)
+                            chunkedWire = addExactCanonicalLen(chunkedWire, headerByteLength(cLen.toULong()).toLong() + cLen)
+                        }
+                        canonicalTotal = addExactCanonicalLen(canonicalTotal, chunkedWire)
                     } else {
                         if (childCountRaw) {
                             rawTotal = addRawByteStringBodySize(scratch, rawTotal, cur, comparatorName)
@@ -2699,8 +2737,12 @@ internal object CanonicalKeyCompare {
                             rawTotal = addCheckedEncodedSize(rawTotal, rawHdr, comparatorName)
                         }
                         canonicalTotal = addExactCanonicalLen(canonicalTotal, headerByteLength(count.toULong()).toLong())
-                        if (count > 1 && !cur.preserveEntryOrder) {
-                            prepareSortedMapFromRawPairs(scratch, cur, rawPairs, sortOrder, comparatorName, mode != CanonicalMode.NONE)
+                        if (count > 1) {
+                            if (!cur.preserveEntryOrder) {
+                                prepareSortedMapFromRawPairs(scratch, cur, rawPairs, sortOrder, comparatorName, mode != CanonicalMode.NONE)
+                            } else if (!cur.allowDuplicateKeys) {
+                                validateUniqueKeysFromRawPairs(scratch, rawPairs, sortOrder, comparatorName, mode != CanonicalMode.NONE)
+                            }
                         }
                         for (i in count - 1 downTo 0) {
                             val (k, v) = rawPairs[i]
@@ -2717,8 +2759,12 @@ internal object CanonicalKeyCompare {
                                 rawTotal = addCheckedEncodedSize(rawTotal, rawHdr, comparatorName)
                             }
                             canonicalTotal = addExactCanonicalLen(canonicalTotal, headerByteLength(count.toULong()).toLong())
-                            if (count > 1 && !cur.preserveEntryOrder) {
-                                prepareSortedMapFromFlatKvs(scratch, cur, flatKvs, count, sortOrder, comparatorName, mode != CanonicalMode.NONE)
+                            if (count > 1) {
+                                if (!cur.preserveEntryOrder) {
+                                    prepareSortedMapFromFlatKvs(scratch, cur, flatKvs, count, sortOrder, comparatorName, mode != CanonicalMode.NONE)
+                                } else if (!cur.allowDuplicateKeys) {
+                                    validateUniqueKeysFromFlatKvs(scratch, flatKvs, count, sortOrder, comparatorName, mode != CanonicalMode.NONE)
+                                }
                             }
                             var idx = flatKvs.size - 2
                             while (idx >= 0) {
@@ -3520,18 +3566,127 @@ private fun stageBackingMapIntoArena(
     val actualCount = scratch.arenaWritePos - start
     scratch.sortedArenaTop = start + actualCount
 
-    if (actualCount > 1 && !map.preserveEntryOrder) {
+    if (actualCount > 1 && (!map.preserveEntryOrder || !map.allowDuplicateKeys)) {
+        if (!map.preserveEntryOrder) {
+            sortAndRejectDuplicatesRange(
+                scratch = scratch,
+                keys = scratch.sortedKeysArena,
+                values = scratch.sortedValsArena,
+                offset = start,
+                count = actualCount,
+                comparator = scratch.comparatorFor(sortOrder, comparatorName, requireCanonicalNaN),
+                duplicateMessagePrefix = "Duplicate canonical map key produced during deterministic normalization",
+            )
+        } else {
+            validateUniqueKeysInArenaCopy(
+                scratch = scratch,
+                sourceOffset = start,
+                count = actualCount,
+                sortOrder = sortOrder,
+                comparatorName = comparatorName,
+                requireCanonicalNaN = requireCanonicalNaN,
+            )
+        }
+    }
+    return scratch.recordCachedMap(map, start, actualCount)
+}
+
+private fun validateUniqueKeysFromRawPairs(
+    scratch: CanonicalCompareScratch,
+    rawPairs: List<Pair<CborDataItem, CborDataItem>>,
+    sortOrder: CanonicalSortOrder,
+    comparatorName: String,
+    requireCanonicalNaN: Boolean,
+) {
+    val count = rawPairs.size
+    val savedTop = scratch.sortedArenaTop
+    val start = scratch.reserveArena(count)
+    try {
+        val keys = scratch.sortedKeysArena
+        val vals = scratch.sortedValsArena
+        for (i in 0 until count) {
+            val pair = rawPairs[i]
+            keys[start + i] = pair.first
+            vals[start + i] = pair.second
+        }
+        sortAndRejectDuplicatesRange(
+            scratch = scratch,
+            keys = keys,
+            values = vals,
+            offset = start,
+            count = count,
+            comparator = scratch.comparatorFor(sortOrder, comparatorName, requireCanonicalNaN),
+            duplicateMessagePrefix = "Duplicate canonical map key produced during deterministic normalization",
+        )
+    } finally {
+        java.util.Arrays.fill(scratch.sortedKeysArena, start, start + count, null)
+        java.util.Arrays.fill(scratch.sortedValsArena, start, start + count, null)
+        scratch.sortedArenaTop = savedTop
+    }
+}
+
+private fun validateUniqueKeysFromFlatKvs(
+    scratch: CanonicalCompareScratch,
+    flatKvs: Array<CborDataItem>,
+    count: Int,
+    sortOrder: CanonicalSortOrder,
+    comparatorName: String,
+    requireCanonicalNaN: Boolean,
+) {
+    val savedTop = scratch.sortedArenaTop
+    val start = scratch.reserveArena(count)
+    try {
+        val keys = scratch.sortedKeysArena
+        val vals = scratch.sortedValsArena
+        var src = 0
+        for (i in 0 until count) {
+            keys[start + i] = flatKvs[src]
+            vals[start + i] = flatKvs[src + 1]
+            src += 2
+        }
+        sortAndRejectDuplicatesRange(
+            scratch = scratch,
+            keys = keys,
+            values = vals,
+            offset = start,
+            count = count,
+            comparator = scratch.comparatorFor(sortOrder, comparatorName, requireCanonicalNaN),
+            duplicateMessagePrefix = "Duplicate canonical map key produced during deterministic normalization",
+        )
+    } finally {
+        java.util.Arrays.fill(scratch.sortedKeysArena, start, start + count, null)
+        java.util.Arrays.fill(scratch.sortedValsArena, start, start + count, null)
+        scratch.sortedArenaTop = savedTop
+    }
+}
+
+private fun validateUniqueKeysInArenaCopy(
+    scratch: CanonicalCompareScratch,
+    sourceOffset: Int,
+    count: Int,
+    sortOrder: CanonicalSortOrder,
+    comparatorName: String,
+    requireCanonicalNaN: Boolean,
+) {
+    val savedTop = scratch.sortedArenaTop
+    val start = scratch.reserveArena(count)
+    try {
+        System.arraycopy(scratch.sortedKeysArena, sourceOffset, scratch.sortedKeysArena, start, count)
+        System.arraycopy(scratch.sortedValsArena, sourceOffset, scratch.sortedValsArena, start, count)
         sortAndRejectDuplicatesRange(
             scratch = scratch,
             keys = scratch.sortedKeysArena,
             values = scratch.sortedValsArena,
             offset = start,
-            count = actualCount,
+            count = count,
             comparator = scratch.comparatorFor(sortOrder, comparatorName, requireCanonicalNaN),
             duplicateMessagePrefix = "Duplicate canonical map key produced during deterministic normalization",
         )
+    } finally {
+        java.util.Arrays.fill(scratch.sortedKeysArena, start, start + count, null)
+        java.util.Arrays.fill(scratch.sortedValsArena, start, start + count, null)
+        scratch.sortedArenaTop = savedTop
     }
-    return scratch.recordCachedMap(map, start, actualCount)
 }
 
 private fun sortAndRejectDuplicatesRange(

@@ -1002,7 +1002,11 @@ internal object CborDirectEncoder {
 
         if (config.normalizeBignums && cur.tag != null) {
             CborBignum.validateNormalizableTagChain(cur)
-            if (cur is CborByteString && (cur.tag.ulongValue == 2uL || cur.tag.ulongValue == 3uL)) {
+            if (
+                cur is CborByteString &&
+                !(cur.chunked && cur.preserveChunkedFraming) &&
+                (cur.tag.ulongValue == 2uL || cur.tag.ulongValue == 3uL)
+            ) {
                 return computeNormalizedBignumLength(ctx, cur, cur.tag, retainSlices)
             }
         }
@@ -1078,8 +1082,9 @@ internal object CborDirectEncoder {
         val config = ctx.config
         val rawPairs = cur.materializeStreamingPairsForEncoding()
         if (config.canonicalMode == CanonicalMode.NONE) {
+            val allowDuplicates = cur.allowsDuplicateKeysUnder(config)
             if (rawPairs != null) {
-                if (!config.allowDuplicateMapKeys) {
+                if (!allowDuplicates) {
                     validatePlainMapPairUniqueKeys(
                         rawPairs,
                         config.normalizeBignums,
@@ -1099,7 +1104,7 @@ internal object CborDirectEncoder {
             val kvs = cur.flatKvsOrNull()
             if (kvs != null) {
                 val count = kvs.size ushr 1
-                if (!config.allowDuplicateMapKeys) {
+                if (!allowDuplicates) {
                     validatePlainCborMapUniqueKeysFlat(
                         cur,
                         kvs,
@@ -1118,7 +1123,7 @@ internal object CborDirectEncoder {
                 return total
             }
             val entries = cur.mapStorageOrNull()!!
-            if (!config.allowDuplicateMapKeys) {
+            if (!allowDuplicates) {
                 validatePlainCborMapUniqueKeys(
                     cur,
                     entries,
@@ -1474,7 +1479,11 @@ internal object CborDirectEncoder {
         }
         if (config.normalizeBignums && cur.tag != null) {
             CborBignum.validateNormalizableTagChain(cur)
-            if (cur is CborByteString && (cur.tag.ulongValue == 2uL || cur.tag.ulongValue == 3uL)) {
+            if (
+                cur is CborByteString &&
+                !(cur.chunked && cur.preserveChunkedFraming) &&
+                (cur.tag.ulongValue == 2uL || cur.tag.ulongValue == 3uL)
+            ) {
                 return computeNormalizedBignumLength(ctx, cur, cur.tag, retainSlices)
             }
         }
@@ -1543,8 +1552,9 @@ internal object CborDirectEncoder {
         val rawPairs = cur.materializeStreamingPairsForEncoding()
         if (config.canonicalMode == CanonicalMode.NONE) {
             val indefinite = cur.chunked && !config.definiteLengthsOnly
+            val allowDuplicates = cur.allowsDuplicateKeysUnder(config)
             if (rawPairs != null) {
-                if (!config.allowDuplicateMapKeys) {
+                if (!allowDuplicates) {
                     validatePlainMapPairUniqueKeys(
                         rawPairs,
                         config.normalizeBignums,
@@ -1561,7 +1571,7 @@ internal object CborDirectEncoder {
             val kvs = cur.flatKvsOrNull()
             if (kvs != null) {
                 val count = kvs.size ushr 1
-                if (!config.allowDuplicateMapKeys) {
+                if (!allowDuplicates) {
                     validatePlainCborMapUniqueKeysFlat(
                         cur,
                         kvs,
@@ -1576,7 +1586,7 @@ internal object CborDirectEncoder {
                 return if (indefinite) 2L else containerHeaderSizeLong(count.toULong(), cur.headerWidthIndicator, ctx.retainSlices)
             }
             val entries = cur.mapStorageOrNull()!!
-            if (!config.allowDuplicateMapKeys) {
+            if (!allowDuplicates) {
                 validatePlainCborMapUniqueKeys(
                     cur,
                     entries,
@@ -1767,7 +1777,7 @@ internal object CborDirectEncoder {
             return addExactSize(headerSizeLong(len.toULong()), len)
         }
         val chunks = cur.previewChunks()
-        if (!config.definiteLengthsOnly) {
+        if (!config.definiteLengthsOnly || cur.preserveChunkedFraming) {
             var total = 2L
             for (i in 0 until chunks.size) {
                 val chunk = chunks[i]
@@ -2192,7 +2202,10 @@ internal object CborDirectEncoder {
             if (!ctx.replayPass) {
                 CborBignum.validateNormalizableTagChain(cur)
             }
-            if (cur is CborByteString && (cur.tag.ulongValue == 2uL || cur.tag.ulongValue == 3uL)) {
+            if (cur is CborByteString &&
+                !(cur.chunked && cur.preserveChunkedFraming) &&
+                (cur.tag.ulongValue == 2uL || cur.tag.ulongValue == 3uL)
+            ) {
                 return writeNormalizedBignumByteArray(ctx, cur, cur.tag, retainSlices, dst, dstSeg, pos)
             }
         }
@@ -2546,7 +2559,8 @@ internal object CborDirectEncoder {
             } else {
                 CanonicalSortOrder.LENGTH_FIRST
             }
-        if (!cur.preserveEntryOrder || !config.allowDuplicateMapKeys) {
+        val allowDuplicates = cur.allowsDuplicateKeysUnder(config)
+        if (!cur.preserveEntryOrder || !allowDuplicates) {
             if (count == 2) {
                 val cmp =
                     compareScratchSlots(
@@ -2558,7 +2572,7 @@ internal object CborDirectEncoder {
                         baseSlot + 1,
                         sortOrder,
                     )
-                if (cmp == 0) {
+                if (!allowDuplicates && cmp == 0) {
                     throw CborException("Duplicate canonical map key produced during deterministic normalization")
                 }
                 if (cmp > 0) {
@@ -2567,7 +2581,9 @@ internal object CborDirectEncoder {
                 }
             } else {
                 sortKeySlots(scratch, baseSlot, count, sortOrder)
-                checkSortedAdjacentDuplicates(scratch, baseSlot, count)
+                if (!allowDuplicates) {
+                    checkSortedAdjacentDuplicates(scratch, baseSlot, count)
+                }
             }
         }
     }
@@ -3609,7 +3625,10 @@ internal object CborDirectEncoder {
             if (!ctx.replayPass) {
                 CborBignum.validateNormalizableTagChain(cur)
             }
-            if (cur is CborByteString && (cur.tag.ulongValue == 2uL || cur.tag.ulongValue == 3uL)) {
+            if (cur is CborByteString &&
+                !(cur.chunked && cur.preserveChunkedFraming) &&
+                (cur.tag.ulongValue == 2uL || cur.tag.ulongValue == 3uL)
+            ) {
                 return writeNormalizedBignumSegment(ctx, cur, cur.tag, retainSlices, dst, pos)
             }
         }
@@ -3943,7 +3962,11 @@ internal object CborDirectEncoder {
 
         if (config.normalizeBignums && cur.tag != null) {
             CborBignum.validateNormalizableTagChain(cur)
-            if (cur is CborByteString && (cur.tag.ulongValue == 2uL || cur.tag.ulongValue == 3uL)) {
+            if (
+                cur is CborByteString &&
+                !(cur.chunked && cur.preserveChunkedFraming) &&
+                (cur.tag.ulongValue == 2uL || cur.tag.ulongValue == 3uL)
+            ) {
                 return writeNormalizedBignumSegmentChecked(ctx, cur, cur.tag, retainSlices, dst, pos, limitPos)
             }
         }
@@ -4032,8 +4055,9 @@ internal object CborDirectEncoder {
         val rawPairs = cur.materializeStreamingPairsForEncoding()
         if (config.canonicalMode == CanonicalMode.NONE) {
             val indefinite = cur.chunked && !config.definiteLengthsOnly
+            val allowDuplicates = cur.allowsDuplicateKeysUnder(config)
             if (rawPairs != null) {
-                if (!config.allowDuplicateMapKeys) {
+                if (!allowDuplicates) {
                     validatePlainMapPairUniqueKeys(
                         rawPairs,
                         config.normalizeBignums,
@@ -4064,7 +4088,7 @@ internal object CborDirectEncoder {
             val kvs = cur.flatKvsOrNull()
             if (kvs != null) {
                 val count = kvs.size ushr 1
-                if (!config.allowDuplicateMapKeys) {
+                if (!allowDuplicates) {
                     validatePlainCborMapUniqueKeysFlat(
                         cur,
                         kvs,
@@ -4094,7 +4118,7 @@ internal object CborDirectEncoder {
                 return p
             }
             val entries = cur.mapStorageOrNull()!!
-            if (!config.allowDuplicateMapKeys) {
+            if (!allowDuplicates) {
                 validatePlainCborMapUniqueKeys(
                     cur,
                     entries,
@@ -4360,7 +4384,10 @@ internal object CborDirectEncoder {
         }
         if (config.normalizeBignums && cur.tag != null) {
             CborBignum.validateNormalizableTagChain(cur)
-            if (cur is CborByteString && (cur.tag.ulongValue == 2uL || cur.tag.ulongValue == 3uL)) {
+            if (cur is CborByteString &&
+                !(cur.chunked && cur.preserveChunkedFraming) &&
+                (cur.tag.ulongValue == 2uL || cur.tag.ulongValue == 3uL)
+            ) {
                 writeNormalizedBignumToScratchDynamic(ctx, cur, cur.tag, retainSlices, scratch)
                 return
             }
@@ -4445,8 +4472,9 @@ internal object CborDirectEncoder {
         val rawPairs = cur.materializeStreamingPairsForEncoding()
         if (config.canonicalMode == CanonicalMode.NONE) {
             val indefinite = cur.chunked && !config.definiteLengthsOnly
+            val allowDuplicates = cur.allowsDuplicateKeysUnder(config)
             if (rawPairs != null) {
-                if (!config.allowDuplicateMapKeys) {
+                if (!allowDuplicates) {
                     validatePlainMapPairUniqueKeys(rawPairs, config.normalizeBignums, config.canonicalizeNaN, ctx.acquireSeenKeys(rawPairs.size))
                 }
                 if (indefinite) {
@@ -4467,7 +4495,7 @@ internal object CborDirectEncoder {
             val kvs = cur.flatKvsOrNull()
             if (kvs != null) {
                 val count = kvs.size ushr 1
-                if (!config.allowDuplicateMapKeys) {
+                if (!allowDuplicates) {
                     validatePlainCborMapUniqueKeysFlat(cur, kvs, config.normalizeBignums, config.canonicalizeNaN, ctx.acquireSeenKeys(count))
                 }
                 if (indefinite) {
@@ -4486,7 +4514,7 @@ internal object CborDirectEncoder {
                 return
             }
             val entries = cur.mapStorageOrNull()!!
-            if (!config.allowDuplicateMapKeys) {
+            if (!allowDuplicates) {
                 validatePlainCborMapUniqueKeys(cur, entries, config.normalizeBignums, config.canonicalizeNaN, ctx.acquireSeenKeys(entries.size))
             }
             if (indefinite) {
@@ -4638,7 +4666,7 @@ internal object CborDirectEncoder {
             return
         }
         val chunks = cur.previewChunks()
-        if (!config.definiteLengthsOnly) {
+        if (!config.definiteLengthsOnly || cur.preserveChunkedFraming) {
             scratch.buf[scratch.reserveBytes(1)] = 0x5f.toByte()
             for (i in 0 until chunks.size) {
                 val chunk = chunks[i]
@@ -5171,7 +5199,10 @@ internal object CborDirectEncoder {
         }
         if (config.normalizeBignums && cur.tag != null) {
             if (!ctx.replayPass) CborBignum.validateNormalizableTagChain(cur)
-            if (cur is CborByteString && (cur.tag.ulongValue == 2uL || cur.tag.ulongValue == 3uL)) {
+            if (cur is CborByteString &&
+                !(cur.chunked && cur.preserveChunkedFraming) &&
+                (cur.tag.ulongValue == 2uL || cur.tag.ulongValue == 3uL)
+            ) {
                 return writeNormalizedBignumByteArray(ctx, cur, cur.tag, retainSlices, dst, dstSeg, pos)
             }
         }
@@ -5209,7 +5240,10 @@ internal object CborDirectEncoder {
         }
         if (config.normalizeBignums && cur.tag != null) {
             if (!ctx.replayPass) CborBignum.validateNormalizableTagChain(cur)
-            if (cur is CborByteString && (cur.tag.ulongValue == 2uL || cur.tag.ulongValue == 3uL)) {
+            if (cur is CborByteString &&
+                !(cur.chunked && cur.preserveChunkedFraming) &&
+                (cur.tag.ulongValue == 2uL || cur.tag.ulongValue == 3uL)
+            ) {
                 return writeNormalizedBignumSegment(ctx, cur, cur.tag, retainSlices, dst, pos)
             }
         }
@@ -5248,7 +5282,11 @@ internal object CborDirectEncoder {
         }
         if (config.normalizeBignums && cur.tag != null) {
             CborBignum.validateNormalizableTagChain(cur)
-            if (cur is CborByteString && (cur.tag.ulongValue == 2uL || cur.tag.ulongValue == 3uL)) {
+            if (
+                cur is CborByteString &&
+                !(cur.chunked && cur.preserveChunkedFraming) &&
+                (cur.tag.ulongValue == 2uL || cur.tag.ulongValue == 3uL)
+            ) {
                 return writeNormalizedBignumSegmentChecked(ctx, cur, cur.tag, retainSlices, dst, pos, limitPos)
             }
         }
@@ -5537,8 +5575,9 @@ internal object CborDirectEncoder {
         val rawPairs = map.materializeStreamingPairsForEncoding()
         if (config.canonicalMode == CanonicalMode.NONE) {
             val indefinite = map.chunked && !config.definiteLengthsOnly
+            val allowDuplicates = map.allowsDuplicateKeysUnder(config)
             if (rawPairs != null) {
-                if (!config.allowDuplicateMapKeys) {
+                if (!allowDuplicates) {
                     validatePlainMapPairUniqueKeys(rawPairs, config.normalizeBignums, config.canonicalizeNaN, ctx.acquireSeenKeys(rawPairs.size))
                 }
                 val p =
@@ -5557,7 +5596,7 @@ internal object CborDirectEncoder {
             val kvs = map.flatKvsOrNull()
             if (kvs != null) {
                 val count = kvs.size ushr 1
-                if (!config.allowDuplicateMapKeys) {
+                if (!allowDuplicates) {
                     validatePlainCborMapUniqueKeysFlat(map, kvs, config.normalizeBignums, config.canonicalizeNaN, ctx.acquireSeenKeys(count))
                 }
                 val p =
@@ -5573,7 +5612,7 @@ internal object CborDirectEncoder {
                 return p
             }
             val entries = map.mapStorageOrNull()!!
-            if (!config.allowDuplicateMapKeys) {
+            if (!allowDuplicates) {
                 validatePlainCborMapUniqueKeys(map, entries, config.normalizeBignums, config.canonicalizeNaN, ctx.acquireSeenKeys(entries.size))
             }
             val p =
@@ -5652,8 +5691,9 @@ internal object CborDirectEncoder {
         val rawPairs = map.materializeStreamingPairsForEncoding()
         if (config.canonicalMode == CanonicalMode.NONE) {
             val indefinite = map.chunked && !config.definiteLengthsOnly
+            val allowDuplicates = map.allowsDuplicateKeysUnder(config)
             if (rawPairs != null) {
-                if (!config.allowDuplicateMapKeys) {
+                if (!allowDuplicates) {
                     validatePlainMapPairUniqueKeys(rawPairs, config.normalizeBignums, config.canonicalizeNaN, ctx.acquireSeenKeys(rawPairs.size))
                 }
                 if (indefinite) {
@@ -5670,7 +5710,7 @@ internal object CborDirectEncoder {
             val kvs = map.flatKvsOrNull()
             if (kvs != null) {
                 val count = kvs.size ushr 1
-                if (!config.allowDuplicateMapKeys) {
+                if (!allowDuplicates) {
                     validatePlainCborMapUniqueKeysFlat(map, kvs, config.normalizeBignums, config.canonicalizeNaN, ctx.acquireSeenKeys(count))
                 }
                 if (indefinite) {
@@ -5684,7 +5724,7 @@ internal object CborDirectEncoder {
                 return
             }
             val entries = map.mapStorageOrNull()!!
-            if (!config.allowDuplicateMapKeys) {
+            if (!allowDuplicates) {
                 validatePlainCborMapUniqueKeys(map, entries, config.normalizeBignums, config.canonicalizeNaN, ctx.acquireSeenKeys(entries.size))
             }
             if (indefinite) {
@@ -6074,7 +6114,7 @@ internal object CborDirectEncoder {
             return writeDefiniteByteStringByteArray(cur, dst, dstSeg, pos)
         }
         val chunks = cur.previewChunks()
-        if (!config.definiteLengthsOnly) {
+        if (!config.definiteLengthsOnly || cur.preserveChunkedFraming) {
             var p = pos
             dst[p++] = 0x5f.toByte()
             for (i in 0 until chunks.size) {
@@ -6119,7 +6159,7 @@ internal object CborDirectEncoder {
             return writeDefiniteByteStringSegment(cur, dst, pos)
         }
         val chunks = cur.previewChunks()
-        if (!config.definiteLengthsOnly) {
+        if (!config.definiteLengthsOnly || cur.preserveChunkedFraming) {
             var p = pos
             dst.set(ValueLayout.JAVA_BYTE, p++, 0x5f.toByte())
             for (i in 0 until chunks.size) {
@@ -6164,7 +6204,7 @@ internal object CborDirectEncoder {
             return writeDefiniteByteStringSegmentChecked(cur, dst, pos, limitPos)
         }
         val chunks = cur.previewChunks()
-        if (!config.definiteLengthsOnly) {
+        if (!config.definiteLengthsOnly || cur.preserveChunkedFraming) {
             ensureSegmentRoom(pos, limitPos, 1L)
             var p = pos
             dst.set(ValueLayout.JAVA_BYTE, p++, 0x5f.toByte())
