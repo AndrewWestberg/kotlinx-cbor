@@ -534,6 +534,94 @@ public class CardanoCbor
             )
 
         /**
+         * Decodes a parsed CBOR Tag 24 (`#6.24(bstr .cbor T)`) embedded CBOR item, retaining the exact inner
+         * CBOR bytes in a [KeepRaw].
+         *
+         * @param T Decoded inner domain value type.
+         * @param item Parsed [CborDataItem] tagged with CBOR Tag 24 (`#6.24`).
+         * @param decoder Decoder converting the embedded inner [CborDataItem] into [T].
+         * @return [KeepRaw] holding the decoded inner value and exact inner CBOR bytes.
+         * @throws CborException If [item] is not a valid Tag 24 byte string for [era], exceeds [maxMessageBytes], or [decoder] fails.
+         */
+        @Throws(CborException::class)
+        public fun <T> decodeEmbeddedTag24(
+            item: CborDataItem,
+            decoder: CborItemDecoder<T>,
+        ): KeepRaw<T> =
+            KeepRaw.decodeEmbeddedTag24Internal(
+                item = item,
+                config = effectiveDecoderConfig,
+                era = era,
+                maxMessageBytes = maxMessageBytes,
+                eraDefaulted = usesEraDefaultDecoderPolicy,
+                decoder = decoder,
+            )
+
+        /**
+         * Streams a complete CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) item from [bytes] directly into
+         * [PlutusData] via [PlutusData.readFromBlocking], retaining the inner CBOR bytes in [KeepRaw].
+         *
+         * @param bytes Complete CBOR bytes encoding a Tag 24 [PlutusData] item.
+         * @return [KeepRaw] holding the streamed [PlutusData] value and exact inner CBOR bytes.
+         * @throws CborException If [bytes] exceeds [maxMessageBytes], is malformed, has trailing bytes, is not a valid Tag 24 item for [era], or violates Plutus CBOR rules.
+         */
+        @Throws(CborException::class)
+        public fun decodeTag24PlutusData(bytes: ByteArray): KeepRaw<PlutusData> =
+            PlutusData.decodeTag24(bytes, effectiveDecoderConfig, era, maxMessageBytes)
+
+        /**
+         * Streams a complete CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) item from [buffer] directly into
+         * [PlutusData] via [PlutusData.readFromBlocking], advancing `buffer.position()` to `buffer.limit()`.
+         *
+         * Restores `buffer.position()` on failure.
+         *
+         * @param buffer Readable buffer containing a complete Tag 24 [PlutusData] item.
+         * @return [KeepRaw] holding the streamed [PlutusData] value and exact inner CBOR bytes.
+         * @throws CborException If remaining bytes exceed [maxMessageBytes], the payload is malformed or has trailing bytes, is not a valid Tag 24 item for [era], or violates Plutus CBOR rules.
+         */
+        @Throws(CborException::class)
+        public fun decodeTag24PlutusData(buffer: LongByteBuffer): KeepRaw<PlutusData> =
+            PlutusData.decodeTag24(buffer, effectiveDecoderConfig, era, maxMessageBytes)
+
+        /**
+         * Streams the first CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) item from [bytes] via
+         * [PlutusData.readFromBlocking], ignoring trailing bytes and retaining the inner CBOR bytes in [KeepRaw].
+         *
+         * @param bytes CBOR bytes starting with a Tag 24 [PlutusData] item.
+         * @return [KeepRaw] holding the streamed [PlutusData] value and exact inner CBOR bytes.
+         * @throws CborException If the leading item exceeds [maxMessageBytes], is malformed, is not a valid Tag 24 item for [era], or violates Plutus CBOR rules.
+         */
+        @Throws(CborException::class)
+        public fun decodeFirstTag24PlutusData(bytes: ByteArray): KeepRaw<PlutusData> =
+            PlutusData.decodeFirstTag24(bytes, effectiveDecoderConfig, era, maxMessageBytes)
+
+        /**
+         * Streams the first CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) item from [buffer] via
+         * [PlutusData.readFromBlocking], advancing `buffer.position()` past the consumed item.
+         *
+         * Restores `buffer.position()` on failure.
+         *
+         * @param buffer Readable buffer starting with a Tag 24 [PlutusData] item.
+         * @return [KeepRaw] holding the streamed [PlutusData] value and exact inner CBOR bytes.
+         * @throws CborException If the leading item exceeds [maxMessageBytes], is malformed, is not a valid Tag 24 item for [era], or violates Plutus CBOR rules.
+         */
+        @Throws(CborException::class)
+        public fun decodeFirstTag24PlutusData(buffer: LongByteBuffer): KeepRaw<PlutusData> =
+            PlutusData.decodeFirstTag24(buffer, effectiveDecoderConfig, era, maxMessageBytes)
+
+        /**
+         * Streams a parsed CBOR Tag 24 (`#6.24(bstr .cbor plutus_data)`) item directly into [PlutusData] via
+         * [PlutusData.readFromBlocking], retaining the inner CBOR bytes in [KeepRaw].
+         *
+         * @param item Parsed [CborDataItem] tagged with CBOR Tag 24 (`#6.24`).
+         * @return [KeepRaw] holding the streamed [PlutusData] value and exact inner CBOR bytes.
+         * @throws CborException If [item] is not a valid Tag 24 byte string for [era], exceeds [maxMessageBytes], or violates Plutus CBOR rules.
+         */
+        @Throws(CborException::class)
+        public fun decodeEmbeddedTag24PlutusData(item: CborDataItem): KeepRaw<PlutusData> =
+            PlutusData.decodeEmbeddedTag24(item, effectiveDecoderConfig, era, maxMessageBytes)
+
+        /**
          * Appends the verbatim retained wire bytes of [item] into [buffer] without flipping its cursor
          * (or allocates a new readable [LongByteBuffer] when `null`), without enforcing [maxMessageBytes] on output.
          *

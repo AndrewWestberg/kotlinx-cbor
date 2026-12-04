@@ -21,6 +21,7 @@ import technology.westberg.kotlinx.cbor.model.CborArray
 import technology.westberg.kotlinx.cbor.model.CborByteString
 import technology.westberg.kotlinx.cbor.model.CborDataItem
 import technology.westberg.kotlinx.cbor.model.CborInteger
+import technology.westberg.kotlinx.cbor.model.CborMajorType
 import technology.westberg.kotlinx.cbor.model.CborMap
 import technology.westberg.kotlinx.cbor.model.CborSimpleValue
 import technology.westberg.kotlinx.cbor.model.CborSimpleValueType
@@ -927,9 +928,15 @@ public enum class PlutusLanguage(
  * Cardano native script AST (`native_script` in `dijkstra.cddl`), supporting Allegra through Conway
  * variants `0` through `5` plus Dijkstra's 7th variant `script_require_guard = (6, credential)`.
  */
-public sealed class CardanoNativeScript {
+public sealed class CardanoNativeScript private constructor(
+    @get:JvmSynthetic
+    internal val outerChunkedFlag: Boolean,
+    @get:JvmSynthetic
+    internal val scriptsChunkedFlag: Boolean,
+) {
     /**
-     * Converts this native script AST into a slice-locked lazy CBOR array backed by exact canonical wire bytes.
+     * Converts this native script AST into a slice-locked lazy CBOR array backed by exact wire bytes,
+     * preserving indefinite-length framing when decoded from an indefinite-length CBOR array.
      *
      * Child `CborDataItem` nodes materialize on demand only if inspected or mutated, allowing
      * [Cbor][technology.westberg.kotlinx.cbor.Cbor] and [CardanoCbor][technology.westberg.kotlinx.cbor.cardano.CardanoCbor]
@@ -994,9 +1001,10 @@ public sealed class CardanoNativeScript {
      */
     public class PubKey private constructor(
         private val hashBytes: ByteArray,
+        outerChunked: Boolean,
         @Suppress("UNUSED_PARAMETER")
         trustedMarker: Boolean,
-    ) : CardanoNativeScript() {
+    ) : CardanoNativeScript(outerChunked, false) {
         /**
          * Creates a `script_pubkey` native script requiring a signature for the 28-byte `keyHash`.
          *
@@ -1004,7 +1012,7 @@ public sealed class CardanoNativeScript {
          * @throws CborException If `keyHash.size != 28`.
          */
         @Throws(CborException::class)
-        public constructor(keyHash: ByteArray) : this(keyHash.copyOf(), true)
+        public constructor(keyHash: ByteArray) : this(keyHash.copyOf(), false, true)
 
         init {
             checkHashSize(hashBytes, 28, "CardanoNativeScript.PubKey")
@@ -1045,7 +1053,10 @@ public sealed class CardanoNativeScript {
 
         internal companion object {
             @JvmSynthetic
-            internal fun trusted(ownedKeyHash: ByteArray): PubKey = PubKey(ownedKeyHash, true)
+            internal fun trusted(
+                ownedKeyHash: ByteArray,
+                outerChunked: Boolean = false,
+            ): PubKey = PubKey(ownedKeyHash, outerChunked, true)
         }
     }
 
@@ -1056,15 +1067,17 @@ public sealed class CardanoNativeScript {
      */
     public class All private constructor(
         public val scripts: List<CardanoNativeScript>,
+        outerChunked: Boolean,
+        scriptsChunked: Boolean,
         @Suppress("UNUSED_PARAMETER")
         trustedMarker: Boolean,
-    ) : CardanoNativeScript() {
+    ) : CardanoNativeScript(outerChunked, scriptsChunked) {
         /**
          * Creates a `script_all` conjunction script, defensively copying `scripts`.
          *
          * @param scripts Child native scripts that must all be satisfied.
          */
-        public constructor(scripts: List<CardanoNativeScript>) : this(scripts.toList(), true)
+        public constructor(scripts: List<CardanoNativeScript>) : this(scripts.toList(), false, false, true)
 
         /**
          * Iteratively converts this `script_all` AST into a slice-locked `[1, [ * native_script ]]` CBOR array.
@@ -1091,7 +1104,11 @@ public sealed class CardanoNativeScript {
 
         internal companion object {
             @JvmSynthetic
-            internal fun trusted(ownedScripts: List<CardanoNativeScript>): All = All(ownedScripts, true)
+            internal fun trusted(
+                ownedScripts: List<CardanoNativeScript>,
+                outerChunked: Boolean = false,
+                scriptsChunked: Boolean = false,
+            ): All = All(ownedScripts, outerChunked, scriptsChunked, true)
         }
     }
 
@@ -1102,15 +1119,17 @@ public sealed class CardanoNativeScript {
      */
     public class AnyScript private constructor(
         public val scripts: List<CardanoNativeScript>,
+        outerChunked: Boolean,
+        scriptsChunked: Boolean,
         @Suppress("UNUSED_PARAMETER")
         trustedMarker: Boolean,
-    ) : CardanoNativeScript() {
+    ) : CardanoNativeScript(outerChunked, scriptsChunked) {
         /**
          * Creates a `script_any` disjunction script, defensively copying `scripts`.
          *
          * @param scripts Child native scripts of which at least one must be satisfied.
          */
-        public constructor(scripts: List<CardanoNativeScript>) : this(scripts.toList(), true)
+        public constructor(scripts: List<CardanoNativeScript>) : this(scripts.toList(), false, false, true)
 
         /**
          * Iteratively converts this `script_any` AST into a slice-locked `[2, [ * native_script ]]` CBOR array.
@@ -1137,7 +1156,11 @@ public sealed class CardanoNativeScript {
 
         internal companion object {
             @JvmSynthetic
-            internal fun trusted(ownedScripts: List<CardanoNativeScript>): AnyScript = AnyScript(ownedScripts, true)
+            internal fun trusted(
+                ownedScripts: List<CardanoNativeScript>,
+                outerChunked: Boolean = false,
+                scriptsChunked: Boolean = false,
+            ): AnyScript = AnyScript(ownedScripts, outerChunked, scriptsChunked, true)
         }
     }
 
@@ -1151,9 +1174,11 @@ public sealed class CardanoNativeScript {
     public class NOfK private constructor(
         public val requiredCount: Long,
         public val scripts: List<CardanoNativeScript>,
+        outerChunked: Boolean,
+        scriptsChunked: Boolean,
         @Suppress("UNUSED_PARAMETER")
         trustedMarker: Boolean,
-    ) : CardanoNativeScript() {
+    ) : CardanoNativeScript(outerChunked, scriptsChunked) {
         /**
          * Creates a `script_n_of_k` threshold script, defensively copying `scripts`.
          *
@@ -1163,7 +1188,7 @@ public sealed class CardanoNativeScript {
         public constructor(
             requiredCount: Long,
             scripts: List<CardanoNativeScript>,
-        ) : this(requiredCount, scripts.toList(), true)
+        ) : this(requiredCount, scripts.toList(), false, false, true)
 
         /**
          * Iteratively converts this `script_n_of_k` AST into a slice-locked `[3, requiredCount, [ * native_script ]]` CBOR array.
@@ -1193,20 +1218,31 @@ public sealed class CardanoNativeScript {
             internal fun trusted(
                 requiredCount: Long,
                 ownedScripts: List<CardanoNativeScript>,
-            ): NOfK = NOfK(requiredCount, ownedScripts, true)
+                outerChunked: Boolean = false,
+                scriptsChunked: Boolean = false,
+            ): NOfK = NOfK(requiredCount, ownedScripts, outerChunked, scriptsChunked, true)
         }
     }
 
     /**
      * Timelock lower-bound script `script_invalid_before = (4, slot)`.
      *
-     * @constructor Creates a `script_invalid_before` timelock from raw 64-bit `slot` bits (two's-complement unsigned `uint64`).
      * @property slot Raw 64-bit representation of the slot bound (use [slotValue] or [slotU64] for full unsigned `0..2^64 - 1` access,
      * or [slotExactLong] for checked signed `Long` extraction).
      */
-    public class InvalidBefore(
+    public class InvalidBefore private constructor(
         public val slot: Long,
-    ) : CardanoNativeScript() {
+        outerChunked: Boolean,
+        @Suppress("UNUSED_PARAMETER")
+        trustedMarker: Boolean,
+    ) : CardanoNativeScript(outerChunked, false) {
+        /**
+         * Creates a `script_invalid_before` timelock from raw 64-bit `slot` bits (two's-complement unsigned `uint64`).
+         *
+         * @param slot Raw 64-bit representation of the slot bound.
+         */
+        public constructor(slot: Long) : this(slot, false, true)
+
         /**
          * Creates a `script_invalid_before` timelock from a validated unsigned 64-bit `slot` (`0` through `2^64 - 1`).
          *
@@ -1216,6 +1252,8 @@ public sealed class CardanoNativeScript {
         @Throws(CborException::class)
         public constructor(slot: BigInteger) : this(
             validateUint64BigInt(slot, "CardanoNativeScript.InvalidBefore.slot").toLong(),
+            false,
+            true,
         )
 
         /** Lossless unsigned 64-bit [BigInteger] view of [slot] spanning `0` through `2^64 - 1`. */
@@ -1273,19 +1311,34 @@ public sealed class CardanoNativeScript {
              */
             @JvmSynthetic
             public operator fun invoke(slot: ULong): InvalidBefore = InvalidBefore(slot.toLong())
+
+            @JvmSynthetic
+            internal fun trusted(
+                slot: Long,
+                outerChunked: Boolean = false,
+            ): InvalidBefore = InvalidBefore(slot, outerChunked, true)
         }
     }
 
     /**
      * Timelock upper-bound script `script_invalid_hereafter = (5, slot)`.
      *
-     * @constructor Creates a `script_invalid_hereafter` timelock from raw 64-bit `slot` bits (two's-complement unsigned `uint64`).
      * @property slot Raw 64-bit representation of the slot bound (use [slotValue] or [slotU64] for full unsigned `0..2^64 - 1` access,
      * or [slotExactLong] for checked signed `Long` extraction).
      */
-    public class InvalidHereafter(
+    public class InvalidHereafter private constructor(
         public val slot: Long,
-    ) : CardanoNativeScript() {
+        outerChunked: Boolean,
+        @Suppress("UNUSED_PARAMETER")
+        trustedMarker: Boolean,
+    ) : CardanoNativeScript(outerChunked, false) {
+        /**
+         * Creates a `script_invalid_hereafter` timelock from raw 64-bit `slot` bits (two's-complement unsigned `uint64`).
+         *
+         * @param slot Raw 64-bit representation of the slot bound.
+         */
+        public constructor(slot: Long) : this(slot, false, true)
+
         /**
          * Creates a `script_invalid_hereafter` timelock from a validated unsigned 64-bit `slot` (`0` through `2^64 - 1`).
          *
@@ -1295,6 +1348,8 @@ public sealed class CardanoNativeScript {
         @Throws(CborException::class)
         public constructor(slot: BigInteger) : this(
             validateUint64BigInt(slot, "CardanoNativeScript.InvalidHereafter.slot").toLong(),
+            false,
+            true,
         )
 
         /** Lossless unsigned 64-bit [BigInteger] view of [slot] spanning `0` through `2^64 - 1`. */
@@ -1352,18 +1407,33 @@ public sealed class CardanoNativeScript {
              */
             @JvmSynthetic
             public operator fun invoke(slot: ULong): InvalidHereafter = InvalidHereafter(slot.toLong())
+
+            @JvmSynthetic
+            internal fun trusted(
+                slot: Long,
+                outerChunked: Boolean = false,
+            ): InvalidHereafter = InvalidHereafter(slot, outerChunked, true)
         }
     }
 
     /**
      * Dijkstra `script_require_guard = (6, credential)`.
      *
-     * @constructor Creates a `script_require_guard` native script requiring [credential] to guard the transaction.
      * @property credential Guard [CardanoCredential] required by this script.
      */
-    public class RequireGuard(
+    public class RequireGuard private constructor(
         public val credential: CardanoCredential,
-    ) : CardanoNativeScript() {
+        outerChunked: Boolean,
+        @Suppress("UNUSED_PARAMETER")
+        trustedMarker: Boolean,
+    ) : CardanoNativeScript(outerChunked, false) {
+        /**
+         * Creates a `script_require_guard` native script requiring `credential` to guard the transaction.
+         *
+         * @param credential Guard [CardanoCredential] required by this script.
+         */
+        public constructor(credential: CardanoCredential) : this(credential, false, true)
+
         /**
          * Converts this guard script to a slice-locked `[6, credential]` CBOR array.
          *
@@ -1385,6 +1455,14 @@ public sealed class CardanoNativeScript {
          * @return Hash code for this [RequireGuard].
          */
         override fun hashCode(): Int = 31 * 6 + credential.hashCode()
+
+        internal companion object {
+            @JvmSynthetic
+            internal fun trusted(
+                credential: CardanoCredential,
+                outerChunked: Boolean = false,
+            ): RequireGuard = RequireGuard(credential, outerChunked, true)
+        }
     }
 
     /** Factory, streaming codecs, and iterative decoding helpers for [CardanoNativeScript]. */
@@ -1451,6 +1529,8 @@ public sealed class CardanoNativeScript {
         private class DecodeFrame(
             val kind: Int,
             val requiredCount: Long,
+            val outerChunked: Boolean,
+            val scriptsChunked: Boolean,
             val rawChildren: CborArray,
             val decodedChildren: ArrayList<CardanoNativeScript>,
             var nextIndex: Int = 0,
@@ -1468,20 +1548,24 @@ public sealed class CardanoNativeScript {
             var inUse: Boolean = false
             var lists: Array<List<CardanoNativeScript>?> = arrayOfNulls(64)
             var nextIndices: IntArray = IntArray(64)
+            var closeFlags: IntArray = IntArray(64)
             val stageBuf: ByteArray = ByteArray(BUFFER_STAGE_BYTES)
 
             fun push(
                 depth: Int,
                 children: List<CardanoNativeScript>,
                 nextIndex: Int,
+                closeMask: Int = 0,
             ): Int {
                 if (depth == lists.size) {
                     val newCap = lists.size * 2
                     lists = lists.copyOf(newCap)
                     nextIndices = nextIndices.copyOf(newCap)
+                    closeFlags = closeFlags.copyOf(newCap)
                 }
                 lists[depth] = children
                 nextIndices[depth] = nextIndex
+                closeFlags[depth] = closeMask
                 return depth + 1
             }
 
@@ -1492,6 +1576,7 @@ public sealed class CardanoNativeScript {
                 if (lists.size > MAX_POOLED_ENCODE_STACK) {
                     lists = arrayOfNulls(64)
                     nextIndices = IntArray(64)
+                    closeFlags = IntArray(64)
                 }
                 inUse = false
             }
@@ -1852,10 +1937,18 @@ public sealed class CardanoNativeScript {
             era: CardanoEra = CardanoEra.DIJKSTRA,
         ): CardanoNativeScript = CardanoStreamDecoders.readNativeScriptFromSuspend(parser, era)
 
+        @JvmSynthetic
+        internal fun trustedRequireGuard(
+            credential: CardanoCredential,
+            outerChunked: Boolean = false,
+        ): RequireGuard = RequireGuard.trusted(credential, outerChunked)
+
         /**
          * Iteratively decodes a `native_script` [CborDataItem] under [era] rules without recursion stack overflow.
          *
-         * Rejects Dijkstra's tag `6` ([RequireGuard]) when [era] precedes [CardanoEra.DIJKSTRA].
+         * Rejects Allegra timelock scripts (`4` and `5`) when [era] precedes [CardanoEra.ALLEGRA], enforces
+         * unsigned `script_n_of_k` thresholds before [CardanoEra.DIJKSTRA], and rejects Dijkstra's tag `6`
+         * ([RequireGuard]) when [era] precedes [CardanoEra.DIJKSTRA].
          *
          * @param item Parsed CBOR array representing a `native_script`.
          * @param era Target ledger era governing variant availability (defaults to [CardanoEra.DIJKSTRA]).
@@ -1877,20 +1970,32 @@ public sealed class CardanoNativeScript {
             var current: CborDataItem = item
             while (true) {
                 val arr = requireArray(current, "CardanoNativeScript", minSize = 2, maxSize = 3)
+                val outerChunked = arr.chunked
                 val tag = requireBoundedInt(arr[0], 0, 6, "CardanoNativeScript.tag")
                 var completed: CardanoNativeScript =
                     when (tag) {
                         0 -> {
                             requireArity(arr, 2, "script_pubkey")
-                            PubKey.trusted(requireBytes(arr[1], "script_pubkey.addrKeyHash", expectedSize = 28))
+                            PubKey.trusted(requireBytes(arr[1], "script_pubkey.addrKeyHash", expectedSize = 28), outerChunked)
                         }
                         1 -> {
                             requireArity(arr, 2, "script_all")
                             val rawChildren = requireArray(arr[1], "script_all.scripts")
+                            val childrenChunked = rawChildren.chunked
                             if (rawChildren.isEmpty()) {
-                                All.trusted(emptyList())
+                                All.trusted(emptyList(), outerChunked, childrenChunked)
                             } else {
-                                stack.addLast(DecodeFrame(1, 0L, rawChildren, ArrayList(rawChildren.size), nextIndex = 1))
+                                stack.addLast(
+                                    DecodeFrame(
+                                        kind = 1,
+                                        requiredCount = 0L,
+                                        outerChunked = outerChunked,
+                                        scriptsChunked = childrenChunked,
+                                        rawChildren = rawChildren,
+                                        decodedChildren = ArrayList(rawChildren.size),
+                                        nextIndex = 1,
+                                    ),
+                                )
                                 current = rawChildren[0]
                                 continue
                             }
@@ -1898,10 +2003,21 @@ public sealed class CardanoNativeScript {
                         2 -> {
                             requireArity(arr, 2, "script_any")
                             val rawChildren = requireArray(arr[1], "script_any.scripts")
+                            val childrenChunked = rawChildren.chunked
                             if (rawChildren.isEmpty()) {
-                                AnyScript.trusted(emptyList())
+                                AnyScript.trusted(emptyList(), outerChunked, childrenChunked)
                             } else {
-                                stack.addLast(DecodeFrame(2, 0L, rawChildren, ArrayList(rawChildren.size), nextIndex = 1))
+                                stack.addLast(
+                                    DecodeFrame(
+                                        kind = 2,
+                                        requiredCount = 0L,
+                                        outerChunked = outerChunked,
+                                        scriptsChunked = childrenChunked,
+                                        rawChildren = rawChildren,
+                                        decodedChildren = ArrayList(rawChildren.size),
+                                        nextIndex = 1,
+                                    ),
+                                )
                                 current = rawChildren[0]
                                 continue
                             }
@@ -1913,32 +2029,52 @@ public sealed class CardanoNativeScript {
                                 throw CborException("script_n_of_k.n expected untagged int64, got tag=${nItem.tag}")
                             }
                             val nVal = nItem.value
+                            if (era < CardanoEra.DIJKSTRA && (nItem.majorType != CborMajorType.POSITIVE_INTEGER || nVal < BigInteger.ZERO)) {
+                                throw CborException("script_n_of_k.n must be non-negative uint in $era, got $nVal")
+                            }
                             if (nVal < BigInteger.valueOf(Long.MIN_VALUE) || nVal > BigInteger.valueOf(Long.MAX_VALUE)) {
                                 throw CborException("script_n_of_k.n must fit in signed int64, got $nVal")
                             }
                             val rawChildren = requireArray(arr[2], "script_n_of_k.scripts")
+                            val childrenChunked = rawChildren.chunked
                             if (rawChildren.isEmpty()) {
-                                NOfK.trusted(nVal.toLong(), emptyList())
+                                NOfK.trusted(nVal.toLong(), emptyList(), outerChunked, childrenChunked)
                             } else {
-                                stack.addLast(DecodeFrame(3, nVal.toLong(), rawChildren, ArrayList(rawChildren.size), nextIndex = 1))
+                                stack.addLast(
+                                    DecodeFrame(
+                                        kind = 3,
+                                        requiredCount = nVal.toLong(),
+                                        outerChunked = outerChunked,
+                                        scriptsChunked = childrenChunked,
+                                        rawChildren = rawChildren,
+                                        decodedChildren = ArrayList(rawChildren.size),
+                                        nextIndex = 1,
+                                    ),
+                                )
                                 current = rawChildren[0]
                                 continue
                             }
                         }
                         4 -> {
+                            if (era < CardanoEra.ALLEGRA) {
+                                throw CborException("script_invalid_before (tag 4) requires ALLEGRA or later era, got $era")
+                            }
                             requireArity(arr, 2, "script_invalid_before")
-                            InvalidBefore(requireUint(arr[1], "script_invalid_before.slot"))
+                            InvalidBefore.trusted(requireUint(arr[1], "script_invalid_before.slot"), outerChunked)
                         }
                         5 -> {
+                            if (era < CardanoEra.ALLEGRA) {
+                                throw CborException("script_invalid_hereafter (tag 5) requires ALLEGRA or later era, got $era")
+                            }
                             requireArity(arr, 2, "script_invalid_hereafter")
-                            InvalidHereafter(requireUint(arr[1], "script_invalid_hereafter.slot"))
+                            InvalidHereafter.trusted(requireUint(arr[1], "script_invalid_hereafter.slot"), outerChunked)
                         }
                         6 -> {
                             if (era < CardanoEra.DIJKSTRA) {
                                 throw CborException("script_require_guard (tag 6) requires DIJKSTRA era, got $era")
                             }
                             requireArity(arr, 2, "script_require_guard")
-                            RequireGuard(CardanoCredential.fromDataItem(arr[1]))
+                            trustedRequireGuard(CardanoCredential.fromDataItem(arr[1]), outerChunked)
                         }
                         else -> throw CborException("Invalid CardanoNativeScript tag $tag")
                     }
@@ -1954,9 +2090,9 @@ public sealed class CardanoNativeScript {
                     stack.removeLast()
                     completed =
                         when (parent.kind) {
-                            1 -> All.trusted(parent.decodedChildren)
-                            2 -> AnyScript.trusted(parent.decodedChildren)
-                            else -> NOfK.trusted(parent.requiredCount, parent.decodedChildren)
+                            1 -> All.trusted(parent.decodedChildren, parent.outerChunked, parent.scriptsChunked)
+                            2 -> AnyScript.trusted(parent.decodedChildren, parent.outerChunked, parent.scriptsChunked)
+                            else -> NOfK.trusted(parent.requiredCount, parent.decodedChildren, parent.outerChunked, parent.scriptsChunked)
                         }
                 }
             }
@@ -1964,7 +2100,11 @@ public sealed class CardanoNativeScript {
 
         @JvmSynthetic
         internal fun toSliceLockedDataItem(root: CardanoNativeScript): CborArray =
-            Cbor.decodeLazyFull(encodeNativeScriptToByteArray(root), NATIVE_SCRIPT_LAZY_DATA_ITEM_CONFIG) as CborArray
+            Cbor.decodeLazyFull(
+                encodeNativeScriptToByteArray(root),
+                NATIVE_SCRIPT_LAZY_DATA_ITEM_CONFIG,
+                preserveAstFidelity = true,
+            ) as CborArray
 
         @JvmSynthetic
         internal fun encodeNativeScriptToByteArray(root: CardanoNativeScript): ByteArray {
@@ -2022,37 +2162,41 @@ public sealed class CardanoNativeScript {
             var maxDepth = 0
             var current: CardanoNativeScript = root
             while (true) {
+                val outerExtra = if (current.outerChunkedFlag) 1L else 0L
                 val children: List<CardanoNativeScript>? =
                     when (current) {
                         is PubKey -> {
-                            total += 32L
+                            total += 32L + outerExtra
                             null
                         }
                         is RequireGuard -> {
-                            total += 34L
+                            total += 34L + outerExtra
                             null
                         }
                         is InvalidBefore -> {
-                            total += 2L + cborUintSize(current.slot)
+                            total += 2L + outerExtra + cborUintSize(current.slot)
                             null
                         }
                         is InvalidHereafter -> {
-                            total += 2L + cborUintSize(current.slot)
+                            total += 2L + outerExtra + cborUintSize(current.slot)
                             null
                         }
                         is All -> {
                             val list = current.scripts
-                            total += 2L + cborUintSize(list.size.toLong())
+                            val innerHdr = if (current.scriptsChunkedFlag) 2L else cborUintSize(list.size.toLong()).toLong()
+                            total += 2L + outerExtra + innerHdr
                             list
                         }
                         is AnyScript -> {
                             val list = current.scripts
-                            total += 2L + cborUintSize(list.size.toLong())
+                            val innerHdr = if (current.scriptsChunkedFlag) 2L else cborUintSize(list.size.toLong()).toLong()
+                            total += 2L + outerExtra + innerHdr
                             list
                         }
                         is NOfK -> {
                             val list = current.scripts
-                            total += 2L + cborInt64Size(current.requiredCount) + cborUintSize(list.size.toLong())
+                            val innerHdr = if (current.scriptsChunkedFlag) 2L else cborUintSize(list.size.toLong()).toLong()
+                            total += 2L + outerExtra + cborInt64Size(current.requiredCount) + innerHdr
                             list
                         }
                     }
@@ -2091,23 +2235,31 @@ public sealed class CardanoNativeScript {
                 pos = writeNodeBytesStep(current, out, pos)
                 val children = nodeChildrenOrNull(current)
                 if (children != null && children.isNotEmpty()) {
-                    if (children.size > 1) {
-                        depth = scratch.push(depth, children, 1)
+                    val closeMask =
+                        (if (current.scriptsChunkedFlag) 1 else 0) or
+                            (if (current.outerChunkedFlag) 2 else 0)
+                    if (children.size > 1 || closeMask != 0) {
+                        depth = scratch.push(depth, children, 1, closeMask)
                         if (depth > maxDepth) maxDepth = depth
                     }
                     current = children[0]
                     continue
                 }
-                if (depth == 0) return maxDepth
-                val top = depth - 1
-                val parentList = scratch.lists[top]!!
-                val nextIdx = scratch.nextIndices[top]
-                current = parentList[nextIdx]
-                if (nextIdx + 1 < parentList.size) {
-                    scratch.nextIndices[top] = nextIdx + 1
-                } else {
+                while (true) {
+                    if (depth == 0) return maxDepth
+                    val top = depth - 1
+                    val parentList = scratch.lists[top]!!
+                    val nextIdx = scratch.nextIndices[top]
+                    if (nextIdx < parentList.size) {
+                        scratch.nextIndices[top] = nextIdx + 1
+                        current = parentList[nextIdx]
+                        break
+                    }
+                    val closeMask = scratch.closeFlags[top]
                     scratch.lists[top] = null
                     depth = top
+                    if ((closeMask and 1) != 0) out[pos++] = 0xff.toByte()
+                    if ((closeMask and 2) != 0) out[pos++] = 0xff.toByte()
                 }
             }
         }
@@ -2130,28 +2282,42 @@ public sealed class CardanoNativeScript {
                 stagePos = writeNodeBytesStep(current, stage, stagePos)
                 val children = nodeChildrenOrNull(current)
                 if (children != null && children.isNotEmpty()) {
-                    if (children.size > 1) {
-                        depth = scratch.push(depth, children, 1)
+                    val closeMask =
+                        (if (current.scriptsChunkedFlag) 1 else 0) or
+                            (if (current.outerChunkedFlag) 2 else 0)
+                    if (children.size > 1 || closeMask != 0) {
+                        depth = scratch.push(depth, children, 1, closeMask)
                         if (depth > maxDepth) maxDepth = depth
                     }
                     current = children[0]
                     continue
                 }
-                if (depth == 0) {
-                    if (stagePos > 0) {
-                        buffer.put(stage, 0, stagePos)
+                while (true) {
+                    if (depth == 0) {
+                        if (stagePos > 0) {
+                            buffer.put(stage, 0, stagePos)
+                        }
+                        return maxDepth
                     }
-                    return maxDepth
-                }
-                val top = depth - 1
-                val parentList = scratch.lists[top]!!
-                val nextIdx = scratch.nextIndices[top]
-                current = parentList[nextIdx]
-                if (nextIdx + 1 < parentList.size) {
-                    scratch.nextIndices[top] = nextIdx + 1
-                } else {
+                    val top = depth - 1
+                    val parentList = scratch.lists[top]!!
+                    val nextIdx = scratch.nextIndices[top]
+                    if (nextIdx < parentList.size) {
+                        scratch.nextIndices[top] = nextIdx + 1
+                        current = parentList[nextIdx]
+                        break
+                    }
+                    val closeMask = scratch.closeFlags[top]
                     scratch.lists[top] = null
                     depth = top
+                    if (closeMask != 0) {
+                        if (stagePos > stage.size - 2) {
+                            buffer.put(stage, 0, stagePos)
+                            stagePos = 0
+                        }
+                        if ((closeMask and 1) != 0) stage[stagePos++] = 0xff.toByte()
+                        if ((closeMask and 2) != 0) stage[stagePos++] = 0xff.toByte()
+                    }
                 }
             }
         }
@@ -2171,49 +2337,90 @@ public sealed class CardanoNativeScript {
         ): Int =
             when (node) {
                 is PubKey -> {
-                    out[pos] = 0x82.toByte()
+                    out[pos] = if (node.outerChunkedFlag) 0x9f.toByte() else 0x82.toByte()
                     out[pos + 1] = 0x00
                     out[pos + 2] = 0x58
                     out[pos + 3] = 0x1c
                     System.arraycopy(node.internalKeyHashBytes(), 0, out, pos + 4, 28)
-                    pos + 32
+                    var end = pos + 32
+                    if (node.outerChunkedFlag) out[end++] = 0xff.toByte()
+                    end
                 }
                 is RequireGuard -> {
                     val cred = node.credential
-                    out[pos] = 0x82.toByte()
+                    out[pos] = if (node.outerChunkedFlag) 0x9f.toByte() else 0x82.toByte()
                     out[pos + 1] = 0x06
                     out[pos + 2] = 0x82.toByte()
                     out[pos + 3] = cred.tag.toByte()
                     out[pos + 4] = 0x58
                     out[pos + 5] = 0x1c
                     System.arraycopy(cred.internalHashBytes(), 0, out, pos + 6, 28)
-                    pos + 34
+                    var end = pos + 34
+                    if (node.outerChunkedFlag) out[end++] = 0xff.toByte()
+                    end
                 }
                 is InvalidBefore -> {
-                    out[pos] = 0x82.toByte()
+                    out[pos] = if (node.outerChunkedFlag) 0x9f.toByte() else 0x82.toByte()
                     out[pos + 1] = 0x04
-                    putCborHeader(out, pos + 2, 0x00, node.slot)
+                    var end = putCborHeader(out, pos + 2, 0x00, node.slot)
+                    if (node.outerChunkedFlag) out[end++] = 0xff.toByte()
+                    end
                 }
                 is InvalidHereafter -> {
-                    out[pos] = 0x82.toByte()
+                    out[pos] = if (node.outerChunkedFlag) 0x9f.toByte() else 0x82.toByte()
                     out[pos + 1] = 0x05
-                    putCborHeader(out, pos + 2, 0x00, node.slot)
+                    var end = putCborHeader(out, pos + 2, 0x00, node.slot)
+                    if (node.outerChunkedFlag) out[end++] = 0xff.toByte()
+                    end
                 }
                 is All -> {
-                    out[pos] = 0x82.toByte()
+                    out[pos] = if (node.outerChunkedFlag) 0x9f.toByte() else 0x82.toByte()
                     out[pos + 1] = 0x01
-                    putCborHeader(out, pos + 2, 0x80, node.scripts.size.toLong())
+                    var end =
+                        if (node.scriptsChunkedFlag) {
+                            out[pos + 2] = 0x9f.toByte()
+                            pos + 3
+                        } else {
+                            putCborHeader(out, pos + 2, 0x80, node.scripts.size.toLong())
+                        }
+                    if (node.scripts.isEmpty()) {
+                        if (node.scriptsChunkedFlag) out[end++] = 0xff.toByte()
+                        if (node.outerChunkedFlag) out[end++] = 0xff.toByte()
+                    }
+                    end
                 }
                 is AnyScript -> {
-                    out[pos] = 0x82.toByte()
+                    out[pos] = if (node.outerChunkedFlag) 0x9f.toByte() else 0x82.toByte()
                     out[pos + 1] = 0x02
-                    putCborHeader(out, pos + 2, 0x80, node.scripts.size.toLong())
+                    var end =
+                        if (node.scriptsChunkedFlag) {
+                            out[pos + 2] = 0x9f.toByte()
+                            pos + 3
+                        } else {
+                            putCborHeader(out, pos + 2, 0x80, node.scripts.size.toLong())
+                        }
+                    if (node.scripts.isEmpty()) {
+                        if (node.scriptsChunkedFlag) out[end++] = 0xff.toByte()
+                        if (node.outerChunkedFlag) out[end++] = 0xff.toByte()
+                    }
+                    end
                 }
                 is NOfK -> {
-                    out[pos] = 0x83.toByte()
+                    out[pos] = if (node.outerChunkedFlag) 0x9f.toByte() else 0x83.toByte()
                     out[pos + 1] = 0x03
                     val afterReq = putCborInt64(out, pos + 2, node.requiredCount)
-                    putCborHeader(out, afterReq, 0x80, node.scripts.size.toLong())
+                    var end =
+                        if (node.scriptsChunkedFlag) {
+                            out[afterReq] = 0x9f.toByte()
+                            afterReq + 1
+                        } else {
+                            putCborHeader(out, afterReq, 0x80, node.scripts.size.toLong())
+                        }
+                    if (node.scripts.isEmpty()) {
+                        if (node.scriptsChunkedFlag) out[end++] = 0xff.toByte()
+                        if (node.outerChunkedFlag) out[end++] = 0xff.toByte()
+                    }
+                    end
                 }
             }
 
@@ -2905,8 +3112,17 @@ public data class CardanoRedeemer(
         public fun decodeRedeemers(
             item: CborDataItem,
             era: CardanoEra = CardanoEra.DIJKSTRA,
-        ): List<CardanoRedeemer> =
-            when (item) {
+        ): List<CardanoRedeemer> = decodeRedeemersWithRaw(item, era).first
+
+        @JvmSynthetic
+        internal fun decodeRedeemersWithRaw(
+            item: CborDataItem,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): Pair<List<CardanoRedeemer>, List<KeepRaw<CardanoRedeemer>>> {
+            if (item.tag != null) {
+                throw CborException("Unexpected CBOR tag #${item.tag!!.ulongValue} on redeemers")
+            }
+            return when (item) {
                 is CborMap -> {
                     val map = requireMap(item, "$era redeemers")
                     if (era < CardanoEra.CONWAY) {
@@ -2917,7 +3133,9 @@ public data class CardanoRedeemer(
                         throw CborException("$era redeemers map must be non-empty")
                     }
                     val seenPointers = HashSet<Pair<RedeemerTag, Long>>(map.size)
-                    map.entryPairs.map { (keyItem, valItem) ->
+                    val decoded = ArrayList<CardanoRedeemer>(map.size)
+                    val rawList = ArrayList<KeepRaw<CardanoRedeemer>>(map.size)
+                    for ((keyItem, valItem) in map.entryPairs) {
                         requireNoDuplicateMapKeysDeepForEra(keyItem, era, "redeemer_key")
                         val keyArr = requireArray(keyItem, "redeemer_key", minSize = 2, maxSize = 2)
                         val rTag = RedeemerTag.fromTagId(requireBoundedInt(keyArr[0], 0, 6, "redeemer.tag"), era)
@@ -2925,12 +3143,18 @@ public data class CardanoRedeemer(
                         if (!seenPointers.add(rTag to rIdx)) {
                             throw CborException("Duplicate redeemer pointer ($rTag, $rIdx) in $era redeemers map")
                         }
-                        val valArr = requireArray(valItem, "redeemer_value", minSize = 2, maxSize = 2)
-                        val pData = PlutusData.fromDataItem(valArr[0], era)
-                        requireNoDuplicateMapKeysDeepForEra(valArr[1], era, "redeemer.ex_units")
-                        val units = ExUnits.fromDataItem(valArr[1])
-                        CardanoRedeemer(rTag, rIdx, pData, units)
+                        val kr =
+                            KeepRaw.fromDataItem(valItem, era) { v ->
+                                val valArr = requireArray(v, "redeemer_value", minSize = 2, maxSize = 2)
+                                val pData = PlutusData.fromDataItem(valArr[0], era)
+                                requireNoDuplicateMapKeysDeepForEra(valArr[1], era, "redeemer.ex_units")
+                                val units = ExUnits.fromDataItem(valArr[1])
+                                CardanoRedeemer(rTag, rIdx, pData, units)
+                            }
+                        decoded.add(kr.value)
+                        rawList.add(kr)
                     }
+                    decoded to rawList
                 }
                 is CborArray -> {
                     val arrItem = requireArray(item, "$era redeemers")
@@ -2940,17 +3164,26 @@ public data class CardanoRedeemer(
                     if (era == CardanoEra.CONWAY && arrItem.isEmpty()) {
                         throw CborException("Conway redeemers array must be non-empty")
                     }
-                    arrItem.map { elem ->
-                        val arr = requireArray(elem, "redeemer", minSize = 4, maxSize = 4)
-                        val rTag = RedeemerTag.fromTagId(requireBoundedInt(arr[0], 0, 6, "redeemer.tag"), era)
-                        val rIdx = requireUint32(arr[1], "redeemer.index")
-                        val pData = PlutusData.fromDataItem(arr[2], era)
-                        val units = ExUnits.fromDataItem(arr[3])
-                        CardanoRedeemer(rTag, rIdx, pData, units)
+                    val decoded = ArrayList<CardanoRedeemer>(arrItem.size)
+                    val rawList = ArrayList<KeepRaw<CardanoRedeemer>>(arrItem.size)
+                    for (elem in arrItem) {
+                        val kr =
+                            KeepRaw.fromDataItem(elem, era) { e ->
+                                val arr = requireArray(e, "redeemer", minSize = 4, maxSize = 4)
+                                val rTag = RedeemerTag.fromTagId(requireBoundedInt(arr[0], 0, 6, "redeemer.tag"), era)
+                                val rIdx = requireUint32(arr[1], "redeemer.index")
+                                val pData = PlutusData.fromDataItem(arr[2], era)
+                                val units = ExUnits.fromDataItem(arr[3])
+                                CardanoRedeemer(rTag, rIdx, pData, units)
+                            }
+                        decoded.add(kr.value)
+                        rawList.add(kr)
                     }
+                    decoded to rawList
                 }
                 else -> throw CborException("Expected CBOR map or array for redeemers, got ${item.majorType}")
             }
+        }
     }
 }
 
@@ -2975,436 +3208,582 @@ public data class CardanoRedeemer(
  * @property plutusV2Scripts Optional set of Plutus V2 script byte strings in key `6`, or `null` when absent.
  * @property plutusV3Scripts Optional set of Plutus V3 script byte strings in key `7` (Conway and later), or `null` when absent.
  * @property plutusV4Scripts Optional set of Plutus V4 script byte strings in key `8` (Dijkstra only), or `null` when absent.
+ * @property rawNativeScripts Wire-order list of [KeepRaw]-wrapped native scripts from key `1`, retaining exact wire bytes.
+ * @property rawPlutusData Wire-order list of [KeepRaw]-wrapped witness datums from key `4`, retaining wire-distinct encodings (such as `01`, `1801`, and `c24101`).
+ * @property rawRedeemers Wire-order list of [KeepRaw]-wrapped redeemers from key `5`, retaining exact wire bytes.
  */
-public class CardanoWitnessSet
+public class CardanoWitnessSet private constructor(
+    public val era: CardanoEra,
+    public val vkeyWitnessCount: Int,
+    public val nativeScripts: CborSet<CardanoNativeScript>?,
+    public val bootstrapWitnessCount: Int,
+    public val plutusV1Scripts: CborSet<PlutusData.Bytes>?,
+    public val plutusData: CborSet<PlutusData>?,
+    public val redeemers: List<CardanoRedeemer>,
+    public val plutusV2Scripts: CborSet<PlutusData.Bytes>?,
+    public val plutusV3Scripts: CborSet<PlutusData.Bytes>?,
+    public val plutusV4Scripts: CborSet<PlutusData.Bytes>?,
+    public val rawNativeScripts: List<KeepRaw<CardanoNativeScript>>,
+    public val rawPlutusData: List<KeepRaw<PlutusData>>,
+    public val rawRedeemers: List<KeepRaw<CardanoRedeemer>>,
+    @Suppress("UNUSED_PARAMETER")
+    trustedMarker: Boolean,
+) {
+    /**
+     * Creates a decoded transaction witness set for `era`.
+     *
+     * @param era Cardano ledger era under which this witness set was decoded or constructed.
+     * @param vkeyWitnessCount Count of verification-key witnesses in key `0`.
+     * @param nativeScripts Optional set of native scripts in key `1`, or `null` when absent.
+     * @param bootstrapWitnessCount Count of Byron bootstrap witnesses in key `2`.
+     * @param plutusV1Scripts Optional set of Plutus V1 script byte strings in key `3`, or `null` when absent.
+     * @param plutusData Optional set of witness [PlutusData] datums in key `4`, or `null` when absent.
+     * @param redeemers Ordered list of decoded [CardanoRedeemer] entries from key `5` (empty when absent).
+     * @param plutusV2Scripts Optional set of Plutus V2 script byte strings in key `6`, or `null` when absent.
+     * @param plutusV3Scripts Optional set of Plutus V3 script byte strings in key `7`, or `null` when absent.
+     * @param plutusV4Scripts Optional set of Plutus V4 script byte strings in key `8`, or `null` when absent.
+     */
     @JvmOverloads
-    constructor(
-        public val era: CardanoEra,
-        public val vkeyWitnessCount: Int = 0,
-        public val nativeScripts: CborSet<CardanoNativeScript>? = null,
-        public val bootstrapWitnessCount: Int = 0,
-        public val plutusV1Scripts: CborSet<PlutusData.Bytes>? = null,
-        public val plutusData: CborSet<PlutusData>? = null,
-        public val redeemers: List<CardanoRedeemer> = emptyList(),
-        public val plutusV2Scripts: CborSet<PlutusData.Bytes>? = null,
-        public val plutusV3Scripts: CborSet<PlutusData.Bytes>? = null,
-        public val plutusV4Scripts: CborSet<PlutusData.Bytes>? = null,
-    ) {
-        /**
-         * Compares this witness set to [other] across [era], witness counts, script sets, datums, and redeemers.
-         *
-         * @param other Object to compare against.
-         * @return `true` if [other] is a [CardanoWitnessSet] with equal fields, or `false` otherwise.
-         */
-        override fun equals(other: Any?): Boolean {
-            if (this === other) return true
-            if (other !is CardanoWitnessSet) return false
-            return era == other.era &&
-                vkeyWitnessCount == other.vkeyWitnessCount &&
-                nativeScripts == other.nativeScripts &&
-                bootstrapWitnessCount == other.bootstrapWitnessCount &&
-                plutusV1Scripts == other.plutusV1Scripts &&
-                plutusData == other.plutusData &&
-                redeemers == other.redeemers &&
-                plutusV2Scripts == other.plutusV2Scripts &&
-                plutusV3Scripts == other.plutusV3Scripts &&
-                plutusV4Scripts == other.plutusV4Scripts
-        }
+    public constructor(
+        era: CardanoEra,
+        vkeyWitnessCount: Int = 0,
+        nativeScripts: CborSet<CardanoNativeScript>? = null,
+        bootstrapWitnessCount: Int = 0,
+        plutusV1Scripts: CborSet<PlutusData.Bytes>? = null,
+        plutusData: CborSet<PlutusData>? = null,
+        redeemers: List<CardanoRedeemer> = emptyList(),
+        plutusV2Scripts: CborSet<PlutusData.Bytes>? = null,
+        plutusV3Scripts: CborSet<PlutusData.Bytes>? = null,
+        plutusV4Scripts: CborSet<PlutusData.Bytes>? = null,
+    ) : this(
+        era = era,
+        vkeyWitnessCount = vkeyWitnessCount,
+        nativeScripts = nativeScripts,
+        bootstrapWitnessCount = bootstrapWitnessCount,
+        plutusV1Scripts = plutusV1Scripts,
+        plutusData = plutusData,
+        redeemers = redeemers.toList(),
+        plutusV2Scripts = plutusV2Scripts,
+        plutusV3Scripts = plutusV3Scripts,
+        plutusV4Scripts = plutusV4Scripts,
+        rawNativeScripts = emptyList(),
+        rawPlutusData = emptyList(),
+        rawRedeemers = emptyList(),
+        trustedMarker = true,
+    )
+
+    /**
+     * Creates a decoded transaction witness set for `era` including retained [KeepRaw] witness slices.
+     *
+     * @param era Cardano ledger era under which this witness set was decoded or constructed.
+     * @param vkeyWitnessCount Count of verification-key witnesses in key `0`.
+     * @param nativeScripts Optional set of native scripts in key `1`, or `null` when absent.
+     * @param bootstrapWitnessCount Count of Byron bootstrap witnesses in key `2`.
+     * @param plutusV1Scripts Optional set of Plutus V1 script byte strings in key `3`, or `null` when absent.
+     * @param plutusData Optional set of witness [PlutusData] datums in key `4`, or `null` when absent.
+     * @param redeemers Ordered list of decoded [CardanoRedeemer] entries from key `5`.
+     * @param plutusV2Scripts Optional set of Plutus V2 script byte strings in key `6`, or `null` when absent.
+     * @param plutusV3Scripts Optional set of Plutus V3 script byte strings in key `7`, or `null` when absent.
+     * @param plutusV4Scripts Optional set of Plutus V4 script byte strings in key `8`, or `null` when absent.
+     * @param rawNativeScripts Wire-order list of [KeepRaw]-wrapped native scripts from key `1`.
+     * @param rawPlutusData Wire-order list of [KeepRaw]-wrapped witness datums from key `4`.
+     * @param rawRedeemers Wire-order list of [KeepRaw]-wrapped redeemers from key `5`.
+     */
+    public constructor(
+        era: CardanoEra,
+        vkeyWitnessCount: Int,
+        nativeScripts: CborSet<CardanoNativeScript>?,
+        bootstrapWitnessCount: Int,
+        plutusV1Scripts: CborSet<PlutusData.Bytes>?,
+        plutusData: CborSet<PlutusData>?,
+        redeemers: List<CardanoRedeemer>,
+        plutusV2Scripts: CborSet<PlutusData.Bytes>?,
+        plutusV3Scripts: CborSet<PlutusData.Bytes>?,
+        plutusV4Scripts: CborSet<PlutusData.Bytes>?,
+        rawNativeScripts: List<KeepRaw<CardanoNativeScript>>,
+        rawPlutusData: List<KeepRaw<PlutusData>>,
+        rawRedeemers: List<KeepRaw<CardanoRedeemer>>,
+    ) : this(
+        era = era,
+        vkeyWitnessCount = vkeyWitnessCount,
+        nativeScripts = nativeScripts,
+        bootstrapWitnessCount = bootstrapWitnessCount,
+        plutusV1Scripts = plutusV1Scripts,
+        plutusData = plutusData,
+        redeemers = redeemers.toList(),
+        plutusV2Scripts = plutusV2Scripts,
+        plutusV3Scripts = plutusV3Scripts,
+        plutusV4Scripts = plutusV4Scripts,
+        rawNativeScripts = rawNativeScripts.toList(),
+        rawPlutusData = rawPlutusData.toList(),
+        rawRedeemers = rawRedeemers.toList(),
+        trustedMarker = true,
+    )
+
+    /**
+     * Compares this witness set to [other] across [era], witness counts, script sets, datums, redeemers, and raw witness slices.
+     *
+     * @param other Object to compare against.
+     * @return `true` if [other] is a [CardanoWitnessSet] with equal fields, or `false` otherwise.
+     */
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is CardanoWitnessSet) return false
+        return era == other.era &&
+            vkeyWitnessCount == other.vkeyWitnessCount &&
+            nativeScripts == other.nativeScripts &&
+            bootstrapWitnessCount == other.bootstrapWitnessCount &&
+            plutusV1Scripts == other.plutusV1Scripts &&
+            plutusData == other.plutusData &&
+            redeemers == other.redeemers &&
+            plutusV2Scripts == other.plutusV2Scripts &&
+            plutusV3Scripts == other.plutusV3Scripts &&
+            plutusV4Scripts == other.plutusV4Scripts &&
+            rawNativeScripts == other.rawNativeScripts &&
+            rawPlutusData == other.rawPlutusData &&
+            rawRedeemers == other.rawRedeemers
+    }
+
+    /**
+     * Computes a hash code consistent with [equals] over all [CardanoWitnessSet] fields.
+     *
+     * @return Hash code for this [CardanoWitnessSet].
+     */
+    override fun hashCode(): Int {
+        var result = era.hashCode()
+        result = 31 * result + vkeyWitnessCount
+        result = 31 * result + (nativeScripts?.hashCode() ?: 0)
+        result = 31 * result + bootstrapWitnessCount
+        result = 31 * result + (plutusV1Scripts?.hashCode() ?: 0)
+        result = 31 * result + (plutusData?.hashCode() ?: 0)
+        result = 31 * result + redeemers.hashCode()
+        result = 31 * result + (plutusV2Scripts?.hashCode() ?: 0)
+        result = 31 * result + (plutusV3Scripts?.hashCode() ?: 0)
+        result = 31 * result + (plutusV4Scripts?.hashCode() ?: 0)
+        result = 31 * result + rawNativeScripts.hashCode()
+        result = 31 * result + rawPlutusData.hashCode()
+        result = 31 * result + rawRedeemers.hashCode()
+        return result
+    }
+
+    /** Factory and decoding helpers for [CardanoWitnessSet]. */
+    public companion object {
+        @JvmSynthetic
+        internal fun trusted(
+            era: CardanoEra,
+            vkeyWitnessCount: Int,
+            nativeScripts: CborSet<CardanoNativeScript>?,
+            bootstrapWitnessCount: Int,
+            plutusV1Scripts: CborSet<PlutusData.Bytes>?,
+            plutusData: CborSet<PlutusData>?,
+            redeemers: List<CardanoRedeemer>,
+            plutusV2Scripts: CborSet<PlutusData.Bytes>?,
+            plutusV3Scripts: CborSet<PlutusData.Bytes>?,
+            plutusV4Scripts: CborSet<PlutusData.Bytes>?,
+            rawNativeScripts: List<KeepRaw<CardanoNativeScript>>,
+            rawPlutusData: List<KeepRaw<PlutusData>>,
+            rawRedeemers: List<KeepRaw<CardanoRedeemer>>,
+        ): CardanoWitnessSet =
+            CardanoWitnessSet(
+                era = era,
+                vkeyWitnessCount = vkeyWitnessCount,
+                nativeScripts = nativeScripts,
+                bootstrapWitnessCount = bootstrapWitnessCount,
+                plutusV1Scripts = plutusV1Scripts,
+                plutusData = plutusData,
+                redeemers = redeemers,
+                plutusV2Scripts = plutusV2Scripts,
+                plutusV3Scripts = plutusV3Scripts,
+                plutusV4Scripts = plutusV4Scripts,
+                rawNativeScripts = rawNativeScripts,
+                rawPlutusData = rawPlutusData,
+                rawRedeemers = rawRedeemers,
+                trustedMarker = true,
+            )
 
         /**
-         * Computes a hash code consistent with [equals] over all [CardanoWitnessSet] fields.
+         * Decodes a complete `transaction_witness_set` map from [bytes] under [era] rules.
          *
-         * @return Hash code for this [CardanoWitnessSet].
+         * @param bytes Complete CBOR-encoded witness set map bytes.
+         * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
+         * @return Decoded [CardanoWitnessSet].
+         * @throws CborException If [bytes] is malformed, has trailing data, or violates [era] witness set rules.
          */
-        override fun hashCode(): Int {
-            var result = era.hashCode()
-            result = 31 * result + vkeyWitnessCount
-            result = 31 * result + (nativeScripts?.hashCode() ?: 0)
-            result = 31 * result + bootstrapWitnessCount
-            result = 31 * result + (plutusV1Scripts?.hashCode() ?: 0)
-            result = 31 * result + (plutusData?.hashCode() ?: 0)
-            result = 31 * result + redeemers.hashCode()
-            result = 31 * result + (plutusV2Scripts?.hashCode() ?: 0)
-            result = 31 * result + (plutusV3Scripts?.hashCode() ?: 0)
-            result = 31 * result + (plutusV4Scripts?.hashCode() ?: 0)
-            return result
-        }
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decode(
+            bytes: ByteArray,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBytes(bytes, era)
 
-        /** Factory and decoding helpers for [CardanoWitnessSet]. */
-        public companion object {
-            /**
-             * Decodes a complete `transaction_witness_set` map from [bytes] under [era] rules.
-             *
-             * @param bytes Complete CBOR-encoded witness set map bytes.
-             * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
-             * @return Decoded [CardanoWitnessSet].
-             * @throws CborException If [bytes] is malformed, has trailing data, or violates [era] witness set rules.
-             */
-            @JvmStatic
-            @JvmOverloads
-            @Throws(CborException::class)
-            public fun decode(
-                bytes: ByteArray,
-                era: CardanoEra = CardanoEra.DIJKSTRA,
-            ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBytes(bytes, era)
+        /**
+         * Decodes a complete `transaction_witness_set` map from [bytes] under explicit [config], [era], and [maxMessageBytes].
+         *
+         * @param bytes Complete CBOR-encoded witness set map bytes.
+         * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+         * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
+         * @param maxMessageBytes Maximum permitted message size in bytes.
+         * @return Decoded [CardanoWitnessSet].
+         * @throws CborException If [bytes] exceeds [maxMessageBytes], is malformed, has trailing data,
+         * or violates [era] witness set rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decode(
+            bytes: ByteArray,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBytes(bytes, era, config, maxMessageBytes)
 
-            /**
-             * Decodes a complete `transaction_witness_set` map from [bytes] under explicit [config], [era], and [maxMessageBytes].
-             *
-             * @param bytes Complete CBOR-encoded witness set map bytes.
-             * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
-             * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
-             * @param maxMessageBytes Maximum permitted message size in bytes.
-             * @return Decoded [CardanoWitnessSet].
-             * @throws CborException If [bytes] exceeds [maxMessageBytes], is malformed, has trailing data,
-             * or violates [era] witness set rules.
-             */
-            @JvmStatic
-            @JvmOverloads
-            @Throws(CborException::class)
-            public fun decode(
-                bytes: ByteArray,
-                config: CborDecoderConfig,
-                era: CardanoEra = CardanoEra.DIJKSTRA,
-                maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
-            ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBytes(bytes, era, config, maxMessageBytes)
+        /**
+         * Decodes a complete `transaction_witness_set` map from [bytes] under [era] semantic rules and custom [config].
+         *
+         * @param bytes Complete CBOR-encoded witness set map bytes.
+         * @param era Target ledger era rules.
+         * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+         * @return Decoded [CardanoWitnessSet].
+         * @throws CborException If [bytes] is malformed, has trailing data, or violates [era] witness set rules.
+         */
+        @JvmStatic
+        @Throws(CborException::class)
+        public fun decode(
+            bytes: ByteArray,
+            era: CardanoEra,
+            config: CborDecoderConfig,
+        ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBytes(bytes, era, config)
 
-            /**
-             * Decodes a complete `transaction_witness_set` map from [bytes] under [era] semantic rules and custom [config].
-             *
-             * @param bytes Complete CBOR-encoded witness set map bytes.
-             * @param era Target ledger era rules.
-             * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
-             * @return Decoded [CardanoWitnessSet].
-             * @throws CborException If [bytes] is malformed, has trailing data, or violates [era] witness set rules.
-             */
-            @JvmStatic
-            @Throws(CborException::class)
-            public fun decode(
-                bytes: ByteArray,
-                era: CardanoEra,
-                config: CborDecoderConfig,
-            ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBytes(bytes, era, config)
+        /**
+         * Decodes a complete `transaction_witness_set` map from [buffer] under [era] rules, advancing the
+         * buffer position to its limit.
+         *
+         * @param buffer Readable buffer containing a complete CBOR-encoded witness set map.
+         * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
+         * @return Decoded [CardanoWitnessSet].
+         * @throws CborException If [buffer] is malformed, has trailing data, or violates [era] witness set rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decode(
+            buffer: LongByteBuffer,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBuffer(buffer, era)
 
-            /**
-             * Decodes a complete `transaction_witness_set` map from [buffer] under [era] rules, advancing the
-             * buffer position to its limit.
-             *
-             * @param buffer Readable buffer containing a complete CBOR-encoded witness set map.
-             * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
-             * @return Decoded [CardanoWitnessSet].
-             * @throws CborException If [buffer] is malformed, has trailing data, or violates [era] witness set rules.
-             */
-            @JvmStatic
-            @JvmOverloads
-            @Throws(CborException::class)
-            public fun decode(
-                buffer: LongByteBuffer,
-                era: CardanoEra = CardanoEra.DIJKSTRA,
-            ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBuffer(buffer, era)
+        /**
+         * Decodes a complete `transaction_witness_set` map from [buffer] under explicit [config], [era], and
+         * [maxMessageBytes], advancing the buffer position to its limit.
+         *
+         * @param buffer Readable buffer containing a complete CBOR-encoded witness set map.
+         * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+         * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
+         * @param maxMessageBytes Maximum permitted message size in bytes.
+         * @return Decoded [CardanoWitnessSet].
+         * @throws CborException If [buffer] exceeds [maxMessageBytes], is malformed, has trailing data,
+         * or violates [era] witness set rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decode(
+            buffer: LongByteBuffer,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBuffer(buffer, era, config, maxMessageBytes)
 
-            /**
-             * Decodes a complete `transaction_witness_set` map from [buffer] under explicit [config], [era], and
-             * [maxMessageBytes], advancing the buffer position to its limit.
-             *
-             * @param buffer Readable buffer containing a complete CBOR-encoded witness set map.
-             * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
-             * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
-             * @param maxMessageBytes Maximum permitted message size in bytes.
-             * @return Decoded [CardanoWitnessSet].
-             * @throws CborException If [buffer] exceeds [maxMessageBytes], is malformed, has trailing data,
-             * or violates [era] witness set rules.
-             */
-            @JvmStatic
-            @JvmOverloads
-            @Throws(CborException::class)
-            public fun decode(
-                buffer: LongByteBuffer,
-                config: CborDecoderConfig,
-                era: CardanoEra = CardanoEra.DIJKSTRA,
-                maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
-            ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBuffer(buffer, era, config, maxMessageBytes)
+        /**
+         * Decodes a complete `transaction_witness_set` map from [buffer] under [era] semantic rules and custom [config],
+         * advancing the buffer position to its limit.
+         *
+         * @param buffer Readable buffer containing a complete CBOR-encoded witness set map.
+         * @param era Target ledger era rules.
+         * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+         * @return Decoded [CardanoWitnessSet].
+         * @throws CborException If [buffer] is malformed, has trailing data, or violates [era] witness set rules.
+         */
+        @JvmStatic
+        @Throws(CborException::class)
+        public fun decode(
+            buffer: LongByteBuffer,
+            era: CardanoEra,
+            config: CborDecoderConfig,
+        ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBuffer(buffer, era, config)
 
-            /**
-             * Decodes a complete `transaction_witness_set` map from [buffer] under [era] semantic rules and custom [config],
-             * advancing the buffer position to its limit.
-             *
-             * @param buffer Readable buffer containing a complete CBOR-encoded witness set map.
-             * @param era Target ledger era rules.
-             * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
-             * @return Decoded [CardanoWitnessSet].
-             * @throws CborException If [buffer] is malformed, has trailing data, or violates [era] witness set rules.
-             */
-            @JvmStatic
-            @Throws(CborException::class)
-            public fun decode(
-                buffer: LongByteBuffer,
-                era: CardanoEra,
-                config: CborDecoderConfig,
-            ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBuffer(buffer, era, config)
+        /**
+         * Decodes the first `transaction_witness_set` map from [bytes] under [era] rules, ignoring trailing bytes.
+         *
+         * @param bytes CBOR bytes starting with an encoded witness set map.
+         * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
+         * @return Decoded [CardanoWitnessSet].
+         * @throws CborException If the leading witness set is malformed or violates [era] witness set rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirst(
+            bytes: ByteArray,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBytes(bytes, era, requireFullInput = false)
 
-            /**
-             * Decodes the first `transaction_witness_set` map from [bytes] under [era] rules, ignoring trailing bytes.
-             *
-             * @param bytes CBOR bytes starting with an encoded witness set map.
-             * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
-             * @return Decoded [CardanoWitnessSet].
-             * @throws CborException If the leading witness set is malformed or violates [era] witness set rules.
-             */
-            @JvmStatic
-            @JvmOverloads
-            @Throws(CborException::class)
-            public fun decodeFirst(
-                bytes: ByteArray,
-                era: CardanoEra = CardanoEra.DIJKSTRA,
-            ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBytes(bytes, era, requireFullInput = false)
+        /**
+         * Decodes the first `transaction_witness_set` map from [bytes] under explicit [config], [era], and
+         * [maxMessageBytes], ignoring trailing bytes.
+         *
+         * @param bytes CBOR bytes starting with an encoded witness set map.
+         * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+         * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
+         * @param maxMessageBytes Maximum permitted message size in bytes.
+         * @return Decoded [CardanoWitnessSet].
+         * @throws CborException If the leading witness set exceeds [maxMessageBytes], is malformed,
+         * or violates [era] witness set rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirst(
+            bytes: ByteArray,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): CardanoWitnessSet =
+            CardanoStreamDecoders.decodeWitnessSetBytes(bytes, era, config, maxMessageBytes, requireFullInput = false)
 
-            /**
-             * Decodes the first `transaction_witness_set` map from [bytes] under explicit [config], [era], and
-             * [maxMessageBytes], ignoring trailing bytes.
-             *
-             * @param bytes CBOR bytes starting with an encoded witness set map.
-             * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
-             * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
-             * @param maxMessageBytes Maximum permitted message size in bytes.
-             * @return Decoded [CardanoWitnessSet].
-             * @throws CborException If the leading witness set exceeds [maxMessageBytes], is malformed,
-             * or violates [era] witness set rules.
-             */
-            @JvmStatic
-            @JvmOverloads
-            @Throws(CborException::class)
-            public fun decodeFirst(
-                bytes: ByteArray,
-                config: CborDecoderConfig,
-                era: CardanoEra = CardanoEra.DIJKSTRA,
-                maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
-            ): CardanoWitnessSet =
-                CardanoStreamDecoders.decodeWitnessSetBytes(bytes, era, config, maxMessageBytes, requireFullInput = false)
+        /**
+         * Decodes the first `transaction_witness_set` map from [bytes] under [era] semantic rules and custom [config],
+         * ignoring trailing bytes.
+         *
+         * @param bytes CBOR bytes starting with an encoded witness set map.
+         * @param era Target ledger era rules.
+         * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+         * @return Decoded [CardanoWitnessSet].
+         * @throws CborException If the leading witness set is malformed or violates [era] witness set rules.
+         */
+        @JvmStatic
+        @Throws(CborException::class)
+        public fun decodeFirst(
+            bytes: ByteArray,
+            era: CardanoEra,
+            config: CborDecoderConfig,
+        ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBytes(bytes, era, config, requireFullInput = false)
 
-            /**
-             * Decodes the first `transaction_witness_set` map from [bytes] under [era] semantic rules and custom [config],
-             * ignoring trailing bytes.
-             *
-             * @param bytes CBOR bytes starting with an encoded witness set map.
-             * @param era Target ledger era rules.
-             * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
-             * @return Decoded [CardanoWitnessSet].
-             * @throws CborException If the leading witness set is malformed or violates [era] witness set rules.
-             */
-            @JvmStatic
-            @Throws(CborException::class)
-            public fun decodeFirst(
-                bytes: ByteArray,
-                era: CardanoEra,
-                config: CborDecoderConfig,
-            ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBytes(bytes, era, config, requireFullInput = false)
+        /**
+         * Decodes the first `transaction_witness_set` map from [buffer] under [era] rules, advancing the buffer
+         * position past the consumed map while leaving trailing bytes unread.
+         *
+         * @param buffer Readable buffer starting with an encoded witness set map.
+         * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
+         * @return Decoded [CardanoWitnessSet].
+         * @throws CborException If the leading witness set is malformed or violates [era] witness set rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirst(
+            buffer: LongByteBuffer,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBuffer(buffer, era, requireFullInput = false)
 
-            /**
-             * Decodes the first `transaction_witness_set` map from [buffer] under [era] rules, advancing the buffer
-             * position past the consumed map while leaving trailing bytes unread.
-             *
-             * @param buffer Readable buffer starting with an encoded witness set map.
-             * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
-             * @return Decoded [CardanoWitnessSet].
-             * @throws CborException If the leading witness set is malformed or violates [era] witness set rules.
-             */
-            @JvmStatic
-            @JvmOverloads
-            @Throws(CborException::class)
-            public fun decodeFirst(
-                buffer: LongByteBuffer,
-                era: CardanoEra = CardanoEra.DIJKSTRA,
-            ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBuffer(buffer, era, requireFullInput = false)
+        /**
+         * Decodes the first `transaction_witness_set` map from [buffer] under explicit [config], [era], and
+         * [maxMessageBytes], advancing the buffer position past the consumed map.
+         *
+         * @param buffer Readable buffer starting with an encoded witness set map.
+         * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+         * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
+         * @param maxMessageBytes Maximum permitted message size in bytes.
+         * @return Decoded [CardanoWitnessSet].
+         * @throws CborException If the leading witness set exceeds [maxMessageBytes], is malformed,
+         * or violates [era] witness set rules.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun decodeFirst(
+            buffer: LongByteBuffer,
+            config: CborDecoderConfig,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+            maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
+        ): CardanoWitnessSet =
+            CardanoStreamDecoders.decodeWitnessSetBuffer(buffer, era, config, maxMessageBytes, requireFullInput = false)
 
-            /**
-             * Decodes the first `transaction_witness_set` map from [buffer] under explicit [config], [era], and
-             * [maxMessageBytes], advancing the buffer position past the consumed map.
-             *
-             * @param buffer Readable buffer starting with an encoded witness set map.
-             * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
-             * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
-             * @param maxMessageBytes Maximum permitted message size in bytes.
-             * @return Decoded [CardanoWitnessSet].
-             * @throws CborException If the leading witness set exceeds [maxMessageBytes], is malformed,
-             * or violates [era] witness set rules.
-             */
-            @JvmStatic
-            @JvmOverloads
-            @Throws(CborException::class)
-            public fun decodeFirst(
-                buffer: LongByteBuffer,
-                config: CborDecoderConfig,
-                era: CardanoEra = CardanoEra.DIJKSTRA,
-                maxMessageBytes: Long = config.streamConstraints.maxDocumentBytes,
-            ): CardanoWitnessSet =
-                CardanoStreamDecoders.decodeWitnessSetBuffer(buffer, era, config, maxMessageBytes, requireFullInput = false)
+        /**
+         * Decodes the first `transaction_witness_set` map from [buffer] under [era] semantic rules and custom [config],
+         * advancing the buffer position past the consumed map.
+         *
+         * @param buffer Readable buffer starting with an encoded witness set map.
+         * @param era Target ledger era rules.
+         * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
+         * @return Decoded [CardanoWitnessSet].
+         * @throws CborException If the leading witness set is malformed or violates [era] witness set rules.
+         */
+        @JvmStatic
+        @Throws(CborException::class)
+        public fun decodeFirst(
+            buffer: LongByteBuffer,
+            era: CardanoEra,
+            config: CborDecoderConfig,
+        ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBuffer(buffer, era, config, requireFullInput = false)
 
-            /**
-             * Decodes the first `transaction_witness_set` map from [buffer] under [era] semantic rules and custom [config],
-             * advancing the buffer position past the consumed map.
-             *
-             * @param buffer Readable buffer starting with an encoded witness set map.
-             * @param era Target ledger era rules.
-             * @param config Custom [CborDecoderConfig] overriding era default decoder settings.
-             * @return Decoded [CardanoWitnessSet].
-             * @throws CborException If the leading witness set is malformed or violates [era] witness set rules.
-             */
-            @JvmStatic
-            @Throws(CborException::class)
-            public fun decodeFirst(
-                buffer: LongByteBuffer,
-                era: CardanoEra,
-                config: CborDecoderConfig,
-            ): CardanoWitnessSet = CardanoStreamDecoders.decodeWitnessSetBuffer(buffer, era, config, requireFullInput = false)
-
-            /**
-             * Decodes a parsed `transaction_witness_set` [CborDataItem] under [era] rules.
-             *
-             * Enforces Conway `nonempty_list` handling (deduplicating keys `1` and `4` into [CborSet] while preserving
-             * raw wire duplicate counts on keys `0` and `2`), Dijkstra `nonempty_set` duplicate rejection across all set
-             * keys, and era gates on Plutus V3 (key `7`) and Plutus V4 (key `8`).
-             *
-             * @param item Parsed CBOR map representing `transaction_witness_set`.
-             * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
-             * @return Decoded [CardanoWitnessSet].
-             * @throws CborException If [item] is not a CBOR map or violates [era] witness set constraints.
-             */
-            @JvmStatic
-            @JvmOverloads
-            @Throws(CborException::class)
-            public fun fromDataItem(
-                item: CborDataItem,
-                era: CardanoEra = CardanoEra.DIJKSTRA,
-            ): CardanoWitnessSet {
-                val map = requireMap(item, "$era transaction_witness_set")
-                requireNoDuplicateMapEntriesForEra(map, era, "transaction_witness_set")
-                if (era.decoderConfig.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.REJECT) {
-                    for ((k, v) in map.entryPairs) {
-                        requireNoDuplicateMapKeysDeepForEra(k, era, "transaction_witness_set.key")
-                        val isPlutusWitnessField =
-                            k is CborInteger &&
-                                k.tag == null &&
-                                k.majorType == technology.westberg.kotlinx.cbor.model.CborMajorType.POSITIVE_INTEGER &&
-                                (k.ulongValue == 4uL || k.ulongValue == 5uL)
-                        if (!isPlutusWitnessField) {
-                            requireNoDuplicateMapKeysDeepForEra(v, era, "transaction_witness_set[$k]")
-                        }
-                    }
+        /**
+         * Decodes a parsed `transaction_witness_set` [CborDataItem] under [era] rules.
+         *
+         * Enforces Conway `nonempty_list` handling (deduplicating keys `1` and `4` into [CborSet] while preserving
+         * raw wire duplicate counts on keys `0` and `2`), Dijkstra `nonempty_set` duplicate rejection across all set
+         * keys, and era gates on Plutus V3 (key `7`) and Plutus V4 (key `8`).
+         *
+         * @param item Parsed CBOR map representing `transaction_witness_set`.
+         * @param era Target ledger era rules (defaults to [CardanoEra.DIJKSTRA]).
+         * @return Decoded [CardanoWitnessSet].
+         * @throws CborException If [item] is not a CBOR map or violates [era] witness set constraints.
+         */
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun fromDataItem(
+            item: CborDataItem,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): CardanoWitnessSet {
+            val map = requireMap(item, "$era transaction_witness_set")
+            val dupPolicy = era.decoderConfig.duplicateMapKeyPolicy
+            requireNoDuplicateMapEntriesForEra(map, era, "transaction_witness_set")
+            for ((k, v) in map.entryPairs) {
+                if (k.tag != null) {
+                    throw CborException("Unexpected CBOR tag #${k.tag!!.ulongValue} on $era transaction_witness_set key")
                 }
-                val enforceNonEmpty = era >= CardanoEra.CONWAY
-
-                val vkeyWitsCount =
-                    map[CborInteger(0)]?.let { raw ->
-                        CardanoStreamDecoders.countVKeyWitnessesFromItem(raw, era, enforceNonEmpty)
-                    } ?: 0
-                val nativeScripts =
-                    map[CborInteger(1)]?.let { raw ->
-                        decodeWitnessSetOrList(raw, era, enforceNonEmpty) { elem ->
-                            CardanoNativeScript.fromDataItem(elem, era)
-                        }
-                    }
-                val bootstrapWitsCount =
-                    map[CborInteger(2)]?.let { raw ->
-                        CardanoStreamDecoders.countBootstrapWitnessesFromItem(raw, era, enforceNonEmpty)
-                    } ?: 0
-                val v1Scripts =
-                    map[CborInteger(3)]?.let { raw ->
-                        CborSet.fromDataItem(raw, era, nonEmpty = enforceNonEmpty) { PlutusData.Bytes(requireBytes(it, "plutus_v1_script")) }
-                    }
-                val datums =
-                    map[CborInteger(4)]?.let { raw ->
-                        decodeWitnessSetOrList(raw, era, enforceNonEmpty) { elem ->
-                            PlutusData.fromDataItem(elem, era)
-                        }
-                    }
-                val redeemers = map[CborInteger(5)]?.let { CardanoRedeemer.decodeRedeemers(it, era) } ?: emptyList()
-                val v2Scripts =
-                    map[CborInteger(6)]?.let { raw ->
-                        CborSet.fromDataItem(raw, era, nonEmpty = enforceNonEmpty) { PlutusData.Bytes(requireBytes(it, "plutus_v2_script")) }
-                    }
-                val v3Scripts =
-                    map[CborInteger(7)]?.let { raw ->
-                        if (era < CardanoEra.CONWAY) {
-                            throw CborException("plutus_v3_script witness (key 7) requires CONWAY or later era, got $era")
-                        }
-                        CborSet.fromDataItem(raw, era, nonEmpty = enforceNonEmpty) { PlutusData.Bytes(requireBytes(it, "plutus_v3_script")) }
-                    }
-                val v4Scripts =
-                    map[CborInteger(8)]?.let { raw ->
-                        if (era < CardanoEra.DIJKSTRA) {
-                            throw CborException("plutus_v4_script witness (key 8) requires DIJKSTRA era, got $era")
-                        }
-                        CborSet.fromDataItem(raw, era, nonEmpty = true) { PlutusData.Bytes(requireBytes(it, "plutus_v4_script")) }
-                    }
-
-                return CardanoWitnessSet(
-                    era = era,
-                    vkeyWitnessCount = vkeyWitsCount,
-                    nativeScripts = nativeScripts,
-                    bootstrapWitnessCount = bootstrapWitsCount,
-                    plutusV1Scripts = v1Scripts,
-                    plutusData = datums,
-                    redeemers = redeemers,
-                    plutusV2Scripts = v2Scripts,
-                    plutusV3Scripts = v3Scripts,
-                    plutusV4Scripts = v4Scripts,
+                if (dupPolicy == DuplicateMapKeyPolicy.REJECT) {
+                    requireNoDuplicateMapKeysDeepForEra(k, era, "transaction_witness_set.key")
+                }
+                CardanoLedgerValidation.validateAstLedgerTagsRecursively(
+                    k,
+                    "$era transaction_witness_set.key",
+                    allowSetTag258 = era.allowSetTag258,
                 )
-            }
-
-            private fun <T> decodeWitnessSetOrList(
-                item: CborDataItem,
-                era: CardanoEra,
-                nonEmpty: Boolean,
-                decoder: (CborDataItem) -> T,
-            ): CborSet<T> {
-                if (era >= CardanoEra.DIJKSTRA) {
-                    return CborSet.fromDataItem(item, era, nonEmpty = nonEmpty) { decoder(it) }
+                val isPlutusWitnessField =
+                    k is CborInteger &&
+                        k.majorType == CborMajorType.POSITIVE_INTEGER &&
+                        (k.ulongValue == 4uL || k.ulongValue == 5uL)
+                if (!isPlutusWitnessField && dupPolicy == DuplicateMapKeyPolicy.REJECT) {
+                    requireNoDuplicateMapKeysDeepForEra(v, era, "transaction_witness_set[$k]")
                 }
-                val (elements, hasTag258) = decodeWitnessList(item, era, nonEmpty, decoder)
-                return CborSet.create(LinkedHashSet(elements), hasTag258 = hasTag258)
             }
+            val enforceNonEmpty = era >= CardanoEra.CONWAY
 
-            private fun <T> decodeWitnessList(
-                item: CborDataItem,
-                era: CardanoEra,
-                nonEmpty: Boolean,
-                decoder: (CborDataItem) -> T,
-            ): Pair<List<T>, Boolean> {
-                // In Dijkstra CDDL, witness keys 0, 1, 2, 4 are `nonempty_set<a0> = #6.258([+ a0]) / [+ a0]` (no duplicates).
-                // In Conway CDDL, keys 0, 1, 2, 4 are `nonempty_list<a0> = #6.258([+ a0]) / [+ a0]` (duplicates allowed
-                // regardless of whether #6.258 is present or absent).
-                // In Shelley..Babbage, witness lists are untagged `[* a0]` (Tag 258 forbidden, duplicates allowed).
-                if (era >= CardanoEra.DIJKSTRA) {
-                    val set = CborSet.fromDataItem(item, era, nonEmpty = nonEmpty) { decoder(it) }
-                    return set.toList() to set.hasTag258
-                }
-                val tag = item.tag
-                val hasTag258 =
-                    if (tag != null) {
-                        if (tag.ulongValue != CborSet.SET_TAG.toULong() || tag.tag != null) {
-                            throw CborException("Expected CBOR Tag 258 (#6.258) on $era witness list, got tag=$tag")
-                        }
-                        if (!era.allowSetTag258) {
-                            throw CborException("Cardano era $era forbids CBOR Tag 258 (#6.258) on witness list")
-                        }
-                        true
-                    } else {
-                        false
+            val vkeyWitsCount =
+                map[CborInteger(0)]?.let { raw ->
+                    CardanoStreamDecoders.countVKeyWitnessesFromItem(raw, era, enforceNonEmpty)
+                } ?: 0
+            val nativePair =
+                map[CborInteger(1)]?.let { raw ->
+                    decodeWitnessSetOrListKeepRaw(raw, era, enforceNonEmpty) { elem ->
+                        CardanoNativeScript.fromDataItem(elem, era)
                     }
-                val arr =
-                    requireArray(
-                        item,
-                        "$era witness list",
-                        allowedTag = if (hasTag258) CborSet.SET_TAG.toULong() else null,
-                    )
-                if (nonEmpty && arr.isEmpty()) {
-                    throw CborException("$era witness nonempty_list must not be empty")
                 }
-                return arr.map(decoder) to hasTag258
+            val bootstrapWitsCount =
+                map[CborInteger(2)]?.let { raw ->
+                    CardanoStreamDecoders.countBootstrapWitnessesFromItem(raw, era, enforceNonEmpty)
+                } ?: 0
+            val v1Scripts =
+                map[CborInteger(3)]?.let { raw ->
+                    CborSet.fromDataItem(raw, era, nonEmpty = enforceNonEmpty) { PlutusData.Bytes(requireBytes(it, "plutus_v1_script")) }
+                }
+            val datumPair =
+                map[CborInteger(4)]?.let { raw ->
+                    decodeWitnessSetOrListKeepRaw(raw, era, enforceNonEmpty) { elem ->
+                        PlutusData.fromDataItem(elem, era)
+                    }
+                }
+            val (redeemers, rawRedeemers) =
+                map[CborInteger(5)]?.let { CardanoRedeemer.decodeRedeemersWithRaw(it, era) }
+                    ?: (emptyList<CardanoRedeemer>() to emptyList())
+            val v2Scripts =
+                map[CborInteger(6)]?.let { raw ->
+                    CborSet.fromDataItem(raw, era, nonEmpty = enforceNonEmpty) { PlutusData.Bytes(requireBytes(it, "plutus_v2_script")) }
+                }
+            val v3Scripts =
+                map[CborInteger(7)]?.let { raw ->
+                    if (era < CardanoEra.CONWAY) {
+                        throw CborException("plutus_v3_script witness (key 7) requires CONWAY or later era, got $era")
+                    }
+                    CborSet.fromDataItem(raw, era, nonEmpty = enforceNonEmpty) { PlutusData.Bytes(requireBytes(it, "plutus_v3_script")) }
+                }
+            val v4Scripts =
+                map[CborInteger(8)]?.let { raw ->
+                    if (era < CardanoEra.DIJKSTRA) {
+                        throw CborException("plutus_v4_script witness (key 8) requires DIJKSTRA era, got $era")
+                    }
+                    CborSet.fromDataItem(raw, era, nonEmpty = true) { PlutusData.Bytes(requireBytes(it, "plutus_v4_script")) }
+                }
+
+            return trusted(
+                era = era,
+                vkeyWitnessCount = vkeyWitsCount,
+                nativeScripts = nativePair?.first,
+                bootstrapWitnessCount = bootstrapWitsCount,
+                plutusV1Scripts = v1Scripts,
+                plutusData = datumPair?.first,
+                redeemers = redeemers,
+                plutusV2Scripts = v2Scripts,
+                plutusV3Scripts = v3Scripts,
+                plutusV4Scripts = v4Scripts,
+                rawNativeScripts = nativePair?.second ?: emptyList(),
+                rawPlutusData = datumPair?.second ?: emptyList(),
+                rawRedeemers = rawRedeemers,
+            )
+        }
+
+        private fun <T> decodeWitnessSetOrListKeepRaw(
+            item: CborDataItem,
+            era: CardanoEra,
+            nonEmpty: Boolean,
+            decoder: (CborDataItem) -> T,
+        ): Pair<CborSet<T>, List<KeepRaw<T>>> {
+            val isDijkstra = era >= CardanoEra.DIJKSTRA
+            val tag = item.tag
+            val hasTag258 =
+                if (tag != null) {
+                    if (tag.ulongValue != CborSet.SET_TAG.toULong() || tag.tag != null) {
+                        throw CborException("Expected CBOR Tag 258 (#6.258) on $era witness list, got tag=$tag")
+                    }
+                    if (!era.allowSetTag258) {
+                        throw CborException("Cardano era $era forbids CBOR Tag 258 (#6.258) on witness list")
+                    }
+                    true
+                } else {
+                    if (isDijkstra && era.requireSetTag258) {
+                        throw CborException("Cardano era $era requires CBOR Tag 258 (#6.258) on CborSet")
+                    }
+                    false
+                }
+            val arr =
+                requireArray(
+                    item,
+                    if (isDijkstra) "$era CborSet" else "$era witness list",
+                    allowedTag = CborSet.SET_TAG.toULong(),
+                )
+            if (nonEmpty && arr.isEmpty()) {
+                if (isDijkstra) {
+                    throw CborException("Cardano non-empty CborSet (#6.258([+ T])) must not be empty")
+                }
+                throw CborException("$era witness nonempty_list must not be empty")
             }
+            val rawList = ArrayList<KeepRaw<T>>(arr.size)
+            val seenKeepRaw = if (isDijkstra && era.rejectDuplicateSetElements) HashSet<KeepRaw<T>>(arr.size) else null
+            val dedupValues = LinkedHashSet<T>(arr.size)
+            for (elem in arr) {
+                val kr = KeepRaw.fromDataItem(elem, era) { decoder(it) }
+                if (seenKeepRaw != null && !seenKeepRaw.add(kr)) {
+                    throw CborException("Duplicate element in $era CborSet: $kr")
+                }
+                rawList.add(kr)
+                dedupValues.add(kr.value)
+            }
+            return CborSet.create(dedupValues, hasTag258 = hasTag258) to rawList
         }
     }
+}
 
 /**
  * Cardano `auxiliary_data` supporting Shelley raw `metadata`, Allegra `auxiliary_data_array`,
@@ -3417,135 +3796,256 @@ public class CardanoWitnessSet
  * @property plutusV2ScriptCount Count of Plutus V2 scripts in `auxiliary_data_map` key `3`.
  * @property plutusV3ScriptCount Count of Plutus V3 scripts in `auxiliary_data_map` key `4` (Conway and later).
  * @property plutusV4ScriptCount Count of Plutus V4 scripts in `auxiliary_data_map` key `5` (Dijkstra only).
+ * @property rawNativeScripts Wire-order list of [KeepRaw]-wrapped auxiliary [CardanoNativeScript] definitions (empty when absent).
  */
-public class CardanoAuxiliaryData
+public class CardanoAuxiliaryData private constructor(
+    public val metadata: CborMap?,
+    public val nativeScripts: List<CardanoNativeScript>,
+    public val plutusV1ScriptCount: Int,
+    public val plutusV2ScriptCount: Int,
+    public val plutusV3ScriptCount: Int,
+    public val plutusV4ScriptCount: Int,
+    public val rawNativeScripts: List<KeepRaw<CardanoNativeScript>>,
+    @Suppress("UNUSED_PARAMETER")
+    trustedMarker: Boolean,
+) {
+    /**
+     * Creates a decoded [CardanoAuxiliaryData] payload.
+     *
+     * @param metadata Optional transaction metadata [CborMap], or `null` when absent.
+     * @param nativeScripts List of auxiliary [CardanoNativeScript] definitions (empty when absent).
+     * @param plutusV1ScriptCount Count of Plutus V1 scripts in `auxiliary_data_map` key `2`.
+     * @param plutusV2ScriptCount Count of Plutus V2 scripts in `auxiliary_data_map` key `3`.
+     * @param plutusV3ScriptCount Count of Plutus V3 scripts in `auxiliary_data_map` key `4`.
+     * @param plutusV4ScriptCount Count of Plutus V4 scripts in `auxiliary_data_map` key `5`.
+     */
     @JvmOverloads
-    constructor(
-        public val metadata: CborMap?,
-        public val nativeScripts: List<CardanoNativeScript> = emptyList(),
-        public val plutusV1ScriptCount: Int = 0,
-        public val plutusV2ScriptCount: Int = 0,
-        public val plutusV3ScriptCount: Int = 0,
-        public val plutusV4ScriptCount: Int = 0,
-    ) {
-        /**
-         * Compares this auxiliary data payload to [other] by [metadata], [nativeScripts], and Plutus script counts.
-         *
-         * @param other Object to compare against.
-         * @return `true` if [other] is a [CardanoAuxiliaryData] with equal fields, or `false` otherwise.
-         */
-        override fun equals(other: Any?): Boolean {
-            if (this === other) return true
-            if (other !is CardanoAuxiliaryData) return false
-            return metadata == other.metadata &&
-                nativeScripts == other.nativeScripts &&
-                plutusV1ScriptCount == other.plutusV1ScriptCount &&
-                plutusV2ScriptCount == other.plutusV2ScriptCount &&
-                plutusV3ScriptCount == other.plutusV3ScriptCount &&
-                plutusV4ScriptCount == other.plutusV4ScriptCount
-        }
+    public constructor(
+        metadata: CborMap?,
+        nativeScripts: List<CardanoNativeScript> = emptyList(),
+        plutusV1ScriptCount: Int = 0,
+        plutusV2ScriptCount: Int = 0,
+        plutusV3ScriptCount: Int = 0,
+        plutusV4ScriptCount: Int = 0,
+    ) : this(
+        metadata = metadata,
+        nativeScripts = nativeScripts.toList(),
+        plutusV1ScriptCount = plutusV1ScriptCount,
+        plutusV2ScriptCount = plutusV2ScriptCount,
+        plutusV3ScriptCount = plutusV3ScriptCount,
+        plutusV4ScriptCount = plutusV4ScriptCount,
+        rawNativeScripts = emptyList(),
+        trustedMarker = true,
+    )
+
+    /**
+     * Creates a decoded [CardanoAuxiliaryData] payload including retained [KeepRaw] native script slices.
+     *
+     * @param metadata Optional transaction metadata [CborMap], or `null` when absent.
+     * @param nativeScripts List of auxiliary [CardanoNativeScript] definitions.
+     * @param plutusV1ScriptCount Count of Plutus V1 scripts in `auxiliary_data_map` key `2`.
+     * @param plutusV2ScriptCount Count of Plutus V2 scripts in `auxiliary_data_map` key `3`.
+     * @param plutusV3ScriptCount Count of Plutus V3 scripts in `auxiliary_data_map` key `4`.
+     * @param plutusV4ScriptCount Count of Plutus V4 scripts in `auxiliary_data_map` key `5`.
+     * @param rawNativeScripts Wire-order list of [KeepRaw]-wrapped auxiliary [CardanoNativeScript] definitions.
+     */
+    public constructor(
+        metadata: CborMap?,
+        nativeScripts: List<CardanoNativeScript>,
+        plutusV1ScriptCount: Int,
+        plutusV2ScriptCount: Int,
+        plutusV3ScriptCount: Int,
+        plutusV4ScriptCount: Int,
+        rawNativeScripts: List<KeepRaw<CardanoNativeScript>>,
+    ) : this(
+        metadata = metadata,
+        nativeScripts = nativeScripts.toList(),
+        plutusV1ScriptCount = plutusV1ScriptCount,
+        plutusV2ScriptCount = plutusV2ScriptCount,
+        plutusV3ScriptCount = plutusV3ScriptCount,
+        plutusV4ScriptCount = plutusV4ScriptCount,
+        rawNativeScripts = rawNativeScripts.toList(),
+        trustedMarker = true,
+    )
+
+    /**
+     * Compares this auxiliary data payload to [other] by [metadata], [nativeScripts], Plutus script counts, and [rawNativeScripts].
+     *
+     * @param other Object to compare against.
+     * @return `true` if [other] is a [CardanoAuxiliaryData] with equal fields, or `false` otherwise.
+     */
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is CardanoAuxiliaryData) return false
+        return metadata == other.metadata &&
+            nativeScripts == other.nativeScripts &&
+            plutusV1ScriptCount == other.plutusV1ScriptCount &&
+            plutusV2ScriptCount == other.plutusV2ScriptCount &&
+            plutusV3ScriptCount == other.plutusV3ScriptCount &&
+            plutusV4ScriptCount == other.plutusV4ScriptCount &&
+            rawNativeScripts == other.rawNativeScripts
+    }
+
+    /**
+     * Computes a hash code consistent with [equals] over all [CardanoAuxiliaryData] fields.
+     *
+     * @return Hash code for this [CardanoAuxiliaryData].
+     */
+    override fun hashCode(): Int {
+        var result = metadata?.hashCode() ?: 0
+        result = 31 * result + nativeScripts.hashCode()
+        result = 31 * result + plutusV1ScriptCount
+        result = 31 * result + plutusV2ScriptCount
+        result = 31 * result + plutusV3ScriptCount
+        result = 31 * result + plutusV4ScriptCount
+        result = 31 * result + rawNativeScripts.hashCode()
+        return result
+    }
+
+    /** Constants and decoding helpers for [CardanoAuxiliaryData]. */
+    public companion object {
+        /** CBOR Tag `259` (`#6.259`) marking an Alonzo through Dijkstra `auxiliary_data_map`. */
+        public const val AUXILIARY_DATA_MAP_TAG: Long = CborTag.EXPLICIT_MAP
+
+        @JvmSynthetic
+        internal fun trusted(
+            metadata: CborMap?,
+            nativeScripts: List<CardanoNativeScript>,
+            plutusV1ScriptCount: Int,
+            plutusV2ScriptCount: Int,
+            plutusV3ScriptCount: Int,
+            plutusV4ScriptCount: Int,
+            rawNativeScripts: List<KeepRaw<CardanoNativeScript>>,
+        ): CardanoAuxiliaryData =
+            CardanoAuxiliaryData(
+                metadata = metadata,
+                nativeScripts = nativeScripts,
+                plutusV1ScriptCount = plutusV1ScriptCount,
+                plutusV2ScriptCount = plutusV2ScriptCount,
+                plutusV3ScriptCount = plutusV3ScriptCount,
+                plutusV4ScriptCount = plutusV4ScriptCount,
+                rawNativeScripts = rawNativeScripts,
+                trustedMarker = true,
+            )
 
         /**
-         * Computes a hash code consistent with [equals] over all [CardanoAuxiliaryData] fields.
+         * Decodes a Shelley `metadata` map, Allegra `auxiliary_data_array`, or Alonzo through Dijkstra
+         * `#6.259` `auxiliary_data_map` [CborDataItem] under [era] rules.
          *
-         * @return Hash code for this [CardanoAuxiliaryData].
+         * @param item Parsed CBOR map, 2-element array, or Tag 259 map representing `auxiliary_data`.
+         * @param era Target ledger era governing script version keys (defaults to [CardanoEra.DIJKSTRA]).
+         * @return Decoded [CardanoAuxiliaryData].
+         * @throws CborException If [item] has an unexpected tag, invalid structure, or era-disallowed Plutus script keys.
          */
-        override fun hashCode(): Int {
-            var result = metadata?.hashCode() ?: 0
-            result = 31 * result + nativeScripts.hashCode()
-            result = 31 * result + plutusV1ScriptCount
-            result = 31 * result + plutusV2ScriptCount
-            result = 31 * result + plutusV3ScriptCount
-            result = 31 * result + plutusV4ScriptCount
-            return result
-        }
-
-        /** Constants and decoding helpers for [CardanoAuxiliaryData]. */
-        public companion object {
-            /** CBOR Tag `259` (`#6.259`) marking an Alonzo through Dijkstra `auxiliary_data_map`. */
-            public const val AUXILIARY_DATA_MAP_TAG: Long = CborTag.EXPLICIT_MAP
-
-            /**
-             * Decodes a Shelley `metadata` map, Allegra `auxiliary_data_array`, or Alonzo through Dijkstra
-             * `#6.259` `auxiliary_data_map` [CborDataItem] under [era] rules.
-             *
-             * @param item Parsed CBOR map, 2-element array, or Tag 259 map representing `auxiliary_data`.
-             * @param era Target ledger era governing script version keys (defaults to [CardanoEra.DIJKSTRA]).
-             * @return Decoded [CardanoAuxiliaryData].
-             * @throws CborException If [item] has an unexpected tag, invalid structure, or era-disallowed Plutus script keys.
-             */
-            @JvmStatic
-            @JvmOverloads
-            @Throws(CborException::class)
-            public fun fromDataItem(
-                item: CborDataItem,
-                era: CardanoEra = CardanoEra.DIJKSTRA,
-            ): CardanoAuxiliaryData {
-                val tag = item.tag
-                if (tag != null) {
-                    if (tag.ulongValue != AUXILIARY_DATA_MAP_TAG.toULong() || tag.tag != null) {
-                        throw CborException("Unexpected CBOR tag on auxiliary_data: $tag (expected #6.259)")
+        @JvmStatic
+        @JvmOverloads
+        @Throws(CborException::class)
+        public fun fromDataItem(
+            item: CborDataItem,
+            era: CardanoEra = CardanoEra.DIJKSTRA,
+        ): CardanoAuxiliaryData {
+            val dupPolicy = era.decoderConfig.duplicateMapKeyPolicy
+            val tag = item.tag
+            if (tag != null) {
+                if (tag.ulongValue != AUXILIARY_DATA_MAP_TAG.toULong() || tag.tag != null) {
+                    throw CborException("Unexpected CBOR tag on auxiliary_data: $tag (expected #6.259)")
+                }
+                if (era < CardanoEra.ALONZO) {
+                    throw CborException("auxiliary_data_map (#6.259) requires ALONZO or later era, got $era")
+                }
+                val map = item as? CborMap ?: throw CborException("auxiliary_data_map (#6.259) must wrap a CBOR map")
+                requireNoDuplicateMapKeysDeepForEra(map, era, "auxiliary_data_map")
+                for ((k, _) in map.entryPairs) {
+                    if (k.tag != null) {
+                        throw CborException("Unexpected CBOR tag #${k.tag!!.ulongValue} on auxiliary_data_map key")
                     }
-                    val map = item as? CborMap ?: throw CborException("auxiliary_data_map (#6.259) must wrap a CBOR map")
-                    requireNoDuplicateMapKeysDeepForEra(map, era, "auxiliary_data_map")
+                    CardanoLedgerValidation.validateAstLedgerTagsRecursively(
+                        k,
+                        "auxiliary_data_map.key",
+                        allowSetTag258 = era.allowSetTag258,
+                    )
+                }
+                val meta =
+                    map[CborInteger(0)]?.let {
+                        val rawMeta = requireMap(it, "auxiliary_data_map.metadata")
+                        Cbor.detachRawSlice(rawMeta)
+                    }
+                val (native, rawNative) =
+                    map[CborInteger(1)]?.let { arr ->
+                        decodeAuxNativeScripts(arr, era, "auxiliary_data_map.native_scripts")
+                    } ?: (emptyList<CardanoNativeScript>() to emptyList())
+                val v1 = countByteScripts(map[CborInteger(2)], "auxiliary_data_map.plutus_v1_scripts")
+                val v2 = countByteScripts(map[CborInteger(3)], "auxiliary_data_map.plutus_v2_scripts")
+                val v3 =
+                    map[CborInteger(4)]?.let {
+                        if (era < CardanoEra.CONWAY) throw CborException("auxiliary_data_map key 4 (Plutus V3) requires CONWAY+")
+                        countByteScripts(it, "auxiliary_data_map.plutus_v3_scripts")
+                    } ?: 0
+                val v4 =
+                    map[CborInteger(5)]?.let {
+                        if (era < CardanoEra.DIJKSTRA) throw CborException("auxiliary_data_map key 5 (Plutus V4) requires DIJKSTRA")
+                        countByteScripts(it, "auxiliary_data_map.plutus_v4_scripts")
+                    } ?: 0
+                return trusted(meta, native, v1, v2, v3, v4, rawNative)
+            }
+            return when (item) {
+                is CborMap -> {
+                    requireNoDuplicateMapKeysDeepForEra(item, era, "auxiliary_data.metadata")
+                    trusted(Cbor.detachRawSlice(item), emptyList(), 0, 0, 0, 0, emptyList())
+                }
+                is CborArray -> {
+                    if (era < CardanoEra.ALLEGRA) {
+                        throw CborException("auxiliary_data_array requires ALLEGRA or later era, got $era")
+                    }
+                    val arr = requireArray(item, "auxiliary_data_array", minSize = 2, maxSize = 2)
+                    requireNoDuplicateMapKeysDeepForEra(arr, era, "auxiliary_data_array")
                     val meta =
-                        map[CborInteger(0)]?.let {
-                            val rawMeta = requireMap(it, "auxiliary_data_map.metadata")
+                        if (isCborNull(arr[0])) {
+                            null
+                        } else {
+                            val rawMeta = requireMap(arr[0], "auxiliary_data_array[0]")
                             Cbor.detachRawSlice(rawMeta)
                         }
-                    val native =
-                        map[CborInteger(1)]?.let { arr ->
-                            requireArray(arr, "auxiliary_data_map.native_scripts").map { CardanoNativeScript.fromDataItem(it, era) }
-                        } ?: emptyList()
-                    val v1 = countByteScripts(map[CborInteger(2)], "auxiliary_data_map.plutus_v1_scripts")
-                    val v2 = countByteScripts(map[CborInteger(3)], "auxiliary_data_map.plutus_v2_scripts")
-                    val v3 =
-                        map[CborInteger(4)]?.let {
-                            if (era < CardanoEra.CONWAY) throw CborException("auxiliary_data_map key 4 (Plutus V3) requires CONWAY+")
-                            countByteScripts(it, "auxiliary_data_map.plutus_v3_scripts")
-                        } ?: 0
-                    val v4 =
-                        map[CborInteger(5)]?.let {
-                            if (era < CardanoEra.DIJKSTRA) throw CborException("auxiliary_data_map key 5 (Plutus V4) requires DIJKSTRA")
-                            countByteScripts(it, "auxiliary_data_map.plutus_v4_scripts")
-                        } ?: 0
-                    return CardanoAuxiliaryData(meta, native, v1, v2, v3, v4)
+                    val (native, rawNative) = decodeAuxNativeScripts(arr[1], era, "auxiliary_data_array[1]")
+                    trusted(meta, native, 0, 0, 0, 0, rawNative)
                 }
-                return when (item) {
-                    is CborMap -> {
-                        requireNoDuplicateMapKeysDeepForEra(item, era, "auxiliary_data.metadata")
-                        CardanoAuxiliaryData(metadata = Cbor.detachRawSlice(item))
-                    }
-                    is CborArray -> {
-                        val arr = requireArray(item, "auxiliary_data_array", minSize = 2, maxSize = 2)
-                        requireNoDuplicateMapKeysDeepForEra(arr, era, "auxiliary_data_array")
-                        val meta =
-                            if (isCborNull(arr[0])) {
-                                null
-                            } else {
-                                val rawMeta = requireMap(arr[0], "auxiliary_data_array[0]")
-                                Cbor.detachRawSlice(rawMeta)
-                            }
-                        val native = requireArray(arr[1], "auxiliary_data_array[1]").map { CardanoNativeScript.fromDataItem(it, era) }
-                        CardanoAuxiliaryData(metadata = meta, nativeScripts = native)
-                    }
-                    else -> throw CborException("Invalid auxiliary_data CBOR type: ${item.majorType}")
-                }
-            }
-
-            private fun countByteScripts(
-                item: CborDataItem?,
-                context: String,
-            ): Int {
-                if (item == null) return 0
-                val arr = requireArray(item, context)
-                for (elem in arr) {
-                    CardanoStreamDecoders.requireByteStringLength(elem, context, expectedSize = null)
-                }
-                return arr.size
+                else -> throw CborException("Invalid auxiliary_data CBOR type: ${item.majorType}")
             }
         }
+
+        private fun decodeAuxNativeScripts(
+            arrItem: CborDataItem,
+            era: CardanoEra,
+            context: String,
+        ): Pair<List<CardanoNativeScript>, List<KeepRaw<CardanoNativeScript>>> {
+            val arr = requireArray(arrItem, context)
+            if (arr.isEmpty()) return emptyList<CardanoNativeScript>() to emptyList()
+            val scripts = ArrayList<CardanoNativeScript>(arr.size)
+            val rawScripts = ArrayList<KeepRaw<CardanoNativeScript>>(arr.size)
+            for (elem in arr) {
+                val kr = KeepRaw.fromDataItem(elem, era) { CardanoNativeScript.fromDataItem(it, era) }
+                scripts.add(kr.value)
+                rawScripts.add(kr)
+            }
+            return scripts to rawScripts
+        }
+
+        private fun countByteScripts(
+            item: CborDataItem?,
+            context: String,
+        ): Int {
+            if (item == null) return 0
+            val arr = requireArray(item, context)
+            for (elem in arr) {
+                if (elem.tag != null) {
+                    throw CborException("Unexpected CBOR tag #${elem.tag!!.ulongValue} on $context")
+                }
+                CardanoStreamDecoders.requireByteStringLength(elem, context, expectedSize = null)
+            }
+            return arr.size
+        }
     }
+}
 
 /**
  * Dijkstra `sub_transaction_body` CDDL map model enforcing that top-level-only fields
@@ -3561,7 +4061,9 @@ public class CardanoAuxiliaryData
  * @property referenceInputs Optional non-empty set of reference UTxO inputs (key `18`).
  * @property currentTreasuryValue Optional current treasury value in lovelace (key `21`; see [currentTreasuryValueU64]).
  * @property treasuryDonation Optional positive treasury donation in lovelace (key `22`; see [treasuryDonationU64]).
- * @property governanceThreshold Optional governance proposal [UnitInterval] extracted from key `20`, when present.
+ * @property governanceThreshold Optional `update_committee` governance quorum [UnitInterval] extracted from `proposal[2][4]` under key `20`, when present.
+ * @property mint Optional typed [CardanoMint] multi-asset mint/burn map decoded from key `9`, or `null` when absent.
+ * @property proposalProcedures Ordered list of typed [CardanoProposalProcedure] entries decoded from key `20` (empty when absent).
  * @property requiredTopLevelGuards Optional map of required top-level guard credentials to optional [PlutusData] (key `24`).
  * @property directDeposits Optional map of lowercase hex reward accounts to lovelace deposit amounts (key `25`).
  * @property accountBalanceIntervals Optional map of lowercase hex reward accounts to ending [AccountBalanceInterval] constraints (key `26`).
@@ -3578,6 +4080,8 @@ public class DijkstraSubTxBody private constructor(
     public val currentTreasuryValue: BigInteger?,
     public val treasuryDonation: BigInteger?,
     public val governanceThreshold: UnitInterval?,
+    public val mint: CardanoMint?,
+    public val proposalProcedures: List<CardanoProposalProcedure>,
     public val requiredTopLevelGuards: Map<CardanoCredential, PlutusData?>?,
     public val directDeposits: Map<String, BigInteger>?,
     public val accountBalanceIntervals: Map<String, AccountBalanceInterval>?,
@@ -3647,6 +4151,81 @@ public class DijkstraSubTxBody private constructor(
                 validatePositiveCoinBigInt(it, "DijkstraSubTxBody.treasuryDonation")
             },
         governanceThreshold = governanceThreshold,
+        mint = null,
+        proposalProcedures = emptyList(),
+        requiredTopLevelGuards = requiredTopLevelGuards,
+        directDeposits = validateDirectDepositsMap(directDeposits, "DijkstraSubTxBody.directDeposits"),
+        accountBalanceIntervals = accountBalanceIntervals,
+        rawFields = if (rawFields.isEmpty()) emptyMap() else Collections.unmodifiableMap(LinkedHashMap(rawFields)),
+        trustedMarker = true,
+    )
+
+    /**
+     * Creates a [DijkstraSubTxBody] including typed `mint` and `proposalProcedures`.
+     *
+     * @param inputs Sub-transaction inputs (key `0`).
+     * @param outputs Sub-transaction outputs (key `1`).
+     * @param ttl Optional time-to-live slot (key `3`).
+     * @param validityIntervalStart Optional validity interval start slot (key `8`).
+     * @param scriptDataHash Optional 32-byte script data integrity hash (key `11`, defensively copied).
+     * @param guards Optional guard credential set (key `14`).
+     * @param networkId Optional network ID (`0` or `1`, key `15`).
+     * @param referenceInputs Optional reference input set (key `18`).
+     * @param currentTreasuryValue Optional current treasury value in lovelace (key `21`).
+     * @param treasuryDonation Optional positive treasury donation in lovelace (key `22`).
+     * @param governanceThreshold Optional governance proposal [UnitInterval] threshold.
+     * @param mint Optional typed [CardanoMint] multi-asset mint/burn map (key `9`).
+     * @param proposalProcedures Ordered list of typed [CardanoProposalProcedure] entries (key `20`).
+     * @param requiredTopLevelGuards Optional required top-level guards map (key `24`).
+     * @param directDeposits Optional direct deposits map (key `25`).
+     * @param accountBalanceIntervals Optional ending account balance intervals map (key `26`).
+     * @param rawFields Integer-keyed raw CBOR entries from the `sub_transaction_body` map.
+     * @throws CborException If `networkId` is outside `0..1`, or any coin value is outside its valid unsigned 64-bit range.
+     */
+    @Throws(CborException::class)
+    public constructor(
+        inputs: CborSet<CardanoTxInput>,
+        outputs: List<CardanoTxOutput>,
+        ttl: Long?,
+        validityIntervalStart: Long?,
+        scriptDataHash: ByteArray?,
+        guards: CborSet<CardanoCredential>?,
+        networkId: Int?,
+        referenceInputs: CborSet<CardanoTxInput>?,
+        currentTreasuryValue: BigInteger?,
+        treasuryDonation: BigInteger?,
+        governanceThreshold: UnitInterval?,
+        mint: CardanoMint?,
+        proposalProcedures: List<CardanoProposalProcedure>,
+        requiredTopLevelGuards: Map<CardanoCredential, PlutusData?>?,
+        directDeposits: Map<String, BigInteger>?,
+        accountBalanceIntervals: Map<String, AccountBalanceInterval>?,
+        rawFields: Map<Long, CborDataItem>,
+    ) : this(
+        inputs = inputs,
+        outputs = outputs,
+        ttl = ttl,
+        validityIntervalStart = validityIntervalStart,
+        scriptDataHashBytes = scriptDataHash?.copyOf(),
+        guards = guards,
+        networkId =
+            networkId?.also {
+                if (it != 0 && it != 1) {
+                    throw CborException("DijkstraSubTxBody.networkId expected 0 or 1, got $it")
+                }
+            },
+        referenceInputs = referenceInputs,
+        currentTreasuryValue =
+            currentTreasuryValue?.also {
+                validateUint64BigInt(it, "DijkstraSubTxBody.currentTreasuryValue")
+            },
+        treasuryDonation =
+            treasuryDonation?.also {
+                validatePositiveCoinBigInt(it, "DijkstraSubTxBody.treasuryDonation")
+            },
+        governanceThreshold = governanceThreshold ?: proposalProcedures.firstNotNullOfOrNull { it.committeeThreshold },
+        mint = mint,
+        proposalProcedures = proposalProcedures.toList(),
         requiredTopLevelGuards = requiredTopLevelGuards,
         directDeposits = validateDirectDepositsMap(directDeposits, "DijkstraSubTxBody.directDeposits"),
         accountBalanceIntervals = accountBalanceIntervals,
@@ -3770,6 +4349,8 @@ public class DijkstraSubTxBody private constructor(
             currentTreasuryValue == other.currentTreasuryValue &&
             treasuryDonation == other.treasuryDonation &&
             governanceThreshold == other.governanceThreshold &&
+            mint == other.mint &&
+            proposalProcedures == other.proposalProcedures &&
             requiredTopLevelGuards == other.requiredTopLevelGuards &&
             directDeposits == other.directDeposits &&
             accountBalanceIntervals == other.accountBalanceIntervals &&
@@ -3793,6 +4374,8 @@ public class DijkstraSubTxBody private constructor(
         result = 31 * result + (currentTreasuryValue?.hashCode() ?: 0)
         result = 31 * result + (treasuryDonation?.hashCode() ?: 0)
         result = 31 * result + (governanceThreshold?.hashCode() ?: 0)
+        result = 31 * result + (mint?.hashCode() ?: 0)
+        result = 31 * result + proposalProcedures.hashCode()
         result = 31 * result + (requiredTopLevelGuards?.hashCode() ?: 0)
         result = 31 * result + (directDeposits?.hashCode() ?: 0)
         result = 31 * result + (accountBalanceIntervals?.hashCode() ?: 0)
@@ -3825,6 +4408,8 @@ public class DijkstraSubTxBody private constructor(
             directDeposits: Map<String, BigInteger>?,
             accountBalanceIntervals: Map<String, AccountBalanceInterval>?,
             rawFields: Map<Long, CborDataItem>,
+            mint: CardanoMint? = null,
+            proposalProcedures: List<CardanoProposalProcedure> = emptyList(),
         ): DijkstraSubTxBody =
             DijkstraSubTxBody(
                 inputs = inputs,
@@ -3838,6 +4423,8 @@ public class DijkstraSubTxBody private constructor(
                 currentTreasuryValue = currentTreasuryValue,
                 treasuryDonation = treasuryDonation,
                 governanceThreshold = governanceThreshold,
+                mint = mint,
+                proposalProcedures = proposalProcedures,
                 requiredTopLevelGuards = requiredTopLevelGuards,
                 directDeposits = directDeposits,
                 accountBalanceIntervals = accountBalanceIntervals,
@@ -3858,17 +4445,37 @@ public class DijkstraSubTxBody private constructor(
         @JvmStatic
         @Throws(CborException::class)
         public fun fromDataItem(item: CborDataItem): DijkstraSubTxBody {
+            val era = CardanoEra.DIJKSTRA
+            val dupPolicy = era.decoderConfig.duplicateMapKeyPolicy
             val map = requireMap(item, "Dijkstra sub_transaction_body")
-            requireNoDuplicateMapEntriesForEra(map, CardanoEra.DIJKSTRA, "sub_transaction_body")
+            requireNoDuplicateMapEntriesForEra(map, era, "sub_transaction_body")
             for ((k, v) in map.entryPairs) {
-                requireNoDuplicateMapKeysDeepForEra(k, CardanoEra.DIJKSTRA, "sub_transaction_body.key")
-                val isPlutusBearingField =
+                if (k.tag != null) {
+                    throw CborException("Unexpected CBOR tag #${k.tag!!.ulongValue} on sub_transaction_body key")
+                }
+                requireNoDuplicateMapKeysDeepForEra(k, era, "sub_transaction_body.key")
+                CardanoLedgerValidation.validateAstLedgerTagsRecursively(
+                    k,
+                    "Dijkstra sub_transaction_body.key",
+                    allowSetTag258 = true,
+                )
+                val isKnownPositiveKey =
                     k is CborInteger &&
-                        k.tag == null &&
-                        k.majorType == technology.westberg.kotlinx.cbor.model.CborMajorType.POSITIVE_INTEGER &&
+                        k.majorType == CborMajorType.POSITIVE_INTEGER &&
+                        k.ulongValue <= 26uL
+                val isKey24 = isKnownPositiveKey && k.ulongValue == 24uL
+                val isPlutusBearingField =
+                    isKnownPositiveKey &&
                         (k.ulongValue == 1uL || k.ulongValue == 24uL)
                 if (!isPlutusBearingField) {
-                    requireNoDuplicateMapKeysDeepForEra(v, CardanoEra.DIJKSTRA, "sub_transaction_body[$k]")
+                    requireNoDuplicateMapKeysDeepForEra(v, era, "sub_transaction_body[$k]")
+                }
+                if (!isKey24 && isKnownPositiveKey) {
+                    CardanoLedgerValidation.validateAstLedgerTagsRecursively(
+                        v,
+                        "Dijkstra sub_transaction_body",
+                        allowSetTag258 = true,
+                    )
                 }
             }
             for (forbiddenKey in FORBIDDEN_TOP_LEVEL_KEYS) {
@@ -3876,14 +4483,17 @@ public class DijkstraSubTxBody private constructor(
                     throw CborException("Dijkstra sub_transaction_body forbids top-level key $forbiddenKey")
                 }
             }
-            val era = CardanoEra.DIJKSTRA
             val inputsItem = map[CborInteger(0)] ?: throw CborException("sub_transaction_body missing required key 0 (inputs)")
             val outputsItem = map[CborInteger(1)] ?: throw CborException("sub_transaction_body missing required key 1 (outputs)")
 
             val inputs = CborSet.fromDataItem(inputsItem, era, nonEmpty = false) { CardanoTxInput.fromDataItem(it) }
             val outputs = requireArray(outputsItem, "sub_transaction_body.outputs").map { CardanoTxOutput.fromDataItem(it, era) }
             val ttl = map[CborInteger(3)]?.let { requireUint(it, "sub_transaction_body.ttl") }
+            map[CborInteger(5)]?.let {
+                CardanoLedgerValidation.validateWithdrawalsFromItem(it, dupPolicy, "sub_transaction_body.withdrawals")
+            }
             val validityStart = map[CborInteger(8)]?.let { requireUint(it, "sub_transaction_body.validity_interval_start") }
+            val mint = map[CborInteger(9)]?.let { CardanoMint.fromDataItem(it, era) }
             val scriptDataHash = map[CborInteger(11)]?.let { requireBytes(it, "sub_transaction_body.script_data_hash", 32) }
             val guards = map[CborInteger(14)]?.let { decodeDijkstraGuards(it, era).first }
             val networkId =
@@ -3894,16 +4504,14 @@ public class DijkstraSubTxBody private constructor(
                 map[CborInteger(18)]?.let {
                     CborSet.fromDataItem(it, era, nonEmpty = true) { elem -> CardanoTxInput.fromDataItem(elem) }
                 }
-            val govThreshold =
-                (map[CborInteger(20)] as? CborArray)
-                    ?.takeIf {
-                        val t = it.tag
-                        t == null || (t.ulongValue == CborSet.SET_TAG.toULong() && t.tag == null)
-                    }
-                    ?.firstOrNull()
-                    ?.let { proposal -> (proposal as? CborArray)?.takeIf { it.tag == null }?.getOrNull(2) }
-                    ?.takeIf { it.tag?.ulongValue == CborTag.RATIONAL.toULong() }
-                    ?.let { UnitInterval.fromDataItem(it, era) }
+            map[CborInteger(19)]?.let {
+                CardanoLedgerValidation.validateVotingProceduresFromItem(it, dupPolicy, "sub_transaction_body.voting_procedures")
+            }
+            val proposalProcedures =
+                map[CborInteger(20)]?.let {
+                    CardanoLedgerValidation.decodeProposalProceduresListFromItem(it, era, "sub_transaction_body.proposal_procedures")
+                } ?: emptyList()
+            val govThreshold = proposalProcedures.firstNotNullOfOrNull { it.committeeThreshold }
             val currentTreasury = map[CborInteger(21)]?.let { requireCoinBigInt(it, "sub_transaction_body.current_treasury_value") }
             val treasuryDonation = map[CborInteger(22)]?.let { requirePositiveCoinBigInt(it, "sub_transaction_body.treasury_donation") }
             val reqTopGuards = map[CborInteger(24)]?.let { decodeRequiredTopLevelGuards(it, era) }
@@ -3922,6 +4530,8 @@ public class DijkstraSubTxBody private constructor(
                 currentTreasuryValue = currentTreasury,
                 treasuryDonation = treasuryDonation,
                 governanceThreshold = govThreshold,
+                mint = mint,
+                proposalProcedures = proposalProcedures,
                 requiredTopLevelGuards = reqTopGuards,
                 directDeposits = directDeposits,
                 accountBalanceIntervals = balanceIntervals,
@@ -4814,7 +5424,7 @@ internal fun decodeDijkstraGuards(
     item: CborDataItem,
     era: CardanoEra,
 ): Pair<CborSet<CardanoCredential>, CborSet<String>?> {
-    val array = item as? CborArray ?: throw CborException("guards requires a CBOR array, got ${item.majorType}")
+    val array = requireArray(item, "guards", allowedTag = CborSet.SET_TAG.toULong())
     if (array.isEmpty()) {
         throw CborException("$era guards must be non-empty")
     }
@@ -4874,7 +5484,7 @@ internal fun decodeDirectDeposits(item: CborDataItem): Map<String, BigInteger> {
     }
     val out = LinkedHashMap<String, BigInteger>(map.size)
     for ((k, v) in map.entryPairs) {
-        val rewardAccountHex = requireBytes(k, "direct_deposits.rewardAccount").toHexString()
+        val rewardAccountHex = CardanoLedgerValidation.requireRewardAccount(k, "direct_deposits.rewardAccount").toHexString()
         if (out.containsKey(rewardAccountHex)) {
             throw CborException("Duplicate reward_account in direct_deposits: $rewardAccountHex")
         }
@@ -4895,7 +5505,7 @@ internal fun decodeAccountBalanceIntervals(
     }
     val out = LinkedHashMap<String, AccountBalanceInterval>(map.size)
     for ((k, v) in map.entryPairs) {
-        val rewardAccountHex = requireBytes(k, "$context.rewardAccount").toHexString()
+        val rewardAccountHex = CardanoLedgerValidation.requireRewardAccount(k, "$context.rewardAccount").toHexString()
         if (out.containsKey(rewardAccountHex)) {
             throw CborException("Duplicate reward_account in $context: $rewardAccountHex")
         }
