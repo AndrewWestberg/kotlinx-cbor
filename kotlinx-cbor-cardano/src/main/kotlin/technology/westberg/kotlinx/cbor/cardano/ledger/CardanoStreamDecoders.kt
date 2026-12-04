@@ -42,6 +42,7 @@ private val SET_TAG_ULONG: ULong = CborSet.SET_TAG.toULong()
 private val AUX_MAP_TAG_ULONG: ULong = CborTag.EXPLICIT_MAP.toULong()
 private val RATIONAL_TAG_ULONG: ULong = CborTag.RATIONAL.toULong()
 private const val BLOCKFETCH_MSG_BLOCK_TAG: ULong = 4uL
+internal const val MAX_BLOCK_TAG24_ENVELOPES: Int = 4
 
 internal object CardanoStreamDecoders {
     private class CardanoByteSource(
@@ -164,7 +165,6 @@ internal object CardanoStreamDecoders {
                 length = len,
                 expectedEra = null,
                 explicitConfig = explicitConfig,
-                accumulatedDepth = 0,
                 requireFullInput = requireFullInput,
                 consumedOut = consumed,
             )
@@ -184,7 +184,6 @@ internal object CardanoStreamDecoders {
                 length = len,
                 expectedEra = null,
                 explicitConfig = explicitConfig,
-                accumulatedDepth = 0,
                 requireFullInput = requireFullInput,
                 consumedOut = consumed,
             )
@@ -208,7 +207,6 @@ internal object CardanoStreamDecoders {
                 length = len,
                 expectedEra = era,
                 explicitConfig = config,
-                accumulatedDepth = 0,
                 requireFullInput = requireFullInput,
                 consumedOut = consumed,
             )
@@ -232,7 +230,6 @@ internal object CardanoStreamDecoders {
                 length = len,
                 expectedEra = era,
                 explicitConfig = config,
-                accumulatedDepth = 0,
                 requireFullInput = requireFullInput,
                 consumedOut = consumed,
             )
@@ -245,217 +242,301 @@ internal object CardanoStreamDecoders {
         length: Long,
         expectedEra: CardanoEra?,
         explicitConfig: CborDecoderConfig?,
-        accumulatedDepth: Int,
         requireFullInput: Boolean,
         consumedOut: ConsumedHolder?,
     ): List<CardanoTransaction> {
-        val probeBase =
-            explicitConfig
-                ?: expectedEra?.readerDecoderConfig
-                ?: peekFastBlockEraConfig(source, offset, length)
-        val probeConfig = KeepRaw.reduceNestingDepth(probeBase, accumulatedDepth)
-        if (requireFullInput && length > probeConfig.streamConstraints.maxDocumentBytes) {
-            throw CborException(
-                "CardanoBlock payload length ($length bytes) exceeds maxDocumentBytes (${probeConfig.streamConstraints.maxDocumentBytes})",
-            )
-        }
+        var curSource = source
+        var curOffset = offset
+        var curLength = length
+        var curExpectedEra = expectedEra
+        var curAccumulatedDepth = 0
+        var curRequireFullInput = requireFullInput
+        var curConsumedOut = consumedOut
+        var unwrappedEnvelopes = 0
+        var sawChunkedTag24 = false
 
-        return withBorrowedSourceParser(source, offset, length, probeConfig) { probe ->
-            val firstTok =
-                probe.nextTokenBlocking()
-                    ?: throw CborException("Empty CBOR input for CardanoBlock", offset = 0L)
-
-            // Top-level Tag 24 (#6.24(bstr .cbor block_or_hfc_block))
-            if (firstTok == CborTokenType.TAG && probe.tagValue == TAG24_ULONG) {
-                return@withBorrowedSourceParser unwrapTag24AndDecodeBlock(
-                    outerParser = probe,
-                    source = source,
-                    baseOffset = offset,
-                    outerTagEraOrNull = null,
-                    expectedEra = expectedEra,
-                    explicitConfig = explicitConfig,
-                    depthAfterTag = accumulatedDepth + 1,
-                    requireOuterEndArray = false,
-                    requireFullInput = requireFullInput,
-                    consumedOut = consumedOut,
+        while (true) {
+            val probeBase =
+                explicitConfig
+                    ?: curExpectedEra?.readerDecoderConfig
+                    ?: peekFastBlockEraConfig(curSource, curOffset, curLength)
+            val probeConfig = KeepRaw.reduceNestingDepth(probeBase, curAccumulatedDepth)
+            if (curRequireFullInput && curLength > probeConfig.streamConstraints.maxDocumentBytes) {
+                throw CborException(
+                    "CardanoBlock payload length ($curLength bytes) exceeds maxDocumentBytes (${probeConfig.streamConstraints.maxDocumentBytes})",
                 )
             }
 
-            val outerTag = consumeOptionalSingleTag(probe, firstTok, "CardanoBlock")
-            if (outerTag != null) {
-                throw CborException("Unexpected CBOR tag #$outerTag on CardanoBlock")
-            }
-            if (probe.currentToken != CborTokenType.START_ARRAY) {
-                throw CborException("CardanoBlock expected CBOR array, got ${probe.currentToken}")
-            }
-            val outerIndef = probe.isCurrentIndefinite
-            val outerKnownLen = probe.currentLength
+            var nextSource: CardanoByteSource = curSource
+            var nextOffset: Long = curOffset
+            var nextLength: Long = curLength
+            var nextDepth: Int = curAccumulatedDepth
+            var outerTagEraFromWrapper: CardanoEra? = null
+            var hasOuterHfcWrapper = false
 
-            val elem0Tok =
-                probe.nextTokenBlocking()
-                    ?: throw CborException("Truncated CardanoBlock array", offset = probe.streamOffset)
-            if (elem0Tok == CborTokenType.END_ARRAY) {
-                throw CborException("CardanoBlock array must not be empty")
-            }
+            val decoded =
+                withBorrowedSourceParser(curSource, curOffset, curLength, probeConfig) { probe ->
+                    val firstTok =
+                        probe.nextTokenBlocking()
+                            ?: throw CborException("Empty CBOR input for CardanoBlock", offset = 0L)
 
-            // Case 1: 2-element envelope starting with untagged integer (`[hfc_tag, block]` or `[4, #6.24([hfc_tag, block])]`)
-            if (elem0Tok == CborTokenType.UNSIGNED_INTEGER && !probe.hasCurrentTag && (outerIndef || outerKnownLen == 2L)) {
-                val tagU64 = probe.ulongValue
-                val elem1StartRel = probe.streamOffset
-                val elem1Tok =
-                    probe.nextTokenBlocking()
-                        ?: throw CborException("Truncated CardanoBlock HFC envelope", offset = probe.streamOffset)
-                if (elem1Tok == CborTokenType.END_ARRAY) {
-                    throw CborException("Unsupported unwrapped Cardano block arity: 1")
-                }
-
-                if (elem1Tok == CborTokenType.TAG && probe.tagValue == TAG24_ULONG) {
-                    // Could be `[hfc_tag, #6.24(unwrapped_block)]` OR Ouroboros BlockFetch `[4, #6.24([hfc_tag, block])]`.
-                    val outerCandidateEra = parseHfcTagEraOrNull(tagU64)
-                    if (outerCandidateEra == null && tagU64 != BLOCKFETCH_MSG_BLOCK_TAG) {
-                        parseHfcTagEraU64(tagU64)
+                    // Top-level Tag 24 (#6.24(bstr .cbor block_or_hfc_block))
+                    if (firstTok == CborTokenType.TAG && probe.tagValue == TAG24_ULONG) {
+                        val depthAfterTag = curAccumulatedDepth + 1
+                        KeepRaw.reduceNestingDepth(probeBase, depthAfterTag)
+                        unwrappedEnvelopes++
+                        if (unwrappedEnvelopes > MAX_BLOCK_TAG24_ENVELOPES) {
+                            throw CborException(
+                                "Maximum nested CBOR Tag 24 (#6.24) block envelopes ($MAX_BLOCK_TAG24_ENVELOPES) exceeded",
+                            )
+                        }
+                        val chunked =
+                            readTag24BlockEnvelopeFromParser(
+                                outerParser = probe,
+                                curSource = curSource,
+                                baseOffset = curOffset,
+                                curExpectedEra = curExpectedEra,
+                                requireOuterEndArray = false,
+                                requireFullInput = curRequireFullInput,
+                                consumedOut = curConsumedOut,
+                                setSlice = { s, o, l ->
+                                    nextSource = s
+                                    nextOffset = o
+                                    nextLength = l
+                                },
+                            )
+                        if (chunked) {
+                            sawChunkedTag24 = true
+                        }
+                        nextDepth = depthAfterTag
+                        return@withBorrowedSourceParser null
                     }
-                    return@withBorrowedSourceParser unwrapTag24AndDecodeBlock(
-                        outerParser = probe,
-                        source = source,
-                        baseOffset = offset,
-                        outerTagEraOrNull = outerCandidateEra,
-                        expectedEra = expectedEra,
-                        explicitConfig = explicitConfig,
-                        depthAfterTag = accumulatedDepth + probe.nestingDepth + 1,
-                        requireOuterEndArray = true,
-                        requireFullInput = requireFullInput,
-                        consumedOut = consumedOut,
-                    )
+
+                    val outerTag = consumeOptionalSingleTag(probe, firstTok, "CardanoBlock")
+                    if (outerTag != null) {
+                        throw CborException("Unexpected CBOR tag #$outerTag on CardanoBlock")
+                    }
+                    if (probe.currentToken != CborTokenType.START_ARRAY) {
+                        throw CborException("CardanoBlock expected CBOR array, got ${probe.currentToken}")
+                    }
+                    val outerIndef = probe.isCurrentIndefinite
+                    val outerKnownLen = probe.currentLength
+
+                    val elem0Tok =
+                        probe.nextTokenBlocking()
+                            ?: throw CborException("Truncated CardanoBlock array", offset = probe.streamOffset)
+                    if (elem0Tok == CborTokenType.END_ARRAY) {
+                        throw CborException("CardanoBlock array must not be empty")
+                    }
+
+                    // Case 1: 2-element envelope starting with untagged integer (`[hfc_tag, block]` or `[4, #6.24([hfc_tag, block])]`)
+                    if (elem0Tok == CborTokenType.UNSIGNED_INTEGER && !probe.hasCurrentTag && (outerIndef || outerKnownLen == 2L)) {
+                        val tagU64 = probe.ulongValue
+                        val elem1StartRel = probe.streamOffset
+                        val elem1Tok =
+                            probe.nextTokenBlocking()
+                                ?: throw CborException("Truncated CardanoBlock HFC envelope", offset = probe.streamOffset)
+                        if (elem1Tok == CborTokenType.END_ARRAY) {
+                            throw CborException("Unsupported unwrapped Cardano block arity: 1")
+                        }
+
+                        if (elem1Tok == CborTokenType.TAG && probe.tagValue == TAG24_ULONG) {
+                            // Could be `[hfc_tag, #6.24(unwrapped_block)]` OR Ouroboros BlockFetch `[4, #6.24([hfc_tag, block])]`.
+                            val outerCandidateEra = parseHfcTagEraOrNull(tagU64)
+                            if (outerCandidateEra == null && tagU64 != BLOCKFETCH_MSG_BLOCK_TAG) {
+                                parseHfcTagEraU64(tagU64)
+                            }
+                            val depthAfterTag = curAccumulatedDepth + probe.nestingDepth + 1
+                            KeepRaw.reduceNestingDepth(probeBase, depthAfterTag)
+                            unwrappedEnvelopes++
+                            if (unwrappedEnvelopes > MAX_BLOCK_TAG24_ENVELOPES) {
+                                throw CborException(
+                                    "Maximum nested CBOR Tag 24 (#6.24) block envelopes ($MAX_BLOCK_TAG24_ENVELOPES) exceeded",
+                                )
+                            }
+                            val chunked =
+                                readTag24BlockEnvelopeFromParser(
+                                    outerParser = probe,
+                                    curSource = curSource,
+                                    baseOffset = curOffset,
+                                    curExpectedEra = curExpectedEra,
+                                    requireOuterEndArray = true,
+                                    requireFullInput = curRequireFullInput,
+                                    consumedOut = curConsumedOut,
+                                    setSlice = { s, o, l ->
+                                        nextSource = s
+                                        nextOffset = o
+                                        nextLength = l
+                                    },
+                                )
+                            if (chunked) {
+                                sawChunkedTag24 = true
+                            }
+                            nextDepth = depthAfterTag
+                            outerTagEraFromWrapper = outerCandidateEra
+                            hasOuterHfcWrapper = true
+                            return@withBorrowedSourceParser null
+                        }
+
+                        // `[hfc_tag, unwrapped_block]` (or >2-element array whose elem0 happened to be uint, which fails below)
+                        val tagEra = parseHfcTagEraU64(tagU64)
+                        if (tagEra == CardanoEra.BYRON) {
+                            throw CborException("Byron blocks are not supported by CardanoTransactionReader")
+                        }
+                        if (curExpectedEra != null && tagEra != curExpectedEra) {
+                            throw CborException("Expected $curExpectedEra HFC block wrapper, got $tagEra")
+                        }
+                        if (sawChunkedTag24 && tagEra.requireDefiniteTag24Bytes) {
+                            throw CborException("$tagEra embedded CBOR (#6.24) requires a definite-length byte string")
+                        }
+
+                        val targetBase = explicitConfig ?: tagEra.readerDecoderConfig
+                        if (targetBase === probeBase) {
+                            // Stream inner unwrapped block directly on `probe` in the same pass!
+                            val txs =
+                                streamUnwrappedBlockAtCurrentToken(
+                                    parser = probe,
+                                    source = curSource,
+                                    baseOffset = curOffset,
+                                    era = tagEra,
+                                    effectiveConfig = probeConfig,
+                                )
+                            val endOuter = probe.nextTokenBlocking()
+                            if (endOuter != CborTokenType.END_ARRAY) {
+                                throw CborException("CardanoBlock HFC wrapper expected 2 elements, got extra token $endOuter")
+                            }
+                            if (curRequireFullInput) {
+                                requireNoTrailingTokens(probe, "CardanoBlock")
+                            }
+                            curConsumedOut?.bytesConsumed = probe.streamOffset
+                            return@withBorrowedSourceParser txs
+                        } else {
+                            // Re-anchor a zero-copy parser on elem1..end using the detected era's decoder config
+                            probe.skipChildrenBlocking()
+                            val elem1EndRel = probe.streamOffset
+                            val endOuter = probe.nextTokenBlocking()
+                            if (endOuter != CborTokenType.END_ARRAY) {
+                                throw CborException("CardanoBlock HFC wrapper expected 2 elements, got extra token $endOuter")
+                            }
+                            if (curRequireFullInput) {
+                                requireNoTrailingTokens(probe, "CardanoBlock")
+                            }
+                            curConsumedOut?.bytesConsumed = probe.streamOffset
+                            val innerConfig = KeepRaw.reduceNestingDepth(targetBase, curAccumulatedDepth + 1)
+                            return@withBorrowedSourceParser withBorrowedSourceParser(
+                                curSource,
+                                curOffset + elem1StartRel,
+                                elem1EndRel - elem1StartRel,
+                                innerConfig,
+                            ) { innerParser ->
+                                innerParser.nextTokenBlocking()
+                                    ?: throw CborException("Empty unwrapped CardanoBlock", offset = elem1StartRel)
+                                val txs =
+                                    streamUnwrappedBlockAtCurrentToken(
+                                        parser = innerParser,
+                                        source = curSource,
+                                        baseOffset = curOffset + elem1StartRel,
+                                        era = tagEra,
+                                        effectiveConfig = innerConfig,
+                                    )
+                                requireNoTrailingTokens(innerParser, "CardanoBlock")
+                                txs
+                            }
+                        }
+                    }
+
+                    // Case 2: Unwrapped block `[header, ...]`
+                    val resolvedEra =
+                        curExpectedEra
+                            ?: inferUnwrappedBlockEra(curSource, curOffset, curLength, outerIndef, outerKnownLen, probeConfig)
+                    if (sawChunkedTag24 && resolvedEra.requireDefiniteTag24Bytes) {
+                        throw CborException("$resolvedEra embedded CBOR (#6.24) requires a definite-length byte string")
+                    }
+                    val targetBase = explicitConfig ?: resolvedEra.readerDecoderConfig
+                    if (targetBase === probeBase) {
+                        val txs =
+                            streamUnwrappedBlockFromOpenArray(
+                                parser = probe,
+                                source = curSource,
+                                baseOffset = curOffset,
+                                era = resolvedEra,
+                                effectiveConfig = probeConfig,
+                                outerIndef = outerIndef,
+                                outerKnownLen = outerKnownLen,
+                            )
+                        if (curRequireFullInput) {
+                            requireNoTrailingTokens(probe, "$resolvedEra Block")
+                        }
+                        curConsumedOut?.bytesConsumed = probe.streamOffset
+                        txs
+                    } else {
+                        val effectiveConfig = KeepRaw.reduceNestingDepth(targetBase, curAccumulatedDepth)
+                        withBorrowedSourceParser(curSource, curOffset, curLength, effectiveConfig) { parser ->
+                            val tok = parser.nextTokenBlocking() ?: throw CborException("Empty $resolvedEra Block")
+                            if (tok != CborTokenType.START_ARRAY) {
+                                throw CborException("$resolvedEra Block expected CBOR array, got $tok")
+                            }
+                            val indef = parser.isCurrentIndefinite
+                            val knownLen = parser.currentLength
+                            parser.nextTokenBlocking() ?: throw CborException("Truncated $resolvedEra Block")
+                            val txs =
+                                streamUnwrappedBlockFromOpenArray(
+                                    parser = parser,
+                                    source = curSource,
+                                    baseOffset = curOffset,
+                                    era = resolvedEra,
+                                    effectiveConfig = effectiveConfig,
+                                    outerIndef = indef,
+                                    outerKnownLen = knownLen,
+                                )
+                            if (curRequireFullInput) {
+                                requireNoTrailingTokens(parser, "$resolvedEra Block")
+                            }
+                            curConsumedOut?.bytesConsumed = parser.streamOffset
+                            txs
+                        }
+                    }
                 }
 
-                // `[hfc_tag, unwrapped_block]` (or >2-element array whose elem0 happened to be uint, which fails below)
-                val tagEra = parseHfcTagEraU64(tagU64)
-                if (tagEra == CardanoEra.BYRON) {
+            if (decoded != null) {
+                return decoded
+            }
+
+            curSource = nextSource
+            curOffset = nextOffset
+            curLength = nextLength
+            curAccumulatedDepth = nextDepth
+            curRequireFullInput = true
+            curConsumedOut = null
+
+            if (hasOuterHfcWrapper && !peekSliceIsHfcEnvelope(curSource, curOffset, curLength)) {
+                val outerEra =
+                    outerTagEraFromWrapper
+                        ?: throw CborException("Unknown Cardano HFC block tag in Tag 24 envelope")
+                if (outerEra == CardanoEra.BYRON) {
                     throw CborException("Byron blocks are not supported by CardanoTransactionReader")
                 }
-                if (expectedEra != null && tagEra != expectedEra) {
-                    throw CborException("Expected $expectedEra HFC block wrapper, got $tagEra")
+                if (curExpectedEra != null && outerEra != curExpectedEra) {
+                    throw CborException("Expected $curExpectedEra HFC block wrapper, got $outerEra")
                 }
-
-                val targetBase = explicitConfig ?: tagEra.readerDecoderConfig
-                if (targetBase === probeBase) {
-                    // Stream inner unwrapped block directly on `probe` in the same pass!
-                    val txs =
-                        streamUnwrappedBlockAtCurrentToken(
-                            parser = probe,
-                            source = source,
-                            baseOffset = offset,
-                            era = tagEra,
-                            effectiveConfig = probeConfig,
-                        )
-                    val endOuter = probe.nextTokenBlocking()
-                    if (endOuter != CborTokenType.END_ARRAY) {
-                        throw CborException("CardanoBlock HFC wrapper expected 2 elements, got extra token $endOuter")
-                    }
-                    if (requireFullInput) {
-                        requireNoTrailingTokens(probe, "CardanoBlock")
-                    }
-                    consumedOut?.bytesConsumed = probe.streamOffset
-                    return@withBorrowedSourceParser txs
-                } else {
-                    // Re-anchor a zero-copy parser on elem1..end using the detected era's decoder config
-                    probe.skipChildrenBlocking()
-                    val elem1EndRel = probe.streamOffset
-                    val endOuter = probe.nextTokenBlocking()
-                    if (endOuter != CborTokenType.END_ARRAY) {
-                        throw CborException("CardanoBlock HFC wrapper expected 2 elements, got extra token $endOuter")
-                    }
-                    if (requireFullInput) {
-                        requireNoTrailingTokens(probe, "CardanoBlock")
-                    }
-                    consumedOut?.bytesConsumed = probe.streamOffset
-                    val innerConfig = KeepRaw.reduceNestingDepth(targetBase, accumulatedDepth + 1)
-                    return@withBorrowedSourceParser withBorrowedSourceParser(
-                        source,
-                        offset + elem1StartRel,
-                        elem1EndRel - elem1StartRel,
-                        innerConfig,
-                    ) { innerParser ->
-                        innerParser.nextTokenBlocking()
-                            ?: throw CborException("Empty unwrapped CardanoBlock", offset = elem1StartRel)
-                        val txs =
-                            streamUnwrappedBlockAtCurrentToken(
-                                parser = innerParser,
-                                source = source,
-                                baseOffset = offset + elem1StartRel,
-                                era = tagEra,
-                                effectiveConfig = innerConfig,
-                            )
-                        requireNoTrailingTokens(innerParser, "CardanoBlock")
-                        txs
-                    }
+                if (sawChunkedTag24 && outerEra.requireDefiniteTag24Bytes) {
+                    throw CborException("$outerEra embedded CBOR (#6.24) requires a definite-length byte string")
                 }
-            }
-
-            // Case 2: Unwrapped block `[header, ...]`
-            val resolvedEra =
-                expectedEra
-                    ?: inferUnwrappedBlockEra(source, offset, length, outerIndef, outerKnownLen, probeConfig)
-            val targetBase = explicitConfig ?: resolvedEra.readerDecoderConfig
-            if (targetBase === probeBase) {
-                val txs =
-                    streamUnwrappedBlockFromOpenArray(
-                        parser = probe,
-                        source = source,
-                        baseOffset = offset,
-                        era = resolvedEra,
-                        effectiveConfig = probeConfig,
-                        outerIndef = outerIndef,
-                        outerKnownLen = outerKnownLen,
-                    )
-                if (requireFullInput) {
-                    requireNoTrailingTokens(probe, "$resolvedEra Block")
-                }
-                consumedOut?.bytesConsumed = probe.streamOffset
-                txs
-            } else {
-                val effectiveConfig = KeepRaw.reduceNestingDepth(targetBase, accumulatedDepth)
-                withBorrowedSourceParser(source, offset, length, effectiveConfig) { parser ->
-                    val tok = parser.nextTokenBlocking() ?: throw CborException("Empty $resolvedEra Block")
-                    if (tok != CborTokenType.START_ARRAY) {
-                        throw CborException("$resolvedEra Block expected CBOR array, got $tok")
-                    }
-                    val indef = parser.isCurrentIndefinite
-                    val knownLen = parser.currentLength
-                    parser.nextTokenBlocking() ?: throw CborException("Truncated $resolvedEra Block")
-                    val txs =
-                        streamUnwrappedBlockFromOpenArray(
-                            parser = parser,
-                            source = source,
-                            baseOffset = offset,
-                            era = resolvedEra,
-                            effectiveConfig = effectiveConfig,
-                            outerIndef = indef,
-                            outerKnownLen = knownLen,
-                        )
-                    if (requireFullInput) {
-                        requireNoTrailingTokens(parser, "$resolvedEra Block")
-                    }
-                    consumedOut?.bytesConsumed = parser.streamOffset
-                    txs
-                }
+                curExpectedEra = outerEra
             }
         }
     }
 
-    private fun unwrapTag24AndDecodeBlock(
+    private inline fun readTag24BlockEnvelopeFromParser(
         outerParser: CborParser,
-        source: CardanoByteSource,
+        curSource: CardanoByteSource,
         baseOffset: Long,
-        outerTagEraOrNull: CardanoEra?,
-        expectedEra: CardanoEra?,
-        explicitConfig: CborDecoderConfig?,
-        depthAfterTag: Int,
+        curExpectedEra: CardanoEra?,
         requireOuterEndArray: Boolean,
         requireFullInput: Boolean,
         consumedOut: ConsumedHolder?,
-    ): List<CardanoTransaction> {
+        setSlice: (CardanoByteSource, Long, Long) -> Unit,
+    ): Boolean {
         val bodyTok =
             outerParser.nextTokenBlocking()
                 ?: throw CborException("Truncated CBOR Tag 24 (#6.24) block payload", offset = outerParser.streamOffset)
@@ -467,6 +548,7 @@ internal object CardanoStreamDecoders {
         }
         val maxDocBytes = outerParser.config.streamConstraints.maxDocumentBytes
 
+        val chunked: Boolean
         if (bodyTok == CborTokenType.BYTE_STRING) {
             val innerLenLong = outerParser.currentLength
             if (innerLenLong > maxDocBytes) {
@@ -478,105 +560,39 @@ internal object CardanoStreamDecoders {
             val innerOffset = baseOffset + outerParser.streamOffset
             // Zero-allocation skip over the definite byte-string payload on outerParser!
             outerParser.skipChildrenBlocking()
-            if (requireOuterEndArray) {
-                val endTok = outerParser.nextTokenBlocking()
-                if (endTok != CborTokenType.END_ARRAY) {
-                    throw CborException("Expected closing END_ARRAY after Tag 24 block payload, got $endTok")
-                }
-            }
-            if (requireFullInput) {
-                requireNoTrailingTokens(outerParser, "CardanoBlock")
-            }
-            consumedOut?.bytesConsumed = outerParser.streamOffset
-
-            val innerStartsWithHfc = peekSliceIsHfcEnvelope(source, innerOffset, innerLenLong)
-            val effectiveExpectedEra =
-                if (innerStartsWithHfc) {
-                    expectedEra
-                } else {
-                    val outerEra =
-                        outerTagEraOrNull
-                            ?: throw CborException("Unknown Cardano HFC block tag in Tag 24 envelope")
-                    if (outerEra == CardanoEra.BYRON) {
-                        throw CborException("Byron blocks are not supported by CardanoTransactionReader")
-                    }
-                    if (expectedEra != null && outerEra != expectedEra) {
-                        throw CborException("Expected $expectedEra HFC block wrapper, got $outerEra")
-                    }
-                    outerEra
-                }
-            return decodeBlockSlice(
-                source = source,
-                offset = innerOffset,
-                length = innerLenLong,
-                expectedEra = effectiveExpectedEra,
-                explicitConfig = explicitConfig,
-                accumulatedDepth = depthAfterTag,
-                requireFullInput = true,
-                consumedOut = null,
-            )
+            setSlice(curSource, innerOffset, innerLenLong)
+            chunked = false
         } else {
+            if (curExpectedEra?.requireDefiniteTag24Bytes == true || !outerParser.config.allowIndefiniteLength) {
+                throw CborException(
+                    if (!outerParser.config.allowIndefiniteLength) {
+                        "Indefinite-length CBOR Tag 24 (#6.24) byte string is not allowed when allowIndefiniteLength=false"
+                    } else {
+                        "$curExpectedEra embedded CBOR (#6.24) requires a definite-length byte string"
+                    },
+                )
+            }
             val innerBytes = outerParser.readBytesBlocking()
             if (innerBytes.size.toLong() > maxDocBytes) {
                 throw CborException(
                     "Embedded CBOR Tag 24 payload length (${innerBytes.size} bytes) exceeds maxDocumentBytes ($maxDocBytes)",
                 )
             }
-            if (requireOuterEndArray) {
-                val endTok = outerParser.nextTokenBlocking()
-                if (endTok != CborTokenType.END_ARRAY) {
-                    throw CborException("Expected closing END_ARRAY after Tag 24 block payload, got $endTok")
-                }
-            }
-            if (requireFullInput) {
-                requireNoTrailingTokens(outerParser, "CardanoBlock")
-            }
-            consumedOut?.bytesConsumed = outerParser.streamOffset
-
-            val innerSource = CardanoByteSource(array = innerBytes, buffer = null)
-            val innerHfcEra = peekSliceHfcEraOrNull(innerSource, 0L, innerBytes.size.toLong())
-            val resolvedOuterEra =
-                if (innerHfcEra != null) {
-                    innerHfcEra
-                } else {
-                    outerTagEraOrNull
-                        ?: throw CborException("Unknown Cardano HFC block tag in Tag 24 envelope")
-                }
-            if (resolvedOuterEra == CardanoEra.BYRON) {
-                throw CborException("Byron blocks are not supported by CardanoTransactionReader")
-            }
-            if (expectedEra?.requireDefiniteTag24Bytes == true ||
-                resolvedOuterEra.requireDefiniteTag24Bytes ||
-                explicitConfig?.allowIndefiniteLength == false
-            ) {
-                throw CborException(
-                    if (explicitConfig?.allowIndefiniteLength == false) {
-                        "Indefinite-length CBOR Tag 24 (#6.24) byte string is not allowed when allowIndefiniteLength=false"
-                    } else {
-                        "${if (expectedEra?.requireDefiniteTag24Bytes == true) expectedEra else resolvedOuterEra} embedded CBOR (#6.24) requires a definite-length byte string"
-                    },
-                )
-            }
-            val effectiveExpectedEra =
-                if (innerHfcEra != null) {
-                    expectedEra
-                } else {
-                    if (expectedEra != null && resolvedOuterEra != expectedEra) {
-                        throw CborException("Expected $expectedEra HFC block wrapper, got $resolvedOuterEra")
-                    }
-                    resolvedOuterEra
-                }
-            return decodeBlockSlice(
-                source = innerSource,
-                offset = 0L,
-                length = innerBytes.size.toLong(),
-                expectedEra = effectiveExpectedEra,
-                explicitConfig = explicitConfig,
-                accumulatedDepth = depthAfterTag,
-                requireFullInput = true,
-                consumedOut = null,
-            )
+            setSlice(CardanoByteSource(array = innerBytes, buffer = null), 0L, innerBytes.size.toLong())
+            chunked = true
         }
+
+        if (requireOuterEndArray) {
+            val endTok = outerParser.nextTokenBlocking()
+            if (endTok != CborTokenType.END_ARRAY) {
+                throw CborException("Expected closing END_ARRAY after Tag 24 block payload, got $endTok")
+            }
+        }
+        if (requireFullInput) {
+            requireNoTrailingTokens(outerParser, "CardanoBlock")
+        }
+        consumedOut?.bytesConsumed = outerParser.streamOffset
+        return chunked
     }
 
     private fun streamUnwrappedBlockAtCurrentToken(
