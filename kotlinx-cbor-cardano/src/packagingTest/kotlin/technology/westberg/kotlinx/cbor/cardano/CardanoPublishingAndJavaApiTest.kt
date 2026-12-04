@@ -237,6 +237,14 @@ class CardanoPublishingAndJavaApiTest {
                     .filter { it.startsWith("technology/westberg/kotlinx/cbor/cardano/ouroboros/") }
                     .toList()
             assertTrue(ouroborosEntries.isEmpty(), "Cardano main JAR must not contain ouroboros mux classes: $ouroborosEntries")
+            val sampleEntries =
+                jar
+                    .entries()
+                    .asSequence()
+                    .map { it.name }
+                    .filter { it.contains("/samples/") }
+                    .toList()
+            assertTrue(sampleEntries.isEmpty(), "Cardano main JAR must not contain sample classes: $sampleEntries")
         }
     }
 

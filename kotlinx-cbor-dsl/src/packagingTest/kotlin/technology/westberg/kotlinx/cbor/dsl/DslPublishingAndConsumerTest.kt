@@ -170,6 +170,7 @@ class DslPublishingAndConsumerTest {
             for (entry in jar.entries()) {
                 assertFalse(entry.name.contains("cardano"), "DSL JAR must not contain cardano entries: ${entry.name}")
                 assertFalse(entry.name.contains("TrustedSlice"), "DSL JAR must not contain TrustedSlice: ${entry.name}")
+                assertFalse(entry.name.contains("/samples/"), "DSL JAR must not contain sample classes: ${entry.name}")
                 if (entry.name.endsWith(".class") && entry.name != "module-info.class") {
                     assertTrue(
                         entry.name.startsWith("technology/westberg/kotlinx/cbor/dsl/"),
