@@ -2,7 +2,9 @@ package technology.westberg.kotlinx.cbor
 
 import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer
 import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
+import technology.westberg.kotlinx.cbor.model.AdditionalInfo
 import technology.westberg.kotlinx.cbor.model.CborArray
+import technology.westberg.kotlinx.cbor.model.CborBignum
 import technology.westberg.kotlinx.cbor.model.CborByteString
 import technology.westberg.kotlinx.cbor.model.CborDataItem
 import technology.westberg.kotlinx.cbor.model.CborEmbedded
@@ -15,11 +17,13 @@ import technology.westberg.kotlinx.cbor.model.CborTag
 import technology.westberg.kotlinx.cbor.model.CborTextString
 import technology.westberg.kotlinx.cbor.model.lockRawSlice
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import java.io.ByteArrayOutputStream
 import java.lang.foreign.Arena
+import java.math.BigInteger
 import java.util.IdentityHashMap
 import kotlin.system.measureNanoTime
 import kotlin.test.assertContentEquals
@@ -1062,18 +1066,140 @@ class DirectSegmentEncodingTest {
             }.toByteArray()
         assertContentEquals(deepStream, deepDirect)
 
-        // 3. Guardrail: all methods in CborDirectEncoder must stay below 4,000 bytes of bytecode for C2 inlining
-        val classStream =
-            checkNotNull(Cbor::class.java.getResourceAsStream("/technology/westberg/kotlinx/cbor/CborDirectEncoder.class")) {
-                "Could not locate CborDirectEncoder.class"
-            }
-        val classBytes = classStream.use { it.readBytes() }
-        val maxMethodCodeLen = maxCodeAttributeLength(classBytes)
-        assertTrue(
-            maxMethodCodeLen in 1 until 4000,
-            "Expected all CborDirectEncoder methods < 4,000 B of bytecode, max was $maxMethodCodeLen B",
-        )
+        // 3. Guardrail: all methods in CborDirectEncoder and CborModelBufferEncoder must stay below 4,000 bytes of bytecode
+        for (resourcePath in listOf(
+            "/technology/westberg/kotlinx/cbor/CborDirectEncoder.class",
+            "/technology/westberg/kotlinx/cbor/model/CborModelBufferEncoder.class",
+        )) {
+            val classStream =
+                checkNotNull(Cbor::class.java.getResourceAsStream(resourcePath)) {
+                    "Could not locate $resourcePath"
+                }
+            val classBytes = classStream.use { it.readBytes() }
+            val maxMethodCodeLen = maxCodeAttributeLength(classBytes)
+            assertTrue(
+                maxMethodCodeLen in 1 until 4000,
+                "Expected all methods in $resourcePath < 4,000 B of bytecode, max was $maxMethodCodeLen B",
+            )
+        }
     }
+
+    @Test
+    fun `CborDataItem encodeCbor and writeDefiniteHeader preserve caller LongByteBuffer limit on overflow and handle 20000-deep trees`(): Unit =
+        runBlocking {
+            val items =
+                listOf<CborDataItem>(
+                    CborInteger(1_000_000L, tag = CborTag(1uL)),
+                    CborBignum.encode(BigInteger.ONE.shiftLeft(80).add(BigInteger.valueOf(9L))),
+                    CborSimpleValue.TRUE,
+                    CborFloat(3.25),
+                    CborByteString(byteArrayOf(1, 2, 3, 4, 5)),
+                    CborTextString("hello-🚀-日本語"),
+                    CborByteString(
+                        chunked = true,
+                        chunks = mutableListOf(CborByteString(byteArrayOf(1, 2)), CborByteString(byteArrayOf(3, 4, 5))),
+                    ),
+                    CborTextString(
+                        chunked = true,
+                        chunks = mutableListOf(CborTextString("hel"), CborTextString("lo")),
+                    ),
+                    CborArray(
+                        mutableListOf<CborDataItem>(
+                            CborInteger(1),
+                            CborTextString("nested"),
+                            CborByteString(byteArrayOf(9, 8, 7)),
+                        ),
+                    ),
+                    CborMap(
+                        linkedMapOf<CborDataItem, CborDataItem>(
+                            CborTextString("k1") to CborArray(mutableListOf(CborInteger(10), CborInteger(20))),
+                            CborTextString("k2") to CborTextString("val"),
+                        ),
+                    ),
+                    CborArray(
+                        chunked = true,
+                        chunkWriterFlow =
+                            flow {
+                                emit(CborInteger(1))
+                                emit(CborTextString("overflow-inside-flow"))
+                            },
+                    ),
+                )
+
+            val backing = ByteArray(256)
+            val startPos = 6L
+            for (item in items) {
+                val fullBytes = item.encodeCbor(null).toByteArray()
+                assertTrue(fullBytes.isNotEmpty())
+                for (avail in 0 until fullBytes.size) {
+                    backing.fill(0x55)
+                    val buf = LongByteBuffer.wrap(backing)
+                    val customLimit = startPos + avail.toLong()
+                    buf.position = startPos
+                    buf.limit = customLimit
+                    assertTrue(customLimit < buf.capacity)
+
+                    assertFailsWith<CborException>("Expected CborException for ${item::class.simpleName} at avail=$avail/${fullBytes.size}") {
+                        item.encodeCbor(buf)
+                    }
+                    assertEquals(customLimit, buf.limit, "encodeCbor reset caller limit for ${item::class.simpleName} at avail=$avail")
+                    assertEquals(startPos, buf.position, "encodeCbor did not preserve start position for ${item::class.simpleName} at avail=$avail")
+                }
+
+                // Exact-limit fit succeeds and flips [0..startPos+fullBytes.size) without touching bytes past customLimit
+                backing.fill(0x55)
+                val exactBuf = LongByteBuffer.wrap(backing)
+                val exactLimit = startPos + fullBytes.size.toLong()
+                exactBuf.position = startPos
+                exactBuf.limit = exactLimit
+                val flipped = item.encodeCbor(exactBuf)
+                assertEquals(0L, flipped.position)
+                assertEquals(exactLimit, flipped.limit)
+                assertContentEquals(fullBytes, backing.copyOfRange(startPos.toInt(), exactLimit.toInt()))
+                assertEquals(0x55.toByte(), backing[exactLimit.toInt()])
+            }
+
+            // CborTag.encodeCbor custom limit preservation on overflow
+            val tagChain = CborTag(55799uL, CborTag(1uL))
+            val tagBytes = tagChain.encodeCbor(null).toByteArray()
+            for (avail in 0 until tagBytes.size) {
+                val buf = LongByteBuffer.allocate(64L)
+                val customLimit = 4L + avail.toLong()
+                buf.position = 4L
+                buf.limit = customLimit
+                assertFailsWith<CborException> {
+                    tagChain.encodeCbor(buf)
+                }
+                assertEquals(customLimit, buf.limit)
+                assertEquals(4L, buf.position)
+            }
+
+            // Internal CborDataItem.writeDefiniteHeader preserves custom limit < capacity on overflow
+            val headerOwner = CborInteger(100_000L)
+            val hdrBuf = LongByteBuffer.allocate(64L)
+            hdrBuf.position = 3L
+            hdrBuf.limit = 6L // only 3 bytes available, FOUR_BYTES needs 5 bytes
+            assertFailsWith<CborException> {
+                headerOwner.writeDefiniteHeader(hdrBuf, 100_000uL, AdditionalInfo.FOUR_BYTES)
+            }
+            assertEquals(6L, hdrBuf.limit)
+            assertEquals(3L, hdrBuf.position)
+
+            // 20,000-deep CborArray and CborMap encode via CborDataItem.encodeCbor iteratively without StackOverflowError
+            val depth = 20_000
+            var deepArr: CborDataItem = CborByteString(byteArrayOf(0x2a))
+            var deepMap: CborDataItem = CborTextString("leaf")
+            repeat(depth) {
+                deepArr = CborArray(mutableListOf(deepArr))
+                deepMap = CborMap(linkedMapOf(CborInteger(1L) to deepMap))
+            }
+            val deepArrEncoded = deepArr.encodeCbor(null).toByteArray()
+            assertContentEquals(Cbor.DEFAULT.encodeToByteArray(deepArr), deepArrEncoded)
+
+            val preallocMapBuf = LongByteBuffer.wrap(ByteArray(depth * 2 + 16))
+            val deepMapEncoded = deepMap.encodeCbor(preallocMapBuf).toByteArray()
+            assertContentEquals(Cbor.DEFAULT.encodeToByteArray(deepMap), deepMapEncoded)
+        }
 
     private fun maxCodeAttributeLength(classBytes: ByteArray): Int {
         val buf = java.nio.ByteBuffer.wrap(classBytes)

@@ -11,6 +11,7 @@ import technology.westberg.kotlinx.cbor.model.CborSimpleValueType
 import technology.westberg.kotlinx.cbor.model.CborTextString
 import technology.westberg.kotlinx.cbor.model.MAX_CONTAINER_PATH_CHARS
 import technology.westberg.kotlinx.cbor.model.MAX_CONTAINER_PATH_DEPTH
+import technology.westberg.kotlinx.cbor.model.MultiSlabSlice
 import technology.westberg.kotlinx.cbor.model.isRawSliceLocked
 import technology.westberg.kotlinx.cbor.model.previewCborItem
 import technology.westberg.kotlinx.cbor.model.simpleIdentifierOrNull
@@ -298,24 +299,46 @@ internal class CanonicalKeyScratch private constructor() {
                                 return
                             }
                         }
-                        val encoded = key.cbor
-                        if (encoded != null) {
-                            val hdrOff = definitePayloadOffsetInSegment(encoded, "Invalid text string header")
-                            val pLenLong = encoded.byteSize() - hdrOff
-                            if (pLenLong <= Int.MAX_VALUE - 9) {
-                                val pLen = pLenLong.toInt()
-                                val kStart = ensureHeadroom(9 + pLen)
-                                val p = writeCborHeaderToArray(buf, kStart, 3, pLenLong)
-                                if (pLen > 0) {
-                                    MemorySegment.copy(encoded, ValueLayout.JAVA_BYTE, hdrOff, buf, p, pLen)
+                        when (val wire = key.rawWireOrNull()) {
+                            is MemorySegment -> {
+                                val baseOff = key.rawWireOffset().toLong()
+                                val wireLen = key.rawWireLength().let { if (it >= 0) it.toLong() else wire.byteSize() }
+                                val hdrOff = definitePayloadOffsetInWireSegment(wire, baseOff, wireLen, "Invalid text string header")
+                                val pLenLong = wireLen - hdrOff
+                                if (pLenLong <= Int.MAX_VALUE - 9) {
+                                    val pLen = pLenLong.toInt()
+                                    val kStart = ensureHeadroom(9 + pLen)
+                                    val p = writeCborHeaderToArray(buf, kStart, 3, pLenLong)
+                                    if (pLen > 0) {
+                                        MemorySegment.copy(wire, ValueLayout.JAVA_BYTE, baseOff + hdrOff, buf, p, pLen)
+                                    }
+                                    val endPos = p + pLen
+                                    byteWatermark = endPos
+                                    starts[slot] = kStart
+                                    ends[slot] = endPos
+                                    order[slot] = slot
+                                    values[slot] = value
+                                    return
                                 }
-                                val endPos = p + pLen
-                                byteWatermark = endPos
-                                starts[slot] = kStart
-                                ends[slot] = endPos
-                                order[slot] = slot
-                                values[slot] = value
-                                return
+                            }
+                            is MultiSlabSlice -> {
+                                val hdrOff = definitePayloadOffsetInMultiSlab(wire, "Invalid text string header")
+                                val pLenLong = wire.byteLength - hdrOff
+                                if (pLenLong <= Int.MAX_VALUE - 9) {
+                                    val pLen = pLenLong.toInt()
+                                    val kStart = ensureHeadroom(9 + pLen)
+                                    val p = writeCborHeaderToArray(buf, kStart, 3, pLenLong)
+                                    if (pLen > 0) {
+                                        copyMultiSlabPayloadToArray(wire, hdrOff, buf, p, pLen)
+                                    }
+                                    val endPos = p + pLen
+                                    byteWatermark = endPos
+                                    starts[slot] = kStart
+                                    ends[slot] = endPos
+                                    order[slot] = slot
+                                    values[slot] = value
+                                    return
+                                }
                             }
                         }
                         val text = key.value
@@ -353,33 +376,84 @@ internal class CanonicalKeyScratch private constructor() {
                             }
                         }
                         val cached = key.cachedBufferOrNull()
-                        val srcSeg: MemorySegment
-                        val srcOff: Long
-                        val pLenLong: Long
                         if (cached != null) {
-                            srcSeg = cached.internalSegment()
-                            srcOff = 0L
-                            pLenLong = cached.limit
-                        } else {
-                            val encoded = key.cbor!!
-                            srcOff = definitePayloadOffsetInSegment(encoded, "Invalid byte string header")
-                            srcSeg = encoded
-                            pLenLong = encoded.byteSize() - srcOff
-                        }
-                        if (pLenLong <= Int.MAX_VALUE - 9) {
-                            val pLen = pLenLong.toInt()
-                            val kStart = ensureHeadroom(9 + pLen)
-                            val p = writeCborHeaderToArray(buf, kStart, 2, pLenLong)
-                            if (pLen > 0) {
-                                MemorySegment.copy(srcSeg, ValueLayout.JAVA_BYTE, srcOff, buf, p, pLen)
+                            val pLenLong = cached.limit
+                            if (pLenLong <= Int.MAX_VALUE - 9) {
+                                val pLen = pLenLong.toInt()
+                                val kStart = ensureHeadroom(9 + pLen)
+                                val p = writeCborHeaderToArray(buf, kStart, 2, pLenLong)
+                                if (pLen > 0) {
+                                    MemorySegment.copy(cached.internalSegment(), ValueLayout.JAVA_BYTE, 0L, buf, p, pLen)
+                                }
+                                val endPos = p + pLen
+                                byteWatermark = endPos
+                                starts[slot] = kStart
+                                ends[slot] = endPos
+                                order[slot] = slot
+                                values[slot] = value
+                                return
                             }
-                            val endPos = p + pLen
-                            byteWatermark = endPos
-                            starts[slot] = kStart
-                            ends[slot] = endPos
-                            order[slot] = slot
-                            values[slot] = value
-                            return
+                        }
+                        when (val wire = key.rawWireOrNull()) {
+                            is MemorySegment -> {
+                                val baseOff = key.rawWireOffset().toLong()
+                                val wireLen = key.rawWireLength().let { if (it >= 0) it.toLong() else wire.byteSize() }
+                                val hdrOff = definitePayloadOffsetInWireSegment(wire, baseOff, wireLen, "Invalid byte string header")
+                                val pLenLong = wireLen - hdrOff
+                                if (pLenLong <= Int.MAX_VALUE - 9) {
+                                    val pLen = pLenLong.toInt()
+                                    val kStart = ensureHeadroom(9 + pLen)
+                                    val p = writeCborHeaderToArray(buf, kStart, 2, pLenLong)
+                                    if (pLen > 0) {
+                                        MemorySegment.copy(wire, ValueLayout.JAVA_BYTE, baseOff + hdrOff, buf, p, pLen)
+                                    }
+                                    val endPos = p + pLen
+                                    byteWatermark = endPos
+                                    starts[slot] = kStart
+                                    ends[slot] = endPos
+                                    order[slot] = slot
+                                    values[slot] = value
+                                    return
+                                }
+                            }
+                            is MultiSlabSlice -> {
+                                val hdrOff = definitePayloadOffsetInMultiSlab(wire, "Invalid byte string header")
+                                val pLenLong = wire.byteLength - hdrOff
+                                if (pLenLong <= Int.MAX_VALUE - 9) {
+                                    val pLen = pLenLong.toInt()
+                                    val kStart = ensureHeadroom(9 + pLen)
+                                    val p = writeCborHeaderToArray(buf, kStart, 2, pLenLong)
+                                    if (pLen > 0) {
+                                        copyMultiSlabPayloadToArray(wire, hdrOff, buf, p, pLen)
+                                    }
+                                    val endPos = p + pLen
+                                    byteWatermark = endPos
+                                    starts[slot] = kStart
+                                    ends[slot] = endPos
+                                    order[slot] = slot
+                                    values[slot] = value
+                                    return
+                                }
+                            }
+                            else -> {
+                                val b = key.longByteBuffer
+                                val pLenLong = b.limit
+                                if (pLenLong <= Int.MAX_VALUE - 9) {
+                                    val pLen = pLenLong.toInt()
+                                    val kStart = ensureHeadroom(9 + pLen)
+                                    val p = writeCborHeaderToArray(buf, kStart, 2, pLenLong)
+                                    if (pLen > 0) {
+                                        MemorySegment.copy(b.internalSegment(), ValueLayout.JAVA_BYTE, 0L, buf, p, pLen)
+                                    }
+                                    val endPos = p + pLen
+                                    byteWatermark = endPos
+                                    starts[slot] = kStart
+                                    ends[slot] = endPos
+                                    order[slot] = slot
+                                    values[slot] = value
+                                    return
+                                }
+                            }
                         }
                     }
                 }
@@ -476,19 +550,82 @@ internal fun definitePayloadOffsetInSegment(
     errorMessage: String,
 ): Long {
     val seg = segObj as MemorySegment
-    if (seg.byteSize() == 0L) throw CborException(errorMessage)
-    val ai = seg.get(ValueLayout.JAVA_BYTE, 0L).toInt() and 0x1f
-    val off =
-        when {
-            ai < 24 -> 1L
-            ai == 24 -> 2L
-            ai == 25 -> 3L
-            ai == 26 -> 5L
-            ai == 27 -> 9L
-            else -> throw CborException(errorMessage)
-        }
-    if (seg.byteSize() < off) throw CborException(errorMessage)
+    return definitePayloadOffsetInWireSegment(seg, 0L, seg.byteSize(), errorMessage)
+}
+
+@JvmSynthetic
+internal fun definitePayloadOffsetInWireSegment(
+    segObj: Any,
+    baseOff: Long,
+    wireLen: Long,
+    errorMessage: String,
+): Long {
+    val seg = segObj as MemorySegment
+    if (wireLen <= 0L) throw CborException(errorMessage)
+    val off = definiteHeaderLengthFromInitialByte(seg.get(ValueLayout.JAVA_BYTE, baseOff), errorMessage)
+    if (wireLen < off) throw CborException(errorMessage)
     return off
+}
+
+@JvmSynthetic
+internal fun definitePayloadOffsetInMultiSlab(
+    slab: MultiSlabSlice,
+    errorMessage: String,
+): Long {
+    if (slab.byteLength <= 0L) throw CborException(errorMessage)
+    val off = definiteHeaderLengthFromInitialByte(slab.firstByte, errorMessage)
+    if (slab.byteLength < off) throw CborException(errorMessage)
+    return off
+}
+
+private fun definiteHeaderLengthFromInitialByte(
+    firstByte: Byte,
+    errorMessage: String,
+): Long {
+    val ai = firstByte.toInt() and 0x1f
+    return when {
+        ai < 24 -> 1L
+        ai == 24 -> 2L
+        ai == 25 -> 3L
+        ai == 26 -> 5L
+        ai == 27 -> 9L
+        else -> throw CborException(errorMessage)
+    }
+}
+
+@JvmSynthetic
+internal fun copyMultiSlabPayloadToArray(
+    slab: MultiSlabSlice,
+    skipBytes: Long,
+    dst: ByteArray,
+    dstPos: Int,
+    copyLen: Int,
+) {
+    if (copyLen <= 0) return
+    val segs = slab.segments
+    var remSkip = skipBytes
+    var sIdx = 0
+    while (sIdx < segs.size) {
+        val sLen = segs[sIdx].byteSize()
+        if (remSkip < sLen) break
+        remSkip -= sLen
+        sIdx++
+    }
+    var curDst = dstPos
+    var remCopy = copyLen
+    var sOff = remSkip
+    while (remCopy > 0 && sIdx < segs.size) {
+        val seg = segs[sIdx]
+        val avail = seg.byteSize() - sOff
+        val step = minOf(remCopy.toLong(), avail).toInt()
+        if (step > 0) {
+            MemorySegment.copy(seg, ValueLayout.JAVA_BYTE, sOff, dst, curDst, step)
+            curDst += step
+            remCopy -= step
+        }
+        sIdx++
+        sOff = 0L
+    }
 }
 
 private fun encodeFiniteFloatKeyIntoArray(
@@ -845,10 +982,17 @@ internal fun definiteBytePayloadLength(item: CborByteString): Long {
     }
     val cached = item.cachedBufferOrNull()
     if (cached != null) return cached.limit
-    val encoded = item.cbor
-    if (encoded != null) {
-        val hdr = definitePayloadOffsetInSegment(encoded, "Invalid byte string header")
-        return encoded.byteSize() - hdr
+    when (val wire = item.rawWireOrNull()) {
+        is MemorySegment -> {
+            val baseOff = item.rawWireOffset().toLong()
+            val wireLen = item.rawWireLength().let { if (it >= 0) it.toLong() else wire.byteSize() }
+            val hdr = definitePayloadOffsetInWireSegment(wire, baseOff, wireLen, "Invalid byte string header")
+            return wireLen - hdr
+        }
+        is MultiSlabSlice -> {
+            val hdr = definitePayloadOffsetInMultiSlab(wire, "Invalid byte string header")
+            return wire.byteLength - hdr
+        }
     }
     return item.longByteBuffer.limit
 }
@@ -892,18 +1036,24 @@ internal fun computeChunkedTextStringLengthOrNegative(chunks: List<CborTextStrin
                 if (cached != null) {
                     cached.limit
                 } else {
-                    val encoded = chunk.cbor
-                    if (encoded != null) {
-                        val hdr = definitePayloadOffsetInSegment(encoded, "Invalid text string header")
-                        encoded.byteSize() - hdr
-                    } else {
-                        val str = chunk.cachedValueOrNull()
-                        if (str != null) {
-                            val uLen = utf8LengthOrNegativeOnSurrogate(str)
-                            if (uLen < 0L) return -1L
-                            uLen
-                        } else {
-                            chunk.longByteBuffer.limit
+                    when (val wire = chunk.rawWireOrNull()) {
+                        is MemorySegment -> {
+                            val baseOff = chunk.rawWireOffset().toLong()
+                            val wireLen = chunk.rawWireLength().let { if (it >= 0) it.toLong() else wire.byteSize() }
+                            wireLen - definitePayloadOffsetInWireSegment(wire, baseOff, wireLen, "Invalid text string header")
+                        }
+                        is MultiSlabSlice -> {
+                            wire.byteLength - definitePayloadOffsetInMultiSlab(wire, "Invalid text string header")
+                        }
+                        else -> {
+                            val str = chunk.cachedValueOrNull()
+                            if (str != null) {
+                                val uLen = utf8LengthOrNegativeOnSurrogate(str)
+                                if (uLen < 0L) return -1L
+                                uLen
+                            } else {
+                                chunk.longByteBuffer.limit
+                            }
                         }
                     }
                 }
@@ -935,6 +1085,9 @@ internal fun formatTreeCursorDiagnosticPath(
     kindCanonicalMap: Int,
     kindMapFlat: Int,
     preserveOrderBit: Int,
+    kvStack: Array<CborDataItem?>? = null,
+    kindMapKv: Int = -1,
+    kindArrayRaw: Int = -1,
 ): String {
     if (top <= 0) return basePath
     val sb = StringBuilder(basePath.length + 32)
@@ -947,7 +1100,7 @@ internal fun formatTreeCursorDiagnosticPath(
         }
         val flag = flags[i].toInt() and 0xff
         when (flag and kindMask) {
-            kindArray -> {
+            kindArray, kindArrayRaw -> {
                 val idx = maxOf(0, indices[i] - 1)
                 sb.append('[').append(idx).append(']')
             }
@@ -966,6 +1119,19 @@ internal fun formatTreeCursorDiagnosticPath(
                 val base = idx shl 1
                 if (base < kvs.size) {
                     appendMapKeyPathSegment(sb, kvs[base])
+                }
+            }
+            kindMapKv -> {
+                val kvs = kvStack
+                if (kvs != null) {
+                    val idx = maxOf(0, indices[i] - 1)
+                    val base = metaBaseSlots[i] + (idx shl 1)
+                    if (base >= 0 && base < kvs.size) {
+                        val k = kvs[base]
+                        if (k != null) {
+                            appendMapKeyPathSegment(sb, k)
+                        }
+                    }
                 }
             }
             kindCanonicalMap -> {
