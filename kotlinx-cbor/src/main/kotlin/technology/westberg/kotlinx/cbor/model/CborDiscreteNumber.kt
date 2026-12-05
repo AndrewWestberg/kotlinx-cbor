@@ -352,9 +352,7 @@ public sealed class CborDiscreteNumber protected constructor(
 
     @Throws(CborException::class)
     override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer =
-        encodeItem(buffer) { buf ->
-            writeDefiniteHeader(buf, ulongValue)
-        }
+        CborModelBufferEncoder.encodeDiscreteNumber(this, buffer)
 
     /**
      * Compares this integer with [other] by runtime class, [majorType], [tag] chain, and unsigned argument [ulongValue].

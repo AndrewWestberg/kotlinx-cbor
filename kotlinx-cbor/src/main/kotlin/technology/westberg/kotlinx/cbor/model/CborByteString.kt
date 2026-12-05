@@ -496,27 +496,17 @@ public class CborByteString
                 }
             }
 
+        @JvmSynthetic
+        internal fun nonStreamingChunksOrNull(): List<CborByteString>? {
+            val s = payloadState as? ByteStringChunkState ?: return null
+            val rc = s.rawChunks
+            if (rc != null && rc.isNotEmpty()) return rc
+            return s.collectedChunks ?: rc
+        }
+
         @Throws(CborException::class)
         override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer =
-            encodeItem(buffer) { buf ->
-                if (chunked) {
-                    writeIndefinite(buf) {
-                        suspend fun writeChunk(chunk: CborByteString) {
-                            require(!chunk.chunked && chunk.tag == null) { "Byte string chunks must be untagged and definite" }
-                            encodeChild(buf, chunk)
-                        }
-                        val s = payloadState as? ByteStringChunkState
-                        val knownChunks = s?.rawChunks ?: s?.collectedChunks
-                        if (knownChunks != null && (knownChunks.isNotEmpty() || s?.collectedChunks != null || s?.chunkWriterFlow == null)) {
-                            for (chunk in knownChunks) writeChunk(chunk)
-                        } else {
-                            s?.chunkWriterFlow?.collect { writeChunk(it) }
-                        }
-                    }
-                } else {
-                    writeDefiniteBytes(buf, internalLongByteBuffer())
-                }
-            }
+            CborModelBufferEncoder.encodeDataItem(this, buffer)
 
         /**
          * Total byte length of this byte string across definite or chunked segments.
