@@ -431,6 +431,154 @@ class CborChannelGeneratorReuseTest {
         }
 
     @Test
+    fun `uncached containers hand off mid-tree TreeCursor without repeating prefix and roll back pos and bytesWritten on pre-flush failure`(): Unit =
+        runBlocking {
+            withTimeout(10_000L) {
+                // 1. Mid-tree staging overflow handoff on uncached CborMap and CborArray preserves staged prefix bytes
+                val overflowChannel = CborChannel(bufferSize = 256L)
+                val uncachedMapEntries = LinkedHashMap<CborDataItem, CborDataItem>()
+                for (i in 0 until 80) {
+                    uncachedMapEntries[CborTextString("key-$i")] =
+                        CborByteString(ByteArray(32) { ((i + it) and 0xff).toByte() })
+                }
+                val uncachedMap = CborMap(uncachedMapEntries)
+                val uncachedArray =
+                    CborArray(
+                        MutableList<CborDataItem>(80) { idx ->
+                            CborTextString("elem-$idx-🚀-payload")
+                        },
+                    )
+
+                val overflowGate = CompletableDeferred<Unit>()
+                val overflowCollector =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        val out = ByteArrayOutputStream()
+                        var seen = 0
+                        overflowChannel.asByteBufferFlow().collect { chunk ->
+                            seen++
+                            out.write(chunk.toByteArray())
+                            if (seen == 1) overflowGate.await()
+                        }
+                        out.toByteArray()
+                    }
+                // Chunk 1 wakes collector and pauses it at overflowGate so the 777L prefix stages at pos > 0
+                overflowChannel.write(CborInteger(1L))
+                overflowChannel.write(CborInteger(777L))
+                overflowGate.complete(Unit)
+                overflowChannel.write(uncachedMap)
+                overflowChannel.write(uncachedArray)
+                overflowChannel.close()
+
+                val expectedOverflowBytes =
+                    Cbor.encodeToByteArray(CborInteger(1L)) +
+                        Cbor.encodeToByteArray(CborInteger(777L)) +
+                        Cbor.encodeToByteArray(uncachedMap) +
+                        Cbor.encodeToByteArray(uncachedArray)
+                assertContentEquals(expectedOverflowBytes, overflowCollector.await())
+
+                // 2. Mid-tree active Flow handoff after synchronous prefix entries into staging space
+                val flowChannel = CborChannel(bufferSize = 4_096L)
+                val flowMapEntries = LinkedHashMap<CborDataItem, CborDataItem>()
+                for (i in 0 until 5) {
+                    flowMapEntries[CborTextString("sync-before-$i")] = CborInteger(i.toLong())
+                }
+                flowMapEntries[CborTextString("active-flow")] =
+                    CborArray(
+                        chunked = true,
+                        chunkWriterFlow =
+                            flow {
+                                emit(CborTextString("flow-part-1"))
+                                emit(CborByteString(byteArrayOf(0x10, 0x20, 0x30)))
+                            },
+                    )
+                for (i in 0 until 5) {
+                    flowMapEntries[CborTextString("sync-after-$i")] = CborTextString("tail-$i")
+                }
+                val midTreeFlowMap = CborMap(flowMapEntries)
+
+                val flowGate = CompletableDeferred<Unit>()
+                val flowCollector =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        val out = ByteArrayOutputStream()
+                        var seen = 0
+                        flowChannel.asByteBufferFlow().collect { chunk ->
+                            seen++
+                            out.write(chunk.toByteArray())
+                            if (seen == 1) flowGate.await()
+                        }
+                        out.toByteArray()
+                    }
+                flowChannel.write(CborInteger(2L))
+                flowChannel.write(CborTextString("prefix-before-flow-map"))
+                flowGate.complete(Unit)
+                flowChannel.write(midTreeFlowMap)
+                flowChannel.close()
+
+                val expectedFlowBytes =
+                    Cbor.encodeToByteArray(CborInteger(2L)) +
+                        Cbor.encodeToByteArray(CborTextString("prefix-before-flow-map")) +
+                        Cbor.encodeToByteArray(midTreeFlowMap)
+                assertContentEquals(expectedFlowBytes, flowCollector.await())
+
+                // 3. Pre-flush mid-tree failure rolls back both pos and bytesWritten while preserving prior staged item
+                val rollbackChannel =
+                    CborChannel(
+                        bufferSize = 4_096L,
+                        encoderConfig = CborEncoderConfig(normalizeBignums = true, allowDuplicateMapKeys = false),
+                    )
+                val rollbackGate = CompletableDeferred<Unit>()
+                val rollbackCollector =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        val out = ByteArrayOutputStream()
+                        var seen = 0
+                        rollbackChannel.asByteBufferFlow().collect { chunk ->
+                            seen++
+                            out.write(chunk.toByteArray())
+                            if (seen == 1) rollbackGate.await()
+                        }
+                        out.toByteArray()
+                    }
+                rollbackChannel.write(CborInteger(3L))
+                rollbackChannel.write(CborTextString("kept-prefix"))
+
+                // Fails mid-tree on invalid unpaired surrogate after writing map header and initial entries into staging
+                val badSurrogateMap =
+                    CborMap(
+                        linkedMapOf<CborDataItem, CborDataItem>(
+                            CborTextString("ok-1") to CborInteger(100L),
+                            CborTextString("ok-2") to CborByteString(byteArrayOf(1, 2, 3, 4)),
+                            CborTextString("bad-utf8") to CborTextString("broken-\uD83D"),
+                        ),
+                    )
+                assertFailsWith<CborException> {
+                    rollbackChannel.write(badSurrogateMap)
+                }
+
+                // Fails on duplicate normalized key without corrupting staged prefix
+                val badDuplicateMap =
+                    CborMap(
+                        linkedMapOf<CborDataItem, CborDataItem>(
+                            CborInteger(5L) to CborTextString("first"),
+                            CborByteString(byteArrayOf(0x05), tag = CborTag(2uL)) to CborTextString("dup"),
+                        ),
+                    )
+                assertFailsWith<CborException> {
+                    rollbackChannel.write(badDuplicateMap)
+                }
+
+                rollbackChannel.write(CborTextString("after-rollback"))
+                rollbackGate.complete(Unit)
+                rollbackChannel.close()
+
+                val expectedRollbackBytes =
+                    Cbor.encodeToByteArray(CborInteger(3L)) +
+                        Cbor.encodeToByteArray(CborTextString("kept-prefix")) +
+                        Cbor.encodeToByteArray(CborTextString("after-rollback"))
+                assertContentEquals(expectedRollbackBytes, rollbackCollector.await())
+            }
+        }
+
+    @Test
     fun `concurrent reader suspended on readerMutex never blocks writer on writerMutex`(): Unit =
         runBlocking {
             withTimeout(10_000L) {

@@ -1,28 +1,39 @@
 package technology.westberg.kotlinx.cbor
 
 import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer
+import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
 import technology.westberg.kotlinx.cbor.model.CborArray
 import technology.westberg.kotlinx.cbor.model.CborBignum
 import technology.westberg.kotlinx.cbor.model.CborByteString
 import technology.westberg.kotlinx.cbor.model.CborDataItem
+import technology.westberg.kotlinx.cbor.model.CborDiscreteNumber
 import technology.westberg.kotlinx.cbor.model.CborFloat
 import technology.westberg.kotlinx.cbor.model.CborInteger
 import technology.westberg.kotlinx.cbor.model.CborMap
+import technology.westberg.kotlinx.cbor.model.CborOther
 import technology.westberg.kotlinx.cbor.model.CborSimpleValue
 import technology.westberg.kotlinx.cbor.model.CborTag
 import technology.westberg.kotlinx.cbor.model.CborTextString
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
+import java.io.File
 import java.io.OutputStream
+import java.lang.foreign.Arena
+import java.lang.reflect.Modifier
 import java.math.BigInteger
+import java.util.jar.JarFile
+import kotlin.coroutines.Continuation
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class CborGeneratorBytecodeAndStreamingTest {
@@ -358,6 +369,278 @@ class CborGeneratorBytecodeAndStreamingTest {
                 Cbor.encodeToByteArray(decodedMap)
             }
         }
+    }
+
+    @Test
+    fun `public suspend token writers pipe channel and model encodeCbor generate zero wrapper ContinuationImpl classes`() {
+        val classEntries = loadMainClassEntryNames()
+        assertTrue(
+            classEntries.contains("technology/westberg/kotlinx/cbor/CborGenerator.class"),
+            "Expected CborGenerator.class in main class entries",
+        )
+
+        val publicSuspendGenMethods =
+            CborGenerator::class.java.declaredMethods
+                .filter { method ->
+                    Modifier.isPublic(method.modifiers) &&
+                        !method.isSynthetic &&
+                        method.parameterTypes.lastOrNull() == Continuation::class.java &&
+                        (method.name.startsWith("write") || method.name == "flush")
+                }
+                .map { it.name.substringBefore('-') }
+                .toSet()
+        assertTrue(publicSuspendGenMethods.contains("writeDataItem"))
+        assertTrue(publicSuspendGenMethods.contains("writeInt"))
+        assertTrue(publicSuspendGenMethods.contains("flush"))
+
+        for (methodName in publicSuspendGenMethods) {
+            val prefix = "technology/westberg/kotlinx/cbor/CborGenerator$$methodName$"
+            val wrappers = classEntries.filter { it.startsWith(prefix) }
+            assertTrue(
+                wrappers.isEmpty(),
+                "Expected zero wrapper ContinuationImpl classes for CborGenerator.$methodName, found: $wrappers",
+            )
+        }
+
+        val modelClasses =
+            listOf(
+                CborDataItem::class.java,
+                CborArray::class.java,
+                CborMap::class.java,
+                CborByteString::class.java,
+                CborTextString::class.java,
+                CborDiscreteNumber::class.java,
+                CborInteger::class.java,
+                CborBignum::class.java,
+                CborOther::class.java,
+                CborFloat::class.java,
+                CborSimpleValue::class.java,
+                CborTag::class.java,
+            )
+        for (cls in modelClasses) {
+            val internalPrefix = cls.name.replace('.', '/') + "\$encodeCbor$"
+            val wrappers = classEntries.filter { it.startsWith(internalPrefix) }
+            assertTrue(
+                wrappers.isEmpty(),
+                "Expected zero wrapper ContinuationImpl classes for ${cls.simpleName}.encodeCbor, found: $wrappers",
+            )
+        }
+
+        val pipeWrappers =
+            classEntries.filter {
+                it.startsWith("technology/westberg/kotlinx/cbor/CborBytePipe\$write$") ||
+                    it.startsWith("technology/westberg/kotlinx/cbor/CborBytePipe\$writeAvailable$")
+            }
+        assertTrue(
+            pipeWrappers.isEmpty(),
+            "Expected zero wrapper ContinuationImpl classes for CborBytePipe.write/writeAvailable, found: $pipeWrappers",
+        )
+
+        // CborChannel has 2 raw ByteBuffer/LongByteBuffer write(buffer) overloads using writerMutex.withLock;
+        // write(CborDataItem, LongByteBuffer?) must generate zero wrapper ContinuationImpl classes.
+        val channelWrappers =
+            classEntries.filter {
+                it.startsWith("technology/westberg/kotlinx/cbor/CborChannel\$write$")
+            }
+        assertTrue(
+            channelWrappers.size <= 2,
+            "Expected CborChannel.write(CborDataItem, ...) to generate zero wrapper ContinuationImpl classes, found: $channelWrappers",
+        )
+        for (wrapperEntry in channelWrappers) {
+            val wrapperBytes =
+                checkNotNull(CborChannel::class.java.getResourceAsStream("/$wrapperEntry")) {
+                    "Missing $wrapperEntry"
+                }.use { it.readBytes() }
+            val latin1 = String(wrapperBytes, Charsets.ISO_8859_1)
+            assertTrue(
+                !latin1.contains("CborDataItem"),
+                "Expected $wrapperEntry not to belong to CborChannel.write(CborDataItem, ...)",
+            )
+        }
+    }
+
+    @Test
+    fun `resumable TreeCursor drains payloads across 16-byte chunks and avoids cachedBuffer materialization`(): Unit =
+        runBlocking {
+            val byteArrayLeaf = CborByteString(ByteArray(113) { ((it * 37 + 5) and 0xff).toByte() })
+            val constructedUtf8 =
+                CborTextString(
+                    "a".repeat(13) + "🚀é日本語𝄞" + "b".repeat(15) + "🌍λΩ✨".repeat(9),
+                )
+
+            val segBytesRaw = Cbor.encodeToByteArray(CborByteString(ByteArray(97) { ((it * 53 + 9) and 0xff).toByte() }))
+            val segTextRaw = Cbor.encodeToByteArray(CborTextString("offheap-λ-日本語-🚀-".repeat(6)))
+
+            val bigSlabBytesPayload = ByteArray(70_000) { ((it * 29 + 7) and 0xff).toByte() }
+            val bigSlabTextPayload = "slab-é-Ω-🚀-".repeat(4_500)
+            val slabWire =
+                Cbor.encodeToByteArray(
+                    CborArray(
+                        mutableListOf<CborDataItem>(
+                            CborByteString(bigSlabBytesPayload),
+                            CborTextString(bigSlabTextPayload),
+                        ),
+                    ),
+                )
+            val slabPipe = CborBytePipe(capacity = CborBytePipe.DEFAULT_CAPACITY)
+            val slabFeeder =
+                launch(Dispatchers.Default) {
+                    var off = 0
+                    while (off < slabWire.size) {
+                        val step = minOf(4_001, slabWire.size - off)
+                        slabPipe.write(slabWire, off, step)
+                        off += step
+                    }
+                    slabPipe.close()
+                }
+            val slabDecoded = CborParser(slabPipe).readDataItem() as CborArray
+            slabFeeder.join()
+            val slabBytesLeaf = slabDecoded[0] as CborByteString
+            val slabTextLeaf = slabDecoded[1] as CborTextString
+            assertTrue(slabBytesLeaf.isMultiSlabRawWire())
+            assertTrue(slabTextLeaf.isMultiSlabRawWire())
+
+            val noSliceRetainConfig = CborEncoderConfig(retainParsedSlices = false)
+
+            Arena.ofShared().use { arena ->
+                val nativeSegBytes = arena.allocate(segBytesRaw.size.toLong())
+                nativeSegBytes.asByteBuffer().put(segBytesRaw)
+                val segBytesLeaf = Cbor.decodeFull(nativeSegBytes.asLongByteBuffer()) as CborByteString
+
+                val nativeSegText = arena.allocate(segTextRaw.size.toLong())
+                nativeSegText.asByteBuffer().put(segTextRaw)
+                val segTextLeaf = Cbor.decodeFull(nativeSegText.asLongByteBuffer()) as CborTextString
+
+                val root =
+                    CborMap(
+                        linkedMapOf<CborDataItem, CborDataItem>(
+                            CborTextString("ba") to byteArrayLeaf,
+                            CborTextString("utf8") to constructedUtf8,
+                            CborTextString("segB") to segBytesLeaf,
+                            CborTextString("segT") to segTextLeaf,
+                            CborTextString("slabB") to slabBytesLeaf,
+                            CborTextString("slabT") to slabTextLeaf,
+                        ),
+                    )
+
+                // Stream over 16-byte generator chunks into a bounded pipe FIRST so MultiSlabSlice is exercised uncoalesced
+                val outPipe = CborBytePipe(capacity = 64L)
+                val streamed =
+                    coroutineScope {
+                        val producer =
+                            async(Dispatchers.Default) {
+                                CborGenerator(
+                                    pipe = outPipe,
+                                    config = noSliceRetainConfig,
+                                    chunkSize = CborGenerator.MIN_CHUNK_SIZE,
+                                    closePipeOnClose = true,
+                                ).use { gen ->
+                                    gen.writeDataItem(root)
+                                }
+                            }
+                        val out = ByteArrayOutputStream()
+                        val tmp = ByteArray(19)
+                        while (true) {
+                            val n = outPipe.readAvailable(tmp)
+                            if (n < 0) break
+                            out.write(tmp, 0, n)
+                        }
+                        producer.await()
+                        out.toByteArray()
+                    }
+
+                // Verify CborGenerator suspend serialization neither materialized cachedBuffer nor coalesced MultiSlabSlice
+                assertNull(segBytesLeaf.cachedBufferOrNull())
+                assertNull(segTextLeaf.cachedBufferOrNull())
+                assertNull(slabBytesLeaf.cachedBufferOrNull())
+                assertNull(slabTextLeaf.cachedBufferOrNull())
+                assertTrue(slabBytesLeaf.isMultiSlabRawWire())
+                assertTrue(slabTextLeaf.isMultiSlabRawWire())
+
+                val expected = Cbor.encodeToByteArray(root, noSliceRetainConfig)
+                assertContentEquals(expected, streamed)
+
+                // Verify first-touch suspend serialization on fresh decoded slice-backed trees allocates zero cachedBuffer/asSlice wrappers
+                val sampleTreeBytes =
+                    Cbor.encodeToByteArray(
+                        CborArray(
+                            mutableListOf<CborDataItem>(
+                                CborByteString(ByteArray(48) { it.toByte() }),
+                                CborTextString("slice-backed-first-touch-text-payload"),
+                            ),
+                        ),
+                    )
+                val totalTrees = 240
+                val nativeBatch = arena.allocate((sampleTreeBytes.size * totalTrees).toLong())
+                val freshTrees =
+                    Array(totalTrees) { idx ->
+                        val off = (idx * sampleTreeBytes.size).toLong()
+                        val slice = nativeBatch.asSlice(off, sampleTreeBytes.size.toLong())
+                        slice.asByteBuffer().put(sampleTreeBytes)
+                        Cbor.decodeFull(slice.asLongByteBuffer()) as CborArray
+                    }
+
+                val roomyPipe = CborBytePipe(capacity = 65_536L)
+                val reuseGen = CborGenerator(pipe = roomyPipe, config = noSliceRetainConfig, chunkSize = 16_384)
+                val drainBuf = ByteArray(16_384)
+                for (i in 0 until 180) {
+                    reuseGen.writeDataItem(freshTrees[i])
+                    reuseGen.flush()
+                    while (roomyPipe.unreadBytes > 0L) {
+                        roomyPipe.readAvailable(drainBuf)
+                    }
+                }
+                val mx = java.lang.management.ManagementFactory.getThreadMXBean() as? com.sun.management.ThreadMXBean
+                if (mx != null && mx.isThreadAllocatedMemorySupported) {
+                    mx.isThreadAllocatedMemoryEnabled = true
+                    val tid = Thread.currentThread().threadId()
+                    val before = mx.getThreadAllocatedBytes(tid)
+                    for (i in 180 until totalTrees) {
+                        reuseGen.writeDataItem(freshTrees[i])
+                    }
+                    reuseGen.flush()
+                    val perTree = (mx.getThreadAllocatedBytes(tid) - before) / (totalTrees - 180).toLong()
+                    assertTrue(
+                        perTree <= 64L,
+                        "Expected zero cachedBuffer / MemorySegment.asSlice wrapper allocations (<= 64 B/tree), got $perTree B/tree",
+                    )
+                } else {
+                    for (i in 180 until totalTrees) {
+                        reuseGen.writeDataItem(freshTrees[i])
+                    }
+                    reuseGen.flush()
+                }
+                for (tree in freshTrees) {
+                    assertNull((tree[0] as CborByteString).cachedBufferOrNull())
+                    assertNull((tree[1] as CborTextString).cachedBufferOrNull())
+                }
+                reuseGen.close()
+            }
+        }
+
+    private fun loadMainClassEntryNames(): Set<String> {
+        val codeSource =
+            checkNotNull(CborGenerator::class.java.protectionDomain?.codeSource?.location) {
+                "Unable to locate CborGenerator code source"
+            }
+        val file = File(codeSource.toURI())
+        val entries = LinkedHashSet<String>()
+        if (file.isDirectory) {
+            file.walkTopDown()
+                .filter { it.isFile && it.name.endsWith(".class") }
+                .forEach { entries.add(it.relativeTo(file).invariantSeparatorsPath) }
+        } else if (file.isFile && file.name.endsWith(".jar")) {
+            JarFile(file).use { jar ->
+                val enumeration = jar.entries()
+                while (enumeration.hasMoreElements()) {
+                    val name = enumeration.nextElement().name
+                    if (name.endsWith(".class")) {
+                        entries.add(name)
+                    }
+                }
+            }
+        }
+        return entries
     }
 
     private data class MethodSizeInfo(

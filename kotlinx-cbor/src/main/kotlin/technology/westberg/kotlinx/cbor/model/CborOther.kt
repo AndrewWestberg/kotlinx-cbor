@@ -2,7 +2,6 @@ package technology.westberg.kotlinx.cbor.model
 
 import technology.westberg.kotlinx.cbor.CborException
 import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer
-import technology.westberg.kotlinx.cbor.doubleToHalfBits
 import java.lang.foreign.MemorySegment
 
 /**
@@ -79,33 +78,7 @@ public sealed class CborOther protected constructor(
 
     @Throws(CborException::class)
     override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer =
-        encodeItem(buffer) { buf ->
-            when (val self = this) {
-                is CborSimpleValue -> {
-                    if (self.cborSimpleValueType == CborSimpleValueType.RESERVED) {
-                        throw CborException("Reserved simple value type")
-                    }
-                    val info =
-                        when (self.type) {
-                            CborOtherType.SIMPLE_VALUE -> AdditionalInfo.DIRECT
-                            CborOtherType.SIMPLE_VALUE_NEXT_BYTE -> AdditionalInfo.ONE_BYTE
-                            else -> throw CborException("Invalid simple value encoding type: ${self.type}")
-                        }
-                    writeDefiniteHeader(buf, self.unsignedValue.toULong(), info)
-                }
-                is CborFloat -> {
-                    when (self.type) {
-                        CborOtherType.IEEE_754_HALF_PRECISION_FLOAT ->
-                            writeDefiniteHeader(buf, doubleToHalfBits(self.value).toULong(), AdditionalInfo.TWO_BYTES)
-                        CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT ->
-                            writeDefiniteHeader(buf, self.floatRawBits().toUInt().toULong(), AdditionalInfo.FOUR_BYTES)
-                        CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT ->
-                            writeDefiniteHeader(buf, self.value.toRawBits().toULong(), AdditionalInfo.EIGHT_BYTES)
-                        else -> throw CborException("Invalid float encoding type: ${self.type}")
-                    }
-                }
-            }
-        }
+        CborModelBufferEncoder.encodeOther(this, buffer)
 
     /**
      * Compares this major-type-7 item with [other] by runtime class, [majorType], and enclosing [tag] chain.

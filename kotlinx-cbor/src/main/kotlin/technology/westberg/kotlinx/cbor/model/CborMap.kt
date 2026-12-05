@@ -478,105 +478,11 @@ public class CborMap
             }
 
         @JvmSynthetic
-        override fun encodedSize(): ULong =
-            encodedItemSize {
-                (rawStorage as? LazySliceMutableMap)?.ensureMaterialized()
-                val pairs = rawEntryPairsOrNull()
-                val entriesBytes =
-                    if (pairs != null) {
-                        var sum = 0uL
-                        for (i in 0 until pairs.size) {
-                            val (key, value) = pairs[i]
-                            sum += key.encodedSize() + value.encodedSize()
-                        }
-                        sum
-                    } else {
-                        ensureFlowMaterialized()
-                        val kvs = flatKvsOrNull()
-                        if (kvs != null) {
-                            var sum = 0uL
-                            var i = 0
-                            while (i < kvs.size) {
-                                sum += kvs[i].encodedSize() + kvs[i + 1].encodedSize()
-                                i += 2
-                            }
-                            sum
-                        } else {
-                            var sum = 0uL
-                            for ((key, value) in mapStorageOrNull()!!) {
-                                sum += key.encodedSize() + value.encodedSize()
-                            }
-                            sum
-                        }
-                    }
-                additionalInfo.headerSize(onIndefinite = { 2uL }) + entriesBytes
-            }
+        override fun encodedSize(): ULong = CborModelBufferEncoder.computeContainerEncodedSize(this)
 
         @Throws(CborException::class)
         override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer =
-            encodeItem(buffer) { buf ->
-                (rawStorage as? LazySliceMutableMap)?.ensureMaterialized()
-                val pairs = rawEntryPairsOrNull()
-                if (chunked) {
-                    writeIndefinite(buf) {
-                        val flow = chunkWriterFlowOrNull()
-                        when {
-                            pairs != null -> {
-                                for ((key, value) in pairs) {
-                                    encodeChild(buf, key)
-                                    encodeChild(buf, value)
-                                }
-                            }
-                            rawSize() == 0 && !flowCollected && flow != null -> {
-                                flow.collect { (k, v) ->
-                                    encodeChild(buf, k)
-                                    encodeChild(buf, v)
-                                }
-                            }
-                            else -> {
-                                val kvs = flatKvsOrNull()
-                                if (kvs != null) {
-                                    var i = 0
-                                    while (i < kvs.size) {
-                                        encodeChild(buf, kvs[i])
-                                        encodeChild(buf, kvs[i + 1])
-                                        i += 2
-                                    }
-                                } else {
-                                    for ((k, v) in mapStorageOrNull()!!) {
-                                        encodeChild(buf, k)
-                                        encodeChild(buf, v)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else if (pairs != null) {
-                    writeDefiniteHeader(buf, pairs.size.toULong())
-                    for ((key, value) in pairs) {
-                        encodeChild(buf, key)
-                        encodeChild(buf, value)
-                    }
-                } else {
-                    val kvs = flatKvsOrNull()
-                    if (kvs != null) {
-                        writeDefiniteHeader(buf, (kvs.size ushr 1).toULong())
-                        var i = 0
-                        while (i < kvs.size) {
-                            encodeChild(buf, kvs[i])
-                            encodeChild(buf, kvs[i + 1])
-                            i += 2
-                        }
-                    } else {
-                        val map = mapStorageOrNull()!!
-                        writeDefiniteHeader(buf, map.size.toULong())
-                        for ((key, value) in map) {
-                            encodeChild(buf, key)
-                            encodeChild(buf, value)
-                        }
-                    }
-                }
-            }
+            CborModelBufferEncoder.encodeDataItem(this, buffer)
 
         @JvmSynthetic
         internal fun streamingFlowOrNull(): Flow<Pair<CborDataItem, CborDataItem>>? =
