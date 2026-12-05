@@ -2431,6 +2431,137 @@ internal fun validatePlainCborMapUniqueKeysFlat(
 }
 
 @JvmSynthetic
+internal fun validatePlainCborMapUniqueKeysKvSlice(
+    map: CborMap,
+    entries: Map<CborDataItem, CborDataItem>,
+    kvStack: Array<CborDataItem?>,
+    base: Int,
+    count: Int,
+    normalizeBignums: Boolean,
+    canonicalizeNaN: Boolean = false,
+) {
+    if (map.hasVerifiedPlainKeys(normalizeBignums, canonicalizeNaN)) return
+    val rawBacking =
+        if (entries is CborMap) {
+            entries.ensureMaterializedForRead()
+            entries.mapStorageOrNull() ?: entries
+        } else {
+            entries
+        }
+    val backing = (rawBacking as? LazySliceMutableMap)?.ensureMaterialized() ?: rawBacking
+    if (backing is CanonicalMap && backing.isCleanForPlainUniqueKeys(canonicalizeNaN)) return
+    if (count == 0) {
+        map.markPlainKeysVerified(PLAIN_KEYS_BASIC or PLAIN_KEYS_NORMALIZED)
+        return
+    }
+    if (count == 1) {
+        if (normalizeBignums) {
+            val k = kvStack[base]!!
+            if (!k.isRawSliceLocked && k.tag != null) {
+                CborBignum.validateNormalizableTagChain(k)
+            }
+        }
+        return
+    }
+    val endIdx = base + (count shl 1)
+    if (backing is java.util.HashMap<*, *>) {
+        var needsHashSet = false
+        var allStrictlyImmutable = true
+        var hasIntegerKey = false
+        var bignumByteStringCount = 0
+        var nanFloatCount = 0
+        var hasTaggedKey = false
+        var i = base
+        while (i < endIdx) {
+            val k = kvStack[i]!!
+            val kTag = k.tag
+            if (kTag != null) {
+                hasTaggedKey = true
+                if (normalizeBignums && !k.isRawSliceLocked) {
+                    CborBignum.validateNormalizableTagChain(k)
+                }
+            }
+            when (k) {
+                is CborInteger -> hasIntegerKey = true
+                is CborSimpleValue -> {}
+                is CborFloat -> {
+                    if (canonicalizeNaN && k.value.isNaN()) {
+                        nanFloatCount++
+                        if (nanFloatCount > 1) {
+                            needsHashSet = true
+                            break
+                        }
+                    }
+                }
+                is CborTextString -> {
+                    if (k.chunked) {
+                        needsHashSet = true
+                        break
+                    }
+                }
+                is CborByteString -> {
+                    if (k.chunked || k.rawChunks != null || !k.hasUnescapedBuffer) {
+                        needsHashSet = true
+                        break
+                    }
+                    if (normalizeBignums && kTag != null && (kTag.ulongValue == 2uL || kTag.ulongValue == 3uL)) {
+                        bignumByteStringCount++
+                        if (bignumByteStringCount > 1 || hasIntegerKey) {
+                            needsHashSet = true
+                            break
+                        }
+                    }
+                }
+                is CborArray -> {
+                    if (!k.hasRawWire) {
+                        needsHashSet = true
+                        break
+                    }
+                    allStrictlyImmutable = false
+                }
+                is CborMap -> {
+                    if (k.isUnmodifiable || !k.hasRawWire) {
+                        needsHashSet = true
+                        break
+                    }
+                    allStrictlyImmutable = false
+                }
+            }
+            if (bignumByteStringCount > 0 && hasIntegerKey) {
+                needsHashSet = true
+                break
+            }
+            i += 2
+        }
+        if (!needsHashSet) {
+            if (allStrictlyImmutable || map.hasRawWire) {
+                val mask =
+                    if (bignumByteStringCount == 0 && nanFloatCount == 0 && (!hasTaggedKey || normalizeBignums)) {
+                        PLAIN_KEYS_BASIC or PLAIN_KEYS_NORMALIZED
+                    } else if (!normalizeBignums && !canonicalizeNaN) {
+                        PLAIN_KEYS_BASIC
+                    } else {
+                        0
+                    }
+                if (mask != 0) {
+                    map.markPlainKeysVerified(mask)
+                }
+            }
+            return
+        }
+    }
+    val seen = HashSet<CborDataItem>(count * 2)
+    var j = base
+    while (j < endIdx) {
+        val effectiveKey = normalizePlainKeyForDuplicateCheck(kvStack[j]!!, normalizeBignums, canonicalizeNaN)
+        if (!seen.add(effectiveKey)) {
+            throw CborException("Duplicate map key ${previewCborItem(effectiveKey)}")
+        }
+        j += 2
+    }
+}
+
+@JvmSynthetic
 internal fun validatePlainCborMapUniqueKeys(
     map: CborMap,
     entries: Map<CborDataItem, CborDataItem>,
@@ -2698,6 +2829,27 @@ private fun normalizePlainKeyForDuplicateCheck(
 private fun normalizeBignumDataItemForPlainCheck(item: CborByteString): CborDataItem {
     val innerTag = item.tag ?: return item
     if (!item.chunked) {
+        val rawArr = item.rawPayloadByteArrayOrNull()
+        if (rawArr != null) {
+            val start = item.rawPayloadByteArrayOffset()
+            val end = start + item.rawPayloadByteArrayLength()
+            var cur = start
+            while (cur < end && rawArr[cur] == 0.toByte()) cur++
+            val minLen = end - cur
+            val negative = innerTag.ulongValue == 3uL
+            if (minLen <= 8) {
+                var u = 0uL
+                while (cur < end) {
+                    u = (u shl 8) or (rawArr[cur].toInt() and 0xff).toULong()
+                    cur++
+                }
+                val m = if (negative) CborMajorType.NEGATIVE_INTEGER else CborMajorType.POSITIVE_INTEGER
+                return CborInteger.trusted(ulongValue = u, majorType = m, tag = innerTag.tag, cbor = null)
+            }
+            if (cur == start) return item
+            val trimmed = rawArr.copyOfRange(cur, end)
+            return CborByteString.fromOwnedBuffer(LongByteBuffer.wrap(trimmed), tag = CborTag(innerTag.ulongValue, innerTag.tag))
+        }
         val cached = item.cachedBufferOrNull()
         val seg: MemorySegment
         val baseOffset: Long
@@ -2707,19 +2859,45 @@ private fun normalizeBignumDataItemForPlainCheck(item: CborByteString): CborData
             baseOffset = 0L
             payloadLen = cached.limit
         } else {
-            val encoded = item.cbor ?: return item
-            val info = encoded.get(ValueLayout.JAVA_BYTE, 0L).toInt() and 0x1f
-            baseOffset =
-                when (info) {
-                    in 0..23 -> 1L
-                    24 -> 2L
-                    25 -> 3L
-                    26 -> 5L
-                    27 -> 9L
-                    else -> throw CborException("Invalid byte string header")
+            when (val wire = item.rawWireOrNull()) {
+                is MemorySegment -> {
+                    val wireOff = item.rawWireOffset().toLong()
+                    val wireLen = item.rawWireLength().let { if (it >= 0) it.toLong() else wire.byteSize() }
+                    val hdr = definitePayloadOffsetInWireSegment(wire, wireOff, wireLen, "Invalid byte string header")
+                    seg = wire
+                    baseOffset = wireOff + hdr
+                    payloadLen = wireLen - hdr
                 }
-            seg = encoded
-            payloadLen = encoded.byteSize() - baseOffset
+                is MultiSlabSlice -> {
+                    val hdr = definitePayloadOffsetInMultiSlab(wire, "Invalid byte string header")
+                    val totalLen = wire.byteLength - hdr
+                    if (totalLen <= Int.MAX_VALUE.toLong()) {
+                        val copy = ByteArray(totalLen.toInt())
+                        copyMultiSlabPayloadToArray(wire, hdr, copy, 0, copy.size)
+                        var cur = 0
+                        while (cur < copy.size && copy[cur] == 0.toByte()) cur++
+                        val minLen = copy.size - cur
+                        val negative = innerTag.ulongValue == 3uL
+                        if (minLen <= 8) {
+                            var u = 0uL
+                            while (cur < copy.size) {
+                                u = (u shl 8) or (copy[cur].toInt() and 0xff).toULong()
+                                cur++
+                            }
+                            val m = if (negative) CborMajorType.NEGATIVE_INTEGER else CborMajorType.POSITIVE_INTEGER
+                            return CborInteger.trusted(ulongValue = u, majorType = m, tag = innerTag.tag, cbor = null)
+                        }
+                        if (cur == 0) return item
+                        val trimmed = copy.copyOfRange(cur, copy.size)
+                        return CborByteString.fromOwnedBuffer(LongByteBuffer.wrap(trimmed), tag = CborTag(innerTag.ulongValue, innerTag.tag))
+                    }
+                    val b = item.longByteBuffer
+                    seg = b.internalSegment()
+                    baseOffset = 0L
+                    payloadLen = b.limit
+                }
+                else -> return item
+            }
         }
         var skip = 0L
         while (skip < payloadLen && seg.get(ValueLayout.JAVA_BYTE, baseOffset + skip) == 0.toByte()) {

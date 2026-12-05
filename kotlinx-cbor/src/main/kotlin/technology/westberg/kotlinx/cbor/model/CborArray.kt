@@ -355,54 +355,11 @@ public class CborArray
             }
 
         @JvmSynthetic
-        override fun encodedSize(): ULong =
-            encodedItemSize {
-                ensureFlowMaterialized()
-                val arr = rawArrayOrNull()
-                val bodySum =
-                    if (arr != null) {
-                        var sum = 0uL
-                        for (i in 0 until arr.size) sum += arr[i].encodedSize()
-                        sum
-                    } else {
-                        val list = rawListOrNull()!!
-                        var sum = 0uL
-                        for (i in 0 until list.size) sum += list[i].encodedSize()
-                        sum
-                    }
-                additionalInfo.headerSize(onIndefinite = { 2uL }) + bodySum
-            }
+        override fun encodedSize(): ULong = CborModelBufferEncoder.computeContainerEncodedSize(this)
 
         @Throws(CborException::class)
         override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer =
-            encodeItem(buffer) { buf ->
-                if (chunked) {
-                    writeIndefinite(buf) {
-                        val flow = chunkWriterFlowOrNull()
-                        if (rawSize() == 0 && !flowCollected && flow != null) {
-                            flow.collect { cborDataItem -> encodeChild(buf, cborDataItem) }
-                        } else {
-                            val arr = rawArrayOrNull()
-                            if (arr != null) {
-                                for (i in 0 until arr.size) encodeChild(buf, arr[i])
-                            } else {
-                                val list = rawListOrNull()!!
-                                for (i in 0 until list.size) encodeChild(buf, list[i])
-                            }
-                        }
-                    }
-                } else {
-                    val arr = rawArrayOrNull()
-                    if (arr != null) {
-                        writeDefiniteHeader(buf, arr.size.toULong())
-                        for (i in 0 until arr.size) encodeChild(buf, arr[i])
-                    } else {
-                        val list = rawListOrNull()!!
-                        writeDefiniteHeader(buf, list.size.toULong())
-                        for (i in 0 until list.size) encodeChild(buf, list[i])
-                    }
-                }
-            }
+            CborModelBufferEncoder.encodeDataItem(this, buffer)
 
         @JvmSynthetic
         internal fun streamingFlowOrNull(): Flow<CborDataItem>? =

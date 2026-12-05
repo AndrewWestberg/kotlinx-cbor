@@ -406,28 +406,13 @@ public class CborTextString
                 }
             }
 
+        @JvmSynthetic
+        internal fun nonStreamingChunksOrNull(): List<CborTextString>? =
+            (payloadState as? TextStringChunkState)?.chunks
+
         @Throws(CborException::class)
         override suspend fun encodeCbor(buffer: LongByteBuffer?): LongByteBuffer =
-            encodeItem(buffer) { buf ->
-                if (chunked) {
-                    writeIndefinite(buf) {
-                        suspend fun writeChunk(chunk: CborTextString) {
-                            require(!chunk.chunked && chunk.tag == null) { "Text string chunks must be untagged and definite" }
-                            encodeChild(buf, chunk)
-                        }
-                        val s = payloadState as? TextStringChunkState
-                        if (s != null) {
-                            if (s.chunks.isNotEmpty() || flowCollected) {
-                                for (chunk in s.chunks) writeChunk(chunk)
-                            } else {
-                                s.chunkWriterFlow.collect { writeChunk(it) }
-                            }
-                        }
-                    }
-                } else {
-                    writeDefiniteBytes(buf, longByteBuffer)
-                }
-            }
+            CborModelBufferEncoder.encodeDataItem(this, buffer)
 
         @JvmSynthetic
         internal fun copyWithTag(newTag: CborTag?): CborTextString {

@@ -114,9 +114,17 @@ public class CborBytePipe
                 return
             }
             while (source.hasRemaining()) {
-                val wrote = tryWriteAvailable(source)
-                if (wrote == 0) {
-                    awaitWritableOrClosed()
+                if (tryWriteAvailable(source) == 0) {
+                    return writeByteBufferSlowSuspend(source)
+                }
+            }
+        }
+
+        private suspend fun writeByteBufferSlowSuspend(source: ByteBuffer) {
+            while (source.hasRemaining()) {
+                awaitWritableOrClosed()
+                while (source.hasRemaining()) {
+                    if (tryWriteAvailable(source) == 0) break
                 }
             }
         }
@@ -139,9 +147,17 @@ public class CborBytePipe
                 return
             }
             while (source.hasRemaining()) {
-                val wrote = tryWriteAvailable(source)
-                if (wrote == 0L) {
-                    awaitWritableOrClosed()
+                if (tryWriteAvailable(source) == 0L) {
+                    return writeLongByteBufferSlowSuspend(source)
+                }
+            }
+        }
+
+        private suspend fun writeLongByteBufferSlowSuspend(source: LongByteBuffer) {
+            while (source.hasRemaining()) {
+                awaitWritableOrClosed()
+                while (source.hasRemaining()) {
+                    if (tryWriteAvailable(source) == 0L) break
                 }
             }
         }
@@ -176,11 +192,28 @@ public class CborBytePipe
             var rem = length
             while (rem > 0) {
                 val written = tryWriteAvailable(source, curOffset, rem)
-                if (written > 0) {
+                if (written <= 0) {
+                    return writeByteArraySlowSuspend(source, curOffset, rem)
+                }
+                curOffset += written
+                rem -= written
+            }
+        }
+
+        private suspend fun writeByteArraySlowSuspend(
+            source: ByteArray,
+            startOffset: Int,
+            initialRemaining: Int,
+        ) {
+            var curOffset = startOffset
+            var rem = initialRemaining
+            while (rem > 0) {
+                awaitWritableOrClosed()
+                while (rem > 0) {
+                    val written = tryWriteAvailable(source, curOffset, rem)
+                    if (written <= 0) break
                     curOffset += written
                     rem -= written
-                } else {
-                    awaitWritableOrClosed()
                 }
             }
         }
@@ -203,10 +236,16 @@ public class CborBytePipe
                 synchronized(lock) { checkOpenForWriteLocked() }
                 return 0
             }
+            val written = tryWriteAvailable(source)
+            if (written > 0) return written
+            return writeAvailableByteBufferSlowSuspend(source)
+        }
+
+        private suspend fun writeAvailableByteBufferSlowSuspend(source: ByteBuffer): Int {
             while (true) {
-                val written = tryWriteAvailable(source)
-                if (written > 0) return written
                 awaitWritableOrClosed()
+                val written = tryWriteAvailable(source)
+                if (written > 0 || !source.hasRemaining()) return written
             }
         }
 
@@ -228,10 +267,16 @@ public class CborBytePipe
                 synchronized(lock) { checkOpenForWriteLocked() }
                 return 0L
             }
+            val written = tryWriteAvailable(source)
+            if (written > 0L) return written
+            return writeAvailableLongByteBufferSlowSuspend(source)
+        }
+
+        private suspend fun writeAvailableLongByteBufferSlowSuspend(source: LongByteBuffer): Long {
             while (true) {
-                val written = tryWriteAvailable(source)
-                if (written > 0L) return written
                 awaitWritableOrClosed()
+                val written = tryWriteAvailable(source)
+                if (written > 0L || !source.hasRemaining()) return written
             }
         }
 

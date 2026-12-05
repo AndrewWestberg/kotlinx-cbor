@@ -819,6 +819,10 @@ internal class LazySliceMutableMap(
     override val entries: MutableSet<MutableMap.MutableEntry<CborDataItem, CborDataItem>>
         get() = ensureMaterialized().entries
 
+    override fun forEach(action: java.util.function.BiConsumer<in CborDataItem, in CborDataItem>) {
+        ensureMaterialized().forEach(action)
+    }
+
     override fun equals(other: Any?): Boolean = ensureMaterialized() == other
 
     override fun hashCode(): Int = ensureMaterialized().hashCode()
