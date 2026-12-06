@@ -571,9 +571,16 @@ class CborDiagnosticTest {
                 "55799({\"a\": 1, \"a\": 2})" to "d9d9f7a2616101616102",
                 "{_0 \"a\": 1, \"a\": 2}" to "b802616101616102",
             )
+        val allowDupCfg = CborEncoderConfig(allowDuplicateMapKeys = true)
         for ((diag, expectedHex) in keepAllForms) {
             val parsedDup = CborDiagnosticNotation.parse(diag, duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_ALL)
-            assertEquals(expectedHex, Cbor.DEFAULT.encodeToByteArray(parsedDup).toHexString(), "Cbor.DEFAULT encode mismatch for $diag")
+            assertFailsWith<CborException> { Cbor.DEFAULT.encodeToByteArray(parsedDup) }
+            assertEquals(expectedHex, Cbor.encodeToByteArray(parsedDup, allowDupCfg).toHexString(), "allowDuplicateMapKeys encode mismatch for $diag")
+            assertEquals(
+                expectedHex,
+                Cbor.DEFAULT.encodeToByteArray(Cbor.lockRawSlice(decode(expectedHex, keepAllConfig))).toHexString(),
+                "locked slice encode mismatch for $diag",
+            )
             assertEquals(
                 expectedHex,
                 CborDiagnosticNotation.parseToByteArray(diag, duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_ALL).toHexString(),
@@ -1191,8 +1198,10 @@ class CborDiagnosticTest {
         sb.append("99")
         repeat(depth) { sb.append('}') }
 
+        val allowDupEncoder = CborEncoderConfig(allowDuplicateMapKeys = true)
         val root = Cbor.parseDiagnostic(sb.toString(), keepAllCfg) as CborMap
-        val encoded = Cbor.DEFAULT.encodeToByteArray(root)
+        assertFailsWith<CborException> { Cbor.DEFAULT.encodeToByteArray(root) }
+        val encoded = Cbor.encodeToByteArray(root, allowDupEncoder)
         val redecoded = Cbor.decodeFull(encoded, keepAllCfg) as CborMap
         assertEquals(2, redecoded.entryPairs.size)
         assertContentEquals(payload256, (redecoded.entryPairs[0].second as CborByteString).toByteArray())
@@ -1200,13 +1209,14 @@ class CborDiagnosticTest {
         // Wrapped nested KEEP_ALL maps (tagged and array-wrapped) splice accurately into outer KEEP_ALL map
         val wrappedDiag = "{1: 42({1: 10, 1: 20}), 1: [{1: 30, 1: 40}]}"
         val wrappedMap = Cbor.parseDiagnostic(wrappedDiag, keepAllCfg)
-        assertEquals("a201d82aa2010a01140181a201181e011828", Cbor.DEFAULT.encodeToByteArray(wrappedMap).toHexString())
+        assertFailsWith<CborException> { Cbor.DEFAULT.encodeToByteArray(wrappedMap) }
+        assertEquals("a201d82aa2010a01140181a201181e011828", Cbor.encodeToByteArray(wrappedMap, allowDupEncoder).toHexString())
         assertEquals(wrappedDiag, wrappedMap.toDiagnosticNotation())
 
         // Direct mutation of a KEEP_ALL map clears rawWire and headerWidthIndicator
-        val allowDupEncoder = CborEncoderConfig(allowDuplicateMapKeys = true)
         val mutableDup = Cbor.parseDiagnostic("{_0 1: 10, 1: 20}", keepAllCfg) as CborMap
-        assertEquals("b802010a0114", Cbor.DEFAULT.encodeToByteArray(mutableDup).toHexString())
+        assertFailsWith<CborException> { Cbor.DEFAULT.encodeToByteArray(mutableDup) }
+        assertEquals("b802010a0114", Cbor.encodeToByteArray(mutableDup, allowDupEncoder).toHexString())
         mutableDup[CborInteger(2)] = CborInteger(30)
         assertEquals("a3010a011402181e", Cbor.encodeToByteArray(mutableDup, allowDupEncoder).toHexString())
         mutableDup.remove(CborInteger(1))
@@ -1214,7 +1224,8 @@ class CborDiagnosticTest {
 
         // Mutating a nested child container inside a KEEP_ALL map invalidates the parent rawWire slice
         val nestedChildDup = Cbor.parseDiagnostic("{1: [10], 1: [20]}", keepAllCfg) as CborMap
-        assertEquals("a201810a018114", Cbor.DEFAULT.encodeToByteArray(nestedChildDup).toHexString())
+        assertFailsWith<CborException> { Cbor.DEFAULT.encodeToByteArray(nestedChildDup) }
+        assertEquals("a201810a018114", Cbor.encodeToByteArray(nestedChildDup, allowDupEncoder).toHexString())
         (nestedChildDup[CborInteger(1)] as CborArray).add(CborInteger(21))
         assertEquals("a201810a01821415", Cbor.encodeToByteArray(nestedChildDup, allowDupEncoder).toHexString())
     }

@@ -1251,6 +1251,11 @@ public class CborGenerator private constructor(
                                 is CborArray, is CborMap -> true
                                 else -> false
                             }
+                    ) ||
+                    (
+                        !config.allowDuplicateMapKeys &&
+                            (item is CborArray || item is CborMap) &&
+                            CborDirectEncoder.hasUnlockedDuplicateMapSliceHazard(item)
                     )
             val canUseRaw =
                 if (item.isRawSliceLocked) {
@@ -3788,17 +3793,8 @@ public class CborGenerator private constructor(
     ) {
         val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
         val prevNegZero = activeNegZeroBypass
-        if (retainSlices &&
-            (config.canonicalizeNegativeZero || config.canonicalizeNaN) &&
-            !root.isRawSliceLocked &&
-            prevNegZero == null
-        ) {
-            activeNegZeroBypass =
-                CborDirectEncoder.collectFloatNormalizationBypassMap(
-                    root,
-                    config.canonicalizeNegativeZero,
-                    config.canonicalizeNaN,
-                )
+        if (prevNegZero == null) {
+            activeNegZeroBypass = collectRetainedSliceBypassIfNeeded(root, retainSlices)
         }
         val cursor = acquireSyncTreeCursor()
         try {
@@ -4316,7 +4312,7 @@ public class CborGenerator private constructor(
                 return false
             }
         }
-        val rawPairs = item.internalEntryPairs()
+        val rawPairs = item.materializeStreamingPairsForEncoding()
         if (rawPairs != null) {
             if (!allowDuplicates) {
                 validatePlainMapPairUniqueKeys(rawPairs, config.normalizeBignums, config.canonicalizeNaN)
@@ -4677,14 +4673,11 @@ public class CborGenerator private constructor(
         } else {
             val chunks = item.previewChunks()
             val total = computeChunkedTextStringLengthOrNegative(chunks)
-            if (total < 0L) {
-                writeUtf8WithHeaderSync(item.value)
-            } else {
-                ensureHeaderSpaceSync()
-                putHeaderBits(3, total)
-                for (i in 0 until chunks.size) {
-                    emitDefiniteTextChunkPayloadSync(chunks[i])
-                }
+            if (total < 0L) invalidUtf8Surrogate()
+            ensureHeaderSpaceSync()
+            putHeaderBits(3, total)
+            for (i in 0 until chunks.size) {
+                emitDefiniteTextChunkPayloadSync(chunks[i])
             }
         }
     }
@@ -4768,23 +4761,7 @@ public class CborGenerator private constructor(
         key: CborDataItem,
     ) {
         if (seenFlowKeys == null) return
-        if (!key.isRawSliceLocked && config.normalizeBignums && key.tag != null) {
-            CborBignum.validateNormalizableTagChain(key)
-        }
-        val checkKey =
-            if (!key.isRawSliceLocked &&
-                config.normalizeBignums &&
-                key is CborByteString &&
-                !(key.chunked && key.preserveChunkedFraming) &&
-                key.tag != null &&
-                (key.tag.ulongValue == 2uL || key.tag.ulongValue == 3uL)
-            ) {
-                normalizeBignumItemForKey(key)
-            } else if (!key.isRawSliceLocked && config.canonicalizeNaN && key is CborFloat && key.value.isNaN()) {
-                CborFloat(Double.NaN, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT, key.tag)
-            } else {
-                key
-            }
+        val checkKey = normalizePlainKeyForDuplicateCheck(key, config.normalizeBignums, config.canonicalizeNaN)
         if (!seenFlowKeys.add(checkKey)) {
             throw CborException("Duplicate map key ${previewCborItem(checkKey)}")
         }
@@ -4798,17 +4775,8 @@ public class CborGenerator private constructor(
     ): Boolean {
         val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
         val prevNegZero = activeNegZeroBypass
-        if (retainSlices &&
-            (config.canonicalizeNegativeZero || config.canonicalizeNaN) &&
-            !root.isRawSliceLocked &&
-            prevNegZero == null
-        ) {
-            activeNegZeroBypass =
-                CborDirectEncoder.collectFloatNormalizationBypassMap(
-                    root,
-                    config.canonicalizeNegativeZero,
-                    config.canonicalizeNaN,
-                )
+        if (prevNegZero == null) {
+            activeNegZeroBypass = collectRetainedSliceBypassIfNeeded(root, retainSlices)
         }
         val savedPos = pos
         val savedWritten = bytesWritten
@@ -4868,17 +4836,8 @@ public class CborGenerator private constructor(
         } else {
             retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
             prevNegZero = activeNegZeroBypass
-            if (retainSlices &&
-                (config.canonicalizeNegativeZero || config.canonicalizeNaN) &&
-                !root.isRawSliceLocked &&
-                prevNegZero == null
-            ) {
-                activeNegZeroBypass =
-                    CborDirectEncoder.collectFloatNormalizationBypassMap(
-                        root,
-                        config.canonicalizeNegativeZero,
-                        config.canonicalizeNaN,
-                    )
+            if (prevNegZero == null) {
+                activeNegZeroBypass = collectRetainedSliceBypassIfNeeded(root, retainSlices)
             }
             cursor = acquireTreeCursor()
             try {
@@ -4933,17 +4892,8 @@ public class CborGenerator private constructor(
         val initialInMapKey = isInsideMapKey()
         val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
         val prevNegZero = activeNegZeroBypass
-        if (retainSlices &&
-            (config.canonicalizeNegativeZero || config.canonicalizeNaN) &&
-            !item.isRawSliceLocked &&
-            prevNegZero == null
-        ) {
-            activeNegZeroBypass =
-                CborDirectEncoder.collectFloatNormalizationBypassMap(
-                    item,
-                    config.canonicalizeNegativeZero,
-                    config.canonicalizeNaN,
-                )
+        if (prevNegZero == null) {
+            activeNegZeroBypass = collectRetainedSliceBypassIfNeeded(item, retainSlices)
         }
         val cursor = acquireTreeCursor()
         try {
@@ -5032,17 +4982,8 @@ public class CborGenerator private constructor(
     ) {
         val retainSlices = config.retainParsedSlices && config.canonicalMode == CanonicalMode.NONE
         val prevNegZero = activeNegZeroBypass
-        if (retainSlices &&
-            (config.canonicalizeNegativeZero || config.canonicalizeNaN) &&
-            !root.isRawSliceLocked &&
-            prevNegZero == null
-        ) {
-            activeNegZeroBypass =
-                CborDirectEncoder.collectFloatNormalizationBypassMap(
-                    root,
-                    config.canonicalizeNegativeZero,
-                    config.canonicalizeNaN,
-                )
+        if (prevNegZero == null) {
+            activeNegZeroBypass = collectRetainedSliceBypassIfNeeded(root, retainSlices)
         }
         val cursor = acquireTreeCursor()
         var status: Int
@@ -6512,19 +6453,8 @@ public class CborGenerator private constructor(
         }
         val chunks = item.previewChunks()
         val total = computeChunkedTextStringLengthOrNegative(chunks)
+        if (total < 0L) invalidUtf8Surrogate()
         if (bufferLimit - pos < 9) return DRAIN_NEED_FLUSH
-        if (total < 0L) {
-            val fullStr = item.value
-            val utf8Len = utf8ByteLength(fullStr)
-            putHeaderBits(3, utf8Len)
-            if (utf8Len <= 0L) return DRAIN_DONE
-            if (utf8Len <= (bufferLimit - pos).toLong()) {
-                putUtf8BodyInBuffer(fullStr, utf8Len)
-                return DRAIN_DONE
-            }
-            cursor.startUtf8Payload(fullStr, 0, fullStr.length, utf8Len == fullStr.length.toLong())
-            return if (drainResumablePayload(cursor)) DRAIN_DONE else DRAIN_NEED_FLUSH
-        }
         putHeaderBits(3, total)
         if (total == 0L || chunks.isEmpty()) return DRAIN_DONE
         cursor.pushSized(chunks, 0, chunks.size, CURSOR_KIND_TEXT_CHUNKS or CURSOR_DEFINITE_CHUNKS_BIT)
@@ -6898,18 +6828,11 @@ public class CborGenerator private constructor(
             val chunks = ArrayList<CborTextString>()
             flow.collect { ch -> chunks.add(ch) }
             val total = computeChunkedTextStringLengthOrNegative(chunks)
-            if (total < 0L) {
-                val sb = StringBuilder()
-                for (i in 0 until chunks.size) {
-                    sb.append(chunks[i].value)
-                }
-                writeUtf8WithHeaderSuspend(sb.toString())
-            } else {
-                if (bufferLimit - pos < 9) flushBufferSuspend()
-                putHeaderBits(3, total)
-                if (total > 0L && chunks.isNotEmpty()) {
-                    cursor.pushSized(chunks, 0, chunks.size, CURSOR_KIND_TEXT_CHUNKS or CURSOR_DEFINITE_CHUNKS_BIT)
-                }
+            if (total < 0L) invalidUtf8Surrogate()
+            if (bufferLimit - pos < 9) flushBufferSuspend()
+            putHeaderBits(3, total)
+            if (total > 0L && chunks.isNotEmpty()) {
+                cursor.pushSized(chunks, 0, chunks.size, CURSOR_KIND_TEXT_CHUNKS or CURSOR_DEFINITE_CHUNKS_BIT)
             }
             return
         }
@@ -6957,9 +6880,10 @@ public class CborGenerator private constructor(
         val flow = item.streamingFlowOrNull() ?: return
         val keyBit = if (inMapKey) CURSOR_IN_MAP_KEY_BIT else 0
         if (config.canonicalMode != CanonicalMode.NONE) {
-            val pairs = ArrayList<Pair<CborDataItem, CborDataItem>>()
-            flow.collect { pair -> pairs.add(pair) }
-            val count = pairs.size
+            val rawPairs = item.materializeStreamingPairsForEncodingSuspend()
+            val flatKvs = if (rawPairs == null) item.flatKvsOrNull() else null
+            val entriesMap = if (rawPairs == null && flatKvs == null) item.mapStorageOrNull() ?: item.readOnlyItems() else null
+            val count = rawPairs?.size ?: if (flatKvs != null) flatKvs.size ushr 1 else entriesMap!!.size
             if (count == 0) {
                 if (pos == bufferLimit) flushBufferSuspend()
                 putByte(0xa0)
@@ -6967,7 +6891,7 @@ public class CborGenerator private constructor(
             }
             val scratch = cursor.getOrCreateKeyScratch()
             val baseByte = scratch.byteWatermark
-            val baseSlot = scratch.prepareMapFrame(config, item, pairs, null, null, count)
+            val baseSlot = scratch.prepareMapFrame(config, item, rawPairs, flatKvs, entriesMap, count)
             if (baseSlot < 0) scratch.throwPendingDuplicate(buildTreeCursorPath(cursor))
             if (bufferLimit - pos < 9) flushBufferSuspend()
             putHeaderBits(5, count.toLong())
@@ -6977,15 +6901,26 @@ public class CborGenerator private constructor(
         }
         val allowDuplicates = item.allowsDuplicateKeysUnder(config)
         if (config.definiteLengthsOnly) {
-            val pairs = ArrayList<Pair<CborDataItem, CborDataItem>>()
-            flow.collect { pair -> pairs.add(pair) }
+            val rawPairs = item.materializeStreamingPairsForEncodingSuspend()
+            if (rawPairs != null) {
+                if (!allowDuplicates) {
+                    validatePlainMapPairUniqueKeys(rawPairs, config.normalizeBignums, config.canonicalizeNaN)
+                }
+                if (bufferLimit - pos < 9) flushBufferSuspend()
+                putContainerHeaderBits(5, rawPairs.size.toLong(), item.headerWidthIndicator)
+                if (rawPairs.isNotEmpty()) {
+                    cursor.push(rawPairs, 0, CURSOR_KIND_MAP_PAIRS or keyBit)
+                }
+                return
+            }
+            val entries = item.mapStorageOrNull() ?: item.readOnlyItems()
             if (!allowDuplicates) {
-                validatePlainMapPairUniqueKeys(pairs, config.normalizeBignums, config.canonicalizeNaN)
+                validatePlainCborMapUniqueKeys(item, entries, config.normalizeBignums, config.canonicalizeNaN)
             }
             if (bufferLimit - pos < 9) flushBufferSuspend()
-            putContainerHeaderBits(5, pairs.size.toLong(), item.headerWidthIndicator)
-            if (pairs.isNotEmpty()) {
-                cursor.push(pairs, 0, CURSOR_KIND_MAP_PAIRS or keyBit)
+            putContainerHeaderBits(5, entries.size.toLong(), item.headerWidthIndicator)
+            if (entries.isNotEmpty()) {
+                cursor.push(entries.entries.iterator(), 0, CURSOR_KIND_MAP_ITER or keyBit)
             }
             return
         }
@@ -7043,6 +6978,20 @@ public class CborGenerator private constructor(
 
     // --- Shared tree leaf, slice, tag, and canonical map helpers ---
 
+    private fun collectRetainedSliceBypassIfNeeded(
+        root: CborDataItem,
+        retainSlices: Boolean,
+    ): java.util.IdentityHashMap<CborDataItem, Boolean>? {
+        if (!retainSlices || root.isRawSliceLocked) return null
+        if (!config.canonicalizeNegativeZero && !config.canonicalizeNaN && config.allowDuplicateMapKeys) return null
+        return CborDirectEncoder.collectFloatNormalizationBypassMap(
+            root = root,
+            canonicalizeNegativeZero = config.canonicalizeNegativeZero,
+            canonicalizeNaN = config.canonicalizeNaN,
+            allowDuplicateMapKeys = config.allowDuplicateMapKeys,
+        )
+    }
+
     private fun shouldBypassRetainedSliceForZero(
         item: CborDataItem,
         curInMapKey: Boolean,
@@ -7052,6 +7001,7 @@ public class CborGenerator private constructor(
             canonicalizeNegativeZero = shouldCanonicalizeNegativeZero(curInMapKey),
             canonicalizeNaN = config.canonicalizeNaN,
             bypassMap = activeNegZeroBypass,
+            allowDuplicateMapKeys = config.allowDuplicateMapKeys,
         )
 
     private fun writeItemRawWireSync(item: CborDataItem) {
@@ -8171,16 +8121,19 @@ public class CborGenerator private constructor(
         if (!item.isRawSliceLocked && config.normalizeBignums && item.tag != null) {
             CborBignum.validateNormalizableTagChain(item)
         }
+        val parent = currentFrameOrNull()
         val normalizedKeyItem =
             if (!item.isRawSliceLocked &&
                 pendingTagCount == 0 &&
-                config.normalizeBignums &&
-                item is CborByteString &&
-                !(item.chunked && item.preserveChunkedFraming) &&
-                item.tag != null &&
-                (item.tag.ulongValue == 2uL || item.tag.ulongValue == 3uL)
+                (config.normalizeBignums || config.canonicalizeNaN) &&
+                parent != null &&
+                parent.major == 5 &&
+                !parent.inValue &&
+                !parent.capturingComplexKey &&
+                config.canonicalMode == CanonicalMode.NONE &&
+                !config.allowDuplicateMapKeys
             ) {
-                normalizeBignumItemForKey(item)
+                normalizePlainKeyForDuplicateCheck(item, config.normalizeBignums, config.canonicalizeNaN)
             } else {
                 item
             }
@@ -8193,48 +8146,6 @@ public class CborGenerator private constructor(
             rawKeyUBits = 0L,
             rawKeyItem = normalizedKeyItem,
         )
-    }
-
-    private fun normalizeBignumItemForKey(item: CborByteString): CborDataItem {
-        val innerTag = item.tag ?: return item
-        val negative = innerTag.ulongValue == 3uL
-        if (!item.chunked) {
-            val scan = LongArray(3)
-            scanSingleBignumPayload(item, scan)
-            val skip = scan[0]
-            val minLen = scan[1]
-            val uBits = scan[2]
-            if (minLen <= 8L) {
-                val m = if (negative) CborMajorType.NEGATIVE_INTEGER else CborMajorType.POSITIVE_INTEGER
-                return CborInteger.trusted(ulongValue = uBits.toULong(), majorType = m, tag = innerTag.tag, cbor = null)
-            }
-            if (skip == 0L) return item
-            val trimmed = ByteArray(minLen.toInt())
-            copyBytePayloadRangeToArray(item, skip, trimmed, 0, trimmed.size)
-            return CborByteString(trimmed, tag = CborTag(innerTag.ulongValue, innerTag.tag))
-        }
-        val chunks = item.previewChunks()
-        val scan = scanChunkedBignumPass(chunks)
-        val firstChunk = scan[0].toInt()
-        val firstSkip = scan[1]
-        val minLen = scan[2]
-        val smallAcc = scan[3]
-        if (minLen <= 8L) {
-            val m = if (negative) CborMajorType.NEGATIVE_INTEGER else CborMajorType.POSITIVE_INTEGER
-            return CborInteger.trusted(ulongValue = smallAcc.toULong(), majorType = m, tag = innerTag.tag, cbor = null)
-        }
-        val out = ByteArray(minLen.toInt())
-        var dst = 0
-        for (i in firstChunk until chunks.size) {
-            val ch = chunks[i]
-            val start = if (i == firstChunk) firstSkip else 0L
-            val copyLen = (definiteBytePayloadLength(ch) - start).toInt()
-            if (copyLen > 0) {
-                copyBytePayloadRangeToArray(ch, start, out, dst, copyLen)
-                dst += copyLen
-            }
-        }
-        return CborByteString(out, tag = CborTag(innerTag.ulongValue, innerTag.tag))
     }
 
     private fun completeValueWriteSync() {
@@ -8672,17 +8583,6 @@ public class CborGenerator private constructor(
             return
         }
         writeUtf8ChunkedSync(text)
-    }
-
-    private suspend fun writeUtf8WithHeaderSuspend(text: String) {
-        val utf8Len = utf8ByteLength(text)
-        if (bufferLimit - pos < 9) flushBufferSuspend()
-        putHeaderBits(3, utf8Len)
-        if (utf8Len <= (bufferLimit - pos).toLong()) {
-            putUtf8BodyInBuffer(text, utf8Len)
-            return
-        }
-        writeUtf8ChunkedSuspend(text)
     }
 
     private fun writeUtf8BodyOnlySync(text: String) {
