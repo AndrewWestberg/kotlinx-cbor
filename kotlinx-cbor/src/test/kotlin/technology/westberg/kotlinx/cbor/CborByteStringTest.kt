@@ -184,4 +184,103 @@ class CborByteStringTest {
             invalidNested.chunkItems()
         }
     }
+
+    @Test
+    fun testInvalidChunksThrowCborExceptionAcrossModelDiagnosticAndEncoders(): Unit =
+        runBlocking {
+            assertFailsWith<IllegalArgumentException> {
+                CborByteString(byteArrayOf(1, 2)).unchunked()
+            }
+
+            fun invalidCandidates(): List<CborByteString> =
+                listOf(
+                    CborByteString(
+                        chunked = true,
+                        chunks = mutableListOf(CborByteString(byteArrayOf(1), tag = CborTag(24uL))),
+                    ),
+                    CborByteString(
+                        chunked = true,
+                        chunks = mutableListOf(CborByteString(chunked = true, chunks = mutableListOf(CborByteString(byteArrayOf(1))))),
+                    ),
+                    CborByteString(
+                        chunked = true,
+                        chunkWriterFlow = flow { emit(CborByteString(byteArrayOf(1), tag = CborTag(24uL))) },
+                    ),
+                    CborByteString(
+                        chunked = true,
+                        chunkWriterFlow = flow { emit(CborByteString(chunked = true)) },
+                    ),
+                    (Cbor.decodeFull("5f4101ff".hexToByteArray()) as CborByteString).also { parsed ->
+                        parsed.chunks!!.add(CborByteString(byteArrayOf(2), tag = CborTag(24uL)))
+                    },
+                    (Cbor.decodeFull("5f4101ff".hexToByteArray()) as CborByteString).also { parsed ->
+                        parsed.chunks!!.add(CborByteString(chunked = true))
+                    },
+                )
+
+            for (item in invalidCandidates()) {
+                assertFailsWith<CborException> { item.byteLength }
+            }
+            for (item in invalidCandidates()) {
+                assertFailsWith<CborException> { item.toByteArray() }
+            }
+            for (item in invalidCandidates()) {
+                assertFailsWith<CborException> { item.toLongByteBuffer() }
+            }
+            for (item in invalidCandidates()) {
+                assertFailsWith<CborException> { item.unchunked() }
+            }
+            for (item in invalidCandidates()) {
+                assertFailsWith<CborException> { item.chunkItems() }
+            }
+            for (item in invalidCandidates()) {
+                assertFailsWith<CborException> { item.hashCode() }
+            }
+            for (item in invalidCandidates()) {
+                assertFailsWith<CborException> { item == CborByteString(byteArrayOf(1)) }
+            }
+            for (item in invalidCandidates()) {
+                assertFailsWith<CborException> { item.encodedSize() }
+            }
+            for (item in invalidCandidates()) {
+                assertFailsWith<CborException> { item.encodeCbor() }
+            }
+            for (item in invalidCandidates()) {
+                assertFailsWith<CborException> { item.encodeCbor(LongByteBuffer.allocate(64)) }
+            }
+            for (item in invalidCandidates()) {
+                assertFailsWith<CborException> { item.toDiagnosticString() }
+            }
+
+            // Direct encoder paths (indefinite, definiteLengthsOnly, normalized bignum, canonical map key, segment target)
+            val listInvalidVariants =
+                listOf(
+                    CborByteString(
+                        chunked = true,
+                        chunks = mutableListOf(CborByteString(byteArrayOf(1), tag = CborTag(24uL))),
+                    ),
+                    CborByteString(
+                        chunked = true,
+                        chunks = mutableListOf(CborByteString(chunked = true, chunks = mutableListOf(CborByteString(byteArrayOf(1))))),
+                    ),
+                )
+            for (bad in listInvalidVariants) {
+                assertFailsWith<CborException> { Cbor.encodeToByteArray(bad) }
+                assertFailsWith<CborException> { Cbor.CORE_DETERMINISTIC.encodeToByteArray(bad) }
+                val outBuf = LongByteBuffer.allocate(64)
+                assertFailsWith<CborException> { Cbor.DEFAULT.encode(bad, outBuf) }
+                val detBuf = LongByteBuffer.allocate(64)
+                assertFailsWith<CborException> { Cbor.CORE_DETERMINISTIC.encode(bad, detBuf) }
+                val bignumTagged =
+                    CborByteString(
+                        tag = CborTag(2uL),
+                        chunked = true,
+                        chunks = bad.chunks,
+                    )
+                assertFailsWith<CborException> { Cbor.CORE_DETERMINISTIC.encodeToByteArray(bignumTagged) }
+                CborGenerator().use { gen ->
+                    assertFailsWith<CborException> { gen.writeDataItemBlocking(bad) }
+                }
+            }
+        }
 }

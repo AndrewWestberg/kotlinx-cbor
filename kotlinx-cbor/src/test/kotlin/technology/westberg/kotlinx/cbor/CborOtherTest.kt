@@ -89,4 +89,85 @@ class CborOtherTest {
                 ch.write(CborSimpleValue.RESERVED)
             }
         }
+
+    @Test
+    fun testNarrowFloatNormalizationRoundTripAndValidation(): Unit =
+        runBlocking {
+            val half = CborOtherType.IEEE_754_HALF_PRECISION_FLOAT
+            val single = CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT
+            val double = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT
+
+            // Inexact finite values round on construction to match wire decode, equals, and hashCode
+            val roundedHalf = CborFloat(1.00048828125, half)
+            assertEquals(1.0, roundedHalf.value)
+            assertEquals(1.0f, roundedHalf.floatValue)
+            assertEquals(CborFloat(1.0, half), roundedHalf)
+            assertEquals(CborFloat(1.0, half).hashCode(), roundedHalf.hashCode())
+            assertEquals(CborFloat(1.0, double), roundedHalf)
+            assertEquals(CborFloat(1.0, double).hashCode(), roundedHalf.hashCode())
+            val decodedRoundedHalf = Cbor.decodeFull(Cbor.encodeToByteArray(roundedHalf))
+            assertEquals(roundedHalf, decodedRoundedHalf)
+            assertEquals(roundedHalf.hashCode(), decodedRoundedHalf.hashCode())
+
+            val roundedHalfFromFloat = CborFloat(1.0004883f, half)
+            assertEquals(1.0, roundedHalfFromFloat.value)
+            assertEquals(roundedHalf, roundedHalfFromFloat)
+
+            val roundedSingle = CborFloat(0.1, single)
+            assertEquals(0.1f.toDouble(), roundedSingle.value)
+            val decodedRoundedSingle = Cbor.decodeFull(Cbor.encodeToByteArray(roundedSingle))
+            assertEquals(roundedSingle, decodedRoundedSingle)
+            assertEquals(roundedSingle.hashCode(), decodedRoundedSingle.hashCode())
+
+            // Overflowing finite inputs narrow to +-Infinity on construction
+            val overflowHalfPos = CborFloat(70000.0, half)
+            val overflowHalfNeg = CborFloat(-70000.0f, half)
+            assertEquals(Double.POSITIVE_INFINITY, overflowHalfPos.value)
+            assertEquals(Double.NEGATIVE_INFINITY, overflowHalfNeg.value)
+            assertEquals("Infinity_1", overflowHalfPos.toString())
+            assertEquals("-Infinity_1", overflowHalfNeg.toString())
+            assertEquals(overflowHalfPos, Cbor.decodeFull(Cbor.encodeToByteArray(overflowHalfPos)))
+            assertEquals(overflowHalfPos.hashCode(), Cbor.decodeFull(Cbor.encodeToByteArray(overflowHalfPos)).hashCode())
+
+            val overflowSinglePos = CborFloat(1e300, single)
+            val overflowSingleNeg = CborFloat(-1e300, single)
+            assertEquals(Double.POSITIVE_INFINITY, overflowSinglePos.value)
+            assertEquals(Double.NEGATIVE_INFINITY, overflowSingleNeg.value)
+            assertEquals("Infinity_2", overflowSinglePos.toString())
+            assertEquals("-Infinity_2", overflowSingleNeg.toString())
+            assertEquals(overflowSinglePos, Cbor.decodeFull(Cbor.encodeToByteArray(overflowSinglePos)))
+            assertEquals(overflowSinglePos.hashCode(), Cbor.decodeFull(Cbor.encodeToByteArray(overflowSinglePos)).hashCode())
+
+            // Narrowed NaN inputs preserve sign and upper payload bits while coercing zeroed payloads to 1
+            val lowBitSignalingNan = Double.fromBits(0x7ff0000000000001L)
+            val narrowedHalfNan = CborFloat(lowBitSignalingNan, half)
+            val decodedHalfNan = Cbor.decodeFull("f97c01".hexToByteArray()) as CborFloat
+            assertEquals(decodedHalfNan.value.toRawBits(), narrowedHalfNan.value.toRawBits())
+            assertEquals(decodedHalfNan, narrowedHalfNan)
+            assertEquals(decodedHalfNan.hashCode(), narrowedHalfNan.hashCode())
+            assertEquals("float'7c01'", narrowedHalfNan.toString())
+
+            val negLowBitNan = Double.fromBits(0xfff0000000000001uL.toLong())
+            val narrowedSingleNan = CborFloat(negLowBitNan, single)
+            val decodedSingleNan = Cbor.decodeFull("faff800001".hexToByteArray()) as CborFloat
+            assertEquals(decodedSingleNan.value.toRawBits(), narrowedSingleNan.value.toRawBits())
+            assertEquals(decodedSingleNan, narrowedSingleNan)
+            assertEquals(decodedSingleNan.hashCode(), narrowedSingleNan.hashCode())
+            assertEquals("float'ff800001'", narrowedSingleNan.toString())
+
+            // Internal slice/value companion invoke normalizes explicit value too
+            val invokedHalf =
+                CborFloat(
+                    value = 70000.0,
+                    type = half,
+                    tag = CborTag(42uL),
+                    cbor = java.lang.foreign.MemorySegment.ofArray("f97c00".hexToByteArray()),
+                )
+            assertEquals(Double.POSITIVE_INFINITY, invokedHalf.value)
+            assertEquals("42(Infinity_1)", invokedHalf.toString())
+
+            // Invalid CborOtherType still throws IllegalArgumentException
+            assertFailsWith<IllegalArgumentException> { CborFloat(1.0, CborOtherType.SIMPLE_VALUE) }
+            assertFailsWith<IllegalArgumentException> { CborFloat(1.0f, CborOtherType.BREAK) }
+        }
 }

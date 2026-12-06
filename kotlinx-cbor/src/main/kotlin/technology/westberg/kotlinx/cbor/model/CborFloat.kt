@@ -10,16 +10,27 @@ import technology.westberg.kotlinx.cbor.ktx.readShort
 import technology.westberg.kotlinx.cbor.singleBitsToDoublePreservingNaN
 import java.lang.foreign.MemorySegment
 
+private fun normalizeFloatValue(
+    value: Double,
+    type: CborOtherType,
+): Double =
+    when (type) {
+        CborOtherType.IEEE_754_HALF_PRECISION_FLOAT -> halfBitsToDouble(doubleToHalfBits(value))
+        CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT -> singleBitsToDoublePreservingNaN(floatBitsPreservingNaN(value))
+        else -> value
+    }
+
 /**
  * Represents a CBOR IEEE 754 floating-point data item (major type 7, half, single, or double precision).
  *
  * Equality compares numeric values across encoding widths with `+0.0 == -0.0`, while distinct NaN
- * bit patterns (sign and payload bits) remain distinct. Half-precision rounding for
- * [CborOtherType.IEEE_754_HALF_PRECISION_FLOAT] is deferred until encoding rather than applied
- * eagerly when constructing this item.
+ * bit patterns (sign and payload bits) remain distinct. Narrow wire precisions
+ * ([CborOtherType.IEEE_754_HALF_PRECISION_FLOAT] and [CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT])
+ * normalize inputs on construction to their rounded IEEE 754 binary16 or binary32 values.
  *
- * @property value Double-precision IEEE 754 representation of this float (retaining NaN sign and
- * payload bits, and unrounded until encoding when `type` is [CborOtherType.IEEE_754_HALF_PRECISION_FLOAT]).
+ * @property value Double-precision IEEE 754 representation of this float (retaining `-0.0` sign and
+ * NaN sign/payload bits, normalized to IEEE 754 binary16 or binary32 when `type` is
+ * [CborOtherType.IEEE_754_HALF_PRECISION_FLOAT] or [CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT]).
  */
 public class CborFloat private constructor(
     public val value: Double,
@@ -31,8 +42,10 @@ public class CborFloat private constructor(
     /**
      * Creates a [CborFloat] from a [Double] with the requested IEEE 754 wire precision `type`.
      *
-     * When `type` is [CborOtherType.IEEE_754_HALF_PRECISION_FLOAT], `value` is stored unrounded in
-     * `value` and rounded to IEEE 754 binary16 only when encoded.
+     * When `type` is [CborOtherType.IEEE_754_HALF_PRECISION_FLOAT] or
+     * [CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT], `value` is rounded on construction to IEEE 754
+     * binary16 or binary32 precision (preserving `-0.0` sign and NaN sign and upper payload bits while
+     * coercing zeroed NaN payloads to `1` and overflowing magnitudes to infinity).
      *
      * @param value Double-precision floating-point value.
      * @param type IEEE 754 wire precision ([CborOtherType.IEEE_754_HALF_PRECISION_FLOAT],
@@ -45,13 +58,14 @@ public class CborFloat private constructor(
         value: Double,
         type: CborOtherType = CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT,
         tag: CborTag? = null,
-    ) : this(value, type, tag, 0, trustedSlice = false)
+    ) : this(normalizeFloatValue(value, type), type, tag, 0, trustedSlice = false)
 
     /**
      * Creates a [CborFloat] from a [Float] while preserving NaN sign and payload bits.
      *
-     * When `type` is [CborOtherType.IEEE_754_HALF_PRECISION_FLOAT], rounding to IEEE 754 binary16
-     * is deferred until encoding.
+     * When `type` is [CborOtherType.IEEE_754_HALF_PRECISION_FLOAT], `value` is rounded on construction
+     * to IEEE 754 binary16 precision (preserving `-0.0` sign and NaN sign and upper payload bits while
+     * coercing zeroed NaN payloads to `1` and overflowing magnitudes to infinity).
      *
      * @param value Single-precision floating-point value.
      * @param type IEEE 754 wire precision ([CborOtherType.IEEE_754_HALF_PRECISION_FLOAT],
@@ -64,7 +78,7 @@ public class CborFloat private constructor(
         value: Float,
         type: CborOtherType = CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT,
         tag: CborTag? = null,
-    ) : this(singleBitsToDoublePreservingNaN(value.toRawBits()), type, tag, 0, trustedSlice = false)
+    ) : this(normalizeFloatValue(singleBitsToDoublePreservingNaN(value.toRawBits()), type), type, tag, 0, trustedSlice = false)
 
     init {
         if (wireWidthCode != 0) {
@@ -193,7 +207,9 @@ public class CborFloat private constructor(
                     type == CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT,
             ) { "Invalid float type: $type" }
             val resolved: Double =
-                value ?: run {
+                if (value != null) {
+                    normalizeFloatValue(value, type)
+                } else {
                     val encoded = cbor ?: throw CborException("No CBOR slice or value provided for CborFloat")
                     when (type) {
                         CborOtherType.IEEE_754_HALF_PRECISION_FLOAT -> halfBitsToDouble(encoded.readShort(1).toInt())

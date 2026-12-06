@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class CborTextStringTest {
@@ -155,5 +156,81 @@ class CborTextStringTest {
                 "Expected CborTextString, got $secondTextString"
             )
             assertEquals(cborChannel.readPos, cborChannel.writePos, "Expected readPos to equal writePos")
+        }
+
+    @Test
+    fun testInvalidChunksThrowCborExceptionAcrossModelDiagnosticAndEncoders(): Unit =
+        runBlocking {
+            assertFailsWith<IllegalArgumentException> {
+                CborTextString("definite").unchunked()
+            }
+
+            fun invalidCandidates(): List<CborTextString> =
+                listOf(
+                    CborTextString(
+                        chunked = true,
+                        chunks = mutableListOf(CborTextString("hello", tag = CborTag(32uL))),
+                    ),
+                    CborTextString(
+                        chunked = true,
+                        chunks = mutableListOf(CborTextString(chunked = true, chunks = mutableListOf(CborTextString("hello")))),
+                    ),
+                    CborTextString(
+                        chunked = true,
+                        chunkWriterFlow = flow { emit(CborTextString("hello", tag = CborTag(32uL))) },
+                    ),
+                    CborTextString(
+                        chunked = true,
+                        chunkWriterFlow = flow { emit(CborTextString(chunked = true)) },
+                    ),
+                )
+
+            for (item in invalidCandidates()) {
+                assertFailsWith<CborException> { item.value }
+            }
+            for (item in invalidCandidates()) {
+                assertFailsWith<CborException> { item.unchunked() }
+            }
+            for (item in invalidCandidates()) {
+                assertFailsWith<CborException> { item.hashCode() }
+            }
+            for (item in invalidCandidates()) {
+                assertFailsWith<CborException> { item == CborTextString("hello") }
+            }
+            for (item in invalidCandidates()) {
+                assertFailsWith<CborException> { item.encodedSize() }
+            }
+            for (item in invalidCandidates()) {
+                assertFailsWith<CborException> { item.encodeCbor() }
+            }
+            for (item in invalidCandidates()) {
+                assertFailsWith<CborException> { item.encodeCbor(LongByteBuffer.allocate(64)) }
+            }
+            for (item in invalidCandidates()) {
+                assertFailsWith<CborException> { item.toDiagnosticString() }
+            }
+
+            val listInvalidVariants =
+                listOf(
+                    CborTextString(
+                        chunked = true,
+                        chunks = mutableListOf(CborTextString("hello", tag = CborTag(32uL))),
+                    ),
+                    CborTextString(
+                        chunked = true,
+                        chunks = mutableListOf(CborTextString(chunked = true, chunks = mutableListOf(CborTextString("hello")))),
+                    ),
+                )
+            for (bad in listInvalidVariants) {
+                assertFailsWith<CborException> { Cbor.encodeToByteArray(bad) }
+                assertFailsWith<CborException> { Cbor.CORE_DETERMINISTIC.encodeToByteArray(bad) }
+                val outBuf = LongByteBuffer.allocate(64)
+                assertFailsWith<CborException> { Cbor.DEFAULT.encode(bad, outBuf) }
+                val detBuf = LongByteBuffer.allocate(64)
+                assertFailsWith<CborException> { Cbor.CORE_DETERMINISTIC.encode(bad, detBuf) }
+                CborGenerator().use { gen ->
+                    assertFailsWith<CborException> { gen.writeDataItemBlocking(bad) }
+                }
+            }
         }
 }
