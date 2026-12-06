@@ -121,7 +121,6 @@ public class CborParser private constructor(
     private var framePool: List<ParserFrame?> = frameSlots.asList()
     private var depth: Int = 0
     private var enclosingTagDepth: Int = 0
-    private var syntheticPendingTagDepth: Int = 0
     private var maxMapFrameDepth: Int = 0
 
     // Pending tag chain state for the item currently being parsed + retained active tag chain on its value token
@@ -901,7 +900,6 @@ public class CborParser private constructor(
             consumeWindowUpTo(windowPos)
             if (!pendingStringCompletion && !currentTokenCompletedItem) {
                 pendingTagDepth = 0
-                syntheticPendingTagDepth = 0
                 innermostPendingTag = 0uL
                 currentToken = null
                 currentItemWindowStart = -1L
@@ -1021,7 +1019,6 @@ public class CborParser private constructor(
                     val firstPayloadByte = window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
                     if (firstPayloadByte == 0) {
                         pendingTagDepth = 0
-                        syntheticPendingTagDepth = 0
                         innermostPendingTag = 0uL
                         armPendingStringPayload(arg, isText = false, suppressValidation = true)
                         fail("Non-preferred leading zero byte in bignum tag $innerTag", streamOffset, 0)
@@ -1056,7 +1053,6 @@ public class CborParser private constructor(
             consumeWindowUpTo(windowPos)
             if (!pendingStringCompletion && !currentTokenCompletedItem) {
                 pendingTagDepth = 0
-                syntheticPendingTagDepth = 0
                 innermostPendingTag = 0uL
                 currentToken = null
                 currentItemWindowStart = -1L
@@ -1173,7 +1169,6 @@ public class CborParser private constructor(
                     val firstPayloadByte = peekNextByteOrFailTruncated(tokenStartOffset)
                     if (firstPayloadByte == 0) {
                         pendingTagDepth = 0
-                        syntheticPendingTagDepth = 0
                         innermostPendingTag = 0uL
                         armPendingStringPayload(arg, isText = false, suppressValidation = true)
                         fail("Non-preferred leading zero byte in bignum tag $innerTag", streamOffset, 0)
@@ -1205,7 +1200,6 @@ public class CborParser private constructor(
             consumeWindowUpTo(windowPos)
             if (!pendingStringCompletion && !currentTokenCompletedItem) {
                 pendingTagDepth = 0
-                syntheticPendingTagDepth = 0
                 innermostPendingTag = 0uL
                 currentToken = null
                 currentItemWindowStart = -1L
@@ -1362,7 +1356,6 @@ public class CborParser private constructor(
                     depth.toLong() +
                     enclosingTagDepth.toLong() +
                     pendingTagDepth.toLong() +
-                    syntheticPendingTagDepth.toLong() +
                     1L
             if (nextTagDepth > effectiveMaxDepth) {
                 fail("CBOR tag nesting depth exceeds maxNestingDepth ($effectiveMaxDepth)", tokenStartOffset, initial)
@@ -1391,11 +1384,10 @@ public class CborParser private constructor(
             return CborTokenType.TAG
         }
 
-        val itemTagCount = pendingTagDepth + syntheticPendingTagDepth
+        val itemTagCount = pendingTagDepth
         val hadTags = pendingTagDepth > 0
         val innerTag = innermostPendingTag
         pendingTagDepth = 0
-        syntheticPendingTagDepth = 0
         innermostPendingTag = 0uL
 
         if (hadTags &&
@@ -3134,7 +3126,6 @@ public class CborParser private constructor(
             maybeCompactSharedOrderKeySpool(0L)
         }
         pendingTagDepth = 0
-        syntheticPendingTagDepth = 0
         innermostPendingTag = 0uL
         activeTagCount = 0
         activeInnermostTag = 0uL
@@ -3163,8 +3154,67 @@ public class CborParser private constructor(
         return c
     }
 
-    private fun seedInitialOuterTagsForMaterialization(initialTag: CborTag?) {
-        if (initialTag == null || pendingTagDepth != 0) return
+    private fun seedInitialOuterTagsForMaterialization(initialTag: CborTag?): CborTag? {
+        if (pendingTagDepth > 0) {
+            val preConsumed = pendingTagDepth
+            if (initialTag != null) {
+                if (!isSubtreeValidationSuspended() &&
+                    (config.validateBignumTags || config.requirePreferredSerialization) &&
+                    CborBignum.hasBignumTag(initialTag)
+                ) {
+                    val offending =
+                        if (pendingTagRawSpool.size > 0) {
+                            pendingTagRawSpool.buffer[0].toInt() and 0xff
+                        } else {
+                            window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
+                        }
+                    fail("Bignum tag 2 or 3 requires a byte string, got major type 6", currentItemStartOffset, offending)
+                }
+                val outerCount = countOuterPendingTags(initialTag)
+                val total = outerCount + preConsumed
+                if (pendingTagValues.size < total) {
+                    var cap = pendingTagValues.size
+                    while (cap < total) cap *= 2
+                    pendingTagValues = pendingTagValues.copyOf(cap)
+                }
+                System.arraycopy(pendingTagValues, 0, pendingTagValues, outerCount, preConsumed)
+                var cur = initialTag
+                var idx = outerCount - 1
+                while (cur != null) {
+                    pendingTagValues[idx--] = cur.ulongValue.toLong()
+                    cur = cur.tag
+                }
+                pendingTagDepth = total
+                activeTagCount = total
+            }
+            val buf = pendingTagRawSpool.buffer
+            val limit = pendingTagRawSpool.size
+            val baseIdx = pendingTagDepth - preConsumed
+            var curTag: CborTag? = initialTag
+            var p = 0
+            for (i in 0 until preConsumed) {
+                val uVal = pendingTagValues[baseIdx + i].toULong()
+                val headerLen =
+                    if (p < limit) {
+                        val info = buf[p].toInt() and 31
+                        val argLen =
+                            when (info) {
+                                in 0..23 -> 0
+                                24 -> 1
+                                25 -> 2
+                                26 -> 4
+                                else -> 8
+                            }
+                        1 + argLen
+                    } else {
+                        0
+                    }
+                curTag = if (headerLen > 0) CborTag.trusted(uVal, curTag, headerLen) else CborTag(uVal, curTag)
+                p += headerLen
+            }
+            return curTag
+        }
+        if (initialTag == null) return null
         val firstByte = window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
         val startOffset = streamOffset
         if (firstByte != 0xff) {
@@ -3202,6 +3252,7 @@ public class CborParser private constructor(
                 notifySemanticTag(uTag)
             }
         }
+        return initialTag
     }
 
     // =========================================================================
@@ -3244,7 +3295,8 @@ public class CborParser private constructor(
 
         val outerTagDepth = countOuterPendingTags(initialTag)
         if (outerTagDepth > 0 &&
-            initialDepth.toLong() + depth.toLong() + enclosingTagDepth.toLong() + outerTagDepth.toLong() > effectiveMaxDepth
+            initialDepth.toLong() + depth.toLong() + enclosingTagDepth.toLong() + pendingTagDepth.toLong() + outerTagDepth.toLong() >
+            effectiveMaxDepth
         ) {
             val firstByte = window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
             fail("CBOR tag nesting depth exceeds maxNestingDepth ($effectiveMaxDepth)", streamOffset, firstByte)
@@ -3283,12 +3335,11 @@ public class CborParser private constructor(
         activeTreeBuildBaseDepth = baseDepth
         activeTreeStartStreamOffset = streamOffset
         suppressMapKeyStateForTreeBuild = config.mapOrderValidation == null
-        syntheticPendingTagDepth = outerTagDepth
         try {
-            seedInitialOuterTagsForMaterialization(initialTag)
+            val seededOuterTag = seedInitialOuterTagsForMaterialization(initialTag)
             val item =
                 materializeSliceLoop(
-                    initialOuterTag = initialTag,
+                    initialOuterTag = seededOuterTag,
                     hasInitialOpenFrame = false,
                     unmodifiableMaps = unmodifiableMaps,
                 )
@@ -3300,7 +3351,6 @@ public class CborParser private constructor(
             throw e
         } finally {
             clearTreeBuildStacks()
-            syntheticPendingTagDepth = 0
             activeTreeBuildBaseDepth = savedBaseDepth
             activeTreeStartStreamOffset = savedTreeStart
             suppressMapKeyStateForTreeBuild = savedSuppressMapKey
@@ -4552,7 +4602,8 @@ public class CborParser private constructor(
 
         val outerTagDepth = countOuterPendingTags(initialTag)
         if (outerTagDepth > 0 &&
-            initialDepth.toLong() + depth.toLong() + enclosingTagDepth.toLong() + outerTagDepth.toLong() > effectiveMaxDepth
+            initialDepth.toLong() + depth.toLong() + enclosingTagDepth.toLong() + pendingTagDepth.toLong() + outerTagDepth.toLong() >
+            effectiveMaxDepth
         ) {
             val firstByte = window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
             fail("CBOR tag nesting depth exceeds maxNestingDepth ($effectiveMaxDepth)", streamOffset, firstByte)
@@ -4562,10 +4613,8 @@ public class CborParser private constructor(
             val baseDepth = depth
             val savedSuppressMapKey = suppressMapKeyStateForTreeBuild
             suppressMapKeyStateForTreeBuild = config.mapOrderValidation == null
-            syntheticPendingTagDepth = outerTagDepth
             try {
-                seedInitialOuterTagsForMaterialization(initialTag)
-                var pendingTag: CborTag? = initialTag
+                var pendingTag: CborTag? = seedInitialOuterTagsForMaterialization(initialTag)
                 while (true) {
                     val tok = tryNextTokenFast(allowRefill = false) ?: error("Expected in-window scalar token")
                     if (tok == CborTokenType.TAG) {
@@ -4583,7 +4632,6 @@ public class CborParser private constructor(
                 throw e
             } finally {
                 clearTreeBuildStacks()
-                syntheticPendingTagDepth = 0
                 suppressMapKeyStateForTreeBuild = savedSuppressMapKey
             }
         }
@@ -4620,13 +4668,12 @@ public class CborParser private constructor(
         activeTreeStartStreamOffset = treeStartStream
         activeTreePager = pager
         suppressMapKeyStateForTreeBuild = config.mapOrderValidation == null
-        syntheticPendingTagDepth = outerTagDepth
         try {
-            seedInitialOuterTagsForMaterialization(initialTag)
+            val seededOuterTag = seedInitialOuterTagsForMaterialization(initialTag)
             val item =
                 materializePipeLoop(
                     pager = pager,
-                    initialOuterTag = initialTag,
+                    initialOuterTag = seededOuterTag,
                     hasInitialOpenFrame = false,
                 )
             pager.ensureCopied(window, windowPos, windowLen, allowPrefetch = true)
@@ -4645,7 +4692,6 @@ public class CborParser private constructor(
             throw t
         } finally {
             clearTreeBuildStacks()
-            syntheticPendingTagDepth = 0
             activeTreeBuildBaseDepth = savedBaseDepth
             activeTreeStartStreamOffset = savedTreeStart
             activeTreePager = savedPager
@@ -6829,7 +6875,6 @@ public class CborParser private constructor(
         }
         enclosingTagDepth = 0
         pendingTagDepth = 0
-        syntheticPendingTagDepth = 0
         activeTagCount = 0
         activeInnermostTag = 0uL
         maxMapFrameDepth = 0
@@ -7442,11 +7487,8 @@ public class CborParser private constructor(
             onItemCompleted(suppressValidationError = true)
         } else if (pendingTagDepth > 0) {
             pendingTagDepth = 0
-            syntheticPendingTagDepth = 0
             innermostPendingTag = 0uL
             onItemCompleted(suppressValidationError = true)
-        } else {
-            syntheticPendingTagDepth = 0
         }
         activeTagCount = 0
         activeInnermostTag = 0uL
@@ -7476,7 +7518,6 @@ public class CborParser private constructor(
         maxMapFrameDepth = 0
         depth = 0
         enclosingTagDepth = 0
-        syntheticPendingTagDepth = 0
         documentStartOffset = startOffset
         lastObservedClearedBytes = pipeOrNull?.clearedBytesTotal ?: 0L
         lastObservedClearEpoch = pipeOrNull?.clearEpoch ?: 0L
@@ -7588,7 +7629,6 @@ public class CborParser private constructor(
             clearTreeBuildStacks()
             depth = 0
             enclosingTagDepth = 0
-            syntheticPendingTagDepth = 0
             if (closePipeOnClose) {
                 pipeOrNull?.close()
             }
