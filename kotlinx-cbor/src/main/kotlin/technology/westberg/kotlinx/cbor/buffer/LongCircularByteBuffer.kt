@@ -309,6 +309,32 @@ public class LongCircularByteBuffer private constructor(
         return count.toInt()
     }
 
+    @JvmSynthetic
+    internal fun peekBytes(
+        offsetFromReadPos: Long,
+        dst: ByteArray,
+        dstOffset: Int,
+        length: Int,
+    ): Boolean {
+        require(offsetFromReadPos >= 0L) {
+            "Negative ring peek offset: $offsetFromReadPos"
+        }
+        require(dstOffset >= 0 && length >= 0 && dstOffset <= dst.size - length) {
+            "Slice (offset=$dstOffset, length=$length) out of bounds for array of size ${dst.size}"
+        }
+        val count = length.toLong()
+        if (offsetFromReadPos > _currentSize - count) return false
+        if (count == 0L) return true
+        val startPos = advance(_readPos, offsetFromReadPos)
+        val dstSeg = MemorySegment.ofArray(dst)
+        val first = minOf(count, backingSize - startPos)
+        MemorySegment.copy(memorySegment, startPos, dstSeg, dstOffset.toLong(), first)
+        if (first < count) {
+            MemorySegment.copy(memorySegment, 0L, dstSeg, dstOffset.toLong() + first, count - first)
+        }
+        return true
+    }
+
     /**
      * Reads as many buffered bytes as fit into [dst]'s remaining space without throwing on underflow.
      *

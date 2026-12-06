@@ -10,6 +10,7 @@ import technology.westberg.kotlinx.cbor.model.CborInteger
 import technology.westberg.kotlinx.cbor.model.CborMap
 import technology.westberg.kotlinx.cbor.model.CborSimpleValue
 import technology.westberg.kotlinx.cbor.model.CborSimpleValueType
+import technology.westberg.kotlinx.cbor.model.CborTag
 import technology.westberg.kotlinx.cbor.model.CborTextString
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -1585,6 +1586,276 @@ class CborStreamingPipeAndTokenTest {
 
                 assertEquals(CborTokenType.END_MAP, parser.nextToken())
                 assertNull(parser.nextToken())
+            }
+        }
+
+    @Test
+    fun `large 32768-byte pipe unwinds open frames on window tree-build failure without phantom end tokens`(): Unit =
+        runBlocking {
+            // 82 a1 61 6b 1c ("k": reserved info 28) followed by a valid root item 62 6f 6b ("ok")
+            // Under requirePreferredSerialization = true and bufferSize = 32_768 (> 16_384),
+            // tryReadCompleteRootItemFromPipeWindow executes its in-window token loop and must unwind open frames on failure.
+            val wire = "82a1616b1c626f6b".hexToByteArray()
+            val strictCfg = CborDecoderConfig(requirePreferredSerialization = true)
+
+            val pipe = CborBytePipe(capacity = 32_768L)
+            pipe.write(wire)
+            pipe.close()
+            CborParser(pipe, strictCfg).use { parser ->
+                assertFailsWith<CborException> { parser.readDataItem() }
+                assertEquals(0, parser.nestingDepth)
+                assertTrue(parser.readContext.inRoot)
+                assertNull(parser.currentToken)
+                // Next item in stream is decoded cleanly with zero phantom END_MAP / END_ARRAY tokens
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextToken())
+                assertEquals("ok", parser.readText())
+                assertNull(parser.nextToken())
+            }
+
+            val channel = CborChannel(bufferSize = 32_768L, decoderConfig = strictCfg)
+            channel.write(LongByteBuffer.wrap(wire))
+            channel.close()
+            assertFailsWith<CborException> { channel.read() }
+            assertEquals(CborTextString("ok"), channel.read())
+            assertFailsWith<CborException> { channel.read() }
+        }
+
+    @Test
+    fun `readCurrentDataItem on pipe caches materialized tagged strings for readBytes readText and repeat calls`(): Unit =
+        runBlocking {
+            // Array of [0("2026-12-06T00:00:00Z"), 24(h'63666f6f')] streamed through a small pipe
+            val expectedText = "2026-12-06T00:00:00Z"
+            val expectedBytes = "63666f6f".hexToByteArray()
+            val doc =
+                CborArray(
+                    mutableListOf(
+                        CborTextString(expectedText, CborTag(0uL)),
+                        CborByteString(expectedBytes, CborTag(24uL)),
+                    ),
+                )
+            val wire = Cbor.encodeToByteArray(doc)
+
+            for (detachFirst in listOf(false, true)) {
+                val pipe = CborBytePipe(capacity = 16L)
+                val writer = CoroutineScopeLoop.feedAsync(this, pipe, wire, chunkSize = 3)
+                CborParser(pipe).use { parser ->
+                    assertEquals(CborTokenType.START_ARRAY, parser.nextToken())
+
+                    // Element 1: TAG(0) wrapping TEXT_STRING
+                    assertEquals(CborTokenType.TAG, parser.nextToken())
+                    assertEquals(0uL, parser.tagValue)
+                    val firstTextItem =
+                        if (detachFirst) {
+                            parser.readCurrentDetachedDataItem()
+                        } else {
+                            parser.readCurrentDataItem()
+                        }
+                    assertEquals(CborTextString(expectedText, CborTag(0uL)), firstTextItem)
+                    assertEquals(CborTokenType.TEXT_STRING, parser.currentToken)
+                    assertEquals(expectedText, parser.readText())
+                    assertEquals(expectedText, parser.readTextBlocking())
+                    assertEquals(firstTextItem, parser.readCurrentDataItem())
+                    assertEquals(firstTextItem, parser.readCurrentDetachedDataItem())
+
+                    // Element 2: TAG(24) wrapping BYTE_STRING
+                    assertEquals(CborTokenType.TAG, parser.nextToken())
+                    assertEquals(24uL, parser.tagValue)
+                    val firstBytesItem =
+                        if (detachFirst) {
+                            parser.readCurrentDetachedDataItem()
+                        } else {
+                            parser.readCurrentDataItem()
+                        }
+                    assertEquals(CborByteString(expectedBytes, CborTag(24uL)), firstBytesItem)
+                    assertEquals(CborTokenType.BYTE_STRING, parser.currentToken)
+                    assertContentEquals(expectedBytes, parser.readBytes())
+                    assertContentEquals(expectedBytes, parser.readBytesBlocking())
+                    assertEquals(firstBytesItem, parser.readCurrentDataItem())
+                    assertEquals(firstBytesItem, parser.readCurrentDetachedDataItem())
+
+                    assertEquals(CborTokenType.END_ARRAY, parser.nextToken())
+                    assertNull(parser.nextToken())
+                }
+                writer.join()
+            }
+        }
+
+    @Test
+    fun `currentName resolves non-destructively across partial readPayloadBytes ring wraparound unbuffered pipes and long keys`(): Unit =
+        runBlocking {
+            // 1. Unbuffered pipe key returns null without consuming bytes, then resolves across prefix + ring wraparound
+            val pipe = CborBytePipe(capacity = 16L)
+            // Advance ring readPos/writePos near wrap boundary (12 bytes written and read)
+            val warmup = ByteArray(12) { 0x01 }
+            pipe.write(warmup)
+            CborParser(pipe).use { parser ->
+                repeat(12) {
+                    assertEquals(CborInteger(1), parser.readDataItem())
+                }
+
+                // Write map header + text key header (length 10: "wrapKeyXYZ") + first 3 bytes ("wra")
+                // Ring readPos is 12 out of 16, so bytes wrap around offset 16 -> 0!
+                pipe.write("a16a".hexToByteArray() + "wra".encodeToByteArray())
+                assertEquals(CborTokenType.START_MAP, parser.nextToken())
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextToken())
+
+                // Only 3 of 10 key bytes are buffered -> currentName returns null without draining anything
+                assertNull(parser.currentName)
+
+                // Read 2 bytes ("wr") via readPayloadBytes; 8 bytes remain (only 1 byte "a" buffered so far)
+                val streamedKey = ByteArray(10)
+                assertEquals(2, parser.readPayloadBytes(streamedKey, 0, 2))
+                assertNull(parser.currentName)
+
+                // Write remaining 7 key bytes ("pKeyXYZ") + map value 42 (0x18 0x2a), wrapping around ring capacity 16
+                pipe.write("pKeyXYZ".encodeToByteArray() + "182a".hexToByteArray())
+                pipe.close()
+
+                // Now all unread key bytes are buffered across ring wraparound -> currentName resolves full 10-byte key!
+                assertEquals("wrapKeyXYZ", parser.currentName)
+
+                // Drain remaining 8 bytes via readPayloadBytes to prove zero bytes were lost or consumed by currentName
+                var pos = 2
+                while (true) {
+                    val n = parser.readPayloadBytes(streamedKey, pos, minOf(3, streamedKey.size - pos))
+                    if (n == -1) break
+                    pos += n
+                }
+                assertEquals(10, pos)
+                assertEquals("wrapKeyXYZ", streamedKey.decodeToString())
+                assertEquals("wrapKeyXYZ", parser.currentName)
+
+                assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextToken())
+                assertEquals(42L, parser.longValue)
+                assertEquals("wrapKeyXYZ", parser.currentName)
+                assertEquals(CborTokenType.END_MAP, parser.nextToken())
+                assertNull(parser.nextToken())
+            }
+
+            // 2. Multi-chunk untagged text keys > 64 bytes under FULL, BOUNDED, and NONE (with readPayloadBytes & indefinite chunks)
+            val longDefKey = "longKey_" + "0123456789abcdef".repeat(9) // 152 bytes (> 64B)
+            val longIndefPart1 = "indefKey_" + "abcdefghij".repeat(4) // 49 bytes
+            val longIndefPart2 = "_tail_" + "klmnopqrst".repeat(5) // 56 bytes (total 105B > 64B)
+            val longIndefKey = longIndefPart1 + longIndefPart2
+
+            val bos = java.io.ByteArrayOutputStream()
+            bos.write(0xa2) // map(2)
+            val defBytes = longDefKey.encodeToByteArray()
+            bos.write(0x78)
+            bos.write(defBytes.size)
+            bos.write(defBytes)
+            bos.write(0x01)
+            bos.write(0x7f) // (_
+            val p1Bytes = longIndefPart1.encodeToByteArray()
+            bos.write(0x78)
+            bos.write(p1Bytes.size)
+            bos.write(p1Bytes)
+            val p2Bytes = longIndefPart2.encodeToByteArray()
+            bos.write(0x78)
+            bos.write(p2Bytes.size)
+            bos.write(p2Bytes)
+            bos.write(0xff) // )
+            bos.write(0x02)
+            val longMapWire = bos.toByteArray()
+
+            for (tracking in listOf(MapKeyTracking.FULL, MapKeyTracking.BOUNDED, MapKeyTracking.NONE)) {
+                val cfg = CborDecoderConfig(mapKeyTracking = tracking)
+
+                // Synchronous pipe check: read 80 bytes (>64B) via readPayloadBytes, peek remaining 72 bytes via currentName mid-key!
+                val midPipe = CborBytePipe(capacity = 512L)
+                midPipe.write(longMapWire, 0, 83) // map(2) + 0x78 0x98 + first 80 key bytes
+                CborParser(midPipe, cfg).use { midParser ->
+                    assertEquals(CborTokenType.START_MAP, midParser.nextToken())
+                    assertEquals(CborTokenType.TEXT_STRING, midParser.nextToken())
+                    val midAcc = ByteArray(defBytes.size)
+                    var midRead = 0
+                    while (midRead < 80) {
+                        val n = midParser.readPayloadBytes(midAcc, midRead, minOf(30, 80 - midRead))
+                        assertTrue(n > 0)
+                        midRead += n
+                    }
+                    // Remaining 72 key bytes not yet buffered -> currentName is null
+                    assertNull(midParser.currentName)
+                    // Buffer remaining bytes -> mid-key currentName resolves all 152 bytes from mapArena prefix + pipe ring peek!
+                    midPipe.write(longMapWire, 83, longMapWire.size - 83)
+                    midPipe.close()
+                    assertEquals(longDefKey, midParser.currentName)
+                    while (true) {
+                        val n = midParser.readPayloadBytes(midAcc, midRead, minOf(29, midAcc.size - midRead))
+                        if (n == -1) break
+                        midRead += n
+                    }
+                    assertEquals(defBytes.size, midRead)
+                    assertEquals(longDefKey, midAcc.decodeToString())
+                }
+
+                val p = CborBytePipe(capacity = 32L)
+                val writer = CoroutineScopeLoop.feedAsync(this, p, longMapWire, chunkSize = 19)
+                CborParser(p, cfg).use { parser ->
+                    assertEquals(CborTokenType.START_MAP, parser.nextToken())
+                    val mapCtx = parser.readContext
+
+                    // Entry 1: >64B definite text key read in 40B + 40B chunks via readPayloadBytes, inspecting currentName
+                    assertEquals(CborTokenType.TEXT_STRING, parser.nextToken())
+                    val acc = ByteArray(defBytes.size)
+                    var readTotal = 0
+                    while (readTotal < 80) {
+                        val n = parser.readPayloadBytes(acc, readTotal, minOf(25, 80 - readTotal))
+                        assertTrue(n > 0)
+                        readTotal += n
+                    }
+                    // Finish remaining bytes via readPayloadBytes while checking currentName once buffered or completed
+                    while (true) {
+                        val n = parser.readPayloadBytes(acc, readTotal, minOf(23, acc.size - readTotal))
+                        if (n == -1) break
+                        readTotal += n
+                    }
+                    assertEquals(defBytes.size, readTotal)
+                    assertEquals(longDefKey, acc.decodeToString())
+                    assertEquals(longDefKey, parser.currentName)
+
+                    assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextToken())
+                    assertEquals(1L, parser.longValue)
+                    assertEquals(longDefKey, parser.currentName)
+                    assertEquals(longDefKey, mapCtx.currentName)
+
+                    // Entry 2: >64B indefinite text key returns null while keyActive, then exact full string on value
+                    assertEquals(CborTokenType.START_INDEFINITE_TEXT_STRING, parser.nextToken())
+                    assertNull(parser.currentName)
+                    assertNull(mapCtx.currentName)
+                    assertEquals(CborTokenType.TEXT_STRING, parser.nextToken())
+                    assertEquals(longIndefPart1, parser.readText())
+                    assertNull(mapCtx.currentName)
+                    assertEquals(CborTokenType.TEXT_STRING, parser.nextToken())
+                    assertEquals(longIndefPart2, parser.readText())
+                    assertEquals(CborTokenType.END_INDEFINITE_TEXT_STRING, parser.nextToken())
+                    assertEquals(longIndefKey, parser.currentName)
+
+                    assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextToken())
+                    assertEquals(2L, parser.longValue)
+                    assertEquals(longIndefKey, parser.currentName)
+                    assertEquals(longIndefKey, mapCtx.currentName)
+
+                    assertEquals(CborTokenType.END_MAP, parser.nextToken())
+                    assertNull(parser.nextToken())
+                }
+                writer.join()
+            }
+
+            // 3. Invalid UTF-8 during currentName peek after partial multi-byte readPayloadBytes restores UTF-8 state
+            // Key length 4: 'a' (0x61), 0xe2 (3-byte lead), 0x28 (invalid continuation!), 'z' (0x7a)
+            val invalidKeyMap = "a16461e2287a01".hexToByteArray()
+            CborParser.fromBytes(invalidKeyMap).use { parser ->
+                assertEquals(CborTokenType.START_MAP, parser.nextTokenBlocking())
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextTokenBlocking())
+                val firstTwo = ByteArray(2)
+                // Reads 'a' and lead byte 0xe2 -> utf8Needed == 2, utf8CheckSecond == true
+                assertEquals(2, parser.readPayloadBytesBlocking(firstTwo, 0, 2))
+                assertFailsWith<CborException> { parser.currentName }
+                // Subsequent readPayloadBytesBlocking still sees the exact unread invalid continuation byte 0x28 and fails cleanly
+                val rest = ByteArray(2)
+                val ex = assertFailsWith<CborException> { parser.readPayloadBytesBlocking(rest, 0, 2) }
+                assertEquals(0x28, ex.offendingByte)
             }
         }
 
