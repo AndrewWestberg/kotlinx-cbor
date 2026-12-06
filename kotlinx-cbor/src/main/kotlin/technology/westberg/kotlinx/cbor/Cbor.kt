@@ -2344,6 +2344,7 @@ internal fun validatePlainCborMapUniqueKeysFlat(
     }
     var needsHashSet = false
     var allStrictlyImmutable = true
+    var hasUnlockedCompositeKey = false
     var hasIntegerKey = false
     var bignumByteStringCount = 0
     var nanFloatCount = 0
@@ -2364,9 +2365,9 @@ internal fun validatePlainCborMapUniqueKeysFlat(
             }
             is CborSimpleValue -> {}
             is CborFloat -> {
-                if (canonicalizeNaN && k.value.isNaN()) {
+                if (!k.isRawSliceLocked && k.value.isNaN()) {
                     nanFloatCount++
-                    if (nanFloatCount > 1) {
+                    if (canonicalizeNaN && nanFloatCount > 1) {
                         needsHashSet = true
                         break
                     }
@@ -2396,12 +2397,26 @@ internal fun validatePlainCborMapUniqueKeysFlat(
                     needsHashSet = true
                     break
                 }
+                if (!k.isRawSliceLocked) {
+                    if (normalizeBignums || canonicalizeNaN) {
+                        needsHashSet = true
+                        break
+                    }
+                    hasUnlockedCompositeKey = true
+                }
                 allStrictlyImmutable = false
             }
             is CborMap -> {
                 if (k.isUnmodifiable || !k.hasRawWire) {
                     needsHashSet = true
                     break
+                }
+                if (!k.isRawSliceLocked) {
+                    if (normalizeBignums || canonicalizeNaN) {
+                        needsHashSet = true
+                        break
+                    }
+                    hasUnlockedCompositeKey = true
                 }
                 allStrictlyImmutable = false
             }
@@ -2415,7 +2430,11 @@ internal fun validatePlainCborMapUniqueKeysFlat(
     if (!needsHashSet) {
         if (allStrictlyImmutable || map.hasRawWire) {
             val mask =
-                if (bignumByteStringCount == 0 && nanFloatCount == 0 && (!hasTaggedKey || normalizeBignums)) {
+                if (bignumByteStringCount == 0 &&
+                    nanFloatCount <= 1 &&
+                    !hasUnlockedCompositeKey &&
+                    (!hasTaggedKey || normalizeBignums)
+                ) {
                     PLAIN_KEYS_BASIC or PLAIN_KEYS_NORMALIZED
                 } else if (!normalizeBignums && !canonicalizeNaN) {
                     PLAIN_KEYS_BASIC
@@ -2480,6 +2499,7 @@ internal fun validatePlainCborMapUniqueKeysKvSlice(
     if (backing is java.util.HashMap<*, *>) {
         var needsHashSet = false
         var allStrictlyImmutable = true
+        var hasUnlockedCompositeKey = false
         var hasIntegerKey = false
         var bignumByteStringCount = 0
         var nanFloatCount = 0
@@ -2498,9 +2518,9 @@ internal fun validatePlainCborMapUniqueKeysKvSlice(
                 is CborInteger -> hasIntegerKey = true
                 is CborSimpleValue -> {}
                 is CborFloat -> {
-                    if (canonicalizeNaN && k.value.isNaN()) {
+                    if (!k.isRawSliceLocked && k.value.isNaN()) {
                         nanFloatCount++
-                        if (nanFloatCount > 1) {
+                        if (canonicalizeNaN && nanFloatCount > 1) {
                             needsHashSet = true
                             break
                         }
@@ -2530,12 +2550,26 @@ internal fun validatePlainCborMapUniqueKeysKvSlice(
                         needsHashSet = true
                         break
                     }
+                    if (!k.isRawSliceLocked) {
+                        if (normalizeBignums || canonicalizeNaN) {
+                            needsHashSet = true
+                            break
+                        }
+                        hasUnlockedCompositeKey = true
+                    }
                     allStrictlyImmutable = false
                 }
                 is CborMap -> {
                     if (k.isUnmodifiable || !k.hasRawWire) {
                         needsHashSet = true
                         break
+                    }
+                    if (!k.isRawSliceLocked) {
+                        if (normalizeBignums || canonicalizeNaN) {
+                            needsHashSet = true
+                            break
+                        }
+                        hasUnlockedCompositeKey = true
                     }
                     allStrictlyImmutable = false
                 }
@@ -2549,7 +2583,11 @@ internal fun validatePlainCborMapUniqueKeysKvSlice(
         if (!needsHashSet) {
             if (allStrictlyImmutable || map.hasRawWire) {
                 val mask =
-                    if (bignumByteStringCount == 0 && nanFloatCount == 0 && (!hasTaggedKey || normalizeBignums)) {
+                    if (bignumByteStringCount == 0 &&
+                        nanFloatCount <= 1 &&
+                        !hasUnlockedCompositeKey &&
+                        (!hasTaggedKey || normalizeBignums)
+                    ) {
                         PLAIN_KEYS_BASIC or PLAIN_KEYS_NORMALIZED
                     } else if (!normalizeBignums && !canonicalizeNaN) {
                         PLAIN_KEYS_BASIC
@@ -2609,6 +2647,7 @@ internal fun validatePlainCborMapUniqueKeys(
     if (backing is java.util.HashMap<*, *>) {
         var needsHashSet = false
         var allStrictlyImmutable = true
+        var hasUnlockedCompositeKey = false
         var hasIntegerKey = false
         var bignumByteStringCount = 0
         var nanFloatCount = 0
@@ -2628,9 +2667,9 @@ internal fun validatePlainCborMapUniqueKeys(
                 }
                 is CborSimpleValue -> {}
                 is CborFloat -> {
-                    if (canonicalizeNaN && k.value.isNaN()) {
+                    if (!k.isRawSliceLocked && k.value.isNaN()) {
                         nanFloatCount++
-                        if (nanFloatCount > 1) {
+                        if (canonicalizeNaN && nanFloatCount > 1) {
                             needsHashSet = true
                             break
                         }
@@ -2660,12 +2699,26 @@ internal fun validatePlainCborMapUniqueKeys(
                         needsHashSet = true
                         break
                     }
+                    if (!k.isRawSliceLocked) {
+                        if (normalizeBignums || canonicalizeNaN) {
+                            needsHashSet = true
+                            break
+                        }
+                        hasUnlockedCompositeKey = true
+                    }
                     allStrictlyImmutable = false
                 }
                 is CborMap -> {
                     if (k.isUnmodifiable || !k.hasRawWire) {
                         needsHashSet = true
                         break
+                    }
+                    if (!k.isRawSliceLocked) {
+                        if (normalizeBignums || canonicalizeNaN) {
+                            needsHashSet = true
+                            break
+                        }
+                        hasUnlockedCompositeKey = true
                     }
                     allStrictlyImmutable = false
                 }
@@ -2678,7 +2731,11 @@ internal fun validatePlainCborMapUniqueKeys(
         if (!needsHashSet) {
             if (allStrictlyImmutable || map.hasRawWire) {
                 val mask =
-                    if (bignumByteStringCount == 0 && nanFloatCount == 0 && (!hasTaggedKey || normalizeBignums)) {
+                    if (bignumByteStringCount == 0 &&
+                        nanFloatCount <= 1 &&
+                        !hasUnlockedCompositeKey &&
+                        (!hasTaggedKey || normalizeBignums)
+                    ) {
                         PLAIN_KEYS_BASIC or PLAIN_KEYS_NORMALIZED
                     } else if (!normalizeBignums && !canonicalizeNaN) {
                         PLAIN_KEYS_BASIC
@@ -2767,13 +2824,13 @@ internal fun validatePlainMapUniqueKeys(
                     }
                 }
                 is CborArray -> {
-                    if (!k.hasRawWire) {
+                    if (!k.hasRawWire || (!k.isRawSliceLocked && (normalizeBignums || canonicalizeNaN))) {
                         needsHashSet = true
                         break
                     }
                 }
                 is CborMap -> {
-                    if (k.isUnmodifiable || !k.hasRawWire) {
+                    if (k.isUnmodifiable || !k.hasRawWire || (!k.isRawSliceLocked && (normalizeBignums || canonicalizeNaN))) {
                         needsHashSet = true
                         break
                     }
@@ -2816,27 +2873,374 @@ internal fun CborMap.allowsDuplicateKeysUnder(config: CborEncoderConfig): Boolea
         preserveEntryOrder && (config.allowDuplicateMapKeys || allowDuplicateKeys)
     }
 
-private fun normalizePlainKeyForDuplicateCheck(
+private const val MAX_PLAIN_KEY_NORM_DEPTH: Int = 64
+
+private sealed interface PlainKeyNormFrame {
+    class ArrayFrame(
+        val original: CborArray,
+        val elements: List<CborDataItem>,
+        var replacement: ArrayList<CborDataItem>? = null,
+        var index: Int = 0,
+    ) : PlainKeyNormFrame
+
+    class MapFrame(
+        val original: CborMap,
+        val sourcePairs: List<Pair<CborDataItem, CborDataItem>>,
+        val forcePairStorage: Boolean,
+        var replacement: ArrayList<Pair<CborDataItem, CborDataItem>>? = null,
+        var index: Int = 0,
+        var origKey: CborDataItem? = null,
+        var origVal: CborDataItem? = null,
+        var normKey: CborDataItem? = null,
+        var awaitingValue: Boolean = false,
+    ) : PlainKeyNormFrame
+}
+
+@JvmSynthetic
+internal fun normalizePlainKeyForDuplicateCheck(
     k: CborDataItem,
     normalizeBignums: Boolean,
     canonicalizeNaN: Boolean,
 ): CborDataItem {
-    if (k.isRawSliceLocked) return k
-    if (normalizeBignums && k.tag != null) {
-        CborBignum.validateNormalizableTagChain(k)
+    if ((!normalizeBignums && !canonicalizeNaN) || k.isRawSliceLocked) return k
+    return normalizePlainKeyFast(k, normalizeBignums, canonicalizeNaN, 0)
+        ?: normalizePlainKeyIterative(k, normalizeBignums, canonicalizeNaN)
+}
+
+private fun normalizePlainKeyFast(
+    item: CborDataItem,
+    normalizeBignums: Boolean,
+    canonicalizeNaN: Boolean,
+    depth: Int,
+): CborDataItem? {
+    if (item.isRawSliceLocked) return item
+    if (normalizeBignums && item.tag != null) {
+        CborBignum.validateNormalizableTagChain(item)
     }
-    if (normalizeBignums &&
-        k is CborByteString &&
-        !(k.chunked && k.preserveChunkedFraming) &&
-        k.tag != null &&
-        (k.tag.ulongValue == 2uL || k.tag.ulongValue == 3uL)
-    ) {
-        return normalizeBignumDataItemForPlainCheck(k)
+    return when (item) {
+        is CborByteString -> {
+            if (normalizeBignums &&
+                !(item.chunked && item.preserveChunkedFraming) &&
+                item.tag != null &&
+                (item.tag.ulongValue == 2uL || item.tag.ulongValue == 3uL)
+            ) {
+                normalizeBignumDataItemForPlainCheck(item)
+            } else {
+                item
+            }
+        }
+        is CborFloat -> {
+            if (canonicalizeNaN && item.value.isNaN()) {
+                if (item.type == CborOtherType.IEEE_754_HALF_PRECISION_FLOAT &&
+                    item.value.toRawBits() == 0x7ff8000000000000L &&
+                    !item.hasRawWire
+                ) {
+                    item
+                } else {
+                    CborFloat(Double.NaN, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT, item.tag)
+                }
+            } else {
+                item
+            }
+        }
+        is CborArray -> {
+            if (depth >= MAX_PLAIN_KEY_NORM_DEPTH) return null
+            val elems = item.readOnlyItems()
+            val n = elems.size
+            if (n == 0) return item
+            var out: ArrayList<CborDataItem>? = null
+            for (i in 0 until n) {
+                val child = elems[i]
+                val normChild = normalizePlainKeyFast(child, normalizeBignums, canonicalizeNaN, depth + 1) ?: return null
+                if (out != null) {
+                    out.add(normChild)
+                } else if (normChild !== child) {
+                    out = ArrayList(n)
+                    for (j in 0 until i) out.add(elems[j])
+                    out.add(normChild)
+                }
+            }
+            if (out == null) item else CborArray.owned(items = out, tag = item.tag, chunked = false)
+        }
+        is CborMap -> {
+            if (depth >= MAX_PLAIN_KEY_NORM_DEPTH) return null
+            val rawPairs = item.materializeStreamingPairsForEncoding()
+            if (rawPairs != null) {
+                val n = rawPairs.size
+                if (n == 0) return item
+                var outPairs: ArrayList<Pair<CborDataItem, CborDataItem>>? = null
+                for (i in 0 until n) {
+                    val p = rawPairs[i]
+                    val nk = normalizePlainKeyFast(p.first, normalizeBignums, canonicalizeNaN, depth + 1) ?: return null
+                    val nv = normalizePlainKeyFast(p.second, normalizeBignums, canonicalizeNaN, depth + 1) ?: return null
+                    if (outPairs != null) {
+                        outPairs.add(nk to nv)
+                    } else if (nk !== p.first || nv !== p.second) {
+                        outPairs = ArrayList(n)
+                        for (j in 0 until i) outPairs.add(rawPairs[j])
+                        outPairs.add(nk to nv)
+                    }
+                }
+                if (outPairs == null) item else buildNormalizedPlainKeyMap(item, outPairs, forcePairStorage = true)
+            } else {
+                item.ensureMaterializedForRead()
+                val flatKvs = item.flatKvsOrNull()
+                if (flatKvs != null) {
+                    val len = flatKvs.size
+                    if (len == 0) return item
+                    var outPairs: ArrayList<Pair<CborDataItem, CborDataItem>>? = null
+                    var i = 0
+                    while (i < len) {
+                        val rk = flatKvs[i]
+                        val rv = flatKvs[i + 1]
+                        val nk = normalizePlainKeyFast(rk, normalizeBignums, canonicalizeNaN, depth + 1) ?: return null
+                        val nv = normalizePlainKeyFast(rv, normalizeBignums, canonicalizeNaN, depth + 1) ?: return null
+                        if (outPairs != null) {
+                            outPairs.add(nk to nv)
+                        } else if (nk !== rk || nv !== rv) {
+                            outPairs = ArrayList(len ushr 1)
+                            var j = 0
+                            while (j < i) {
+                                outPairs.add(flatKvs[j] to flatKvs[j + 1])
+                                j += 2
+                            }
+                            outPairs.add(nk to nv)
+                        }
+                        i += 2
+                    }
+                    if (outPairs == null) item else buildNormalizedPlainKeyMap(item, outPairs, forcePairStorage = false)
+                } else {
+                    val entries = item.mapStorageOrNull() ?: item.readOnlyItems()
+                    if (entries.isEmpty()) return item
+                    var outPairs: ArrayList<Pair<CborDataItem, CborDataItem>>? = null
+                    var idx = 0
+                    for ((rk, rv) in entries) {
+                        val nk = normalizePlainKeyFast(rk, normalizeBignums, canonicalizeNaN, depth + 1) ?: return null
+                        val nv = normalizePlainKeyFast(rv, normalizeBignums, canonicalizeNaN, depth + 1) ?: return null
+                        if (outPairs != null) {
+                            outPairs.add(nk to nv)
+                        } else if (nk !== rk || nv !== rv) {
+                            outPairs = ArrayList(entries.size)
+                            var j = 0
+                            for ((pk, pv) in entries) {
+                                if (j == idx) break
+                                outPairs.add(pk to pv)
+                                j++
+                            }
+                            outPairs.add(nk to nv)
+                        }
+                        idx++
+                    }
+                    if (outPairs == null) item else buildNormalizedPlainKeyMap(item, outPairs, forcePairStorage = false)
+                }
+            }
+        }
+        else -> item
     }
-    if (canonicalizeNaN && k is CborFloat && k.value.isNaN()) {
-        return CborFloat(Double.NaN, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT, k.tag)
+}
+
+private fun normalizePlainKeyIterative(
+    root: CborDataItem,
+    normalizeBignums: Boolean,
+    canonicalizeNaN: Boolean,
+): CborDataItem {
+    val stack = ArrayDeque<PlainKeyNormFrame>()
+    var current = root
+    var completed: CborDataItem
+
+    while (true) {
+        val item = current
+        if (item.isRawSliceLocked) {
+            completed = item
+        } else {
+            if (normalizeBignums && item.tag != null) {
+                CborBignum.validateNormalizableTagChain(item)
+            }
+            when (item) {
+                is CborByteString -> {
+                    completed =
+                        if (normalizeBignums &&
+                            !(item.chunked && item.preserveChunkedFraming) &&
+                            item.tag != null &&
+                            (item.tag.ulongValue == 2uL || item.tag.ulongValue == 3uL)
+                        ) {
+                            normalizeBignumDataItemForPlainCheck(item)
+                        } else {
+                            item
+                        }
+                }
+                is CborFloat -> {
+                    completed =
+                        if (canonicalizeNaN && item.value.isNaN()) {
+                            CborFloat(Double.NaN, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT, item.tag)
+                        } else {
+                            item
+                        }
+                }
+                is CborArray -> {
+                    val elems = item.readOnlyItems()
+                    if (elems.isEmpty()) {
+                        completed = item
+                    } else {
+                        stack.addLast(PlainKeyNormFrame.ArrayFrame(original = item, elements = elems, index = 1))
+                        current = elems[0]
+                        continue
+                    }
+                }
+                is CborMap -> {
+                    val rawPairs = item.materializeStreamingPairsForEncoding()
+                    val pairs: List<Pair<CborDataItem, CborDataItem>>
+                    val forcePairs: Boolean
+                    if (rawPairs != null) {
+                        pairs = rawPairs
+                        forcePairs = true
+                    } else {
+                        item.ensureMaterializedForRead()
+                        val flatKvs = item.flatKvsOrNull()
+                        if (flatKvs != null) {
+                            val list = ArrayList<Pair<CborDataItem, CborDataItem>>(flatKvs.size ushr 1)
+                            var i = 0
+                            while (i < flatKvs.size) {
+                                list.add(flatKvs[i] to flatKvs[i + 1])
+                                i += 2
+                            }
+                            pairs = list
+                        } else {
+                            val entries = item.mapStorageOrNull() ?: item.readOnlyItems()
+                            val list = ArrayList<Pair<CborDataItem, CborDataItem>>(entries.size)
+                            for ((rk, rv) in entries) list.add(rk to rv)
+                            pairs = list
+                        }
+                        forcePairs = false
+                    }
+                    if (pairs.isEmpty()) {
+                        completed = item
+                    } else {
+                        val p0 = pairs[0]
+                        stack.addLast(
+                            PlainKeyNormFrame.MapFrame(
+                                original = item,
+                                sourcePairs = pairs,
+                                forcePairStorage = forcePairs,
+                                index = 1,
+                                origKey = p0.first,
+                                origVal = p0.second,
+                                awaitingValue = false,
+                            ),
+                        )
+                        current = p0.first
+                        continue
+                    }
+                }
+                else -> completed = item
+            }
+        }
+
+        while (true) {
+            val top = stack.lastOrNull() ?: return completed
+            when (top) {
+                is PlainKeyNormFrame.ArrayFrame -> {
+                    val doneIdx = top.index - 1
+                    val origChild = top.elements[doneIdx]
+                    val rep = top.replacement
+                    if (rep != null) {
+                        rep.add(completed)
+                    } else if (completed !== origChild) {
+                        val newRep = ArrayList<CborDataItem>(top.elements.size)
+                        for (j in 0 until doneIdx) newRep.add(top.elements[j])
+                        newRep.add(completed)
+                        top.replacement = newRep
+                    }
+                    if (top.index < top.elements.size) {
+                        current = top.elements[top.index++]
+                        break
+                    }
+                    stack.removeLast()
+                    val finalList = top.replacement
+                    completed =
+                        if (finalList == null) {
+                            top.original
+                        } else {
+                            CborArray.owned(items = finalList, tag = top.original.tag, chunked = false)
+                        }
+                }
+                is PlainKeyNormFrame.MapFrame -> {
+                    if (!top.awaitingValue) {
+                        top.normKey = completed
+                        top.awaitingValue = true
+                        current = top.origVal!!
+                        break
+                    }
+                    val doneIdx = top.index - 1
+                    val nk = top.normKey!!
+                    val nv = completed
+                    val rep = top.replacement
+                    if (rep != null) {
+                        rep.add(nk to nv)
+                    } else if (nk !== top.origKey || nv !== top.origVal) {
+                        val newRep = ArrayList<Pair<CborDataItem, CborDataItem>>(top.sourcePairs.size)
+                        for (j in 0 until doneIdx) newRep.add(top.sourcePairs[j])
+                        newRep.add(nk to nv)
+                        top.replacement = newRep
+                    }
+                    if (top.index < top.sourcePairs.size) {
+                        val nextPair = top.sourcePairs[top.index++]
+                        top.origKey = nextPair.first
+                        top.origVal = nextPair.second
+                        top.normKey = null
+                        top.awaitingValue = false
+                        current = nextPair.first
+                        break
+                    }
+                    stack.removeLast()
+                    val finalPairs = top.replacement
+                    completed =
+                        if (finalPairs == null) {
+                            top.original
+                        } else {
+                            buildNormalizedPlainKeyMap(top.original, finalPairs, top.forcePairStorage)
+                        }
+                }
+            }
+        }
     }
-    return k
+}
+
+private fun buildNormalizedPlainKeyMap(
+    orig: CborMap,
+    pairs: List<Pair<CborDataItem, CborDataItem>>,
+    forcePairStorage: Boolean,
+): CborMap {
+    if (forcePairStorage) {
+        return CborMap.fromEntries(
+            entries = pairs,
+            tag = orig.tag,
+            chunked = false,
+            preserveEntryOrder = orig.preserveEntryOrder,
+            allowDuplicateKeys = orig.allowDuplicateKeys,
+        )
+    }
+    val linked = LinkedHashMap<CborDataItem, CborDataItem>(pairs.size * 2)
+    for (i in 0 until pairs.size) {
+        val (k, v) = pairs[i]
+        linked[k] = v
+    }
+    if (linked.size != pairs.size) {
+        return CborMap.fromEntries(
+            entries = pairs,
+            tag = orig.tag,
+            chunked = false,
+            preserveEntryOrder = orig.preserveEntryOrder,
+            allowDuplicateKeys = orig.allowDuplicateKeys,
+        )
+    }
+    return CborMap(
+        items = linked,
+        tag = orig.tag,
+        chunked = false,
+        preserveEntryOrder = orig.preserveEntryOrder,
+        allowDuplicateKeys = orig.allowDuplicateKeys,
+    )
 }
 
 private fun normalizeBignumDataItemForPlainCheck(item: CborByteString): CborDataItem {
