@@ -657,6 +657,76 @@ class PublishingAndJavaApiTest {
                         throw new AssertionError("CborRational Java round-trip failed");
                     }
 
+                    // Narrow CborFloat parity, unpaired UTF-16 surrogates, and invalid chunk CborException checks in Java 21
+                    CborFloat overflowHalf = new CborFloat(70000.0, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT);
+                    String overflowHalfDiag = CborDiagnosticNotation.format(overflowHalf);
+                    CborDataItem parsedOverflowHalf = CborDiagnosticNotation.parse(overflowHalfDiag);
+                    CborDataItem decodedOverflowHalf = Cbor.decodeFull(Cbor.encodeToByteArray(overflowHalf));
+                    if (!Double.isInfinite(overflowHalf.getValue()) ||
+                        !"Infinity_1".equals(overflowHalfDiag) ||
+                        !overflowHalf.equals(parsedOverflowHalf) ||
+                        overflowHalf.hashCode() != parsedOverflowHalf.hashCode() ||
+                        !overflowHalf.equals(decodedOverflowHalf) ||
+                        overflowHalf.hashCode() != decodedOverflowHalf.hashCode()) {
+                        throw new AssertionError("Narrow CborFloat overflow parity failed in Java 21");
+                    }
+
+                    CborFloat roundedHalfJava = new CborFloat(1.00048828125, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT);
+                    CborDataItem decodedRoundedHalfJava = Cbor.decodeFull(Cbor.encodeToByteArray(roundedHalfJava));
+                    if (roundedHalfJava.getValue() != 1.0 ||
+                        !roundedHalfJava.equals(decodedRoundedHalfJava) ||
+                        roundedHalfJava.hashCode() != decodedRoundedHalfJava.hashCode()) {
+                        throw new AssertionError("Narrow CborFloat rounding parity failed in Java 21");
+                    }
+
+                    try {
+                        CborDiagnosticNotation.format(new CborTextString("\uD800"));
+                        throw new AssertionError("Expected CborException on unpaired UTF-16 surrogate in CborDiagnosticNotation.format");
+                    } catch (CborException expected) {
+                        if (expected.getMessage() == null) {
+                            throw new AssertionError("Expected message on surrogate CborException");
+                        }
+                    }
+
+                    List<CborByteString> badByteChunkList = new ArrayList<>();
+                    badByteChunkList.add(new CborByteString(new byte[] {1}, new CborTag(24L)));
+                    CborByteString badChunkedBytes = new CborByteString(null, null, true, null, badByteChunkList);
+                    try {
+                        CborDiagnosticNotation.format(badChunkedBytes);
+                        throw new AssertionError("Expected CborException formatting tagged byte chunk");
+                    } catch (CborException expected) {
+                        // expected checked CborException
+                    }
+                    try {
+                        Cbor.encodeToByteArray(badChunkedBytes);
+                        throw new AssertionError("Expected CborException encoding tagged byte chunk");
+                    } catch (CborException expected) {
+                        // expected checked CborException
+                    }
+                    try {
+                        badChunkedBytes.toByteArray();
+                        throw new AssertionError("Expected CborException on badChunkedBytes.toByteArray()");
+                    } catch (CborException expected) {
+                        // expected checked CborException
+                    }
+
+                    List<CborTextString> badTextChunkList = new ArrayList<>();
+                    badTextChunkList.add(new CborTextString("x", new CborTag(32L)));
+                    CborTextString badChunkedText =
+                        new CborTextString(null, null, true, kotlinx.coroutines.flow.FlowKt.emptyFlow(), badTextChunkList);
+                    try {
+                        badChunkedText.getValue();
+                        throw new AssertionError("Expected CborException on badChunkedText.getValue()");
+                    } catch (CborException expected) {
+                        // expected checked CborException
+                    }
+                    try {
+                        Cbor.encodeToByteArray(badChunkedText);
+                        throw new AssertionError("Expected CborException encoding tagged text chunk");
+                    } catch (CborException expected) {
+                        // expected checked CborException
+                    }
+
                     // Exercise bounded streaming pipe, generator, and pull parser from Java 21
                     try (CborBytePipe pipe = new CborBytePipe(256L)) {
                         try (CborGenerator gen = new CborGenerator(pipe, CborEncoderConfig.DEFAULT, 64, true)) {
@@ -1813,6 +1883,34 @@ class PublishingAndJavaApiTest {
                     public class UncaughtParserFromBufferCborException {
                         public CborParser mustFailToCompile(LongByteBuffer buf) {
                             return CborParser.fromBuffer(buf);
+                        }
+                    }
+                    """.trimIndent(),
+                "UncaughtFormatDiagnosticCborException.java" to
+                    """
+                    import technology.westberg.kotlinx.cbor.model.CborDataItem;
+                    import technology.westberg.kotlinx.cbor.model.CborDiagnosticNotation;
+                    public class UncaughtFormatDiagnosticCborException {
+                        public String mustFailToCompile(CborDataItem item) {
+                            return CborDiagnosticNotation.format(item);
+                        }
+                    }
+                    """.trimIndent(),
+                "UncaughtTextValueCborException.java" to
+                    """
+                    import technology.westberg.kotlinx.cbor.model.CborTextString;
+                    public class UncaughtTextValueCborException {
+                        public String mustFailToCompile(CborTextString text) {
+                            return text.getValue();
+                        }
+                    }
+                    """.trimIndent(),
+                "UncaughtByteStringToArrayCborException.java" to
+                    """
+                    import technology.westberg.kotlinx.cbor.model.CborByteString;
+                    public class UncaughtByteStringToArrayCborException {
+                        public byte[] mustFailToCompile(CborByteString bytes) {
+                            return bytes.toByteArray();
                         }
                     }
                     """.trimIndent(),
