@@ -1859,6 +1859,201 @@ class CborStreamingPipeAndTokenTest {
             }
         }
 
+    @Test
+    fun `open container readDataItem guards scalar fast-path maps definite ends and valid or malformed 0xff breaks`(): Unit =
+        runBlocking {
+            // Part A: Indefinite byte/text strings & empty definite containers preserve boundaries across slice, pipe, and channel
+            // Stream: [] + {} + (_ h'aa') + (_ "hi") + [9]
+            val containersWire = ("80" + "a0" + "5f41aaff" + "7f626869ff" + "8109").hexToByteArray()
+            for (mode in listOf("slice", "pipe-fast", "pipe-1b", "channel")) {
+                val parser =
+                    when (mode) {
+                        "slice" -> CborParser.fromBytes(containersWire)
+                        "pipe-fast" -> {
+                            val pipe = CborBytePipe(128L)
+                            CoroutineScopeLoop.feedAsync(this, pipe, containersWire, chunkSize = containersWire.size)
+                            CborParser(pipe)
+                        }
+                        "pipe-1b" -> {
+                            val pipe = CborBytePipe(16L)
+                            CoroutineScopeLoop.feedAsync(this, pipe, containersWire, chunkSize = 1)
+                            CborParser(pipe)
+                        }
+                        else -> {
+                            val ch = CborChannel(64L)
+                            ch.write(LongByteBuffer.wrap(containersWire))
+                            ch.close()
+                            ch.parser()
+                        }
+                    }
+
+                parser.use { p ->
+                    // Empty definite array []
+                    assertEquals(CborTokenType.START_ARRAY, p.nextToken())
+                    assertFailsWith<CborException> { p.readDataItem() }
+                    assertFailsWith<CborException> { p.readDataItemOrNull() }
+                    assertEquals(1, p.nestingDepth)
+                    assertEquals(CborTokenType.END_ARRAY, p.nextToken())
+                    assertEquals(0, p.nestingDepth)
+
+                    // Empty definite map {}
+                    assertEquals(CborTokenType.START_MAP, p.nextToken())
+                    assertFailsWith<CborException> { p.readDataItem() }
+                    assertFailsWith<CborException> { p.readDataItemOrNull() }
+                    assertEquals(1, p.nestingDepth)
+                    assertEquals(CborTokenType.END_MAP, p.nextToken())
+                    assertEquals(0, p.nestingDepth)
+
+                    // Indefinite byte string (_ h'aa')
+                    assertEquals(CborTokenType.START_INDEFINITE_BYTE_STRING, p.nextToken())
+                    val chunkBytes = p.readDataItem() as CborByteString
+                    assertContentEquals(byteArrayOf(0xaa.toByte()), chunkBytes.toByteArray())
+                    val bstrBreakEx = assertFailsWith<CborException> { p.readDataItemOrNull() }
+                    assertEquals(0xff, bstrBreakEx.offendingByte)
+                    assertEquals(1, p.nestingDepth)
+                    assertEquals(CborTokenType.END_INDEFINITE_BYTE_STRING, p.nextToken())
+                    assertEquals(0, p.nestingDepth)
+
+                    // Indefinite text string (_ "hi")
+                    assertEquals(CborTokenType.START_INDEFINITE_TEXT_STRING, p.nextToken())
+                    assertEquals(CborTextString("hi"), p.readDataItem())
+                    val tstrBreakEx = assertFailsWith<CborException> { p.readDataItem() }
+                    assertEquals(0xff, tstrBreakEx.offendingByte)
+                    assertEquals(1, p.nestingDepth)
+                    assertEquals(CborTokenType.END_INDEFINITE_TEXT_STRING, p.nextToken())
+                    assertEquals(0, p.nestingDepth)
+
+                    // Trailing [9] materialized via readCurrentDataItem()
+                    assertEquals(CborTokenType.START_ARRAY, p.nextToken())
+                    assertEquals(CborArray(mutableListOf(CborInteger(9))), p.readCurrentDataItem())
+                    assertNull(p.readDataItemOrNull())
+                    assertFailsWith<CborException> { p.readDataItem() }
+                }
+            }
+
+            // Part B: Malformed 0xff bytes at root, after TAG, in non-empty definite containers, and in map values
+            // still advance past 0xff and throw CborException across slice, pipe, and CborChannel.parser().
+            // Stream:
+            //   1) ff (malformed break at root)
+            //   2) 01 (valid root int 1)
+            //   3) c0 ff (malformed break after TAG 0 via readDataItem)
+            //   4) c1 ff (malformed break after nextToken()==TAG 1 then readDataItem)
+            //   5) 02 (valid root int 2)
+            //   6) 82 ff 03 (definite 2-element array with malformed break at index 0, then valid 3)
+            //   7) bf 61 61 ff 61 62 04 ff (indefinite map {_ "a": <bad ff>, "b": 4 })
+            //   8) a2 61 78 ff 61 79 05 (definite map {"x": <bad ff>, "y": 5})
+            val malformedBreakStream =
+                (
+                    "ff" +
+                        "01" +
+                        "c0ff" +
+                        "c1ff" +
+                        "02" +
+                        "82ff03" +
+                        "bf6161ff616204ff" +
+                        "a26178ff617905"
+                ).hexToByteArray()
+
+            for (mode in listOf("slice", "pipe-fast", "pipe-chunked", "channel")) {
+                val parser =
+                    when (mode) {
+                        "slice" -> CborParser.fromBytes(malformedBreakStream)
+                        "pipe-fast" -> {
+                            val pipe = CborBytePipe(128L)
+                            CoroutineScopeLoop.feedAsync(this, pipe, malformedBreakStream, chunkSize = malformedBreakStream.size)
+                            CborParser(pipe)
+                        }
+                        "pipe-chunked" -> {
+                            val pipe = CborBytePipe(16L)
+                            CoroutineScopeLoop.feedAsync(this, pipe, malformedBreakStream, chunkSize = 2)
+                            CborParser(pipe)
+                        }
+                        else -> {
+                            val ch = CborChannel(128L)
+                            ch.write(LongByteBuffer.wrap(malformedBreakStream))
+                            ch.close()
+                            ch.parser()
+                        }
+                    }
+
+                parser.use { p ->
+                    // 1) Root 0xff advances and throws
+                    val rootEx = assertFailsWith<CborException> { p.readDataItemOrNull() }
+                    assertEquals(0xff, rootEx.offendingByte)
+                    assertEquals(CborInteger(1), p.readDataItem())
+
+                    // 3) TAG 0 followed by 0xff via readDataItem advances and throws
+                    val tagEx1 = assertFailsWith<CborException> { p.readDataItem() }
+                    assertEquals(0xff, tagEx1.offendingByte)
+
+                    // 4) nextToken() == TAG 1 followed by readDataItem on 0xff advances and throws
+                    assertEquals(CborTokenType.TAG, p.nextToken())
+                    val tagEx2 = assertFailsWith<CborException> { p.readDataItemOrNull() }
+                    assertEquals(0xff, tagEx2.offendingByte)
+                    assertEquals(CborInteger(2), p.readDataItem())
+
+                    // 6) Non-empty definite array [ <bad ff>, 3 ]
+                    assertEquals(CborTokenType.START_ARRAY, p.nextToken())
+                    val defArrEx = assertFailsWith<CborException> { p.readDataItem() }
+                    assertEquals(0xff, defArrEx.offendingByte)
+                    assertEquals(1, p.nestingDepth)
+                    assertEquals(CborInteger(3), p.readDataItem())
+                    assertFailsWith<CborException> { p.readDataItemOrNull() }
+                    assertEquals(CborTokenType.END_ARRAY, p.nextToken())
+
+                    // 7) Indefinite map {_ "a": <bad ff>, "b": 4 }
+                    assertEquals(CborTokenType.START_MAP, p.nextToken())
+                    assertEquals(CborTextString("a"), p.readDataItem())
+                    assertTrue(p.readContext.expectingValue)
+                    val indefValEx = assertFailsWith<CborException> { p.readDataItemOrNull() }
+                    assertEquals(0xff, indefValEx.offendingByte)
+                    assertTrue(p.readContext.expectingFieldName)
+                    assertEquals(CborTextString("b"), p.readDataItem())
+                    assertEquals(CborInteger(4), p.readDataItem())
+                    // Closing 0xff of indefinite map is NOT consumed by readDataItemOrNull!
+                    assertFailsWith<CborException> { p.readDataItemOrNull() }
+                    assertEquals(1, p.nestingDepth)
+                    assertEquals(CborTokenType.END_MAP, p.nextToken())
+                    assertEquals(0, p.nestingDepth)
+
+                    // 8) Definite map {"x": <bad ff>, "y": 5}
+                    assertEquals(CborTokenType.START_MAP, p.nextToken())
+                    assertEquals(CborTextString("x"), p.readDataItem())
+                    val defValEx = assertFailsWith<CborException> { p.readDataItem() }
+                    assertEquals(0xff, defValEx.offendingByte)
+                    assertEquals(CborTextString("y"), p.readDataItem())
+                    assertEquals(CborInteger(5), p.readDataItem())
+                    assertFailsWith<CborException> { p.readDataItemOrNull() }
+                    assertEquals(CborTokenType.END_MAP, p.nextToken())
+                    assertNull(p.readDataItemOrNull())
+                }
+            }
+
+            // Part C: Mixing nextToken() on map keys with readDataItem() on fast-path scalar values enforces FULL and BOUNDED tracking
+            val mixedTokenAndFastScalarWire = ("a3" + "616101" + "028109" + "0203").hexToByteArray() // {"a": 1, 2: [9], 2: 3}
+            for (tracking in listOf(MapKeyTracking.FULL, MapKeyTracking.BOUNDED)) {
+                val cfg = CborDecoderConfig(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT, mapKeyTracking = tracking)
+                val pipe = CborBytePipe(64L)
+                pipe.write(mixedTokenAndFastScalarWire)
+                pipe.close()
+                CborParser(pipe, cfg).use { p ->
+                    assertEquals(CborTokenType.START_MAP, p.nextToken())
+                    assertEquals("a", p.nextFieldName())
+                    assertEquals(CborInteger(1), p.readDataItem()) // fast-path scalar value records "a"
+
+                    assertEquals(CborInteger(2), p.readDataItem()) // fast-path scalar key clears "a" & sets fieldId 2
+                    assertEquals(2L, p.readContext.currentFieldId)
+                    assertEquals(CborArray(mutableListOf(CborInteger(9))), p.readDataItem()) // container value records 2 without false "a" dup
+
+                    assertEquals(CborInteger(2), p.readDataItem()) // duplicate scalar key 2
+                    val dupEx = assertFailsWith<CborException> { p.readDataItem() } // fast-path scalar value rejects duplicate 2
+                    assertTrue(dupEx.message!!.contains("Duplicate map key"), "Unexpected: ${dupEx.message}")
+                    assertEquals(CborTokenType.END_MAP, p.nextToken())
+                    assertNull(p.readDataItemOrNull())
+                }
+            }
+        }
+
     private fun buildRawMapWithKeys(keys: List<String>): ByteArray {
         val bos = java.io.ByteArrayOutputStream()
         bos.write(0xa0 or keys.size)

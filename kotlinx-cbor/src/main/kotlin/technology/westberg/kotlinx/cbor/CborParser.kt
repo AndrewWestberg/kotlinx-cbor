@@ -3278,7 +3278,7 @@ public class CborParser private constructor(
         if (pendingStringCompletion && !trySkipDefiniteStringInWindow()) {
             failIncompleteOrTruncated(currentOffset, unreadCount = payloadBytesReadSoFar)
         }
-        popCompletedDefiniteFrames()
+        rejectOpenDefiniteContainerEnd()
         if (!tryEnsureWindowReadable()) {
             if (pendingTagDepth > 0 || depth > 0) {
                 failIncompleteOrTruncated(streamOffset, unreadCount = 0L)
@@ -3292,6 +3292,7 @@ public class CborParser private constructor(
                 containerPath = "$",
             )
         }
+        rejectOpenIndefiniteBreakIfPresent(initialTag)
 
         val outerTagDepth = countOuterPendingTags(initialTag)
         if (outerTagDepth > 0 &&
@@ -4024,16 +4025,16 @@ public class CborParser private constructor(
             for (i in 0 until td) {
                 pool[i]!!.clearReferences()
             }
-            activeTreeDepth = 0
         }
+        activeTreeDepth = 0
         val mc = mutableChildrenCount
         if (mc > 0) {
             val arr = mutableChildrenStack
             for (i in 0 until mc) {
                 arr[i] = null
             }
-            mutableChildrenCount = 0
         }
+        mutableChildrenCount = 0
     }
 
     private fun materializeSliceLoop(
@@ -4072,6 +4073,13 @@ public class CborParser private constructor(
             }
 
             if (tok.isStructureEnd) {
+                if (activeTreeDepth <= 0) {
+                    throw CborException(
+                        message = "Unexpected structure-end token $tok at offset $currentOffset in ${containerPath()}",
+                        offset = currentOffset,
+                        containerPath = containerPath(),
+                    )
+                }
                 val finished = treeFramePool[--activeTreeDepth]!!
                 val bodyStart = finished.bodyStart
                 val bodyLen = windowPos - bodyStart
@@ -4586,7 +4594,7 @@ public class CborParser private constructor(
         if (pendingStringCompletion) {
             finishPendingStringPayload()
         }
-        popCompletedDefiniteFrames()
+        rejectOpenDefiniteContainerEnd()
         if (!ensureWindowReadable()) {
             if (pendingTagDepth > 0 || depth > 0) {
                 failTruncated(streamOffset, unreadCount = 0L)
@@ -4599,6 +4607,7 @@ public class CborParser private constructor(
                 containerPath = "$",
             )
         }
+        rejectOpenIndefiniteBreakIfPresent(initialTag)
 
         val outerTagDepth = countOuterPendingTags(initialTag)
         if (outerTagDepth > 0 &&
@@ -4611,7 +4620,11 @@ public class CborParser private constructor(
 
         if (pendingTagDepth == 0 && canReadTaggedScalarInWindow(windowPos, windowLen)) {
             val baseDepth = depth
+            val savedBaseDepth = activeTreeBuildBaseDepth
+            val savedTreeStart = activeTreeStartStreamOffset
             val savedSuppressMapKey = suppressMapKeyStateForTreeBuild
+            activeTreeBuildBaseDepth = baseDepth
+            activeTreeStartStreamOffset = streamOffset
             suppressMapKeyStateForTreeBuild = config.mapOrderValidation == null
             try {
                 var pendingTag: CborTag? = seedInitialOuterTagsForMaterialization(initialTag)
@@ -4632,6 +4645,8 @@ public class CborParser private constructor(
                 throw e
             } finally {
                 clearTreeBuildStacks()
+                activeTreeBuildBaseDepth = savedBaseDepth
+                activeTreeStartStreamOffset = savedTreeStart
                 suppressMapKeyStateForTreeBuild = savedSuppressMapKey
             }
         }
@@ -4812,6 +4827,10 @@ public class CborParser private constructor(
         if (tok == CborTokenType.TAG && canReadTaggedScalarInWindow(windowPos, windowLen)) {
             val preTags = buildTagsFromSpool()
             val baseDepth = depth
+            val savedBaseDepth = activeTreeBuildBaseDepth
+            val savedTreeStart = activeTreeStartStreamOffset
+            activeTreeBuildBaseDepth = baseDepth
+            activeTreeStartStreamOffset = currentItemStartOffset
             try {
                 var pendingTag: CborTag? = preTags
                 while (true) {
@@ -4828,6 +4847,9 @@ public class CborParser private constructor(
             } catch (e: CborException) {
                 recoverFromTreeBuildFailureSuspend(baseDepth)
                 throw e
+            } finally {
+                activeTreeBuildBaseDepth = savedBaseDepth
+                activeTreeStartStreamOffset = savedTreeStart
             }
         }
         val pager = pipeSlabPager!!
@@ -5126,6 +5148,13 @@ public class CborParser private constructor(
             }
 
             if (tok.isStructureEnd) {
+                if (activeTreeDepth <= 0) {
+                    throw CborException(
+                        message = "Unexpected structure-end token $tok at offset $currentOffset in ${containerPath()}",
+                        offset = currentOffset,
+                        containerPath = containerPath(),
+                    )
+                }
                 val finished = treeFramePool[--activeTreeDepth]!!
                 val relEnd = streamOffset - pager.baseStreamOffset
                 pager.sliceCompact(window, windowPos, windowLen, finished.bodyStart, relEnd)
@@ -5594,26 +5623,38 @@ public class CborParser private constructor(
         activeInnermostTag = uTag
     }
 
-    private fun popCompletedDefiniteFrames() {
-        while (pendingTagDepth == 0 && depth > 0) {
-            val topIdx = depth - 1
-            val topMajor = stackMajor[topIdx].toInt()
-            if (!stackIndefinite[topIdx] && stackRemaining[topIdx] == 0L && !(topMajor == 5 && stackInValue[topIdx])) {
-                depth = topIdx
-                enclosingTagDepth -= stackTagCount[topIdx]
-                if (topMajor == 5) {
-                    frameSlots[topIdx]?.let(::onFramePopped)
-                }
-                if (activeSemanticHashers > 0) {
-                    notifySemanticEndContainer()
-                }
-                if (activeKeyCanonicalizers > 0) {
-                    notifyCanonicalEndContainer()
-                }
-                onItemCompleted()
-            } else {
-                break
-            }
+    private fun rejectOpenDefiniteContainerEnd() {
+        if (pendingTagDepth != 0 || depth <= 0) return
+        val topIdx = depth - 1
+        val topMajor = stackMajor[topIdx].toInt()
+        if (!stackIndefinite[topIdx] && stackRemaining[topIdx] == 0L && !(topMajor == 5 && stackInValue[topIdx])) {
+            val curOffset = streamOffset
+            val path = containerPath()
+            val endTok = if (topMajor == 4) CborTokenType.END_ARRAY else CborTokenType.END_MAP
+            throw CborException(
+                message =
+                    "Cannot materialize CborDataItem at end of definite-length ${containerKind(topMajor)} " +
+                        "at offset $curOffset in $path; call nextToken() to consume $endTok",
+                offset = curOffset,
+                containerPath = path,
+            )
+        }
+    }
+
+    private fun rejectOpenIndefiniteBreakIfPresent(initialTag: CborTag?) {
+        if (initialTag != null || pendingTagDepth != 0 || depth <= 0) return
+        val topIdx = depth - 1
+        val topMajor = stackMajor[topIdx].toInt()
+        if (!stackIndefinite[topIdx] || (topMajor == 5 && stackInValue[topIdx])) return
+        val nextByte = window.get(ValueLayout.JAVA_BYTE, windowPos).toInt() and 0xff
+        if (nextByte == 0xff) {
+            fail(
+                reason =
+                    "Cannot materialize CborDataItem at break stop code in indefinite ${containerKind(topMajor)}; " +
+                        "call nextToken() to consume break",
+                streamFailOffset = streamOffset,
+                offendingByte = 0xff,
+            )
         }
     }
 
@@ -6755,6 +6796,13 @@ public class CborParser private constructor(
                 }
 
                 if (tok.isStructureEnd) {
+                    if (activeTreeDepth <= 0) {
+                        throw CborException(
+                            message = "Unexpected structure-end token $tok at offset $currentOffset in ${containerPath()}",
+                            offset = currentOffset,
+                            containerPath = containerPath(),
+                        )
+                    }
                     val finished = treeFramePool[--activeTreeDepth]!!
                     val bodyStart = finished.bodyStart
                     val bodyLen = windowPos - bodyStart
