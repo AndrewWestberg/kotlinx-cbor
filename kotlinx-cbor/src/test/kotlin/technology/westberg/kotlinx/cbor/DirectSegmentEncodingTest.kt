@@ -24,6 +24,9 @@ import org.junit.jupiter.api.Test
 import java.io.ByteArrayOutputStream
 import java.lang.foreign.Arena
 import java.math.BigInteger
+import java.nio.channels.FileChannel
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
 import java.util.IdentityHashMap
 import kotlin.system.measureNanoTime
 import kotlin.test.assertContentEquals
@@ -68,57 +71,90 @@ class DirectSegmentEncodingTest {
     }
 
     @Test
-    fun `encode serializes payloads larger than Int MAX_VALUE into preallocated and auto LongByteBuffers`() {
-        val chunkSize = 64 * 1024 * 1024 // 64 MiB
-        val sharedBytes = ByteArray(chunkSize)
-        sharedBytes[0] = 0x2A
-        sharedBytes[chunkSize - 1] = 0x5D
-        val sharedChunk = CborByteString(sharedBytes)
+    fun `encode serializes across Int MAX_VALUE in sparse mapped LongByteBuffer and exercises Arena ofAuto path`() {
+        val boundaryItem =
+            CborMap(
+                linkedMapOf<CborDataItem, CborDataItem>(
+                    CborTextString("boundary") to CborTextString("crosses-2GiB-🚀-日本語"),
+                    CborTextString("bytes") to CborByteString(ByteArray(48) { (0x20 + it).toByte() }),
+                    CborTextString("nested") to CborArray(mutableListOf(CborInteger(42), CborFloat(1.5))),
+                ),
+            )
+        val expectedBytes = Cbor.CORE_DETERMINISTIC.encodeToByteArray(boundaryItem)
+        assertTrue(expectedBytes.size > 64)
 
-        val chunkCount = 34
-        val oversizedArray = CborArray(MutableList<CborDataItem>(chunkCount) { sharedChunk })
-        // Array header: 0x98 0x22 (2 bytes)
-        // Each chunk: 0x5a + 4-byte length (5 bytes) + 64 MiB payload
-        val expectedWireLen = 2L + chunkCount.toLong() * (5L + chunkSize.toLong())
-        assertTrue(expectedWireLen > Int.MAX_VALUE.toLong())
+        // 1. Sparse memory-mapped LongByteBuffer positioned just before Int.MAX_VALUE so the encoded payload straddles 2 GiB
+        val startOffset = Int.MAX_VALUE.toLong() - 24L
+        val endOffset = startOffset + expectedBytes.size.toLong()
+        assertTrue(endOffset > Int.MAX_VALUE.toLong())
+        val mappedSize = endOffset + 32L
+        val sparseFile = Files.createTempFile("kotlinx-cbor-sparse-", ".bin")
+        try {
+            FileChannel.open(
+                sparseFile,
+                StandardOpenOption.READ,
+                StandardOpenOption.WRITE,
+                StandardOpenOption.SPARSE,
+            ).use { channel ->
+                channel.truncate(mappedSize)
+                Arena.ofConfined().use { arena ->
+                    val seg = channel.map(FileChannel.MapMode.READ_WRITE, 0L, mappedSize, arena)
+                    val buf = seg.asLongByteBuffer()
 
-        // 1. Preallocated LongByteBuffer with non-zero initial offset
-        val prefixOffset = 7L
-        Arena.ofConfined().use { arena ->
-            val seg = arena.allocate(prefixOffset + expectedWireLen + 5L)
-            val buf = seg.asLongByteBuffer()
-            for (i in 0 until prefixOffset.toInt()) {
-                buf.put((0xA0 + i).toByte())
+                    // Sentinel bytes immediately preceding startOffset and following endOffset
+                    buf.position = startOffset - 4L
+                    for (i in 0 until 4) {
+                        buf.put((0xA0 + i).toByte())
+                    }
+                    buf.position = endOffset
+                    buf.put(0x7E.toByte())
+
+                    buf.position = startOffset
+                    buf.limit = mappedSize
+                    val flipped = Cbor.CORE_DETERMINISTIC.encode(boundaryItem, buf)
+                    assertEquals(0L, flipped.position)
+                    assertEquals(endOffset, flipped.limit)
+
+                    // Sentinel bytes untouched
+                    for (i in 0 until 4) {
+                        assertEquals((0xA0 + i).toByte(), flipped.byteAt(startOffset - 4L + i))
+                    }
+                    assertEquals(0x7E.toByte(), seg.asLongByteBuffer().byteAt(endOffset))
+
+                    // Exact wire bytes across the Int.MAX_VALUE (2,147,483,647 -> 2,147,483,648) boundary
+                    for (i in expectedBytes.indices) {
+                        assertEquals(
+                            expectedBytes[i],
+                            flipped.byteAt(startOffset + i.toLong()),
+                            "Mismatch at offset ${startOffset + i} (relative $i)",
+                        )
+                    }
+
+                    // Decode back directly from the LongByteBuffer window straddling Int.MAX_VALUE
+                    flipped.position = startOffset
+                    assertEquals(boundaryItem, Cbor.decodeFull(flipped))
+                    assertEquals(endOffset, flipped.position)
+
+                    flipped.position = startOffset
+                    assertEquals(boundaryItem, Cbor.decodeLazyFull(flipped))
+                    assertEquals(endOffset, flipped.position)
+                }
             }
-            assertEquals(prefixOffset, buf.position)
-
-            val flipped = Cbor.DEFAULT.encode(oversizedArray, buf)
-            assertEquals(0L, flipped.position)
-            assertEquals(prefixOffset + expectedWireLen, flipped.limit)
-
-            // Prefix bytes preserved untouched
-            for (i in 0 until prefixOffset.toInt()) {
-                assertEquals((0xA0 + i).toByte(), flipped.byteAt(i.toLong()))
-            }
-            // Array(34) header = 0x98 0x22
-            assertEquals(0x98.toByte(), flipped.byteAt(prefixOffset))
-            assertEquals(0x22.toByte(), flipped.byteAt(prefixOffset + 1L))
-            // First chunk header: 0x5a 0x04000000 + first payload byte 0x2A
-            assertEquals(0x5a.toByte(), flipped.byteAt(prefixOffset + 2L))
-            assertEquals(0x04.toByte(), flipped.byteAt(prefixOffset + 3L))
-            assertEquals(0x2A.toByte(), flipped.byteAt(prefixOffset + 7L))
-            // Last byte beyond 2 GiB boundary
-            assertEquals(0x5D.toByte(), flipped.byteAt(prefixOffset + expectedWireLen - 1L))
+        } finally {
+            Files.deleteIfExists(sparseFile)
         }
 
-        // 2. Auto-allocated off-heap LongByteBuffer when buffer == null
-        val nonNullAuto = Cbor.DEFAULT.encode(oversizedArray, null)
-        assertEquals(0L, nonNullAuto.position)
-        assertEquals(expectedWireLen, nonNullAuto.limit)
-        assertEquals(0x98.toByte(), nonNullAuto.byteAt(0L))
-        assertEquals(0x22.toByte(), nonNullAuto.byteAt(1L))
-        assertEquals(0x2A.toByte(), nonNullAuto.byteAt(7L))
-        assertEquals(0x5D.toByte(), nonNullAuto.byteAt(expectedWireLen - 1L))
+        // 2. Arena.ofAuto() off-heap allocation path when buffer == null and exactLen exceeds autoAllocThreshold
+        for (cfg in listOf(CborEncoderConfig.DEFAULT, CborEncoderConfig.CORE_DETERMINISTIC)) {
+            val autoBuf = CborDirectEncoder.encodeToBuffer(boundaryItem, cfg, buffer = null, autoAllocThreshold = 16L)
+            assertTrue(autoBuf.internalSegment().isNative, "Expected Arena.ofAuto() native segment when exactLen > autoAllocThreshold")
+            assertEquals(0L, autoBuf.position)
+            val expectedCfgBytes = Cbor.encodeToByteArray(boundaryItem, cfg)
+            assertEquals(expectedCfgBytes.size.toLong(), autoBuf.limit)
+            assertContentEquals(expectedCfgBytes, autoBuf.toByteArray())
+            autoBuf.position = 0L
+            assertEquals(boundaryItem, Cbor.decodeFull(autoBuf))
+        }
     }
 
     @Test
@@ -789,6 +825,144 @@ class DirectSegmentEncodingTest {
     }
 
     @Test
+    fun `LongByteBuffer encode rolls back position and preserves bounds on shallow and deep semantic errors`() {
+        fun wrapAtDepth(
+            leafFailure: CborDataItem,
+            depth: Int,
+        ): CborDataItem {
+            var node: CborDataItem =
+                CborArray(
+                    mutableListOf<CborDataItem>(
+                        CborTextString("already-written-sibling"),
+                        CborByteString(byteArrayOf(1, 2, 3, 4)),
+                        leafFailure,
+                    ),
+                )
+            repeat(depth) { lvl ->
+                node =
+                    if (lvl % 2 == 0) {
+                        CborArray(mutableListOf<CborDataItem>(CborInteger(lvl.toLong()), node))
+                    } else {
+                        CborMap(
+                            linkedMapOf<CborDataItem, CborDataItem>(
+                                CborTextString("a") to CborInteger(lvl.toLong()),
+                                CborTextString("z") to node,
+                            ),
+                        )
+                    }
+            }
+            return node
+        }
+
+        fun buildEscapedDuplicateByteStringMap(): CborMap {
+            val mutableBuf = LongByteBuffer.wrap(byteArrayOf(0x01, 0x02))
+            val k1 = CborByteString(mutableBuf)
+            val k2 = CborByteString(byteArrayOf(0x01, 0x7f))
+            val m = CborMap(linkedMapOf<CborDataItem, CborDataItem>(k1 to CborInteger(1), k2 to CborInteger(2)))
+            mutableBuf.position = 1L
+            mutableBuf.put(0x7f.toByte())
+            mutableBuf.position = 0L
+            return m
+        }
+
+        val strictNaNConfig = CborEncoderConfig.CORE_DETERMINISTIC.copy(canonicalizeNaN = false)
+
+        data class RollbackCase(
+            val label: String,
+            val config: CborEncoderConfig,
+            val expectedException: kotlin.reflect.KClass<out Throwable>,
+            val leafFactory: () -> CborDataItem,
+        )
+
+        val cases =
+            listOf(
+                RollbackCase("unpaired-surrogate", CborEncoderConfig.DEFAULT, CborException::class) {
+                    CborTextString("valid-prefix-\uD800")
+                },
+                RollbackCase("reserved-simple-value", CborEncoderConfig.DEFAULT, CborException::class) {
+                    CborSimpleValue.RESERVED
+                },
+                RollbackCase("non-canonical-nan", strictNaNConfig, CborException::class) {
+                    CborFloat(Double.fromBits(0x7ff8000000000001L))
+                },
+                RollbackCase("escaped-duplicate-map-key", CborEncoderConfig.DEFAULT, CborException::class) {
+                    buildEscapedDuplicateByteStringMap()
+                },
+                RollbackCase("tagged-subchunk-in-chunked-bstr", CborEncoderConfig.DEFAULT, IllegalArgumentException::class) {
+                    CborByteString(
+                        chunked = true,
+                        chunks =
+                            mutableListOf(
+                                CborByteString(byteArrayOf(0x0a, 0x0b)),
+                                CborByteString(byteArrayOf(0x0c), tag = CborTag(24uL)),
+                            ),
+                    )
+                },
+            )
+
+        // Exercise both shallow recursive writer (depth = 2 <= 64) and deep iterative writer (depth = 80 > 64)
+        val startPos = 7L
+        val customLimit = 3_500L
+        val totalCap = 4_096
+        val heapRaw = ByteArray(totalCap)
+
+        Arena.ofConfined().use { arena ->
+            val nativeSeg = arena.allocate(totalCap.toLong())
+            for (depth in listOf(2, 80)) {
+                for (case in cases) {
+                    val label = case.label
+                    val cfg = case.config
+                    val root = wrapAtDepth(case.leafFactory(), depth)
+
+                    // 1. Heap LongByteBuffer
+                    heapRaw.fill(0x5A, 0, startPos.toInt())
+                    heapRaw.fill(0x00, startPos.toInt(), customLimit.toInt())
+                    heapRaw.fill(0xA5.toByte(), customLimit.toInt(), totalCap)
+                    val heapBuf = LongByteBuffer.wrap(heapRaw)
+                    heapBuf.position = startPos
+                    heapBuf.limit = customLimit
+
+                    assertFailsWith(case.expectedException, "Expected ${case.expectedException.simpleName} for $label at depth=$depth (heap)") {
+                        Cbor.encode(root, cfg, heapBuf)
+                    }
+                    assertEquals(startPos, heapBuf.position, "Heap position not rolled back for $label at depth=$depth")
+                    assertEquals(customLimit, heapBuf.limit, "Heap limit mutated for $label at depth=$depth")
+                    for (p in 0 until startPos.toInt()) {
+                        assertEquals(0x5A.toByte(), heapRaw[p], "Heap prefix clobbered at $p for $label depth=$depth")
+                    }
+                    for (p in customLimit.toInt() until totalCap) {
+                        assertEquals(0xA5.toByte(), heapRaw[p], "Heap suffix clobbered at $p for $label depth=$depth")
+                    }
+
+                    // 2. Native off-heap LongByteBuffer
+                    nativeSeg.fill(0x00)
+                    val nativeBuf = nativeSeg.asLongByteBuffer()
+                    for (p in 0 until startPos.toInt()) {
+                        nativeBuf.put(0x5A.toByte())
+                    }
+                    nativeBuf.position = customLimit
+                    while (nativeBuf.hasRemaining()) {
+                        nativeBuf.put(0xA5.toByte())
+                    }
+                    nativeBuf.position = startPos
+                    nativeBuf.limit = customLimit
+
+                    assertFailsWith(case.expectedException, "Expected ${case.expectedException.simpleName} for $label at depth=$depth (native)") {
+                        Cbor.encode(root, cfg, nativeBuf)
+                    }
+                    assertEquals(startPos, nativeBuf.position, "Native position not rolled back for $label at depth=$depth")
+                    assertEquals(customLimit, nativeBuf.limit, "Native limit mutated for $label at depth=$depth")
+                    val verifyView = nativeSeg.asLongByteBuffer()
+                    for (p in 0 until startPos.toInt()) {
+                        assertEquals(0x5A.toByte(), verifyView.byteAt(p.toLong()), "Native prefix clobbered at $p for $label depth=$depth")
+                    }
+                    assertEquals(0xA5.toByte(), verifyView.byteAt(customLimit), "Native suffix clobbered for $label depth=$depth")
+                }
+            }
+        }
+    }
+
+    @Test
     fun `CborTextString caches valid UTF8 length thread-safely and rejects unpaired surrogates repeatedly`() {
         val shared = CborTextString("concurrent-日本語-🚀-" + "z".repeat(300))
         val reference =
@@ -1076,7 +1250,7 @@ class DirectSegmentEncodingTest {
                     "Could not locate $resourcePath"
                 }
             val classBytes = classStream.use { it.readBytes() }
-            val maxMethodCodeLen = maxCodeAttributeLength(classBytes)
+            val maxMethodCodeLen = parseClassMethodCodeLengths(classBytes).maxOfOrNull { it.codeLength } ?: 0
             assertTrue(
                 maxMethodCodeLen in 1 until 4000,
                 "Expected all methods in $resourcePath < 4,000 B of bytecode, max was $maxMethodCodeLen B",
@@ -1200,75 +1374,4 @@ class DirectSegmentEncodingTest {
             val deepMapEncoded = deepMap.encodeCbor(preallocMapBuf).toByteArray()
             assertContentEquals(Cbor.DEFAULT.encodeToByteArray(deepMap), deepMapEncoded)
         }
-
-    private fun maxCodeAttributeLength(classBytes: ByteArray): Int {
-        val buf = java.nio.ByteBuffer.wrap(classBytes)
-        check(buf.int == 0xCAFEBABE.toInt())
-        buf.short // minor
-        buf.short // major
-        val cpCount = buf.short.toInt() and 0xffff
-        val utf8Pool = arrayOfNulls<String>(cpCount)
-        var cpIdx = 1
-        while (cpIdx < cpCount) {
-            when (val tag = buf.get().toInt() and 0xff) {
-                1 -> {
-                    val len = buf.short.toInt() and 0xffff
-                    val bytes = ByteArray(len)
-                    buf.get(bytes)
-                    utf8Pool[cpIdx] = String(bytes, Charsets.UTF_8)
-                }
-                7, 8, 16, 19, 20 -> buf.short
-                15 -> {
-                    buf.get()
-                    buf.short
-                }
-                3, 4, 9, 10, 11, 12, 17, 18 -> buf.int
-                5, 6 -> {
-                    buf.long
-                    cpIdx++
-                }
-                else -> error("Unknown constant pool tag: $tag")
-            }
-            cpIdx++
-        }
-        buf.short // access_flags
-        buf.short // this_class
-        buf.short // super_class
-        val ifaceCount = buf.short.toInt() and 0xffff
-        repeat(ifaceCount) { buf.short }
-        val fieldCount = buf.short.toInt() and 0xffff
-        repeat(fieldCount) {
-            buf.short
-            buf.short
-            buf.short
-            val attrCount = buf.short.toInt() and 0xffff
-            repeat(attrCount) {
-                buf.short
-                val attrLen = buf.int
-                buf.position(buf.position() + attrLen)
-            }
-        }
-        var maxCode = 0
-        val methodCount = buf.short.toInt() and 0xffff
-        repeat(methodCount) {
-            buf.short
-            buf.short
-            buf.short
-            val attrCount = buf.short.toInt() and 0xffff
-            repeat(attrCount) {
-                val nameIdx = buf.short.toInt() and 0xffff
-                val attrLen = buf.int
-                if (utf8Pool[nameIdx] == "Code") {
-                    buf.short // max_stack
-                    buf.short // max_locals
-                    val codeLen = buf.int
-                    if (codeLen > maxCode) maxCode = codeLen
-                    buf.position(buf.position() + attrLen - 8)
-                } else {
-                    buf.position(buf.position() + attrLen)
-                }
-            }
-        }
-        return maxCode
-    }
 }

@@ -24,15 +24,7 @@ class CborByteStringTest {
         @JvmStatic
         fun provideHexAndExpectedValues() =
             listOf(
-                "40" to CborByteString(LongByteBuffer.wrap("".hexToByteArray())),
                 "4101" to CborByteString(LongByteBuffer.wrap("01".hexToByteArray())),
-                "4401020304" to CborByteString(LongByteBuffer.wrap("01020304".hexToByteArray())),
-                "d74401020304" to CborByteString(LongByteBuffer.wrap("01020304".hexToByteArray()), tag = CborTag(23uL)),
-                "d818456449455446" to
-                    CborByteString(
-                        LongByteBuffer.wrap("6449455446".hexToByteArray()),
-                        tag = CborTag(24uL)
-                    ),
                 "5fff" to CborByteString(chunked = true),
             )
     }

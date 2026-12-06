@@ -659,4 +659,176 @@ class SemanticTagsEmbeddedAndUntagTest {
             )
             assertNotEquals(CborTag(1L), CborTag(2L))
         }
+
+    @Test
+    fun `CborTag DECIMAL_FRACTION and BIGFLOAT constants inspect round-trip and canonicalize RFC 8949 section 3_4_4 payloads`(): Unit =
+        runBlocking {
+            assertEquals(4L, CborTag.DECIMAL_FRACTION)
+            assertEquals(5L, CborTag.BIGFLOAT)
+            assertEquals(CborTag(4L), CborTag(CborTag.DECIMAL_FRACTION))
+            assertEquals(CborTag(5L), CborTag(CborTag.BIGFLOAT))
+            assertSame(Cbor.decodeFull("c400".hexToByteArray()).tag, Cbor.decodeFull("c401".hexToByteArray()).tag)
+            assertSame(Cbor.decodeFull("c500".hexToByteArray()).tag, Cbor.decodeFull("c501".hexToByteArray()).tag)
+
+            // RFC 8949 Appendix A / §3.4.4 vectors: 273.15 = 4([-2, 27315]) -> c48221196ab3, 1.5 = 5([-1, 3]) -> c5822003
+            val decFractionHex = "c48221196ab3"
+            val bigfloatHex = "c5822003"
+
+            val decItem = decodeAcrossBufferAndStreaming(decFractionHex.hexToByteArray(), CborDecoderConfig.CORE_DETERMINISTIC)
+            assertTrue(decItem.hasOutermostTag(CborTag.DECIMAL_FRACTION))
+            assertTrue(CborTag.hasTag(decItem, CborTag.DECIMAL_FRACTION))
+            assertEquals(CborTag.DECIMAL_FRACTION, CborTag.outermostTag(decItem))
+            assertEquals("4([-2, 27315])", decItem.toDiagnosticNotation())
+            assertEquals(decItem, Cbor.parseDiagnostic("4([-2, 27315])"))
+            assertEquals(
+                CborArray(mutableListOf(CborInteger(-2L), CborInteger(27315L))),
+                decItem.untag(CborTag.DECIMAL_FRACTION),
+            )
+
+            val bigfloatItem = decodeAcrossBufferAndStreaming(bigfloatHex.hexToByteArray(), CborDecoderConfig.CORE_DETERMINISTIC)
+            assertTrue(bigfloatItem.hasOutermostTag(CborTag.BIGFLOAT))
+            assertTrue(CborTag.hasTag(bigfloatItem, CborTag.BIGFLOAT))
+            assertEquals(CborTag.BIGFLOAT, CborTag.outermostTag(bigfloatItem))
+            assertEquals("5([-1, 3])", bigfloatItem.toDiagnosticNotation())
+            assertEquals(bigfloatItem, Cbor.parseDiagnostic("5([-1, 3])"))
+            assertEquals(
+                CborArray(mutableListOf(CborInteger(-1L), CborInteger(3L))),
+                bigfloatItem.untag(CborTag.BIGFLOAT),
+            )
+
+            // Tag 4 and Tag 5 with Tag 2 / Tag 3 bignum mantissas (RFC 8949 §3.4.4)
+            val twoPow64 = BigInteger.ONE.shiftLeft(64)
+            val negBigMantissa = twoPow64.negate().subtract(BigInteger.ONE)
+            val decWithBignum =
+                CborArray(
+                    mutableListOf<CborDataItem>(CborInteger(-18L), CborBignum.encode(twoPow64)),
+                    tag = CborTag(CborTag.DECIMAL_FRACTION),
+                )
+            val bigfloatWithNegBignum =
+                CborArray(
+                    mutableListOf<CborDataItem>(CborInteger(-64L), CborBignum.encode(negBigMantissa)),
+                    tag = CborTag(CborTag.BIGFLOAT),
+                )
+            val decBignumWire = Cbor.CORE_DETERMINISTIC.encodeToByteArray(decWithBignum)
+            val bigfloatBignumWire = Cbor.CORE_DETERMINISTIC.encodeToByteArray(bigfloatWithNegBignum)
+            assertEquals("c48231c249010000000000000000", decBignumWire.toHexString())
+            assertEquals("c582383fc349010000000000000000", bigfloatBignumWire.toHexString())
+            val decodedDecBignum = decodeAcrossBufferAndStreaming(decBignumWire, CborDecoderConfig.CORE_DETERMINISTIC) as CborArray
+            val decodedBigfloatBignum =
+                decodeAcrossBufferAndStreaming(bigfloatBignumWire, CborDecoderConfig.CORE_DETERMINISTIC) as CborArray
+            assertEquals(twoPow64, decodedDecBignum[1].toBigInteger())
+            assertEquals(negBigMantissa, decodedBigfloatBignum[1].toBigInteger())
+
+            // Non-minimal Tag 2 bignum mantissa inside Tag 4 / Tag 5 demotes to basic integer under canonical encoders
+            val nonMinimalDec = Cbor.decodeFull("c48221c2426ab3".hexToByteArray())
+            val nonMinimalBigfloat = Cbor.decodeFull("c58220c24103".hexToByteArray())
+            assertEquals(decFractionHex, Cbor.CORE_DETERMINISTIC.encodeToByteArray(nonMinimalDec).toHexString())
+            assertEquals(decFractionHex, Cbor.LENGTH_FIRST_CANONICAL.encodeToByteArray(nonMinimalDec).toHexString())
+            assertEquals(bigfloatHex, Cbor.CORE_DETERMINISTIC.encodeToByteArray(nonMinimalBigfloat).toHexString())
+            assertEquals(bigfloatHex, Cbor.LENGTH_FIRST_CANONICAL.encodeToByteArray(nonMinimalBigfloat).toHexString())
+        }
+
+    @Test
+    fun `Tag 0 and Tag 1 enforce century leap years 30-day rollovers fractional leap seconds and bignum rejection`() {
+        // 1. Gregorian century leap-year rule: 2000-02-29 and 2024-02-29 are leap days; 1900-02-29 and 2100-02-29 are not
+        for (validLeap in listOf("2000-02-29T00:00:00Z", "2000-02-29T23:59:59Z", "2024-02-29T12:34:56Z")) {
+            val item = CborTextString(validLeap, tag = CborTag(CborTag.STANDARD_DATE_TIME))
+            assertTrue(CborDateTime.isDateTime(item), "Expected valid leap day for $validLeap")
+            assertEquals(Instant.parse(validLeap), item.toInstant())
+            assertEquals(OffsetDateTime.parse(validLeap), item.toOffsetDateTime())
+        }
+        for (invalidLeap in listOf("1900-02-29T00:00:00Z", "2100-02-29T12:00:00Z", "2021-02-29T00:00:00Z")) {
+            val item = CborTextString(invalidLeap, tag = CborTag(CborTag.STANDARD_DATE_TIME))
+            assertFalse(CborDateTime.isDateTime(item), "Expected non-leap rejection for $invalidLeap")
+            assertNull(item.toInstantOrNull())
+            assertNull(item.toOffsetDateTimeOrNull())
+            assertFailsWith<CborException> { item.toInstant() }
+            assertFailsWith<CborException> { item.toOffsetDateTime() }
+        }
+
+        // 2. 30-day month rollovers (April, June, September, November) and day/month bounds
+        for (validEndOfMonth in listOf(
+            "2021-04-30T23:59:59Z",
+            "2021-06-30T23:59:59Z",
+            "2021-09-30T23:59:59Z",
+            "2021-11-30T23:59:59Z",
+        )) {
+            val item = CborTextString(validEndOfMonth, tag = CborTag(CborTag.STANDARD_DATE_TIME))
+            assertTrue(CborDateTime.isDateTime(item))
+            assertEquals(Instant.parse(validEndOfMonth), item.toInstant())
+        }
+        for (rolledOverDate in listOf(
+            "2021-04-31T00:00:00Z",
+            "2021-06-31T00:00:00Z",
+            "2021-09-31T00:00:00Z",
+            "2021-11-31T00:00:00Z",
+            "2021-01-32T00:00:00Z",
+            "2021-05-00T00:00:00Z",
+            "2021-00-15T00:00:00Z",
+            "2021-13-15T00:00:00Z",
+        )) {
+            val item = CborTextString(rolledOverDate, tag = CborTag(CborTag.STANDARD_DATE_TIME))
+            assertFalse(CborDateTime.isDateTime(item), "Expected calendar rollover rejection for $rolledOverDate")
+            assertNull(item.toInstantOrNull())
+            assertFailsWith<CborException> { item.toInstant() }
+            assertFailsWith<CborException> { item.toOffsetDateTime() }
+        }
+
+        // 3. Fractional leap seconds (:60.) at 23:59 UTC vs outside 23:59 UTC
+        val fracLeapHalf = CborTextString("2016-12-31T23:59:60.5Z", tag = CborTag(CborTag.STANDARD_DATE_TIME))
+        assertTrue(CborDateTime.isDateTime(fracLeapHalf))
+        assertEquals(Instant.ofEpochSecond(1483228799L, 500_000_000L), fracLeapHalf.toInstant())
+        assertEquals(
+            OffsetDateTime.of(2016, 12, 31, 23, 59, 59, 500_000_000, ZoneOffset.UTC),
+            fracLeapHalf.toOffsetDateTime(),
+        )
+
+        val fracLeapSubNano = CborTextString("2016-12-31T23:59:60.1234567899Z", tag = CborTag(CborTag.STANDARD_DATE_TIME))
+        assertTrue(CborDateTime.isDateTime(fracLeapSubNano))
+        assertEquals(Instant.ofEpochSecond(1483228799L, 123_456_789L), fracLeapSubNano.toInstant())
+
+        val fracLeapWithOffset = CborTextString("2017-01-01T00:59:60.25+01:00", tag = CborTag(CborTag.STANDARD_DATE_TIME))
+        assertTrue(CborDateTime.isDateTime(fracLeapWithOffset))
+        assertEquals(Instant.ofEpochSecond(1483228799L, 250_000_000L), fracLeapWithOffset.toInstant())
+        assertEquals(
+            OffsetDateTime.of(2017, 1, 1, 0, 59, 59, 250_000_000, ZoneOffset.ofHours(1)),
+            fracLeapWithOffset.toOffsetDateTime(),
+        )
+
+        for (invalidFracLeap in listOf(
+            "2016-12-31T22:59:60.5Z", // not 23:59 UTC
+            "2016-12-31T23:58:60.5Z", // not minute 59 UTC
+            "2016-12-31T23:59:60.5+01:00", // 22:59 UTC after offset subtraction
+            "2016-12-31T23:59:60.Z", // empty fraction after decimal point
+            "2016-12-31T23:59:61.0Z", // second 61
+        )) {
+            val item = CborTextString(invalidFracLeap, tag = CborTag(CborTag.STANDARD_DATE_TIME))
+            assertFalse(CborDateTime.isDateTime(item), "Expected invalid fractional leap rejection for $invalidFracLeap")
+            assertFailsWith<CborException> { item.toInstant() }
+            assertFailsWith<CborException> { item.toOffsetDateTime() }
+        }
+
+        // 4. RFC 8949 §3.4.2: Tag 1 epoch date/time accepts only integer (major 0/1) or float (major 7),
+        // rejecting Tag 2 / Tag 3 bignums such as c1c24101
+        for (bignumEpochHex in listOf(
+            "c1c24101", // 1(2(h'01'))
+            "c1c34101", // 1(3(h'01'))
+            "c1c249010000000000000000", // 1(2(2^64))
+            "c1c349010000000000000000", // 1(3(-2^64 - 1))
+        )) {
+            val wire = bignumEpochHex.hexToByteArray()
+            val item = Cbor.decodeFull(wire)
+            assertFalse(CborDateTime.isDateTime(item), "Expected isDateTime=false for $bignumEpochHex")
+            assertNull(CborDateTime.decodeInstantOrNull(item))
+            assertNull(CborDateTime.decodeInstantOrNull(item, ignoreOuterTags = true))
+            assertNull(item.toInstantOrNull())
+            assertNull(item.toOffsetDateTimeOrNull())
+            assertFailsWith<CborException> { CborDateTime.decodeEpochInstant(wire) }
+            assertFailsWith<CborException> { CborDateTime.decodeEpochInstant(item) }
+            assertFailsWith<CborException> { CborDateTime.decodeEpochInstant(item, ignoreOuterTags = true) }
+            assertFailsWith<CborException> { CborDateTime.decodeInstant(wire) }
+            assertFailsWith<CborException> { item.toInstant() }
+            assertFailsWith<CborException> { item.toOffsetDateTime() }
+        }
+    }
 }

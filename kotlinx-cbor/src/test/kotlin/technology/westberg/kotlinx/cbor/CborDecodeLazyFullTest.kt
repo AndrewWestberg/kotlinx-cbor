@@ -6,11 +6,17 @@ import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer
 import technology.westberg.kotlinx.cbor.model.CborArray
 import technology.westberg.kotlinx.cbor.model.CborByteString
 import technology.westberg.kotlinx.cbor.model.CborDataItem
+import technology.westberg.kotlinx.cbor.model.CborEmbedded
 import technology.westberg.kotlinx.cbor.model.CborInteger
 import technology.westberg.kotlinx.cbor.model.CborMap
+import technology.westberg.kotlinx.cbor.model.CborSimpleValue
 import technology.westberg.kotlinx.cbor.model.CborTag
 import technology.westberg.kotlinx.cbor.model.CborTextString
+import technology.westberg.kotlinx.cbor.model.decodeEmbeddedCbor
+import technology.westberg.kotlinx.cbor.model.decodeEmbeddedCborSequence
 import technology.westberg.kotlinx.cbor.model.isRawSliceLocked
+import technology.westberg.kotlinx.cbor.model.untag
+import java.lang.foreign.Arena
 import java.nio.ByteBuffer
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -220,5 +226,172 @@ class CborDecodeLazyFullTest {
         assertEquals(CborTag(24uL), taggedChunked.tag)
         assertTrue(taggedChunked.chunked)
         assertContentEquals("cafe01".hexToByteArray(), taggedChunked.toByteArray())
+    }
+
+    private fun decodeAcrossAllFourLazyFullOverloads(
+        bytes: ByteArray,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+    ): List<CborDataItem> {
+        val padPrefix = byteArrayOf(0xde.toByte(), 0xad.toByte(), 0xbe.toByte())
+        val padSuffix = byteArrayOf(0xef.toByte(), 0x01)
+        val padded = padPrefix + bytes + padSuffix
+
+        // 1. decodeLazyFull(ByteArray, config) + CborCodec delegate
+        val fromByteArray = Cbor.decodeLazyFull(bytes, config)
+        val fromCodecByteArray = Cbor.configured(config, CborEncoderConfig.DEFAULT).decodeLazyFull(bytes)
+        assertEquals(fromByteArray, fromCodecByteArray)
+
+        // 2. decodeLazyFull(ByteArray, offset, length, config) + CborCodec delegate
+        val fromSlice = Cbor.decodeLazyFull(padded, padPrefix.size, bytes.size, config)
+        val fromCodecSlice =
+            Cbor.configured(config, CborEncoderConfig.DEFAULT).decodeLazyFull(padded, padPrefix.size, bytes.size)
+        assertEquals(fromSlice, fromCodecSlice)
+
+        // 3. decodeLazyFull(LongByteBuffer, config) across heap and direct buffers
+        val heapLbb =
+            LongByteBuffer.wrap(padded.copyOf()).apply {
+                position(padPrefix.size.toLong())
+                limit((padPrefix.size + bytes.size).toLong())
+            }
+        val fromHeapLbb = Cbor.decodeLazyFull(heapLbb, config)
+        assertEquals((padPrefix.size + bytes.size).toLong(), heapLbb.position())
+        assertFalse(heapLbb.hasRemaining())
+
+        val directSegment =
+            Arena.ofAuto().allocate(padded.size.toLong()).apply {
+                asByteBuffer().put(padded)
+            }
+        val directLbb =
+            LongByteBuffer(
+                position = padPrefix.size.toLong(),
+                limit = (padPrefix.size + bytes.size).toLong(),
+                capacity = padded.size.toLong(),
+                memorySegment = directSegment,
+            )
+        val fromDirectLbb = Cbor.configured(config, CborEncoderConfig.DEFAULT).decodeLazyFull(directLbb)
+        assertEquals((padPrefix.size + bytes.size).toLong(), directLbb.position())
+        assertEquals(fromHeapLbb, fromDirectLbb)
+
+        // 4. decodeLazyFull(ByteBuffer, config) across heap, read-only, and direct buffers
+        val heapBb = ByteBuffer.wrap(padded.copyOf(), padPrefix.size, bytes.size)
+        val fromHeapBb = Cbor.decodeLazyFull(heapBb, config)
+        assertEquals(padPrefix.size + bytes.size, heapBb.position())
+
+        val readOnlyBb = ByteBuffer.wrap(padded, padPrefix.size, bytes.size).asReadOnlyBuffer()
+        val fromReadOnlyBb = Cbor.decodeLazyFull(readOnlyBb, config)
+        assertEquals(padPrefix.size + bytes.size, readOnlyBb.position())
+
+        val directBb =
+            ByteBuffer.allocateDirect(padded.size).apply {
+                put(padded)
+                position(padPrefix.size)
+                limit(padPrefix.size + bytes.size)
+            }
+        val fromDirectBb = Cbor.configured(config, CborEncoderConfig.DEFAULT).decodeLazyFull(directBb)
+        assertEquals(padPrefix.size + bytes.size, directBb.position())
+
+        val all = listOf(fromByteArray, fromSlice, fromHeapLbb, fromDirectLbb, fromHeapBb, fromReadOnlyBb, fromDirectBb)
+        for (item in all) {
+            assertTrue(item.isRawSliceLocked)
+            assertEquals(fromByteArray, item)
+        }
+        return all
+    }
+
+    @Test
+    fun `all four decodeLazyFull overloads validate slice bounds and unwrap definite chunked and nested Tag 24 payloads`() {
+        // Slice bounds check on decodeLazyFull(ByteArray, offset, length)
+        val sample = "01".hexToByteArray()
+        assertFailsWith<IllegalArgumentException> { Cbor.decodeLazyFull(sample, -1, 1) }
+        assertFailsWith<IllegalArgumentException> { Cbor.decodeLazyFull(sample, 0, -1) }
+        assertFailsWith<IllegalArgumentException> { Cbor.decodeLazyFull(sample, 1, 1) }
+
+        // 1. Standalone definite Tag 24 payload: 24(h'a262626201616102') -> {"bb": 1, "a": 2}
+        val innerUnsortedBytes = "a262626201616102".hexToByteArray()
+        val definiteTag24Wire = Cbor.encodeToByteArray(CborEmbedded.encodeBytes(innerUnsortedBytes))
+        val expectedInnerMap =
+            CborMap(
+                linkedMapOf(
+                    CborTextString("bb") to CborInteger(1L),
+                    CborTextString("a") to CborInteger(2L),
+                ),
+            )
+        for (lazyTag24 in decodeAcrossAllFourLazyFullOverloads(definiteTag24Wire)) {
+            assertEquals(expectedInnerMap, lazyTag24.decodeEmbeddedCbor())
+            assertFailsWith<CborException> {
+                lazyTag24.decodeEmbeddedCbor(CborDecoderConfig.CORE_DETERMINISTIC)
+            }
+            assertContentEquals(definiteTag24Wire, Cbor.CORE_DETERMINISTIC.encodeToByteArray(lazyTag24))
+        }
+
+        // 2. Standalone chunked Tag 24 sequence payload: 24((_ h'0162', h'6869f5')) -> [1, "hi", true]
+        val chunkedTag24SeqWire = "d8185f420162436869f5ff".hexToByteArray()
+        val expectedSeq = listOf(CborInteger(1L), CborTextString("hi"), CborSimpleValue.TRUE)
+        for (lazyChunkedTag24 in decodeAcrossAllFourLazyFullOverloads(chunkedTag24SeqWire)) {
+            assertEquals(expectedSeq, lazyChunkedTag24.decodeEmbeddedCborSequence())
+            assertFailsWith<CborException> { lazyChunkedTag24.decodeEmbeddedCbor() }
+            assertContentEquals(chunkedTag24SeqWire, Cbor.LENGTH_FIRST_CANONICAL.encodeToByteArray(lazyChunkedTag24))
+        }
+
+        // 3. Nested Tag 24 inside lazy containers across all 4 overloads:
+        // Outer array (depth 1) -> map (depth 2) -> "emb" -> 55799(24(h'818107')) (tags add depth 3 & 4; inner [[7]] adds 2 => total 6)
+        val innerNested = "818107".hexToByteArray()
+        val doubleTaggedEmbedded =
+            CborByteString(
+                innerNested,
+                tag = CborTag(CborTag.ENCODED_CBOR, CborTag(CborTag.SELF_DESCRIBED_CBOR)),
+            )
+        val outerEnvelope =
+            CborArray(
+                mutableListOf(
+                    CborMap(
+                        linkedMapOf(
+                            CborTextString("emb") to doubleTaggedEmbedded,
+                            CborTextString("peer") to CborInteger(99L),
+                        ),
+                    ),
+                ),
+            )
+        val envelopeWire = Cbor.encodeToByteArray(outerEnvelope)
+
+        val tightDepthCfg = CborDecoderConfig(streamConstraints = CborStreamConstraints(maxNestingDepth = 5))
+        val sufficientDepthCfg = CborDecoderConfig(streamConstraints = CborStreamConstraints(maxNestingDepth = 6))
+
+        for (lazyRoot in decodeAcrossAllFourLazyFullOverloads(envelopeWire, tightDepthCfg)) {
+            val lazyMap = (lazyRoot as CborArray)[0] as CborMap
+            val lazyEmbedded = lazyMap[CborTextString("emb")] as CborByteString
+            assertTrue(lazyEmbedded.isRawSliceLocked)
+            // Outer depth (array=1 + map=1 + 2 tags = 4) + inner [[7]] (depth=2) = 6 > maxNestingDepth=5
+            assertFailsWith<CborException> {
+                lazyEmbedded.decodeEmbeddedCbor(tightDepthCfg, ignoreOuterTags = true)
+            }
+            // Untagging outer 55799 preserves remaining parsedDepth (array=1 + map=1 + tag24=1 = 3; + inner 2 = 5 <= 5 -> succeeds,
+            // while maxNestingDepth = 4 rejects!)
+            val untaggedOnce = lazyEmbedded.untag()
+            assertEquals(
+                CborArray(mutableListOf(CborArray(mutableListOf(CborInteger(7L))))),
+                untaggedOnce.decodeEmbeddedCbor(tightDepthCfg),
+            )
+            assertFailsWith<CborException> {
+                untaggedOnce.decodeEmbeddedCbor(
+                    CborDecoderConfig(streamConstraints = CborStreamConstraints(maxNestingDepth = 4)),
+                )
+            }
+
+            // Mutating sibling unlocks root & map while keeping Tag 24 child slice-locked
+            lazyMap[CborTextString("peer")] = CborInteger(100L)
+            assertFalse(lazyRoot.isRawSliceLocked)
+            assertFalse(lazyMap.isRawSliceLocked)
+            assertTrue(lazyEmbedded.isRawSliceLocked)
+        }
+
+        for (lazyRoot in decodeAcrossAllFourLazyFullOverloads(envelopeWire, sufficientDepthCfg)) {
+            val lazyMap = (lazyRoot as CborArray)[0] as CborMap
+            val lazyEmbedded = lazyMap[CborTextString("emb")] as CborByteString
+            assertEquals(
+                CborArray(mutableListOf(CborArray(mutableListOf(CborInteger(7L))))),
+                lazyEmbedded.decodeEmbeddedCbor(sufficientDepthCfg, ignoreOuterTags = true),
+            )
+        }
     }
 }

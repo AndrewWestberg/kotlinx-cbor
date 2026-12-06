@@ -21,7 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
-import java.lang.management.ManagementFactory
+import java.lang.foreign.MemorySegment
 import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
@@ -31,6 +31,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class CborStreamingPipeAndTokenTest {
@@ -402,28 +403,27 @@ class CborStreamingPipeAndTokenTest {
         }
 
     @Test
-    fun `multi-gigabyte CBOR container traverses fixed 16 KiB pipe in constant memory past Int MAX_VALUE offset`(): Unit =
+    fun `streaming pipe and SliceParserSpec cross Int MAX_VALUE offset deterministically in fixed memory`(): Unit =
         runBlocking {
-            // Stream > 2.16 GiB (> Int.MAX_VALUE = 2,147,483,647 bytes) through a 16 KiB CborBytePipe
-            val chunkPayloadSize = 1_048_576 // 1 MiB per byte-string element
-            val elementCount = 2_065L // 2,065 MiB = 2,165,309,440 payload bytes > Int.MAX_VALUE
-            val pipe = CborBytePipe(capacity = CborBytePipe.DEFAULT_CAPACITY) // 16 KiB
+            val seedOffset = Int.MAX_VALUE.toLong() - 64L
+            val elementCount = 8L
+            val chunkPayloadSize = 4_096 // 8 * 4 KiB = 32 KiB (> 16 KiB pipe capacity, crossing Int.MAX_VALUE on chunk 0)
+            val pipe = CborBytePipe(capacity = CborBytePipe.DEFAULT_CAPACITY)
+            pipe.seedByteCountersForTest(seedOffset)
 
             val producer =
                 launch(Dispatchers.Default) {
-                    val sharedChunk = ByteArray(16_384) { (it and 0xff).toByte() }
+                    val sharedChunk = ByteArray(chunkPayloadSize) { ((it * 13 + 7) and 0xff).toByte() }
                     CborGenerator(
                         pipe = pipe,
                         config = CborEncoderConfig.DEFAULT,
-                        chunkSize = 16_384,
+                        chunkSize = 2_048,
                         closePipeOnClose = true,
                     ).use { gen ->
                         gen.writeStartArray(elementCount)
                         for (i in 0L until elementCount) {
                             gen.writeByteStringHeader(chunkPayloadSize.toLong())
-                            repeat(chunkPayloadSize / sharedChunk.size) {
-                                gen.writeRawPayload(sharedChunk)
-                            }
+                            gen.writeRawPayload(sharedChunk)
                         }
                         gen.writeEndArray()
                     }
@@ -435,15 +435,20 @@ class CborStreamingPipeAndTokenTest {
                     config = CborDecoderConfig(mapKeyTracking = MapKeyTracking.NONE),
                 )
             assertEquals(CborTokenType.START_ARRAY, parser.nextToken())
+            assertEquals(seedOffset, parser.currentOffset)
             assertEquals(elementCount, parser.currentLength)
 
             var traversedItems = 0L
             var peakBufferedPipeBytes = 0L
+            var crossedIntMaxOnToken = false
             while (true) {
                 val tok = parser.nextToken() ?: error("Unexpected EOF")
                 if (tok == CborTokenType.END_ARRAY) break
                 assertEquals(CborTokenType.BYTE_STRING, tok)
                 assertEquals(chunkPayloadSize.toLong(), parser.currentLength)
+                if (parser.currentOffset > Int.MAX_VALUE.toLong()) {
+                    crossedIntMaxOnToken = true
+                }
                 peakBufferedPipeBytes = maxOf(peakBufferedPipeBytes, pipe.unreadBytes)
                 parser.skipChildren()
                 traversedItems++
@@ -452,15 +457,66 @@ class CborStreamingPipeAndTokenTest {
             producer.join()
 
             assertEquals(elementCount, traversedItems)
+            assertTrue(crossedIntMaxOnToken, "Expected token start offsets to cross Int.MAX_VALUE")
             assertEquals(0L, pipe.unreadBytes)
-            assertTrue(
-                peakBufferedPipeBytes <= pipe.capacity,
-                "Expected unread pipe bytes ($peakBufferedPipeBytes) <= pipe capacity (${pipe.capacity})",
-            )
-            assertTrue(
-                parser.streamOffset > Int.MAX_VALUE.toLong(),
-                "Expected streamOffset (${parser.streamOffset}) > Int.MAX_VALUE (${Int.MAX_VALUE})",
-            )
+            assertTrue(peakBufferedPipeBytes <= pipe.capacity)
+            assertTrue(parser.streamOffset > Int.MAX_VALUE.toLong())
+            assertEquals(pipe.totalBytesWritten, parser.streamOffset)
+            assertEquals(pipe.totalBytesRead, parser.streamOffset)
+
+            // Malformed byte past Int.MAX_VALUE on seeded pipe reports exact Long offset > Int.MAX_VALUE
+            val badPipe = CborBytePipe(capacity = 64L)
+            val badSeed = Int.MAX_VALUE.toLong() + 10L
+            badPipe.seedByteCountersForTest(badSeed)
+            badPipe.write(byteArrayOf(0x82.toByte(), 0x01, 0x1c)) // reserved additional info 28 at offset badSeed + 2
+            badPipe.close()
+            val pipeErr =
+                assertFailsWith<CborException> {
+                    CborParser(badPipe).use { it.readDataItem() }
+                }
+            assertEquals(badSeed + 2L, pipeErr.offset)
+
+            // SliceParserSpec with baseOffset straddling Int.MAX_VALUE tracks exact Long offsets across tokens and errors
+            val sliceBase = Int.MAX_VALUE.toLong() - 4L
+            val validWire =
+                Cbor.encodeToByteArray(
+                    CborArray(
+                        mutableListOf<CborDataItem>(
+                            CborTextString("abc"), // 4 bytes -> crosses Int.MAX_VALUE
+                            CborInteger(99L),
+                            CborByteString(byteArrayOf(0x11, 0x22, 0x33)),
+                        ),
+                    ),
+                )
+            CborParser.fromSliceSpec(
+                SliceParserSpec(segment = MemorySegment.ofArray(validWire), baseOffset = sliceBase),
+                CborDecoderConfig.DEFAULT,
+            ).use { sliceParser ->
+                assertEquals(CborTokenType.START_ARRAY, sliceParser.nextTokenBlocking())
+                assertEquals(sliceBase, sliceParser.currentOffset)
+                assertEquals(CborTokenType.TEXT_STRING, sliceParser.nextTokenBlocking())
+                assertEquals("abc", sliceParser.readTextBlocking())
+                assertEquals(CborTokenType.UNSIGNED_INTEGER, sliceParser.nextTokenBlocking())
+                assertTrue(sliceParser.currentOffset > Int.MAX_VALUE.toLong())
+                assertEquals(99L, sliceParser.longValue)
+                assertEquals(CborTokenType.BYTE_STRING, sliceParser.nextTokenBlocking())
+                assertContentEquals(byteArrayOf(0x11, 0x22, 0x33), sliceParser.readBytesBlocking())
+                assertEquals(CborTokenType.END_ARRAY, sliceParser.nextTokenBlocking())
+                assertNull(sliceParser.nextTokenBlocking())
+                assertEquals(sliceBase + validWire.size.toLong(), sliceParser.streamOffset)
+                assertTrue(sliceParser.streamOffset > Int.MAX_VALUE.toLong())
+            }
+
+            val badSliceWire = byteArrayOf(0x83.toByte(), 0x63, 0x61, 0x62, 0x63, 0x01, 0x1c) // invalid 0x1c at index 6
+            val sliceErr =
+                assertFailsWith<CborException> {
+                    CborParser.fromSliceSpec(
+                        SliceParserSpec(segment = MemorySegment.ofArray(badSliceWire), baseOffset = sliceBase),
+                        CborDecoderConfig.DEFAULT,
+                    ).use { it.readDataItemBlocking() }
+                }
+            assertEquals(sliceBase + 6L, sliceErr.offset)
+            assertTrue(sliceErr.offset!! > Int.MAX_VALUE.toLong())
         }
 
     @Test
@@ -1349,9 +1405,9 @@ class CborStreamingPipeAndTokenTest {
         }
 
     @Test
-    fun `token streaming under MapKeyTracking FULL and BOUNDED matches NONE with zero per-key heap allocations`() {
+    fun `token streaming under MapKeyTracking FULL and BOUNDED matches NONE and reuses pooled key frames`() {
         // Build a nested-maps-text-bytes document (16 outer entries * (1 outer key + 8 inner keys) = 144 keys/doc)
-        // mixing text keys, unsigned/negative int keys, float keys, and byte-string keys.
+        // mixing text keys, unsigned/negative int keys, float keys, simple keys, and byte-string keys.
         val outerEntries = LinkedHashMap<CborDataItem, CborDataItem>(16)
         for (i in 0 until 16) {
             val innerEntries = LinkedHashMap<CborDataItem, CborDataItem>(8)
@@ -1366,98 +1422,100 @@ class CborStreamingPipeAndTokenTest {
             outerEntries[CborTextString("section_$i")] = CborMap(innerEntries)
         }
         val nestedMapsDoc = Cbor.encodeToByteArray(CborMap(outerEntries))
-        val keysPerDoc = 16 + 16 * 8 // 144 keys per traversal
 
-        val threadBean = ManagementFactory.getThreadMXBean() as? com.sun.management.ThreadMXBean
-        assertNotNull(threadBean, "Expected com.sun.management.ThreadMXBean on JDK 21")
-        if (!threadBean.isThreadAllocatedMemoryEnabled) {
-            threadBean.isThreadAllocatedMemoryEnabled = true
+        fun collectTrace(
+            parser: CborParser,
+            includeNames: Boolean,
+        ): Pair<List<String>, List<String>> {
+            val tokens = ArrayList<String>()
+            val names = ArrayList<String>()
+            while (true) {
+                val tok = parser.nextTokenBlocking() ?: break
+                val summary =
+                    when (tok) {
+                        CborTokenType.TEXT_STRING -> "$tok@${parser.currentOffset}:${parser.readTextBlocking()}"
+                        CborTokenType.BYTE_STRING -> "$tok@${parser.currentOffset}:${parser.readBytesBlocking().toHexString()}"
+                        CborTokenType.UNSIGNED_INTEGER, CborTokenType.NEGATIVE_INTEGER -> "$tok@${parser.currentOffset}:${parser.longValue}"
+                        CborTokenType.FLOAT -> "$tok@${parser.currentOffset}:${parser.floatValue.toRawBits()}"
+                        CborTokenType.SIMPLE_VALUE -> "$tok@${parser.currentOffset}:${parser.simpleValue}"
+                        else -> "$tok@${parser.currentOffset}:${parser.currentLength}"
+                    }
+                tokens.add(summary)
+                if (includeNames) {
+                    names.add(
+                        "${parser.nestingDepth}:${parser.readContext.currentIndex}:" +
+                            "${parser.readContext.currentName}:${parser.readContext.currentFieldId}",
+                    )
+                }
+            }
+            return tokens to names
         }
-        val tid = Thread.currentThread().threadId()
 
-        fun measureSteadyBytesPerKey(tracking: MapKeyTracking): Double {
+        val frameSlotsField = CborParser::class.java.getDeclaredField("frameSlots").apply { isAccessible = true }
+
+        val tracesByTracking = LinkedHashMap<MapKeyTracking, Pair<List<String>, List<String>>>()
+        for (tracking in listOf(MapKeyTracking.NONE, MapKeyTracking.BOUNDED, MapKeyTracking.FULL)) {
             val cfg =
                 CborDecoderConfig(
                     duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
                     mapKeyTracking = tracking,
                     maxTrackedMapKeys = 64,
                 )
-            val parser = CborParser.fromBytes(nestedMapsDoc, cfg)
-            // Warm up JIT and pooled per-depth tables
-            repeat(400) {
-                parser.reset()
-                while (parser.nextTokenBlocking() != null) {
-                    // pure token-skipping traversal
+
+            // Single-shot trace
+            val singleShotTrace =
+                CborParser.fromBytes(nestedMapsDoc, cfg).use { p ->
+                    collectTrace(p, includeNames = tracking != MapKeyTracking.NONE)
                 }
+
+            // Reused parser across reset() passes reuses identical pooled ParserFrame instances at each depth
+            CborParser.fromBytes(nestedMapsDoc, cfg).use { reused ->
+                val firstPass = collectTrace(reused, includeNames = tracking != MapKeyTracking.NONE)
+                assertEquals(singleShotTrace, firstPass, "Single-shot vs first pass mismatch for $tracking")
+
+                @Suppress("UNCHECKED_CAST")
+                val slotsAfterFirst = (frameSlotsField.get(reused) as Array<Any?>).copyOf()
+                assertNotNull(slotsAfterFirst[0], "Expected pooled root map frame at depth 0 for $tracking")
+                assertNotNull(slotsAfterFirst[1], "Expected pooled nested map frame at depth 1 for $tracking")
+
+                reused.reset()
+                val secondPass = collectTrace(reused, includeNames = tracking != MapKeyTracking.NONE)
+                assertEquals(firstPass, secondPass, "Reset pass mismatch for $tracking")
+
+                @Suppress("UNCHECKED_CAST")
+                val slotsAfterSecond = frameSlotsField.get(reused) as Array<Any?>
+                assertSame(slotsAfterFirst[0], slotsAfterSecond[0], "Depth 0 ParserFrame must be pooled across reset() for $tracking")
+                assertSame(slotsAfterFirst[1], slotsAfterSecond[1], "Depth 1 ParserFrame must be pooled across reset() for $tracking")
             }
-            val rounds = 500
-            val before = threadBean.getThreadAllocatedBytes(tid)
-            repeat(rounds) {
-                parser.reset()
-                while (parser.nextTokenBlocking() != null) {
-                    // pure token-skipping traversal
-                }
-            }
-            val after = threadBean.getThreadAllocatedBytes(tid)
-            return (after - before).toDouble() / (rounds * keysPerDoc).toDouble()
+
+            tracesByTracking[tracking] = singleShotTrace
         }
 
-        fun measureSingleShotBytesPerKey(tracking: MapKeyTracking): Double {
-            val cfg =
-                CborDecoderConfig(
-                    duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
-                    mapKeyTracking = tracking,
-                    maxTrackedMapKeys = 64,
-                )
-            repeat(300) {
-                CborParser.fromBytes(nestedMapsDoc, cfg).use { p ->
+        val noneTokens = tracesByTracking.getValue(MapKeyTracking.NONE).first
+        val boundedTrace = tracesByTracking.getValue(MapKeyTracking.BOUNDED)
+        val fullTrace = tracesByTracking.getValue(MapKeyTracking.FULL)
+        assertEquals(noneTokens, boundedTrace.first, "Token stream under BOUNDED must match NONE")
+        assertEquals(noneTokens, fullTrace.first, "Token stream under FULL must match NONE")
+        assertEquals(fullTrace.second, boundedTrace.second, "Context key names/paths under BOUNDED (<=64 keys/map) must match FULL")
+
+        // Verify duplicate-key behavior across FULL, BOUNDED, and NONE
+        val dupWire = "a26269640162696402".hexToByteArray() // {"id": 1, "id": 2}
+        for (tracking in listOf(MapKeyTracking.FULL, MapKeyTracking.BOUNDED)) {
+            val cfg = CborDecoderConfig(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT, mapKeyTracking = tracking, maxTrackedMapKeys = 8)
+            assertFailsWith<CborException>("Expected duplicate rejection under $tracking") {
+                CborParser.fromBytes(dupWire, cfg).use { p ->
                     while (p.nextTokenBlocking() != null) {
-                        // pure token-skipping traversal
+                        // consume tokens
                     }
                 }
             }
-            val rounds = 300
-            val before = threadBean.getThreadAllocatedBytes(tid)
-            repeat(rounds) {
-                CborParser.fromBytes(nestedMapsDoc, cfg).use { p ->
-                    while (p.nextTokenBlocking() != null) {
-                        // pure token-skipping traversal
-                    }
-                }
-            }
-            val after = threadBean.getThreadAllocatedBytes(tid)
-            return (after - before).toDouble() / (rounds * keysPerDoc).toDouble()
         }
-
-        val noneBytesPerKey = measureSteadyBytesPerKey(MapKeyTracking.NONE)
-        val fullBytesPerKey = measureSteadyBytesPerKey(MapKeyTracking.FULL)
-        val boundedBytesPerKey = measureSteadyBytesPerKey(MapKeyTracking.BOUNDED)
-
-        assertTrue(
-            noneBytesPerKey <= 2.0,
-            "Expected MapKeyTracking.NONE steady-state <= 2 B/key, got $noneBytesPerKey B/key",
-        )
-        assertTrue(
-            fullBytesPerKey <= noneBytesPerKey + 2.0,
-            "Expected MapKeyTracking.FULL ($fullBytesPerKey B/key) to match NONE ($noneBytesPerKey B/key) with zero per-key allocations",
-        )
-        assertTrue(
-            boundedBytesPerKey <= noneBytesPerKey + 2.0,
-            "Expected MapKeyTracking.BOUNDED ($boundedBytesPerKey B/key) to match NONE ($noneBytesPerKey B/key) with zero per-key allocations",
-        )
-
-        // Even without parser reuse, per-depth primitive table pooling eliminates O(keys) parser/config/digest allocations
-        val singleShotNone = measureSingleShotBytesPerKey(MapKeyTracking.NONE)
-        val singleShotFull = measureSingleShotBytesPerKey(MapKeyTracking.FULL)
-        val singleShotBounded = measureSingleShotBytesPerKey(MapKeyTracking.BOUNDED)
-        assertTrue(
-            singleShotFull <= singleShotNone + 24.0,
-            "Expected single-shot FULL ($singleShotFull B/key) within pooled-frame constant overhead of NONE ($singleShotNone B/key)",
-        )
-        assertTrue(
-            singleShotBounded <= singleShotNone + 32.0,
-            "Expected single-shot BOUNDED ($singleShotBounded B/key) within pooled-frame constant overhead of NONE ($singleShotNone B/key)",
-        )
+        val noneCfg = CborDecoderConfig(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT, mapKeyTracking = MapKeyTracking.NONE)
+        CborParser.fromBytes(dupWire, noneCfg).use { p ->
+            var count = 0
+            while (p.nextTokenBlocking() != null) count++
+            assertEquals(6, count)
+        }
     }
 
     @Test

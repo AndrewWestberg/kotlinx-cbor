@@ -26,9 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
 import java.lang.management.ManagementFactory
 import java.nio.ByteBuffer
 import kotlin.test.assertContentEquals
@@ -777,9 +775,11 @@ class CborChannelGeneratorReuseTest {
                 "Missing CborGenerator.class resource"
             }.use { it.readAllBytes() }
 
-        val methodCodeLengths = readMethodCodeLengths(classBytes)
+        val methodCodeLengths = parseClassMethodCodeLengths(classBytes).filter { it.codeLength > 0 }
         assertTrue(methodCodeLengths.isNotEmpty())
-        for ((nameAndDesc, codeLen) in methodCodeLengths) {
+        for (method in methodCodeLengths) {
+            val nameAndDesc = "${method.name}${method.descriptor}"
+            val codeLen = method.codeLength
             assertTrue(
                 codeLen < 48_000,
                 "CborGenerator.$nameAndDesc bytecode length ($codeLen) must stay below 48,000 bytes",
@@ -802,69 +802,5 @@ class CborChannelGeneratorReuseTest {
                 )
             }
         }
-    }
-
-    private fun readMethodCodeLengths(classBytes: ByteArray): Map<String, Int> {
-        val dis = DataInputStream(ByteArrayInputStream(classBytes))
-        check(dis.readInt() == 0xCAFEBABE.toInt())
-        dis.readUnsignedShort() // minor
-        dis.readUnsignedShort() // major
-        val cpCount = dis.readUnsignedShort()
-        val utf8Pool = arrayOfNulls<String>(cpCount)
-        var i = 1
-        while (i < cpCount) {
-            when (val tag = dis.readUnsignedByte()) {
-                1 -> utf8Pool[i] = dis.readUTF()
-                3, 4 -> dis.skipBytes(4)
-                5, 6 -> {
-                    dis.skipBytes(8)
-                    i++
-                }
-                7, 8, 16, 19, 20 -> dis.skipBytes(2)
-                9, 10, 11, 12, 17, 18 -> dis.skipBytes(4)
-                15 -> dis.skipBytes(3)
-                else -> error("Unsupported constant pool tag $tag")
-            }
-            i++
-        }
-        dis.readUnsignedShort() // access_flags
-        dis.readUnsignedShort() // this_class
-        dis.readUnsignedShort() // super_class
-        val ifaceCount = dis.readUnsignedShort()
-        dis.skipBytes(ifaceCount * 2)
-        val fieldCount = dis.readUnsignedShort()
-        repeat(fieldCount) {
-            dis.skipBytes(6)
-            val attrCount = dis.readUnsignedShort()
-            repeat(attrCount) {
-                dis.readUnsignedShort()
-                val attrLen = dis.readInt()
-                dis.skipBytes(attrLen)
-            }
-        }
-        val methodCount = dis.readUnsignedShort()
-        val result = LinkedHashMap<String, Int>(methodCount)
-        repeat(methodCount) {
-            dis.readUnsignedShort() // access_flags
-            val nameIdx = dis.readUnsignedShort()
-            val descIdx = dis.readUnsignedShort()
-            val name = utf8Pool[nameIdx] ?: ""
-            val desc = utf8Pool[descIdx] ?: ""
-            val attrCount = dis.readUnsignedShort()
-            repeat(attrCount) {
-                val attrNameIdx = dis.readUnsignedShort()
-                val attrLen = dis.readInt()
-                if (utf8Pool[attrNameIdx] == "Code") {
-                    dis.readUnsignedShort() // max_stack
-                    dis.readUnsignedShort() // max_locals
-                    val codeLen = dis.readInt()
-                    result["$name$desc"] = codeLen
-                    dis.skipBytes(attrLen - 8)
-                } else {
-                    dis.skipBytes(attrLen)
-                }
-            }
-        }
-        return result
     }
 }

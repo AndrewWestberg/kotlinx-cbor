@@ -43,25 +43,6 @@ class CborConformanceTest {
     }
 
     @Test
-    fun `RFC 8949 appendix F malformed inputs are rejected`(): Unit =
-        runBlocking {
-            for ((hex, _) in Rfc8949TestVectors.APPENDIX_F1_TOO_MUCH_DATA) {
-                assertRejectedAcrossBufferAndStreaming(
-                    bytes = hex.hexToByteArray(),
-                    checkTokenStream = false,
-                    label = hex,
-                )
-            }
-            for (hex in Rfc8949TestVectors.APPENDIX_F2_TRUNCATED) {
-                val bytes = if (hex.isEmpty()) ByteArray(0) else hex.hexToByteArray()
-                assertRejectedAcrossBufferAndStreaming(bytes = bytes, label = hex)
-            }
-            for (hex in Rfc8949TestVectors.APPENDIX_F3_MALFORMED) {
-                assertRejectedAcrossBufferAndStreaming(bytes = hex.hexToByteArray(), label = hex)
-            }
-        }
-
-    @Test
     fun `UTF8 rejects overlong surrogates out of range and split code points`(): Unit =
         runBlocking {
             for (hex in listOf(

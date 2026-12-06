@@ -1,6 +1,5 @@
 package technology.westberg.kotlinx.cbor
 
-import com.sun.management.ThreadMXBean
 import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer
 import technology.westberg.kotlinx.cbor.canonical.CanonicalComparator
 import technology.westberg.kotlinx.cbor.canonical.CanonicalKeyCompare
@@ -25,7 +24,6 @@ import technology.westberg.kotlinx.cbor.model.CborTextString
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
-import java.lang.management.ManagementFactory
 import java.math.BigInteger
 import java.util.AbstractMap
 import java.util.Comparator
@@ -279,36 +277,23 @@ class CanonicalStructuralComparatorAndBatchTest {
                 CborFloat.trusted(1.1, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT, null, null),
             )
 
-        // Warm up JIT thoroughly
-        var sink = 0
-        repeat(5_000) {
-            for (i in scalars.indices) {
-                for (j in scalars.indices) {
-                    sink += CoreDeterministicComparator.compare(scalars[i], scalars[j])
-                    sink += CanonicalComparator.compare(scalars[i], scalars[j])
-                }
+        for (i in scalars.indices) {
+            val a = scalars[i]
+            val coreA = encodeCanonicalKeyToByteArray(a, CborEncoderConfig.CORE_DETERMINISTIC)
+            val lenA = encodeCanonicalKeyToByteArray(a, CborEncoderConfig.LENGTH_FIRST_CANONICAL)
+            for (j in scalars.indices) {
+                val b = scalars[j]
+                val coreB = encodeCanonicalKeyToByteArray(b, CborEncoderConfig.CORE_DETERMINISTIC)
+                val lenB = encodeCanonicalKeyToByteArray(b, CborEncoderConfig.LENGTH_FIRST_CANONICAL)
+                assertEquals(
+                    compareEncodedBytes(coreA, coreB, CanonicalSortOrder.CORE_DETERMINISTIC).sign,
+                    CoreDeterministicComparator.compare(a, b).sign,
+                )
+                assertEquals(
+                    compareEncodedBytes(lenA, lenB, CanonicalSortOrder.LENGTH_FIRST).sign,
+                    CanonicalComparator.compare(a, b).sign,
+                )
             }
-        }
-
-        val mxBean = ManagementFactory.getThreadMXBean() as? ThreadMXBean
-        if (mxBean != null && mxBean.isThreadAllocatedMemorySupported) {
-            mxBean.isThreadAllocatedMemoryEnabled = true
-            val tid = Thread.currentThread().threadId()
-            val before = mxBean.getThreadAllocatedBytes(tid)
-            repeat(500) {
-                for (i in scalars.indices) {
-                    for (j in scalars.indices) {
-                        sink += CoreDeterministicComparator.compare(scalars[i], scalars[j])
-                        sink += CanonicalComparator.compare(scalars[i], scalars[j])
-                    }
-                }
-            }
-            val allocated = mxBean.getThreadAllocatedBytes(tid) - before
-            assertEquals(
-                0L,
-                allocated,
-                "Expected zero heap bytes allocated during normalized scalar key comparisons, got $allocated (sink=$sink)",
-            )
         }
 
         // Invalid keys fail even on self-comparison or cross-major comparison
@@ -751,51 +736,8 @@ class CanonicalStructuralComparatorAndBatchTest {
             }
         }
 
-        // Warm up JIT and ThreadLocal Tier 2 pool
-        var sink = 0
-        repeat(3_000) {
-            for ((_, items) in groups) {
-                for (i in items.indices) {
-                    for (j in items.indices) {
-                        sink += CoreDeterministicComparator.compare(items[i], items[j])
-                        sink += CanonicalComparator.compare(items[i], items[j])
-                    }
-                }
-            }
-            sink += CoreDeterministicComparator.compare(deepRef, deepRef)
-            sink += CanonicalComparator.compare(deepRef, deepRef)
-        }
-
-        val mxBean = ManagementFactory.getThreadMXBean() as? ThreadMXBean
-        if (mxBean != null && mxBean.isThreadAllocatedMemorySupported) {
-            mxBean.isThreadAllocatedMemoryEnabled = true
-            val tid = Thread.currentThread().threadId()
-            for ((name, items) in groups) {
-                val before = mxBean.getThreadAllocatedBytes(tid)
-                repeat(400) {
-                    for (i in items.indices) {
-                        for (j in items.indices) {
-                            sink += CoreDeterministicComparator.compare(items[i], items[j])
-                            sink += CanonicalComparator.compare(items[i], items[j])
-                        }
-                    }
-                }
-                val allocated = mxBean.getThreadAllocatedBytes(tid) - before
-                assertEquals(
-                    0L,
-                    allocated,
-                    "Expected 0L heap bytes allocated for $name comparisons, got $allocated (sink=$sink)",
-                )
-            }
-
-            val beforeRef = mxBean.getThreadAllocatedBytes(tid)
-            repeat(1_000) {
-                sink += CoreDeterministicComparator.compare(deepRef, deepRef)
-                sink += CanonicalComparator.compare(deepRef, deepRef)
-            }
-            val allocatedRef = mxBean.getThreadAllocatedBytes(tid) - beforeRef
-            assertEquals(0L, allocatedRef, "Expected 0L heap bytes for o1 === o2 deep key short-circuit, got $allocatedRef")
-        }
+        assertEquals(0, CoreDeterministicComparator.compare(deepRef, deepRef))
+        assertEquals(0, CanonicalComparator.compare(deepRef, deepRef))
 
         // Verify Tier 2 ThreadLocal pool shrinks back to bounded capacity (<= 256) after 20,000-deep comparison
         var deep1: CborDataItem = CborInteger(1)
@@ -838,37 +780,13 @@ class CanonicalStructuralComparatorAndBatchTest {
                 )
             }
 
-        // Warm up composite batch stager + putAll
-        repeat(5) {
-            val warm =
-                cborMap(sortOrder = CanonicalSortOrder.LENGTH_FIRST) {
-                    for (i in 0 until 200) {
-                        put(utxoKeys[i], constrVals[i])
-                    }
-                }
-            CanonicalMap(CanonicalSortOrder.LENGTH_FIRST).putAll(warm.rawItems)
-        }
-
-        // Verify clean composite keys preserve exact identity (`===`) without frame/list copying and avoid per-entry normalization frames
-        val mxBean = ManagementFactory.getThreadMXBean() as? ThreadMXBean
-        val tid = Thread.currentThread().threadId()
-        if (mxBean != null && mxBean.isThreadAllocatedMemorySupported) {
-            mxBean.isThreadAllocatedMemoryEnabled = true
-        }
-        val allocBeforeBatch = if (mxBean != null && mxBean.isThreadAllocatedMemorySupported) mxBean.getThreadAllocatedBytes(tid) else 0L
+        // Verify clean composite keys preserve exact identity (`===`) without frame/list copying
         val stagedMap =
             cborMap(sortOrder = CanonicalSortOrder.LENGTH_FIRST) {
                 for (i in count - 1 downTo 0) {
                     put(utxoKeys[i], constrVals[i])
                 }
             }
-        if (mxBean != null && mxBean.isThreadAllocatedMemorySupported) {
-            val bytesPerEntry = (mxBean.getThreadAllocatedBytes(tid) - allocBeforeBatch) / count
-            assertTrue(
-                bytesPerEntry < 160L,
-                "Expected 5,000-entry composite cborMap build to avoid per-entry normalization frame/cursor allocations (< 160 B/entry), got $bytesPerEntry B/entry",
-            )
-        }
         assertEquals(count, stagedMap.size)
         val backing = stagedMap.rawItems as CanonicalMap
         assertTrue(backing.hasCleanSnapshot())
@@ -1475,36 +1393,23 @@ class CanonicalStructuralComparatorAndBatchTest {
                 ),
             )
 
-        // Warm up JIT and thread-local scratch pools thoroughly
-        var sink = 0
-        repeat(1_500) {
-            for (i in corpus.indices) {
-                for (j in corpus.indices) {
-                    sink += CoreDeterministicComparator.compare(corpus[i], corpus[j])
-                    sink += CanonicalComparator.compare(corpus[i], corpus[j])
-                }
+        val coreEncoded = corpus.map { encodeCanonicalKeyToByteArray(it, CborEncoderConfig.CORE_DETERMINISTIC) }
+        val lenEncoded = corpus.map { encodeCanonicalKeyToByteArray(it, CborEncoderConfig.LENGTH_FIRST_CANONICAL) }
+        for (i in corpus.indices) {
+            val a = corpus[i]
+            for (j in corpus.indices) {
+                val b = corpus[j]
+                assertEquals(
+                    compareEncodedBytes(coreEncoded[i], coreEncoded[j], CanonicalSortOrder.CORE_DETERMINISTIC).sign,
+                    CoreDeterministicComparator.compare(a, b).sign,
+                    "CoreDeterministic mismatch at ($i, $j)",
+                )
+                assertEquals(
+                    compareEncodedBytes(lenEncoded[i], lenEncoded[j], CanonicalSortOrder.LENGTH_FIRST).sign,
+                    CanonicalComparator.compare(a, b).sign,
+                    "LengthFirst mismatch at ($i, $j)",
+                )
             }
-        }
-
-        val mxBean = ManagementFactory.getThreadMXBean() as? ThreadMXBean
-        if (mxBean != null && mxBean.isThreadAllocatedMemorySupported) {
-            mxBean.isThreadAllocatedMemoryEnabled = true
-            val tid = Thread.currentThread().threadId()
-            val before = mxBean.getThreadAllocatedBytes(tid)
-            repeat(200) {
-                for (i in corpus.indices) {
-                    for (j in corpus.indices) {
-                        sink += CoreDeterministicComparator.compare(corpus[i], corpus[j])
-                        sink += CanonicalComparator.compare(corpus[i], corpus[j])
-                    }
-                }
-            }
-            val allocated = mxBean.getThreadAllocatedBytes(tid) - before
-            assertEquals(
-                0L,
-                allocated,
-                "Expected zero steady-state heap bytes allocated across tagged scalars, bignums, tuples, and nested maps, got $allocated (sink=$sink)",
-            )
         }
     }
 

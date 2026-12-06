@@ -31,7 +31,7 @@ jobs:
           cache-read-only: ${{ github.ref != 'refs/heads/master' }}
           cache-cleanup: on-success
       - name: run tests, ABI checks, and artifact verification
-        run: ./gradlew :buildSrc:check test packagingTest checkKotlinAbi verifyPublishedArtifacts -PRELEASE_SIGNING_ENABLED=false -PisGithubActions --build-cache --configuration-cache --continue
+        run: ./gradlew :buildSrc:check test packagingTest runSamples verifyReadmeSamples checkKotlinAbi verifyPublishedArtifacts -PRELEASE_SIGNING_ENABLED=false -PisGithubActions --build-cache --configuration-cache --continue
       - name: upload test reports
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -39,6 +39,7 @@ jobs:
           name: test-reports-build
           path: |
             **/build/reports/tests/
+            **/build/reports/samples/
             **/build/test-results/
             build/reports/verify-published-artifacts/
             **/build/tmp/dokka*/dokka-worker.log

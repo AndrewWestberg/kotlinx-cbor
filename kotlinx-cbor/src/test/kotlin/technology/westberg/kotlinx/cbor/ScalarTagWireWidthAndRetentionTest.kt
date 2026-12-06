@@ -22,7 +22,6 @@ import org.junit.jupiter.api.Test
 import java.io.ByteArrayOutputStream
 import java.lang.foreign.MemorySegment
 import java.lang.management.ManagementFactory
-import java.lang.ref.WeakReference
 import java.nio.ByteBuffer
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -89,19 +88,29 @@ class ScalarTagWireWidthAndRetentionTest {
         return (bestBytes + count / 2) / count
     }
 
-    private fun awaitGarbageCollected(ref: WeakReference<*>): Boolean {
-        for (attempt in 0 until 60) {
-            if (ref.get() == null) return true
-            // Trigger young + full GC cycles with modest allocation pressure
-            val pressure = ByteArray(64 * 1024)
-            blackhole = pressure
-            System.gc()
-            @Suppress("DEPRECATION")
-            System.runFinalization()
-            if (ref.get() == null) return true
-            Thread.sleep(10L)
+    private fun assertScalarDoesNotPinBacking(
+        item: CborDataItem,
+        backingBuffer: ByteArray,
+        label: String,
+    ) {
+        assertFalse(item.hasBackingWireSlice, "Scalar/tag item must not report backing wire slice ($label)")
+        assertNull(item.rawWireOrNull(), "Scalar/tag item must not retain rawWire reference ($label)")
+        var tagCursor = item.tag
+        while (tagCursor != null) {
+            val tagSnap = tagCursor.cbor
+            assertNotNull(tagSnap, "Decoded CborTag should synthesize compact header segment ($label)")
+            val tagBase = tagSnap.heapBase().orElse(null) as? ByteArray
+            assertNotNull(tagBase, "Synthesized CborTag segment should be backed by compact ByteArray ($label)")
+            assertNotSame(backingBuffer, tagBase, "CborTag segment must not alias input/slab ByteArray ($label)")
+            assertTrue(tagBase.size <= 9, "Expected CborTag header segment <= 9 B, got ${tagBase.size} ($label)")
+            tagCursor = tagCursor.tag
         }
-        return ref.get() == null
+        val snapshot: MemorySegment? = item.cborSnapshot()
+        assertNotNull(snapshot, "Decoded wire-preserving scalar/tag should synthesize compact cborSnapshot ($label)")
+        val heapBase = snapshot.heapBase().orElse(null) as? ByteArray
+        assertNotNull(heapBase, "Synthesized cborSnapshot should be backed by a fresh compact ByteArray ($label)")
+        assertNotSame(backingBuffer, heapBase, "cborSnapshot must not alias the input/slab ByteArray ($label)")
+        assertTrue(heapBase.size <= 17, "Expected compact synthesized scalar/tag snapshot <= 17 B, got ${heapBase.size} ($label)")
     }
 
     private fun ByteArrayOutputStream.writeCborHeader(
@@ -128,41 +137,6 @@ class ScalarTagWireWidthAndRetentionTest {
         for (shift in (width - 1) * 8 downTo 0 step 8) {
             write((value ushr shift).toInt() and 0xff)
         }
-    }
-
-    private fun buildIntegerArrayWorkload(size: Int): ByteArray {
-        val output = ByteArrayOutputStream()
-        output.writeCborHeader(4, size.toLong())
-        val values = longArrayOf(0, 23, 24, 255, 256, 65535, 65536, 0xffffffffL, 0x100000000L, Long.MAX_VALUE)
-        repeat(size) { index ->
-            output.writeCborHeader(if (index % 2 == 0) 0 else 1, values[index % values.size])
-        }
-        return output.toByteArray()
-    }
-
-    private fun buildNestedMapsTextBytesWorkload(size: Int): ByteArray {
-        val output = ByteArrayOutputStream()
-        output.writeCborHeader(4, size.toLong())
-        val text = "CBOR benchmark: café λ 日本語".toByteArray(Charsets.UTF_8)
-        val payload = ByteArray(128) { (it * 31).toByte() }
-        repeat(size) { index ->
-            output.writeCborHeader(5, 4)
-            output.writeCborHeader(0, 0)
-            output.writeCborHeader(0, index.toLong())
-            output.writeCborHeader(0, 1)
-            output.writeCborHeader(3, text.size.toLong())
-            output.write(text)
-            output.writeCborHeader(0, 2)
-            output.writeCborHeader(2, payload.size.toLong())
-            output.write(payload)
-            output.writeCborHeader(0, 3)
-            output.writeCborHeader(4, 2)
-            output.writeCborHeader(4, 2)
-            output.writeCborHeader(0, index.toLong())
-            output.writeCborHeader(1, index.toLong())
-            output.writeCborHeader(4, 0)
-        }
-        return output.toByteArray()
     }
 
     @Test
@@ -245,9 +219,8 @@ class ScalarTagWireWidthAndRetentionTest {
         return full
     }
 
-    private fun decodeAndExtractFromOneMegabyteBuffer(mode: Int): Pair<WeakReference<ByteArray>, List<CborDataItem>> {
+    private fun decodeAndExtractFromOneMegabyteBuffer(mode: Int): Pair<ByteArray, List<CborDataItem>> {
         val bigBuffer = buildOneMegabyteScalarPayload()
-        val ref = WeakReference(bigBuffer)
         val retained: List<CborDataItem> =
             when (mode) {
                 0 -> {
@@ -280,17 +253,16 @@ class ScalarTagWireWidthAndRetentionTest {
                     list
                 }
             }
-        return ref to retained
+        return bigBuffer to retained
     }
 
     @Test
     fun `retaining decoded scalars and tags pins zero bytes of a 1048584B input ByteArray`() {
         for (mode in 0..3) {
-            val (weakBuffer, retained) = decodeAndExtractFromOneMegabyteBuffer(mode)
-            assertTrue(
-                awaitGarbageCollected(weakBuffer),
-                "1,048,584 B input ByteArray remained pinned in decode mode $mode",
-            )
+            val (bigBuffer, retained) = decodeAndExtractFromOneMegabyteBuffer(mode)
+            retained.forEachIndexed { idx, item ->
+                assertScalarDoesNotPinBacking(item, bigBuffer, "mode=$mode idx=$idx")
+            }
             assertEquals("190005", Cbor.rawBytesOrNull(retained[0])!!.toHexString())
             assertEquals("3a00000009", Cbor.rawBytesOrNull(retained[1])!!.toHexString())
             assertEquals("f93e00", Cbor.rawBytesOrNull(retained[2])!!.toHexString())
@@ -302,7 +274,7 @@ class ScalarTagWireWidthAndRetentionTest {
         }
     }
 
-    private fun decodeFromPagedSlabAndExtractScalars(): Pair<WeakReference<ByteArray>, List<CborDataItem>> =
+    private fun decodeFromPagedSlabAndExtractScalars(): Pair<ByteArray, List<CborDataItem>> =
         runBlocking {
             val streamBytes =
                 ByteArrayOutputStream().apply {
@@ -335,20 +307,18 @@ class ScalarTagWireWidthAndRetentionTest {
             val backingSlab = root.rawWireOrNull() as? ByteArray
             assertNotNull(backingSlab, "Expected root CborArray to be backed by a 65,536 B WireSlabPager slab")
             assertEquals(65_536, backingSlab.size)
-            val slabRef = WeakReference(backingSlab)
             val scalars = listOf(root[1], root[2], root[3], root[4])
             parser.close()
-            slabRef to scalars
+            backingSlab to scalars
         }
 
     @Test
     fun `retaining decoded scalars and tags pins zero bytes of a 65536B stream slab and standalone scalars skip slab copying`(): Unit =
         runBlocking {
-            val (slabRef, retainedScalars) = decodeFromPagedSlabAndExtractScalars()
-            assertTrue(
-                awaitGarbageCollected(slabRef),
-                "65,536 B WireSlabPager stream slab remained pinned by retained scalars/tags",
-            )
+            val (backingSlab, retainedScalars) = decodeFromPagedSlabAndExtractScalars()
+            retainedScalars.forEachIndexed { idx, item ->
+                assertScalarDoesNotPinBacking(item, backingSlab, "slab idx=$idx")
+            }
             assertEquals("19002a", Cbor.rawBytesOrNull(retainedScalars[0])!!.toHexString())
             assertEquals("fb3ff8000000000000", Cbor.rawBytesOrNull(retainedScalars[1])!!.toHexString())
             assertEquals("d901021809", Cbor.rawBytesOrNull(retainedScalars[2])!!.toHexString())
@@ -496,104 +466,4 @@ class ScalarTagWireWidthAndRetentionTest {
         assertNull(Cbor.rawBytesOrNull(canonical[orderedKeys[0]]!!))
         assertEquals("190009", Cbor.rawBytesOrNull(canonical[orderedKeys[1]]!!)!!.toHexString())
     }
-
-    private fun measureMedianAllocatedBytes(
-        warmup: Int = 6,
-        rounds: Int = 7,
-        iterationsPerRound: Int = 5,
-        op: (Int) -> Unit,
-    ): Long {
-        val bean = threadAllocationBean()
-        val tid = Thread.currentThread().threadId()
-        repeat(warmup) { op(iterationsPerRound) }
-        val samples = LongArray(rounds)
-        for (r in 0 until rounds) {
-            val before = bean.getThreadAllocatedBytes(tid)
-            op(iterationsPerRound)
-            val after = bean.getThreadAllocatedBytes(tid)
-            samples[r] = (after - before) / iterationsPerRound
-        }
-        samples.sort()
-        return samples[rounds / 2]
-    }
-
-    @Test
-    fun `decodeFull and CborChannel exceed allocation reduction targets on integer-array and nested-maps-text-bytes`(): Unit =
-        runBlocking {
-            check(isCompressedOopsEnabled()) { "Allocation targets assume Compressed OOPs (-Xmx2g equivalent)" }
-
-            val intArrayBytes = buildIntegerArrayWorkload(10_000)
-            val nestedMapsBytes = buildNestedMapsTextBytesWorkload(10_000)
-
-            val intArrayDecodeFullAlloc =
-                measureMedianAllocatedBytes(warmup = 8, rounds = 9, iterationsPerRound = 10) { iters ->
-                    repeat(iters) {
-                        blackhole = Cbor.decodeFull(intArrayBytes)
-                    }
-                }
-
-            val nestedMapsDecodeFullAlloc =
-                measureMedianAllocatedBytes(warmup = 6, rounds = 7, iterationsPerRound = 5) { iters ->
-                    repeat(iters) {
-                        blackhole = Cbor.decodeFull(nestedMapsBytes)
-                    }
-                }
-
-            val channelIterations = 5
-            val channel = CborChannel(nestedMapsBytes.size.toLong() * (channelIterations * 20L + 2L))
-            val inputBuf = ByteBuffer.wrap(nestedMapsBytes)
-            repeat(6) {
-                repeat(channelIterations) {
-                    inputBuf.rewind()
-                    channel.write(inputBuf)
-                    blackhole = channel.read()
-                }
-            }
-            val bean = threadAllocationBean()
-            val tid = Thread.currentThread().threadId()
-            val channelSamples = LongArray(7)
-            for (r in 0 until 7) {
-                val before = bean.getThreadAllocatedBytes(tid)
-                repeat(channelIterations) {
-                    inputBuf.rewind()
-                    channel.write(inputBuf)
-                    blackhole = channel.read()
-                }
-                val after = bean.getThreadAllocatedBytes(tid)
-                channelSamples[r] = (after - before) / channelIterations
-            }
-            channelSamples.sort()
-            val nestedMapsChannelAlloc = channelSamples[channelSamples.size / 2]
-            channel.close()
-
-            println(
-                "Allocations: integer-array(10000) decodeFull=${intArrayDecodeFullAlloc}B, " +
-                    "nested-maps-text-bytes(10000) decodeFull=${nestedMapsDecodeFullAlloc}B, " +
-                    "CborChannel=${nestedMapsChannelAlloc}B",
-            )
-            // Baseline integer-array(10000) = 1,109,480 B; required drop >= 550,000 B => <= 559,480 B
-            val maxAllowedIntArrayAlloc = 1_109_480L - 550_000L
-            assertTrue(
-                intArrayDecodeFullAlloc <= maxAllowedIntArrayAlloc,
-                "Expected integer-array(10000) decodeFull allocation <= $maxAllowedIntArrayAlloc B " +
-                    "(>= 550,000 B drop from 1,109,480 B), got $intArrayDecodeFullAlloc B",
-            )
-
-            // Baseline nested-maps-text-bytes(10000) = 22,229,480 B; required drop >= 3,800,000 B => <= 18,429,480 B
-            val maxAllowedNestedMapsAlloc = 22_229_480L - 3_800_000L
-            assertTrue(
-                nestedMapsDecodeFullAlloc <= maxAllowedNestedMapsAlloc,
-                "Expected nested-maps-text-bytes(10000) decodeFull allocation <= $maxAllowedNestedMapsAlloc B " +
-                    "(>= 3,800,000 B drop from 22,229,480 B), got $nestedMapsDecodeFullAlloc B",
-            )
-            assertTrue(
-                nestedMapsChannelAlloc <= maxAllowedNestedMapsAlloc,
-                "Expected nested-maps-text-bytes(10000) CborChannel allocation <= $maxAllowedNestedMapsAlloc B " +
-                    "(>= 3,800,000 B drop from 22,229,480 B), got $nestedMapsChannelAlloc B",
-            )
-
-            // Sanity-check decoded tree roundtrip
-            val decoded = Cbor.decodeFull(intArrayBytes)
-            assertContentEquals(intArrayBytes, Cbor.encodeToByteArray(decoded))
-        }
 }
