@@ -418,7 +418,7 @@ public class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
             }
             val norm = normalizeScalarItem(key, sortOrder, inMapKey = true)
             val bits = scalarSubtreeFlags(norm)
-            if (bits != 0) {
+            if (bits != 0 || norm.canPropagateInvalidation()) {
                 recordKeyInserted(norm, bits)
             }
             return norm
@@ -1725,7 +1725,7 @@ private fun normalizeCompositeFast(
                     return if (!item.chunked && !item.hasRawWire && item.headerWidthIndicator < 0 && normTag === item.tag) {
                         item
                     } else {
-                        CborArray(items = ArrayList(0), tag = normTag, chunked = false)
+                        CborArray.owned(items = ArrayList(0), tag = normTag, chunked = false)
                     }
                 }
                 val forceCopy = item.chunked || item.hasRawWire || item.headerWidthIndicator >= 0 || normTag !== item.tag
@@ -1741,7 +1741,7 @@ private fun normalizeCompositeFast(
                         out.add(normChild)
                     }
                 }
-                return if (out == null) item else CborArray(items = out, tag = normTag, chunked = false)
+                return if (out == null) item else CborArray.owned(items = out, tag = normTag, chunked = false)
             }
 
             val list = item.rawListOrNull()!!
@@ -1750,7 +1750,7 @@ private fun normalizeCompositeFast(
                 return if (!item.chunked && !item.hasRawWire && item.headerWidthIndicator < 0 && normTag === item.tag) {
                     item
                 } else {
-                    CborArray(items = ArrayList(0), tag = normTag, chunked = false)
+                    CborArray.owned(items = ArrayList(0), tag = normTag, chunked = false)
                 }
             }
             val forceCopy = item.chunked || item.hasRawWire || item.headerWidthIndicator >= 0 || normTag !== item.tag
@@ -1766,7 +1766,7 @@ private fun normalizeCompositeFast(
                     out.add(normChild)
                 }
             }
-            return if (out == null) item else CborArray(items = out, tag = normTag, chunked = false)
+            return if (out == null) item else CborArray.owned(items = out, tag = normTag, chunked = false)
         }
 
         is CborMap -> {
@@ -1955,7 +1955,7 @@ private fun normalizeCanonicalItemIterative(
                             if (!item.chunked && !item.hasRawWire && item.headerWidthIndicator < 0 && normTag === item.tag) {
                                 item
                             } else {
-                                CborArray(items = ArrayList(0), tag = normTag, chunked = false)
+                                CborArray.owned(items = ArrayList(0), tag = normTag, chunked = false)
                             }
                     } else {
                         val forceCopy = item.chunked || item.hasRawWire || item.headerWidthIndicator >= 0 || normTag !== item.tag
@@ -2078,7 +2078,7 @@ private fun normalizeCanonicalItemIterative(
                         if (finalList == null) {
                             top.original
                         } else {
-                            CborArray(items = finalList, tag = top.normalizedTag, chunked = false)
+                            CborArray.owned(items = finalList, tag = top.normalizedTag, chunked = false)
                         }
                 }
                 is CanonicalNormFrame.MapFrame -> {
