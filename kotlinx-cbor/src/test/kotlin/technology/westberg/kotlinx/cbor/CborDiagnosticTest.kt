@@ -1373,4 +1373,96 @@ class CborDiagnosticTest {
         assertNotNull(Cbor.parseDiagnostic("{float'7e01': 1, float'7e02': 2}", rawOrderCfg))
         assertFailsWith<CborException> { Cbor.parseDiagnostic("{float'7e02': 1, float'7e01': 2}", rawOrderCfg) }
     }
+
+    @Test
+    fun `narrow CborFloat items round-trip cleanly through diagnostic notation and wire codecs`() {
+        val half = CborOtherType.IEEE_754_HALF_PRECISION_FLOAT
+        val single = CborOtherType.IEEE_754_SINGLE_PRECISION_FLOAT
+
+        val cases =
+            listOf(
+                CborFloat(70000.0, half) to "Infinity_1",
+                CborFloat(-70000.0, half) to "-Infinity_1",
+                CborFloat(1e300, single) to "Infinity_2",
+                CborFloat(-1e300, single) to "-Infinity_2",
+                CborFloat(1.00048828125, half) to "1.0_1",
+                CborFloat(0.1, single) to "0.10000000149011612_2",
+                CborFloat(Double.fromBits(0x7ff0000000000001L), half) to "float'7c01'",
+                CborFloat(Double.fromBits(0x7ff0000000000001L), single) to "float'7f800001'",
+                CborFloat(Float.fromBits(0x7f800001), half) to "float'7c01'",
+            )
+
+        for ((item, expectedDiag) in cases) {
+            val formatted = CborDiagnosticNotation.format(item)
+            assertEquals(expectedDiag, formatted)
+            val parsed = CborDiagnosticNotation.parse(formatted)
+            assertEquals(item, parsed)
+            assertEquals(item.hashCode(), parsed.hashCode())
+            val wire = Cbor.encodeToByteArray(item, CborEncoderConfig(narrowFloats = false))
+            assertContentEquals(wire, Cbor.encodeToByteArray(parsed, CborEncoderConfig(narrowFloats = false)))
+            val wireDecoded = Cbor.decodeFull(wire)
+            assertEquals(item, wireDecoded)
+            assertEquals(item.hashCode(), wireDecoded.hashCode())
+        }
+    }
+
+    @Test
+    fun `diagnostic formatting preserves valid surrogate pairs and rejects unpaired surrogates and invalid chunks`() {
+        // Valid supplementary characters (surrogate pairs) remain intact
+        val validRocket = CborTextString("hi-\uD83D\uDE80-ok")
+        assertEquals("\"hi-\uD83D\uDE80-ok\"", CborDiagnosticNotation.format(validRocket))
+        assertEquals(validRocket, CborDiagnosticNotation.parse(CborDiagnosticNotation.format(validRocket)))
+
+        // Unpaired surrogates fail with CborException across all diagnostic formatting entrypoints
+        val unpairedCases =
+            listOf(
+                CborTextString("\uD800"),
+                CborTextString("prefix-\uDBFF"),
+                CborTextString("\uD800x"),
+                CborTextString("\uDC00"),
+                CborTextString("prefix-\uDFFF-suffix"),
+                CborTextString("\uDC00\uD800"),
+                CborTextString(chunked = true, chunks = mutableListOf(CborTextString("ok"), CborTextString("\uD83D"))),
+                CborTextString(chunked = true, chunks = mutableListOf(CborTextString("\uD83D"), CborTextString("\uDE80"))),
+            )
+        for (badText in unpairedCases) {
+            assertFailsWith<CborException> { CborDiagnosticNotation.format(badText) }
+            assertFailsWith<CborException> { CborDiagnosticNotation.formatSequence(listOf(badText)) }
+            assertFailsWith<CborException> { badText.toDiagnosticNotation() }
+            assertFailsWith<CborException> { badText.toDiagnosticString() }
+            assertFailsWith<CborException> { Cbor.formatDiagnostic(badText) }
+        }
+
+        // Tagged or nested-chunked string chunks fail with CborException (including post-parse mutation)
+        val taggedByteChunk =
+            CborByteString(
+                chunked = true,
+                chunks = mutableListOf(CborByteString(byteArrayOf(0x01), tag = CborTag(24uL))),
+            )
+        val nestedByteChunk =
+            CborByteString(
+                chunked = true,
+                chunks = mutableListOf(CborByteString(chunked = true, chunks = mutableListOf(CborByteString(byteArrayOf(0x01))))),
+            )
+        val mutatedParsedByteChunks =
+            (decode("5f4101ff") as CborByteString).also { parsed ->
+                parsed.chunks!!.add(CborByteString(byteArrayOf(0x02), tag = CborTag(24uL)))
+            }
+        val taggedTextChunk =
+            CborTextString(
+                chunked = true,
+                chunks = mutableListOf(CborTextString("a", tag = CborTag(32uL))),
+            )
+        val nestedTextChunk =
+            CborTextString(
+                chunked = true,
+                chunks = mutableListOf(CborTextString(chunked = true, chunks = mutableListOf(CborTextString("a")))),
+            )
+
+        for (invalidChunked in listOf(taggedByteChunk, nestedByteChunk, mutatedParsedByteChunks, taggedTextChunk, nestedTextChunk)) {
+            assertFailsWith<CborException> { CborDiagnosticNotation.format(invalidChunked) }
+            assertFailsWith<CborException> { invalidChunked.toDiagnosticString() }
+            assertFailsWith<CborException> { Cbor.encodeToByteArray(invalidChunked) }
+        }
+    }
 }

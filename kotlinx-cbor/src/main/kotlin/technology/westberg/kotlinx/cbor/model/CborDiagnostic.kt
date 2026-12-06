@@ -1,5 +1,6 @@
 package technology.westberg.kotlinx.cbor.model
 
+import technology.westberg.kotlinx.cbor.CborException
 import technology.westberg.kotlinx.cbor.doubleToHalfBits
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
@@ -561,7 +562,10 @@ private fun appendEscapedString(
     text: String,
 ) {
     sb.append('"')
-    for (ch in text) {
+    var i = 0
+    val len = text.length
+    while (i < len) {
+        val ch = text[i++]
         when (ch) {
             '"' -> sb.append("\\\"")
             '\\' -> sb.append("\\\\")
@@ -571,10 +575,18 @@ private fun appendEscapedString(
             '\r' -> sb.append("\\r")
             '\t' -> sb.append("\\t")
             else ->
-                if (ch.code < 0x20) {
-                    sb.append("\\u").append(ch.code.toString(16).padStart(4, '0'))
-                } else {
-                    sb.append(ch)
+                when {
+                    ch.code < 0x20 -> sb.append("\\u").append(ch.code.toString(16).padStart(4, '0'))
+                    ch.isHighSurrogate() -> {
+                        if (i >= len || !text[i].isLowSurrogate()) {
+                            throw CborException("Invalid UTF-8 string in CborTextString: unpaired UTF-16 high surrogate")
+                        }
+                        sb.append(ch).append(text[i++])
+                    }
+                    ch.isLowSurrogate() -> {
+                        throw CborException("Invalid UTF-8 string in CborTextString: unpaired UTF-16 low surrogate")
+                    }
+                    else -> sb.append(ch)
                 }
         }
     }

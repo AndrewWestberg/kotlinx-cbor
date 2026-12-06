@@ -452,11 +452,22 @@ public class CborByteString
             val s = payloadState as? ByteStringChunkState ?: return emptyList()
             val rc = s.rawChunks
             if (rc != null && (rc.isNotEmpty() || s.collectedChunks != null || s.chunkWriterFlow == null)) {
+                for (i in 0 until rc.size) {
+                    val chunk = rc[i]
+                    if (chunk.chunked || chunk.tag != null) {
+                        throw CborException("Byte string chunks must be untagged and definite")
+                    }
+                }
                 return rc
             }
             return s.collectedChunks ?: mutableListOf<CborByteString>().also { result ->
                 runBlocking { s.chunkWriterFlow?.collect { result.add(it) } }
-                result.forEach { require(!it.chunked && it.tag == null) { "Byte string chunks must be untagged and definite" } }
+                for (i in 0 until result.size) {
+                    val chunk = result[i]
+                    if (chunk.chunked || chunk.tag != null) {
+                        throw CborException("Byte string chunks must be untagged and definite")
+                    }
+                }
                 s.collectedChunks = result
                 rc?.addAll(result)
             }
@@ -476,7 +487,9 @@ public class CborByteString
         private fun segments(): List<MemorySegment> =
             if (chunked) {
                 semanticChunks().map {
-                    require(!it.chunked && it.tag == null) { "Byte string chunks must be untagged and definite" }
+                    if (it.chunked || it.tag != null) {
+                        throw CborException("Byte string chunks must be untagged and definite")
+                    }
                     it.internalLongByteBuffer().contentSlice()
                 }
             } else {
@@ -511,8 +524,8 @@ public class CborByteString
         /**
          * Total byte length of this byte string across definite or chunked segments.
          *
-         * @throws CborException If a retained wire header is malformed.
-         * @throws IllegalArgumentException If a chunk is tagged or chunked, or if a definite-length item lacks payload data.
+         * @throws CborException If a retained wire header is malformed, or if a chunk is tagged or chunked.
+         * @throws IllegalArgumentException If a definite-length item lacks payload data.
          */
         @get:Throws(CborException::class)
         public val byteLength: Long
@@ -838,14 +851,7 @@ public class CborByteString
         @Throws(CborException::class)
         public fun chunkItems(): List<CborByteString> {
             if (!chunked) return emptyList()
-            val list =
-                try {
-                    semanticChunks()
-                } catch (e: CborException) {
-                    throw e
-                } catch (e: IllegalArgumentException) {
-                    throw CborException(e.message ?: "Invalid chunked CborByteString", cause = e)
-                }
+            val list = semanticChunks()
             for (chunk in list) {
                 if (chunk.chunked || chunk.tag != null) {
                     throw CborException("Byte string chunks must be untagged and definite")
@@ -860,8 +866,8 @@ public class CborByteString
          * Concatenates chunks when [chunked] is `true` without mutating any [LongByteBuffer] cursors.
          *
          * @return Newly allocated [ByteArray] containing the payload bytes.
-         * @throws CborException If the byte string exceeds [Int.MAX_VALUE] bytes or has a malformed header.
-         * @throws IllegalArgumentException If a chunk is tagged or chunked, or if a definite-length item lacks payload data.
+         * @throws CborException If the byte string exceeds [Int.MAX_VALUE] bytes, has a malformed header, or contains a tagged or chunked chunk.
+         * @throws IllegalArgumentException If a definite-length item lacks payload data.
          */
         @Throws(CborException::class)
         public fun toByteArray(): ByteArray {
@@ -926,8 +932,8 @@ public class CborByteString
          * concatenates all chunks into it.
          *
          * @return A [LongByteBuffer] positioned at `0` with `limit = byteLength`.
-         * @throws CborException If a retained wire header is malformed.
-         * @throws IllegalArgumentException If a chunk is tagged or chunked, or if a definite-length item lacks payload data.
+         * @throws CborException If a retained wire header is malformed, or if a chunk is tagged or chunked.
+         * @throws IllegalArgumentException If a definite-length item lacks payload data.
          */
         @Throws(CborException::class)
         public fun toLongByteBuffer(): LongByteBuffer {
@@ -982,8 +988,8 @@ public class CborByteString
          * Concatenates a chunked indefinite-length byte string into a single definite-length [CborByteString] preserving [tag].
          *
          * @return A definite-length [CborByteString] containing all concatenated chunk bytes and the same [tag].
-         * @throws IllegalArgumentException If [chunked] is `false`, or if any chunk is tagged or chunked.
-         * @throws CborException If reading any chunk fails.
+         * @throws IllegalArgumentException If [chunked] is `false`.
+         * @throws CborException If any chunk is tagged or chunked, or if reading any chunk fails.
          */
         @Throws(CborException::class)
         public fun unchunked(): CborByteString {
@@ -1049,7 +1055,9 @@ public class CborByteString
             var result = super.hashCode()
             var canCacheChunks = hasRawWire && rawChunks != null
             for (chunk in semanticChunks()) {
-                require(!chunk.chunked && chunk.tag == null) { "Byte string chunks must be untagged and definite" }
+                if (chunk.chunked || chunk.tag != null) {
+                    throw CborException("Byte string chunks must be untagged and definite")
+                }
                 if (chunk.bufferEscaped && chunk.cachedBufferOrNull()?.isReadOnly != true) {
                     canCacheChunks = false
                 }

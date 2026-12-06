@@ -750,7 +750,9 @@ private fun writeChunkByteItemChecked(
     pos: Long,
     limitPos: Long,
 ): Long {
-    require(!chunk.chunked && chunk.tag == null) { "Byte string chunks must be untagged and definite" }
+    if (chunk.chunked || chunk.tag != null) {
+        throw CborException("Byte string chunks must be untagged and definite")
+    }
     if (chunk.hasRawWire) {
         val rawLen = chunk.rawByteSizeOrNull()!!
         ensureSegmentRoom(pos, limitPos, rawLen)
@@ -766,7 +768,9 @@ private fun writeChunkTextItemChecked(
     pos: Long,
     limitPos: Long,
 ): Long {
-    require(!chunk.chunked && chunk.tag == null) { "Text string chunks must be untagged and definite" }
+    if (chunk.chunked || chunk.tag != null) {
+        throw CborException("Text string chunks must be untagged and definite")
+    }
     if (chunk.hasRawWire) {
         val rawLen = chunk.rawByteSizeOrNull()!!
         ensureSegmentRoom(pos, limitPos, rawLen)
