@@ -206,13 +206,16 @@ public sealed class CborDataItem protected constructor(
 
     @JvmSynthetic
     internal fun canPropagateInvalidation(): Boolean =
+        this is CborArray || this is CborMap || this is CborByteString
+
+    @JvmSynthetic
+    internal fun hasPropagatingChildren(): Boolean =
         this is CborArray || this is CborMap || (this is CborByteString && rawChunks != null)
 
     private fun hasLocalOrParentState(): Boolean {
         if (hasRawWire || (flags and (FLAG_RAW_SLICE_LOCKED or FLAG_HAS_CACHED_HASH)) != 0) return true
-        if ((this is CborArray && headerWidthIndicator >= 0) || (this is CborMap && headerWidthIndicator >= 0)) {
-            return true
-        }
+        if (this is CborArray && headerWidthIndicator >= 0) return true
+        if (this is CborMap && (headerWidthIndicator >= 0 || hasAnyPlainKeyCache())) return true
         val state = parentStateOrNull() ?: return false
         return state is CborDataItem || state is CanonicalMap || (state is ContainerAux && state.cachedParents != null)
     }
@@ -390,7 +393,13 @@ public sealed class CborDataItem protected constructor(
         child: CborDataItem,
         pending: ArrayDeque<CborDataItem>?,
     ): ArrayDeque<CborDataItem>? {
-        if (child.canPropagateInvalidation() && child.addCachedParent(root) && !child.hasRawWire && !child.hasHeaderWidthIndicator()) {
+        if (
+            child.canPropagateInvalidation() &&
+            child.addCachedParent(root) &&
+            child.hasPropagatingChildren() &&
+            !child.hasRawWire &&
+            !child.hasHeaderWidthIndicator()
+        ) {
             val queue = pending ?: ArrayDeque()
             queue.addLast(child)
             return queue
@@ -402,6 +411,7 @@ public sealed class CborDataItem protected constructor(
     internal fun registerCanonicalKeySubtree(owner: CanonicalMap) {
         if (!canPropagateInvalidation()) return
         addCanonicalMapParent(owner)
+        if (!hasPropagatingChildren()) return
         var pending: ArrayDeque<CborDataItem>? = null
         var singleNext: CborDataItem? = null
         var current: CborDataItem = this
@@ -414,7 +424,7 @@ public sealed class CborDataItem protected constructor(
                         if (arr != null) {
                             for (i in 0 until arr.size) {
                                 val child = arr[i]
-                                if (child.canPropagateInvalidation() && child.addCachedParent(current)) {
+                                if (child.canPropagateInvalidation() && child.addCachedParent(current) && child.hasPropagatingChildren()) {
                                     if (singleNext == null && pending == null) {
                                         singleNext = child
                                     } else {
@@ -435,7 +445,7 @@ public sealed class CborDataItem protected constructor(
                             val children = current.rawListOrNull()!!
                             for (i in 0 until children.size) {
                                 val child = children[i]
-                                if (child.canPropagateInvalidation() && child.addCachedParent(current)) {
+                                if (child.canPropagateInvalidation() && child.addCachedParent(current) && child.hasPropagatingChildren()) {
                                     if (singleNext == null && pending == null) {
                                         singleNext = child
                                     } else {
@@ -466,7 +476,7 @@ public sealed class CborDataItem protected constructor(
                         if (pairs != null) {
                             for (i in 0 until pairs.size) {
                                 val (k, v) = pairs[i]
-                                if (k.canPropagateInvalidation() && k.addCachedParent(current)) {
+                                if (k.canPropagateInvalidation() && k.addCachedParent(current) && k.hasPropagatingChildren()) {
                                     if (singleNext == null && pending == null) {
                                         singleNext = k
                                     } else {
@@ -482,7 +492,7 @@ public sealed class CborDataItem protected constructor(
                                         q.addLast(k)
                                     }
                                 }
-                                if (v.canPropagateInvalidation() && v.addCachedParent(current)) {
+                                if (v.canPropagateInvalidation() && v.addCachedParent(current) && v.hasPropagatingChildren()) {
                                     if (singleNext == null && pending == null) {
                                         singleNext = v
                                     } else {
@@ -505,7 +515,7 @@ public sealed class CborDataItem protected constructor(
                                 var i = 0
                                 while (i < kvs.size) {
                                     val child = kvs[i]
-                                    if (child.canPropagateInvalidation() && child.addCachedParent(current)) {
+                                    if (child.canPropagateInvalidation() && child.addCachedParent(current) && child.hasPropagatingChildren()) {
                                         if (singleNext == null && pending == null) {
                                             singleNext = child
                                         } else {
@@ -530,7 +540,7 @@ public sealed class CborDataItem protected constructor(
                                 for (i in 0 until snapCount) {
                                     val k = snapKeys[i]!!
                                     val v = snapVals[i]!!
-                                    if (k.canPropagateInvalidation() && k.addCachedParent(current)) {
+                                    if (k.canPropagateInvalidation() && k.addCachedParent(current) && k.hasPropagatingChildren()) {
                                         if (singleNext == null && pending == null) {
                                             singleNext = k
                                         } else {
@@ -546,7 +556,7 @@ public sealed class CborDataItem protected constructor(
                                             q.addLast(k)
                                         }
                                     }
-                                    if (v.canPropagateInvalidation() && v.addCachedParent(current)) {
+                                    if (v.canPropagateInvalidation() && v.addCachedParent(current) && v.hasPropagatingChildren()) {
                                         if (singleNext == null && pending == null) {
                                             singleNext = v
                                         } else {
@@ -565,7 +575,7 @@ public sealed class CborDataItem protected constructor(
                                 }
                             } else if (backing != null && backing.isNotEmpty()) {
                                 for ((k, v) in backing) {
-                                    if (k.canPropagateInvalidation() && k.addCachedParent(current)) {
+                                    if (k.canPropagateInvalidation() && k.addCachedParent(current) && k.hasPropagatingChildren()) {
                                         if (singleNext == null && pending == null) {
                                             singleNext = k
                                         } else {
@@ -581,7 +591,7 @@ public sealed class CborDataItem protected constructor(
                                             q.addLast(k)
                                         }
                                     }
-                                    if (v.canPropagateInvalidation() && v.addCachedParent(current)) {
+                                    if (v.canPropagateInvalidation() && v.addCachedParent(current) && v.hasPropagatingChildren()) {
                                         if (singleNext == null && pending == null) {
                                             singleNext = v
                                         } else {
@@ -607,7 +617,7 @@ public sealed class CborDataItem protected constructor(
                     if (children != null && (children !is LazySliceByteChunkList || children.isMaterialized)) {
                         for (i in 0 until children.size) {
                             val child = children[i]
-                            if (child.canPropagateInvalidation() && child.addCachedParent(current)) {
+                            if (child.canPropagateInvalidation() && child.addCachedParent(current) && child.hasPropagatingChildren()) {
                                 if (singleNext == null && pending == null) {
                                     singleNext = child
                                 } else {
@@ -678,6 +688,105 @@ public sealed class CborDataItem protected constructor(
             }
         }
         return q
+    }
+
+    @JvmSynthetic
+    internal fun invalidateCachedHashesAndCanonicalKeys() {
+        val peers = sharedPeersOrNull()
+        if (peers == null) {
+            val firstState = parentStateOrNull() ?: return
+            var curParents: Any? = if (firstState is ContainerAux) firstState.cachedParents else firstState
+            if (curParents == null) return
+            var hops = 0
+            while (curParents != null && hops < 64) {
+                when (curParents) {
+                    is CanonicalMap -> {
+                        curParents.markKeysDirty()
+                        return
+                    }
+                    is CborDataItem -> {
+                        if (curParents.sharedPeersOrNull() != null) break
+                        clearHashStateOnly(curParents)
+                        val nextState = curParents.parentStateOrNull()
+                        curParents = if (nextState is ContainerAux) nextState.cachedParents else nextState
+                        hops++
+                    }
+                    else -> break
+                }
+            }
+            if (curParents == null) return
+        }
+        invalidateCachedHashesSlow()
+    }
+
+    private fun clearHashStateOnly(node: CborDataItem) {
+        node.flags = node.flags and FLAG_HAS_CACHED_HASH.inv()
+        when (node) {
+            is CborArray -> node.clearCachedHash()
+            is CborMap -> {
+                node.clearCachedHash()
+                node.clearPlainKeyCache()
+            }
+            is CborByteString -> node.clearCachedHash()
+            else -> {}
+        }
+    }
+
+    private fun invalidateCachedHashesSlow() {
+        val visited = java.util.IdentityHashMap<CborDataItem, Boolean>(8)
+        val queue = ArrayDeque<CborDataItem>(8)
+        visited[this] = java.lang.Boolean.TRUE
+        queue.addLast(this)
+        val selfPeers = sharedPeersOrNull()
+        if (selfPeers != null) {
+            for (i in 0 until selfPeers.size) {
+                val peer = selfPeers[i]
+                if (peer !== this) {
+                    if (peer is CborByteString && !peer.chunked) {
+                        peer.markBufferEscapedFromPeer()
+                    }
+                    if (visited.put(peer, java.lang.Boolean.TRUE) == null) {
+                        queue.addLast(peer)
+                    }
+                }
+            }
+        }
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            clearHashStateOnly(current)
+            val peers = current.sharedPeersOrNull()
+            if (peers != null) {
+                for (i in 0 until peers.size) {
+                    val peer = peers[i]
+                    if (visited.put(peer, java.lang.Boolean.TRUE) == null) {
+                        queue.addLast(peer)
+                    }
+                }
+            }
+            val state = current.parentStateOrNull()
+            val parents: Any? = if (state is ContainerAux) state.cachedParents else state
+            when (parents) {
+                null -> {}
+                is CanonicalMap -> parents.markKeysDirty()
+                is CborDataItem -> {
+                    if (visited.put(parents, java.lang.Boolean.TRUE) == null) {
+                        queue.addLast(parents)
+                    }
+                }
+                is ArrayList<*> -> {
+                    for (i in 0 until parents.size) {
+                        when (val p = parents[i]) {
+                            is CanonicalMap -> p.markKeysDirty()
+                            is CborDataItem -> {
+                                if (visited.put(p, java.lang.Boolean.TRUE) == null) {
+                                    queue.addLast(p)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     @JvmSynthetic
