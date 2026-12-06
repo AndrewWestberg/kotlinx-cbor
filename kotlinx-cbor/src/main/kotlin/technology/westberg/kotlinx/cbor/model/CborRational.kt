@@ -65,7 +65,7 @@ public class CborRational
          * @return A `Tag 30` [CborArray] containing `[numerator, denominator]`.
          */
         public fun toDataItem(): CborArray =
-            CborArray(
+            CborArray.owned(
                 mutableListOf(
                     CborBignum.encode(numerator, preferBasicInteger = true),
                     CborBignum.encode(denominator, preferBasicInteger = true),
