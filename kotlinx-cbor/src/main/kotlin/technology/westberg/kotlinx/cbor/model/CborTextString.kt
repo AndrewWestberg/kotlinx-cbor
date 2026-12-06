@@ -197,6 +197,10 @@ public class CborTextString
         private val trustedSlice: Boolean
             get() = (flags and FLAG_SUBCLASS_EXTRA) != 0
 
+        @get:JvmSynthetic
+        internal val isMutableChunked: Boolean
+            get() = chunked && !trustedSlice
+
         private var cachedValue: String? = value
 
         @Volatile

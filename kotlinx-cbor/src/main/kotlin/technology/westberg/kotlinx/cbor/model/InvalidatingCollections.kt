@@ -320,6 +320,7 @@ internal class InvalidatingMutableSet<E>(
 internal class InvalidatingEntrySet<K, V>(
     private val delegate: MutableSet<MutableMap.MutableEntry<K, V>>,
     private val onMutate: () -> Unit,
+    private val onEntryValueSet: ((K, V) -> Unit)? = null,
 ) : AbstractMutableSet<MutableMap.MutableEntry<K, V>>() {
     override val size: Int
         get() = delegate.size
@@ -345,7 +346,8 @@ internal class InvalidatingEntrySet<K, V>(
         return object : MutableIterator<MutableMap.MutableEntry<K, V>> {
             override fun hasNext(): Boolean = rawIterator.hasNext()
 
-            override fun next(): MutableMap.MutableEntry<K, V> = InvalidatingMutableEntry(rawIterator.next(), onMutate)
+            override fun next(): MutableMap.MutableEntry<K, V> =
+                InvalidatingMutableEntry(rawIterator.next(), onMutate, onEntryValueSet)
 
             override fun remove() {
                 rawIterator.remove()
@@ -358,6 +360,7 @@ internal class InvalidatingEntrySet<K, V>(
 private class InvalidatingMutableEntry<K, V>(
     private val delegate: MutableMap.MutableEntry<K, V>,
     private val onMutate: () -> Unit,
+    private val onEntryValueSet: ((K, V) -> Unit)? = null,
 ) : MutableMap.MutableEntry<K, V> {
     override val key: K
         get() = delegate.key
@@ -365,7 +368,16 @@ private class InvalidatingMutableEntry<K, V>(
     override val value: V
         get() = delegate.value
 
-    override fun setValue(newValue: V): V = delegate.setValue(newValue).also { onMutate() }
+    override fun setValue(newValue: V): V {
+        val prev = delegate.setValue(newValue)
+        val callback = onEntryValueSet
+        if (callback != null) {
+            callback(delegate.key, newValue)
+        } else {
+            onMutate()
+        }
+        return prev
+    }
 
     override fun equals(other: Any?): Boolean = delegate == other
 
@@ -897,14 +909,20 @@ internal class LazySliceByteChunkList(
     internal fun ensureMaterialized(): ArrayList<CborByteString> {
         val existing = materialized
         if (existing != null) return existing
+        val parent = owner
         val built =
             CborSliceParsers.materializeLazyByteChunks(
                 wire = wire,
                 wireOffset = wireOffset,
                 wireLength = wireLength,
                 headerLen = headerLen,
-                owner = owner,
+                owner = parent,
             )
+        if (parent != null) {
+            for (i in 0 until built.size) {
+                built[i].addCachedParent(parent)
+            }
+        }
         materialized = built
         wire = RELEASED_LAZY_WIRE
         return built
