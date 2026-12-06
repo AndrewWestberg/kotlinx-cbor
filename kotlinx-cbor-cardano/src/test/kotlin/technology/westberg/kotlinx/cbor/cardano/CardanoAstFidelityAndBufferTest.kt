@@ -566,4 +566,224 @@ class CardanoAstFidelityAndBufferTest {
         assertEquals(5L, keepRawProgrammatic.value)
         assertEquals("d81ed81805", keepRawProgrammatic.rawBytes().toHexString())
     }
+
+    @Test
+    fun `Cardano buffer encoders honor bounded slice limits without mutating sentinels and reject invalid cursors with CborException`() {
+        val codec = CardanoCbor.DIJKSTRA
+        val datum = PlutusData.constrOf(0L, PlutusData.I(42L), PlutusData.bytesOf(byteArrayOf(1, 2, 3)))
+        val keepRawDatum = KeepRaw.of(datum, CardanoEra.DIJKSTRA, PlutusData.CODEC)
+        val intSet = CborSet.of(listOf(1L, 2L))
+        val orderedMap = CborOrderedMap.ofNonEmpty(listOf("a" to 1L, "b" to 2L))
+        val rational = technology.westberg.kotlinx.cbor.model.CborRational.of(1L, 3L)
+        val unitInt = UnitInterval.of(1L, 2L)
+        val nonNegInt = NonNegativeInterval.of(0L, 1L)
+        val posInt = PositiveInterval.of(3L, 2L)
+        val item = CborArray(mutableListOf<CborDataItem>(CborInteger(10L), CborInteger(20L)))
+
+        data class EncoderCase(
+            val name: String,
+            val expectedBytes: ByteArray,
+            val encodeToBuffer: (LongByteBuffer) -> LongByteBuffer,
+        )
+
+        val encoderCases =
+            listOf(
+                EncoderCase("CardanoCbor.encode", codec.encodeToByteArray(item)) { codec.encode(item, it) },
+                EncoderCase("CardanoCbor.encodePlutusData(default)", codec.encodePlutusDataToByteArray(datum)) {
+                    codec.encodePlutusData(datum, it)
+                },
+                EncoderCase("CardanoCbor.encodePlutusData(canonical)", codec.encodePlutusDataToByteArray(datum, true)) {
+                    codec.encodePlutusData(datum, it, true)
+                },
+                EncoderCase("CardanoCbor.encodeKeepRaw", codec.encodeKeepRawToByteArray(keepRawDatum)) {
+                    codec.encodeKeepRaw(keepRawDatum, it)
+                },
+                EncoderCase("CardanoCbor.encodeTag24(KeepRaw)", codec.encodeTag24ToByteArray(keepRawDatum)) {
+                    codec.encodeTag24(keepRawDatum, it)
+                },
+                EncoderCase("CardanoCbor.encodeTag24(ByteArray)", codec.encodeTag24ToByteArray(keepRawDatum.rawBytes())) {
+                    codec.encodeTag24(keepRawDatum.rawBytes(), it)
+                },
+                EncoderCase("CardanoCbor.encodeSet", codec.encodeSetToByteArray(intSet) { v -> CborInteger(v) }) { buf ->
+                    codec.encodeSet(intSet, buf) { v -> CborInteger(v) }
+                },
+                EncoderCase(
+                    "CardanoCbor.encodeOrderedMap",
+                    codec.encodeOrderedMapToByteArray(orderedMap, { k -> CborTextString(k) }, { v -> CborInteger(v) }),
+                ) { buf ->
+                    codec.encodeOrderedMap(orderedMap, buf, { k -> CborTextString(k) }, { v -> CborInteger(v) })
+                },
+                EncoderCase("CardanoCbor.encodeRational", codec.encodeRationalToByteArray(rational)) {
+                    codec.encodeRational(rational, it)
+                },
+                EncoderCase("CardanoCbor.encodeUnitInterval", codec.encodeUnitIntervalToByteArray(unitInt)) {
+                    codec.encodeUnitInterval(unitInt, it)
+                },
+                EncoderCase("CardanoCbor.encodeNonNegativeInterval", codec.encodeNonNegativeIntervalToByteArray(nonNegInt)) {
+                    codec.encodeNonNegativeInterval(nonNegInt, it)
+                },
+                EncoderCase("CardanoCbor.encodePositiveInterval", codec.encodePositiveIntervalToByteArray(posInt)) {
+                    codec.encodePositiveInterval(posInt, it)
+                },
+                EncoderCase("CborSet.encode", intSet.encodeToByteArray { v -> CborInteger(v) }) { buf ->
+                    intSet.encode(buf) { v -> CborInteger(v) }
+                },
+                EncoderCase(
+                    "CborOrderedMap.encode",
+                    orderedMap.encodeToByteArray({ k -> CborTextString(k) }, { v -> CborInteger(v) }),
+                ) { buf ->
+                    orderedMap.encode(buf, { k -> CborTextString(k) }, { v -> CborInteger(v) })
+                },
+                EncoderCase(
+                    "CborOrderedMap.encode(era)",
+                    orderedMap.encodeToByteArray(CardanoEra.DIJKSTRA, { k -> CborTextString(k) }, { v -> CborInteger(v) }),
+                ) { buf ->
+                    orderedMap.encode(buf, CardanoEra.DIJKSTRA, { k -> CborTextString(k) }, { v -> CborInteger(v) })
+                },
+                EncoderCase("UnitInterval.encode", unitInt.encodeToByteArray()) { unitInt.encode(it) },
+                EncoderCase("NonNegativeInterval.encode", nonNegInt.encodeToByteArray()) { nonNegInt.encode(it) },
+                EncoderCase("PositiveInterval.encode", posInt.encodeToByteArray()) { posInt.encode(it) },
+                EncoderCase("KeepRaw.encode", keepRawDatum.rawBytes()) { keepRawDatum.encode(it) },
+                EncoderCase("PlutusData.encode", datum.encodeToByteArray()) { datum.encode(it) },
+                EncoderCase("PlutusData.encode(canonical)", datum.encodeCanonicalToByteArray()) { datum.encode(it, true) },
+            )
+
+        val sentinel = 0x7a.toByte()
+        for (case in encoderCases) {
+            val len = case.expectedBytes.size
+            assertTrue(len >= 2, "Expected multi-byte payload for ${case.name}")
+
+            // 1. Exact fit inside [position=3, limit=3+len) on a larger backing buffer (capacity=3+len+5)
+            val backingOk = ByteArray(3 + len + 5) { sentinel }
+            val sliceOk =
+                LongByteBuffer.wrap(backingOk).apply {
+                    position(3L)
+                    limit((3 + len).toLong())
+                }
+            val returned = case.encodeToBuffer(sliceOk)
+            assertEquals(sliceOk, returned, case.name)
+            assertEquals((3 + len).toLong(), sliceOk.position, case.name)
+            assertEquals((3 + len).toLong(), sliceOk.limit, case.name)
+            assertContentEquals(ByteArray(3) { sentinel }, backingOk.copyOfRange(0, 3), case.name)
+            assertContentEquals(case.expectedBytes, backingOk.copyOfRange(3, 3 + len), case.name)
+            assertContentEquals(ByteArray(5) { sentinel }, backingOk.copyOfRange(3 + len, backingOk.size), case.name)
+
+            // 2. Overflow against limit (limit = 3 + len - 1, while capacity = 3 + len + 5 has plenty of room!)
+            val backingTight = ByteArray(3 + len + 5) { sentinel }
+            val sliceTight =
+                LongByteBuffer.wrap(backingTight).apply {
+                    position(3L)
+                    limit((3 + len - 1).toLong())
+                }
+            assertFailsWith<CborException>("${case.name} limit overflow") {
+                case.encodeToBuffer(sliceTight)
+            }
+            assertEquals(3L, sliceTight.position, "${case.name} position preserved")
+            assertEquals((3 + len - 1).toLong(), sliceTight.limit, "${case.name} limit preserved")
+            assertEquals(sentinel, backingTight[3 + len - 1], "${case.name} byte at limit untouched")
+            assertEquals(sentinel, backingTight[0], "${case.name} prefix sentinel untouched")
+
+            // 3. Read-only buffer throws UnsupportedOperationException
+            val readOnly = LongByteBuffer.allocate((len + 4).toLong()).asReadOnly()
+            assertFailsWith<UnsupportedOperationException>("${case.name} read-only") {
+                case.encodeToBuffer(readOnly)
+            }
+
+            // 4. Invalid cursors throw CborException
+            val invalidStates =
+                listOf(
+                    LongByteBuffer.allocate((len + 4).toLong()).apply { position = -1L },
+                    LongByteBuffer.allocate((len + 4).toLong()).apply {
+                        position = 4L
+                        limit = 2L
+                    },
+                    LongByteBuffer.allocate((len + 4).toLong()).apply { limit = (len + 5).toLong() },
+                    LongByteBuffer.allocate((len + 4).toLong()).apply {
+                        capacity = -1L
+                        position = 0L
+                        limit = 0L
+                    },
+                    LongByteBuffer.allocate((len + 4).toLong()).apply { capacity = (len + 8).toLong() },
+                )
+            for ((idx, invalidBuf) in invalidStates.withIndex()) {
+                assertFailsWith<CborException>("${case.name} invalidCursor#$idx") {
+                    case.encodeToBuffer(invalidBuf)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `Cardano LongByteBuffer decoders reject invalid cursor and capacity bounds with CborException`() {
+        val codec = CardanoCbor.DIJKSTRA
+        val sampleWire = byteArrayOf(0x01, 0x02, 0x03, 0x04)
+
+        fun invalidStates(): List<Pair<String, LongByteBuffer>> =
+            listOf(
+                "position < 0" to LongByteBuffer.wrap(sampleWire.copyOf()).apply { position = -1L },
+                "position > limit" to
+                    LongByteBuffer.wrap(sampleWire.copyOf()).apply {
+                        position = 3L
+                        limit = 1L
+                    },
+                "limit > capacity" to LongByteBuffer.wrap(sampleWire.copyOf()).apply { limit = 5L },
+                "capacity < 0" to
+                    LongByteBuffer.wrap(sampleWire.copyOf()).apply {
+                        capacity = -1L
+                        position = 0L
+                        limit = 0L
+                    },
+                "capacity > segmentSize" to LongByteBuffer.wrap(sampleWire.copyOf()).apply { capacity = 6L },
+            )
+
+        val decoderOps: List<Pair<String, (LongByteBuffer) -> Any?>> =
+            listOf(
+                "CardanoCbor.decodeFull" to { codec.decodeFull(it) },
+                "CardanoCbor.decodeFirst" to { codec.decodeFirst(it) },
+                "CardanoCbor.decodeSequence" to { codec.decodeSequence(it) },
+                "CardanoCbor.decodePlutusData" to { codec.decodePlutusData(it) },
+                "CardanoCbor.decodeFirstPlutusData" to { codec.decodeFirstPlutusData(it) },
+                "CardanoCbor.decodeKeepRaw" to { codec.decodeKeepRaw(it) { x -> x } },
+                "CardanoCbor.decodeFirstKeepRaw" to { codec.decodeFirstKeepRaw(it) { x -> x } },
+                "CardanoCbor.decodeTag24" to { codec.decodeTag24(it) { x -> x } },
+                "CardanoCbor.decodeFirstTag24" to { codec.decodeFirstTag24(it) { x -> x } },
+                "CardanoCbor.decodeSet" to { codec.decodeSet(it) { x -> x } },
+                "CardanoCbor.decodeFirstSet" to { codec.decodeFirstSet(it) { x -> x } },
+                "CardanoCbor.decodeOrderedMap" to { codec.decodeOrderedMap(it, false, { x -> x }, { x -> x }) },
+                "CardanoCbor.decodeFirstOrderedMap" to { codec.decodeFirstOrderedMap(it, false, { x -> x }, { x -> x }) },
+                "CardanoCbor.decodeRational" to { codec.decodeRational(it) },
+                "CardanoCbor.decodeFirstRational" to { codec.decodeFirstRational(it) },
+                "CardanoCbor.decodeUnitInterval" to { codec.decodeUnitInterval(it) },
+                "CardanoCbor.decodeFirstUnitInterval" to { codec.decodeFirstUnitInterval(it) },
+                "CardanoCbor.decodeNonNegativeInterval" to { codec.decodeNonNegativeInterval(it) },
+                "CardanoCbor.decodeFirstNonNegativeInterval" to { codec.decodeFirstNonNegativeInterval(it) },
+                "CardanoCbor.decodePositiveInterval" to { codec.decodePositiveInterval(it) },
+                "CardanoCbor.decodeFirstPositiveInterval" to { codec.decodeFirstPositiveInterval(it) },
+                "KeepRaw.decodeFull" to { KeepRaw.decodeFull(it, CardanoEra.DIJKSTRA) { x -> x } },
+                "KeepRaw.decodeFirst" to { KeepRaw.decodeFirst(it, CardanoEra.DIJKSTRA) { x -> x } },
+                "KeepRaw.decodeTag24" to { KeepRaw.decodeTag24(it, CardanoEra.DIJKSTRA) { x -> x } },
+                "KeepRaw.decodeFirstTag24" to { KeepRaw.decodeFirstTag24(it, CardanoEra.DIJKSTRA) { x -> x } },
+                "CborSet.decode" to { CborSet.decode(it, CardanoEra.DIJKSTRA, false) { x -> x } },
+                "CborSet.decodeFirst" to { CborSet.decodeFirst(it, CardanoEra.DIJKSTRA, false) { x -> x } },
+                "CborOrderedMap.decode" to { CborOrderedMap.decode(it, CardanoEra.DIJKSTRA, false, { x -> x }, { x -> x }) },
+                "CborOrderedMap.decodeFirst" to { CborOrderedMap.decodeFirst(it, CardanoEra.DIJKSTRA, false, { x -> x }, { x -> x }) },
+                "PlutusData.decode" to { PlutusData.decode(it, CardanoEra.DIJKSTRA) },
+                "PlutusData.decodeFirst" to { PlutusData.decodeFirst(it, CardanoEra.DIJKSTRA) },
+                "PlutusData.decodeTag24" to { PlutusData.decodeTag24(it, CardanoEra.DIJKSTRA) },
+                "PlutusData.decodeFirstTag24" to { PlutusData.decodeFirstTag24(it, CardanoEra.DIJKSTRA) },
+            )
+
+        for ((opName, op) in decoderOps) {
+            for ((stateName, buf) in invalidStates()) {
+                val posBefore = buf.position
+                val limBefore = buf.limit
+                val capBefore = buf.capacity
+                val ex = assertFailsWith<CborException>("$opName [$stateName]") { op(buf) }
+                assertTrue(ex.message!!.contains("LongByteBuffer"), "$opName [$stateName]: ${ex.message}")
+                assertEquals(posBefore, buf.position, "$opName [$stateName] position")
+                assertEquals(limBefore, buf.limit, "$opName [$stateName] limit")
+                assertEquals(capBefore, buf.capacity, "$opName [$stateName] capacity")
+            }
+        }
+    }
 }

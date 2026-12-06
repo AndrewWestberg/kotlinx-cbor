@@ -66,6 +66,37 @@ public class LongByteBuffer private constructor(
 ) {
     private val memorySegment: MemorySegment = rawSegment as MemorySegment
 
+    @JvmSynthetic
+    internal fun effectiveCapacity(): Long {
+        val segSize = memorySegment.byteSize()
+        val cap = capacity
+        if (cap < 0L || cap > segSize) {
+            throw CborException(
+                "Invalid LongByteBuffer capacity: capacity=$cap (segmentSize=$segSize)",
+            )
+        }
+        return cap
+    }
+
+    /**
+     * Validates that `0 <= position <= limit <= capacity <= segmentSize`.
+     *
+     * @throws CborException If [capacity] is negative or exceeds the backing segment size,
+     *   [position] is negative, [limit] is less than [position], or [limit] exceeds [capacity].
+     */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun validateCursorBounds() {
+        val cap = effectiveCapacity()
+        val pos = position
+        val lim = limit
+        if (pos < 0L || lim < pos || lim > cap) {
+            throw CborException(
+                "Invalid LongByteBuffer cursor bounds: position=$pos, limit=$lim, capacity=$cap (segmentSize=${memorySegment.byteSize()})",
+            )
+        }
+    }
+
     /**
      * Whether the underlying memory segment is read-only.
      *
@@ -260,12 +291,29 @@ public class LongByteBuffer private constructor(
      * @param src Source buffer whose remaining bytes are copied.
      * @return This buffer instance.
      * @throws UnsupportedOperationException If [isReadOnly] is `true`.
-     * @throws IndexOutOfBoundsException If this buffer's backing segment cannot accommodate `src.remaining()` bytes.
+     * @throws CborException If this buffer or [src] has invalid cursor bounds, or if [remaining] is less than `src.remaining()`.
      */
+    @Throws(CborException::class)
     public fun put(src: LongByteBuffer): LongByteBuffer {
-        MemorySegment.copy(src.memorySegment, src.position, memorySegment, position, src.remaining())
-        position += src.remaining()
-        src.position = src.limit
+        if (memorySegment.isReadOnly) {
+            throw UnsupportedOperationException("LongByteBuffer is read-only")
+        }
+        validateCursorBounds()
+        src.validateCursorBounds()
+        val srcPos = src.position
+        val srcLim = src.limit
+        val srcRem = srcLim - srcPos
+        val dstPos = position
+        val dstRem = remaining()
+        if (dstRem < srcRem) {
+            throw CborException(
+                "LongByteBuffer overflow: attempted to write $srcRem byte(s) with $dstRem byte(s) remaining (position=$dstPos, limit=$limit)",
+            )
+        }
+        if (srcRem == 0L) return this
+        MemorySegment.copy(src.memorySegment, srcPos, memorySegment, dstPos, srcRem)
+        position = dstPos + srcRem
+        src.position = srcLim
         return this
     }
 
@@ -279,7 +327,7 @@ public class LongByteBuffer private constructor(
      * @return This buffer instance.
      * @throws IllegalArgumentException If `[offset, offset + length)` is out of bounds for [src].
      * @throws UnsupportedOperationException If [isReadOnly] is `true`.
-     * @throws CborException If [remaining] is less than [length].
+     * @throws CborException If this buffer has invalid cursor bounds or [remaining] is less than [length].
      */
     @JvmOverloads
     @Throws(CborException::class)
@@ -288,20 +336,23 @@ public class LongByteBuffer private constructor(
         offset: Int = 0,
         length: Int = src.size - offset,
     ): LongByteBuffer {
-        require(offset >= 0 && length >= 0 && offset <= src.size - length) {
-            "Slice (offset=$offset, length=$length) out of bounds for array of size ${src.size}"
-        }
         if (memorySegment.isReadOnly) {
             throw UnsupportedOperationException("LongByteBuffer is read-only")
         }
-        if (length == 0) return this
-        if (remaining() < length.toLong()) {
+        require(offset >= 0 && length >= 0 && offset <= src.size - length) {
+            "Slice (offset=$offset, length=$length) out of bounds for array of size ${src.size}"
+        }
+        validateCursorBounds()
+        val pos = position
+        val rem = remaining()
+        if (rem < length.toLong()) {
             throw CborException(
-                "LongByteBuffer overflow: attempted to write $length byte(s) with ${remaining()} byte(s) remaining (position=$position, limit=$limit)",
+                "LongByteBuffer overflow: attempted to write $length byte(s) with $rem byte(s) remaining (position=$pos, limit=$limit)",
             )
         }
-        MemorySegment.copy(src, offset, memorySegment, ValueLayout.JAVA_BYTE, position, length)
-        position += length
+        if (length == 0) return this
+        MemorySegment.copy(src, offset, memorySegment, ValueLayout.JAVA_BYTE, pos, length)
+        position = pos + length
         return this
     }
 
@@ -406,6 +457,12 @@ public class LongByteBuffer private constructor(
     internal fun asSlice(): MemorySegment {
         val rem = remaining()
         return if (position == 0L && rem == memorySegment.byteSize()) memorySegment else memorySegment.asSlice(position, rem)
+    }
+
+    @JvmSynthetic
+    internal fun checkedSlice(): MemorySegment {
+        validateCursorBounds()
+        return asSlice()
     }
 
     @JvmSynthetic

@@ -2135,6 +2135,7 @@ public sealed class CardanoNativeScript private constructor(
             if (buffer.isReadOnly) {
                 throw UnsupportedOperationException("Target LongByteBuffer is read-only")
             }
+            buffer.validateCursorBounds()
             val scratch = acquireEncodeScratch()
             var maxDepthUsed = 0
             try {

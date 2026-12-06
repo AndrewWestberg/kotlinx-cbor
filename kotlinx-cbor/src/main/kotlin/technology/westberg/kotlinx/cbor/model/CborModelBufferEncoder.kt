@@ -204,13 +204,7 @@ private fun validateWritableBuffer(buf: LongByteBuffer): MemorySegment {
     if (seg.isReadOnly) {
         throw UnsupportedOperationException("LongByteBuffer is read-only")
     }
-    val startPos = buf.position
-    val limitPos = buf.limit
-    if (startPos < 0L || limitPos < startPos || limitPos > seg.byteSize()) {
-        throw CborException(
-            "LongByteBuffer overflow: invalid bounds (position=$startPos, limit=$limitPos, segmentSize=${seg.byteSize()})",
-        )
-    }
+    buf.validateCursorBounds()
     return seg
 }
 

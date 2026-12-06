@@ -131,8 +131,7 @@ public class CborOrderedMap<K, V> private constructor(
         if (buffer == null) {
             return LongByteBuffer.wrap(encoded)
         }
-        buffer.put(LongByteBuffer.wrap(encoded))
-        return buffer
+        return buffer.put(encoded, 0, encoded.size)
     }
 
     /**
@@ -343,6 +342,7 @@ public class CborOrderedMap<K, V> private constructor(
             keyDecoder: CborItemDecoder<K>,
             valueDecoder: CborItemDecoder<V>,
         ): CborOrderedMap<K, V> {
+            buffer.validateCursorBounds()
             val strictNoDupConfig = era.decoderConfig.copy(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT)
             return fromVerifiedDataItem(Cbor.decodeFull(buffer, strictNoDupConfig), nonEmpty, keyDecoder, valueDecoder)
         }
@@ -448,6 +448,7 @@ public class CborOrderedMap<K, V> private constructor(
             keyDecoder: CborItemDecoder<K>,
             valueDecoder: CborItemDecoder<V>,
         ): CborOrderedMap<K, V> {
+            buffer.validateCursorBounds()
             val strictNoDupConfig = era.decoderConfig.copy(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT)
             return fromVerifiedDataItem(Cbor.decodeFirst(buffer, strictNoDupConfig), nonEmpty, keyDecoder, valueDecoder)
         }

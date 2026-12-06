@@ -11,15 +11,24 @@ import technology.westberg.kotlinx.cbor.CborStreamConstraints
 import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer
 import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoAuxiliaryData
 import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoCredential
+import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoMint
+import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoMultiAsset
 import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoNativeScript
+import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoProposalProcedure
 import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoRedeemer
 import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoStreamDecoders
+import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoTransaction
+import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoTransactionReader
 import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoTxBody
 import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoTxInput
 import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoTxOutput
 import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoWitnessSet
 import technology.westberg.kotlinx.cbor.cardano.ledger.DatumOption
+import technology.westberg.kotlinx.cbor.cardano.ledger.DijkstraBlock
 import technology.westberg.kotlinx.cbor.cardano.ledger.DijkstraSubTxBody
+import technology.westberg.kotlinx.cbor.cardano.ledger.DijkstraTransaction
+import technology.westberg.kotlinx.cbor.cardano.ledger.EbReferencesAnnouncement
+import technology.westberg.kotlinx.cbor.cardano.ledger.MultiEraHeaderEnvelope
 import technology.westberg.kotlinx.cbor.model.CborArray
 import technology.westberg.kotlinx.cbor.model.CborByteString
 import technology.westberg.kotlinx.cbor.model.CborDataItem
@@ -542,4 +551,103 @@ class DirectCardanoCodecsAndSliceLockedBridgesTest {
                 KeepRaw.unsafeFromRawBytes(ValueBox(1), byteArrayOf(0x07)),
             )
         }
+
+    @Test
+    fun `CardanoNativeScript encode and ledger LongByteBuffer decoders enforce slice limits and checked CborException cursor bounds`() {
+        val script =
+            CardanoNativeScript.All(
+                listOf(
+                    CardanoNativeScript.PubKey(ByteArray(28) { 0x11 }),
+                    CardanoNativeScript.RequireGuard(CardanoCredential.KeyHash(ByteArray(28) { 0x22 })),
+                ),
+            )
+        val scriptBytes = script.encodeToByteArray()
+        val sentinel = 0x5c.toByte()
+
+        // Bounded slice fit inside [2, 2 + scriptBytes.size) on larger backing array
+        val backingOk = ByteArray(2 + scriptBytes.size + 4) { sentinel }
+        val bufOk =
+            LongByteBuffer.wrap(backingOk).apply {
+                position(2L)
+                limit((2 + scriptBytes.size).toLong())
+            }
+        script.encode(bufOk)
+        assertEquals((2 + scriptBytes.size).toLong(), bufOk.position)
+        assertEquals((2 + scriptBytes.size).toLong(), bufOk.limit)
+        assertContentEquals(ByteArray(2) { sentinel }, backingOk.copyOfRange(0, 2))
+        assertContentEquals(scriptBytes, backingOk.copyOfRange(2, 2 + scriptBytes.size))
+        assertContentEquals(ByteArray(4) { sentinel }, backingOk.copyOfRange(2 + scriptBytes.size, backingOk.size))
+
+        // Overflow against limit (while capacity has plenty of extra bytes) throws CborException cleanly
+        val backingTight = ByteArray(2 + scriptBytes.size + 4) { sentinel }
+        val bufTight =
+            LongByteBuffer.wrap(backingTight).apply {
+                position(2L)
+                limit((2 + scriptBytes.size - 1).toLong())
+            }
+        assertFailsWith<CborException> { script.encode(bufTight) }
+        assertEquals(2L, bufTight.position)
+        assertEquals((2 + scriptBytes.size - 1).toLong(), bufTight.limit)
+        assertEquals(sentinel, backingTight[2 + scriptBytes.size - 1])
+
+        assertFailsWith<UnsupportedOperationException> {
+            script.encode(LongByteBuffer.allocate((scriptBytes.size + 4).toLong()).asReadOnly())
+        }
+
+        val sampleWire = byteArrayOf(0xa0.toByte(), 0x01, 0x02, 0x03)
+
+        fun invalidStates(): List<Pair<String, LongByteBuffer>> =
+            listOf(
+                "position < 0" to LongByteBuffer.wrap(sampleWire.copyOf()).apply { position = -1L },
+                "position > limit" to
+                    LongByteBuffer.wrap(sampleWire.copyOf()).apply {
+                        position = 3L
+                        limit = 1L
+                    },
+                "limit > capacity" to LongByteBuffer.wrap(sampleWire.copyOf()).apply { limit = 5L },
+                "capacity < 0" to
+                    LongByteBuffer.wrap(sampleWire.copyOf()).apply {
+                        capacity = -1L
+                        position = 0L
+                        limit = 0L
+                    },
+                "capacity > segmentSize" to LongByteBuffer.wrap(sampleWire.copyOf()).apply { capacity = 6L },
+            )
+
+        val ledgerOps: List<Pair<String, (LongByteBuffer) -> Any?>> =
+            listOf(
+                "CardanoNativeScript.encode" to { script.encode(it) },
+                "CardanoMultiAsset.decode" to { CardanoMultiAsset.decode(it, CardanoEra.CONWAY) },
+                "CardanoMint.decode" to { CardanoMint.decode(it, CardanoEra.CONWAY) },
+                "CardanoProposalProcedure.decode" to { CardanoProposalProcedure.decode(it, CardanoEra.CONWAY) },
+                "CardanoTransactionReader.decode" to { CardanoTransactionReader.decode(it, CardanoEra.CONWAY) },
+                "CardanoTransactionReader.decodeFirst" to { CardanoTransactionReader.decodeFirst(it, CardanoEra.CONWAY) },
+                "CardanoTransactionReader.decodeMempool" to { CardanoTransactionReader.decodeMempool(it, CardanoEra.DIJKSTRA) },
+                "CardanoTransactionReader.decodeFirstMempool" to { CardanoTransactionReader.decodeFirstMempool(it, CardanoEra.DIJKSTRA) },
+                "CardanoTransactionReader.decodeBlockTransactions" to { CardanoTransactionReader.decodeBlockTransactions(it, CardanoEra.CONWAY) },
+                "CardanoTransactionReader.decodeFirstBlockTransactions" to { CardanoTransactionReader.decodeFirstBlockTransactions(it, CardanoEra.CONWAY) },
+                "CardanoTransaction.decode" to { CardanoTransaction.decode(it, CardanoEra.CONWAY) },
+                "CardanoTxBody.decodeKeepRaw" to { CardanoTxBody.decodeKeepRaw(it, CardanoEra.CONWAY) },
+                "CardanoTxBody.decodeFirstKeepRaw" to { CardanoTxBody.decodeFirstKeepRaw(it, CardanoEra.CONWAY) },
+                "CardanoWitnessSet.decode" to { CardanoWitnessSet.decode(it, CardanoEra.CONWAY) },
+                "CardanoWitnessSet.decodeFirst" to { CardanoWitnessSet.decodeFirst(it, CardanoEra.CONWAY) },
+                "DijkstraTransaction.decodeBlockTransaction" to { DijkstraTransaction.decodeBlockTransaction(it) },
+                "DijkstraTransaction.decodeFirstBlockTransaction" to { DijkstraTransaction.decodeFirstBlockTransaction(it) },
+                "DijkstraTransaction.decodeMempoolTransaction" to { DijkstraTransaction.decodeMempoolTransaction(it) },
+                "DijkstraTransaction.decodeFirstMempoolTransaction" to { DijkstraTransaction.decodeFirstMempoolTransaction(it) },
+                "DijkstraBlock.decode" to { DijkstraBlock.decode(it) },
+                "DijkstraBlock.decodeFirst" to { DijkstraBlock.decodeFirst(it) },
+                "MultiEraHeaderEnvelope.decode" to { MultiEraHeaderEnvelope.decode(it) },
+                "MultiEraHeaderEnvelope.decodeFirst" to { MultiEraHeaderEnvelope.decodeFirst(it) },
+                "EbReferencesAnnouncement.decodeEbReferences" to { EbReferencesAnnouncement.decodeEbReferences(it) },
+                "EbReferencesAnnouncement.decodeFirstEbReferences" to { EbReferencesAnnouncement.decodeFirstEbReferences(it) },
+            )
+
+        for ((opName, op) in ledgerOps) {
+            for ((stateName, buf) in invalidStates()) {
+                val ex = assertFailsWith<CborException>("$opName [$stateName]") { op(buf) }
+                assertTrue(ex.message!!.contains("LongByteBuffer"), "$opName [$stateName]: ${ex.message}")
+            }
+        }
+    }
 }

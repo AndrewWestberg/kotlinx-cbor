@@ -7219,23 +7219,19 @@ public class CborParser private constructor(
      * @param buffer New source buffer whose remaining bytes will be parsed.
      * @param config Replacement [CborDecoderConfig] (defaults to the current [config]).
      * @throws IllegalStateException If this parser is backed by a [CborBytePipe].
-     * @throws IllegalArgumentException If [buffer]'s `position` and `limit` are out of bounds for its `capacity`.
+     * @throws CborException If [buffer] has invalid cursor bounds.
      */
     @JvmOverloads
+    @Throws(CborException::class)
     public fun reset(
         buffer: LongByteBuffer,
         config: CborDecoderConfig = this.config,
     ) {
         check(pipeOrNull == null) { "Cannot rebind a pipe-backed CborParser to a LongByteBuffer" }
-        val pos = buffer.position()
-        val lim = buffer.limit()
-        val cap = buffer.capacity()
-        val rem = lim - pos
-        require(pos >= 0L && rem >= 0L && lim <= cap) {
-            "Slice (position=$pos, limit=$lim) out of bounds for buffer of capacity $cap"
-        }
-        val seg = if (rem == 0L) EMPTY_SEGMENT else buffer.asSlice()
-        buffer.position(lim)
+        val slice = buffer.checkedSlice()
+        val rem = slice.byteSize()
+        val seg = if (rem == 0L) EMPTY_SEGMENT else slice
+        buffer.position(buffer.limit())
         rebindForSegmentSlice(seg, baseOffset = 0L, newInitialDepth = 0, newConfig = config)
         if (rem == 0L) {
             cachedPreviewParser?.releaseSliceReferences()
@@ -12343,14 +12339,16 @@ public class CborParser private constructor(
          * @param buffer Source buffer whose remaining bytes will be parsed.
          * @param config Decoder configuration controlling validation and resource bounds.
          * @return A zero-copy [CborParser] bound to the snapshotted slice.
+         * @throws CborException If [buffer] has invalid cursor bounds.
          */
         @JvmStatic
         @JvmOverloads
+        @Throws(CborException::class)
         public fun fromBuffer(
             buffer: LongByteBuffer,
             config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
         ): CborParser {
-            val slice = buffer.asSlice()
+            val slice = buffer.checkedSlice()
             buffer.position(buffer.limit())
             return fromSliceSpec(SliceParserSpec(segment = slice), config)
         }
@@ -12443,7 +12441,7 @@ internal object CborSliceParsers {
         config: CborDecoderConfig,
         initialDepth: Int = 0,
     ): CborDataItem {
-        val seg = buffer.asSlice()
+        val seg = buffer.checkedSlice()
         val item =
             withBorrowedSliceParser(seg, 0L, initialDepth, config) { parser ->
                 parser.readRootFullSliceWithPendingTag(null)
@@ -12475,8 +12473,8 @@ internal object CborSliceParsers {
         config: CborDecoderConfig,
         initialDepth: Int = 0,
     ): List<CborDataItem> {
+        val seg = buffer.checkedSlice()
         if (!buffer.hasRemaining()) return emptyList()
-        val seg = buffer.asSlice()
         val items = decodeSequenceSegment(seg, config, initialDepth = initialDepth)
         buffer.position(buffer.limit())
         return items
@@ -13090,7 +13088,7 @@ internal object CborSliceParsers {
         config: CborDecoderConfig,
         initialDepth: Int = 0,
     ): CborDataItem {
-        val seg = buffer.asSlice()
+        val seg = buffer.checkedSlice()
         val item = decodeLazyFullSegment(seg, config, initialDepth = initialDepth)
         buffer.position(buffer.limit())
         return item

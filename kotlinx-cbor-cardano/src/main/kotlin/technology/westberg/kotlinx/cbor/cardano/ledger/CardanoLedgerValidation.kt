@@ -484,6 +484,7 @@ internal object CardanoLedgerValidation {
         buffer: LongByteBuffer,
         era: CardanoEra,
     ): CardanoMultiAsset {
+        buffer.validateCursorBounds()
         val startPos = buffer.position()
         val oldLimit = buffer.limit()
         val remaining = oldLimit - startPos
@@ -627,6 +628,7 @@ internal object CardanoLedgerValidation {
         buffer: LongByteBuffer,
         era: CardanoEra,
     ): CardanoMint {
+        buffer.validateCursorBounds()
         val startPos = buffer.position()
         val oldLimit = buffer.limit()
         val remaining = oldLimit - startPos
@@ -997,6 +999,7 @@ internal object CardanoLedgerValidation {
         buffer: LongByteBuffer,
         era: CardanoEra,
     ): CardanoProposalProcedure {
+        buffer.validateCursorBounds()
         val startPos = buffer.position()
         val oldLimit = buffer.limit()
         val remaining = oldLimit - startPos

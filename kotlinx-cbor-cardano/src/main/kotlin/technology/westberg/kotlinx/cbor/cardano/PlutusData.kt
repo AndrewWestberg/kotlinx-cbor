@@ -1425,6 +1425,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
         ): PlutusData {
             requirePlutusEra(era)
             val effectiveConfig = plutusDecoderConfig(config, maxMessageBytes)
+            buffer.validateCursorBounds()
             val startPos = buffer.position()
             val oldLimit = buffer.limit()
             val remaining = buffer.remaining()
@@ -1548,6 +1549,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
         ): PlutusData {
             requirePlutusEra(era)
             val effectiveConfig = plutusDecoderConfig(config, maxMessageBytes)
+            buffer.validateCursorBounds()
             val startPos = buffer.position()
             val oldLimit = buffer.limit()
             try {
@@ -1892,6 +1894,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
         ): KeepRaw<PlutusData> {
             requirePlutusEra(era)
             val effectiveConfig = KeepRaw.constrainMaxMessageBytes(config, maxMessageBytes)
+            buffer.validateCursorBounds()
             val startPos = buffer.position()
             val oldLimit = buffer.limit()
             try {
@@ -1996,6 +1999,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
         ): KeepRaw<PlutusData> {
             requirePlutusEra(era)
             val effectiveConfig = KeepRaw.constrainMaxMessageBytes(config, maxMessageBytes)
+            buffer.validateCursorBounds()
             val startPos = buffer.position()
             val oldLimit = buffer.limit()
             try {
@@ -3352,6 +3356,7 @@ public sealed class PlutusData : Comparable<PlutusData> {
             if (buffer.isReadOnly) {
                 throw UnsupportedOperationException("LongByteBuffer is read-only")
             }
+            buffer.validateCursorBounds()
             val cursor = acquirePlutusWriteCursor()
             try {
                 val exactBytes = computeEncodedSizeWithCursor(cursor, root, mode)
@@ -5678,6 +5683,7 @@ internal object CardanoParserPool {
         buffer: LongByteBuffer,
         config: CborDecoderConfig,
     ): CborParser {
+        buffer.validateCursorBounds()
         val pool = threadPool.get()
         return if (pool.count > 0) {
             val idx = --pool.count
@@ -5697,6 +5703,7 @@ internal object CardanoParserPool {
         length: Long,
         config: CborDecoderConfig,
     ): CborParser {
+        buffer.validateCursorBounds()
         val savedPos = buffer.position()
         val savedLimit = buffer.limit()
         val cap = buffer.capacity()

@@ -169,8 +169,10 @@ public class KeepRaw<out T> private constructor(
      *
      * @param buffer Optional destination buffer to append to, or `null` to allocate a new readable buffer.
      * @return Destination [buffer] (with advanced position) or newly allocated readable [LongByteBuffer].
+     * @throws CborException If [buffer] has invalid cursor bounds or insufficient remaining space.
      */
     @JvmOverloads
+    @Throws(CborException::class)
     public fun encode(buffer: LongByteBuffer? = null): LongByteBuffer {
         if (buffer == null) {
             return LongByteBuffer.wrap(retainedBytes.copyOf())
@@ -402,6 +404,7 @@ public class KeepRaw<out T> private constructor(
             decoder: CborItemDecoder<T>,
         ): KeepRaw<T> {
             val effectiveConfig = constrainMaxMessageBytes(config, maxMessageBytes)
+            buffer.validateCursorBounds()
             val startPos = buffer.position()
             val oldLimit = buffer.limit()
             val remaining = buffer.remaining()
@@ -647,6 +650,7 @@ public class KeepRaw<out T> private constructor(
             decoder: CborItemDecoder<T>,
         ): KeepRaw<T> {
             val effectiveConfig = constrainMaxMessageBytes(config, maxMessageBytes)
+            buffer.validateCursorBounds()
             val startPos = buffer.position()
             val oldLimit = buffer.limit()
             try {
@@ -943,6 +947,7 @@ public class KeepRaw<out T> private constructor(
             decoder: CborItemDecoder<T>,
         ): KeepRaw<T> {
             val effectiveConfig = constrainMaxMessageBytes(config, maxMessageBytes)
+            buffer.validateCursorBounds()
             val startPos = buffer.position()
             val oldLimit = buffer.limit()
             val remaining = buffer.remaining()
@@ -1145,6 +1150,7 @@ public class KeepRaw<out T> private constructor(
             decoder: CborItemDecoder<T>,
         ): KeepRaw<T> {
             val effectiveConfig = constrainMaxMessageBytes(config, maxMessageBytes)
+            buffer.validateCursorBounds()
             val startPos = buffer.position()
             val oldLimit = buffer.limit()
             try {
@@ -1730,6 +1736,7 @@ public class KeepRaw<out T> private constructor(
             maxMessageBytes: Long,
             requireFullInput: Boolean,
         ): ByteArray {
+            buffer.validateCursorBounds()
             val startPos = buffer.position()
             val oldLimit = buffer.limit()
             if (requireFullInput) {
