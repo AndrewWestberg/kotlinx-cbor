@@ -250,7 +250,9 @@ public fun bignum(
 ): CborDataItem = CborBignum.encode(value, preferBasicInteger = preferBasicInteger)
 
 /**
- * Encodes `numerator / denominator` as a reduced CBOR Tag `30` (`#6.30`) rational [CborArray] via [CborRational].
+ * Encodes `numerator / denominator` as an unreduced CBOR Tag `30` (`#6.30`) rational [CborArray] via [CborRational].
+ *
+ * Exact [numerator] and [denominator] values are preserved without reducing fractions.
  *
  * @param numerator Arbitrary-precision rational numerator.
  * @param denominator Positive arbitrary-precision rational denominator.
@@ -264,7 +266,9 @@ public fun rational(
 ): CborArray = CborRational(numerator, denominator).toDataItem()
 
 /**
- * Encodes `numerator / denominator` as a reduced CBOR Tag `30` (`#6.30`) rational [CborArray] via [CborRational.of].
+ * Encodes `numerator / denominator` as an unreduced CBOR Tag `30` (`#6.30`) rational [CborArray] via [CborRational.of].
+ *
+ * Exact [numerator] and [denominator] values are preserved without reducing fractions.
  *
  * @param numerator Signed 64-bit rational numerator.
  * @param denominator Positive signed 64-bit rational denominator.
@@ -633,11 +637,12 @@ public abstract class CborValueScope internal constructor() {
     ): CborDataItem = technology.westberg.kotlinx.cbor.dsl.bignum(value, preferBasicInteger)
 
     /**
-     * Encodes `numerator / denominator` as a CBOR Tag `30` rational [CborArray] via [CborRational.of].
+     * Encodes `numerator / denominator` as an unreduced CBOR Tag `30` rational [CborArray] via [CborRational].
      *
      * @param numerator Arbitrary-precision numerator.
      * @param denominator Positive arbitrary-precision denominator.
-     * @return Tagged rational [CborArray].
+     * @return Tagged rational [CborArray] preserving exact [numerator] and [denominator] values.
+     * @throws CborException If [denominator] is zero or negative.
      */
     @Throws(CborException::class)
     public fun rational(
@@ -646,11 +651,12 @@ public abstract class CborValueScope internal constructor() {
     ): CborArray = technology.westberg.kotlinx.cbor.dsl.rational(numerator, denominator)
 
     /**
-     * Encodes `numerator / denominator` as a CBOR Tag `30` rational [CborArray] via [CborRational.of].
+     * Encodes `numerator / denominator` as an unreduced CBOR Tag `30` rational [CborArray] via [CborRational.of].
      *
      * @param numerator Signed 64-bit numerator.
      * @param denominator Positive signed 64-bit denominator.
-     * @return Tagged rational [CborArray].
+     * @return Tagged rational [CborArray] preserving exact [numerator] and [denominator] values.
+     * @throws CborException If [denominator] is zero or negative.
      */
     @Throws(CborException::class)
     public fun rational(
