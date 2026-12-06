@@ -710,8 +710,8 @@ internal object CborDiagnosticLiterals {
             trimLen--
         }
         val trimmed = addrBytes.copyOf(trimLen)
-        return CborArray(
-            items = mutableListOf(CborInteger(prefixLen), CborByteString(LongByteBuffer.wrap(trimmed))),
+        return CborArray.owned(
+            items = mutableListOf(CborInteger(prefixLen), CborByteString(trimmed)),
             tag = effectiveTag,
         )
     }

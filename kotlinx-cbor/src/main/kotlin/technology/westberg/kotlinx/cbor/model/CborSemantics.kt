@@ -1,5 +1,19 @@
 package technology.westberg.kotlinx.cbor.model
 
+private fun isContainerStorageHashCacheable(container: CborDataItem): Boolean =
+    when (container) {
+        is CborArray -> container.canCacheHashStorage()
+        is CborMap -> container.canCacheHashStorage()
+        else -> false
+    }
+
+private fun isLeafHashCacheableAfterHash(leaf: CborDataItem): Boolean =
+    when (leaf) {
+        is CborByteString -> leaf.hasCachedHash
+        is CborTextString -> !leaf.isMutableChunked
+        else -> true
+    }
+
 /** Container keys can nest arbitrarily; hashing and equality must not recurse on untrusted input. */
 @JvmSynthetic
 internal fun containerHashCode(root: CborDataItem): Int {
@@ -8,22 +22,28 @@ internal fun containerHashCode(root: CborDataItem): Int {
         val arr = root.rawArrayOrNull()
         if (arr != null && arr.size <= 4) {
             var allScalars = true
+            var canCache = root.canCacheHashStorage()
             var h = 1
             for (i in 0 until arr.size) {
                 val c = arr[i]
-                if (c.canPropagateInvalidation()) {
-                    c.addCachedParent(root)
-                }
                 if (c is CborArray || c is CborMap) {
                     allScalars = false
                     break
                 }
+                if (canCache && c.canPropagateInvalidation()) {
+                    c.addCachedParent(root)
+                }
                 h = 31 * h + c.hashCode()
+                if (canCache && !isLeafHashCacheableAfterHash(c)) {
+                    canCache = false
+                }
             }
             if (allScalars) {
                 val computed = 31 * root.headerHashCode() + h
-                root.cachedHash = computed
-                root.hasCachedHash = true
+                if (canCache) {
+                    root.cachedHash = computed
+                    root.hasCachedHash = true
+                }
                 return computed
             }
         }
@@ -39,10 +59,11 @@ internal fun containerHashCode(root: CborDataItem): Int {
     //   sources[i]     = List<CborDataItem> (array), List<Pair<...>> (rawPairs), Array<CborDataItem> (smallKvs),
     //                    or Iterator<Map.Entry<...>> (general map)
     //   pendingVals[i] = pending map value while hashing key, or null
-    //   ints[i * 4 + 0] = kind (0 = array, 1 = rawPairs, 2 = smallKvs, 3 = mapIter)
+    //   ints[i * 4 + 0] = kind (0 = array, 1 = rawPairs, 2 = smallKvs, 3 = mapIter, 4 = rawArray;
+    //                     bit 8 = awaitingKey, bit 9 = canCache)
     //   ints[i * 4 + 1] = index
     //   ints[i * 4 + 2] = result
-    //   ints[i * 4 + 3] = keyHash (or MIN_VALUE sentinel not needed; awaitingKey encoded in kind bit 8)
+    //   ints[i * 4 + 3] = keyHash
     var owners: Array<CborDataItem?>? = null
     var sources: Array<Any?>? = null
     var pendingVals: Array<CborDataItem?>? = null
@@ -57,6 +78,7 @@ internal fun containerHashCode(root: CborDataItem): Int {
     var curResult = 0
     var curKeyHash = 0
     var curAwaitingKey = false
+    var curCanCache = true
     var entering: CborDataItem? = root
 
     outer@ while (true) {
@@ -68,6 +90,7 @@ internal fun containerHashCode(root: CborDataItem): Int {
             curIndex = 0
             curKeyHash = 0
             curAwaitingKey = false
+            curCanCache = isContainerStorageHashCacheable(enterTarget)
             if (enterTarget is CborArray) {
                 enterTarget.ensureMaterializedForRead()
                 val arr = enterTarget.rawArrayOrNull()
@@ -108,7 +131,7 @@ internal fun containerHashCode(root: CborDataItem): Int {
             val size = arr.size
             while (curIndex < size) {
                 val child = arr[curIndex++]
-                if (child.canPropagateInvalidation()) {
+                if (curCanCache && child.canPropagateInvalidation()) {
                     child.addCachedParent(curOwner)
                 }
                 if (child is CborArray) {
@@ -127,6 +150,9 @@ internal fun containerHashCode(root: CborDataItem): Int {
                     }
                 } else {
                     curResult = 31 * curResult + child.hashCode()
+                    if (curCanCache && !isLeafHashCacheableAfterHash(child)) {
+                        curCanCache = false
+                    }
                 }
             }
         } else if (curKind == 0) {
@@ -135,7 +161,7 @@ internal fun containerHashCode(root: CborDataItem): Int {
             val size = list.size
             while (curIndex < size) {
                 val child = list[curIndex++]
-                if (child.canPropagateInvalidation()) {
+                if (curCanCache && child.canPropagateInvalidation()) {
                     child.addCachedParent(curOwner)
                 }
                 if (child is CborArray) {
@@ -154,6 +180,9 @@ internal fun containerHashCode(root: CborDataItem): Int {
                     }
                 } else {
                     curResult = 31 * curResult + child.hashCode()
+                    if (curCanCache && !isLeafHashCacheableAfterHash(child)) {
+                        curCanCache = false
+                    }
                 }
             }
         } else {
@@ -162,7 +191,7 @@ internal fun containerHashCode(root: CborDataItem): Int {
                 if (valItem != null) {
                     curPendingVal = null
                     curAwaitingKey = false
-                    if (valItem.canPropagateInvalidation()) {
+                    if (curCanCache && valItem.canPropagateInvalidation()) {
                         valItem.addCachedParent(curOwner)
                     }
                     if (valItem is CborArray) {
@@ -182,6 +211,9 @@ internal fun containerHashCode(root: CborDataItem): Int {
                         break
                     }
                     curResult += curKeyHash xor valItem.hashCode()
+                    if (curCanCache && !isLeafHashCacheableAfterHash(valItem)) {
+                        curCanCache = false
+                    }
                     continue
                 }
 
@@ -215,7 +247,7 @@ internal fun containerHashCode(root: CborDataItem): Int {
                 }
 
                 curPendingVal = nextVal
-                if (keyItem.canPropagateInvalidation()) {
+                if (curCanCache && keyItem.canPropagateInvalidation()) {
                     keyItem.addCachedParent(curOwner)
                 }
                 if (keyItem is CborArray) {
@@ -236,6 +268,9 @@ internal fun containerHashCode(root: CborDataItem): Int {
                     }
                 } else {
                     curKeyHash = keyItem.hashCode()
+                    if (curCanCache && !isLeafHashCacheableAfterHash(keyItem)) {
+                        curCanCache = false
+                    }
                 }
             }
         }
@@ -257,7 +292,10 @@ internal fun containerHashCode(root: CborDataItem): Int {
             sr[sp] = curSource
             pv[sp] = curPendingVal
             val base = sp shl 2
-            st[base] = if (curAwaitingKey) curKind or 0x100 else curKind
+            var packed = curKind
+            if (curAwaitingKey) packed = packed or 0x100
+            if (curCanCache) packed = packed or 0x200
+            st[base] = packed
             st[base + 1] = curIndex
             st[base + 2] = curResult
             st[base + 3] = curKeyHash
@@ -267,13 +305,16 @@ internal fun containerHashCode(root: CborDataItem): Int {
         }
 
         val computed = 31 * curOwner.headerHashCode() + curResult
-        if (curOwner is CborArray) {
-            curOwner.cachedHash = computed
-            curOwner.hasCachedHash = true
-        } else {
-            val mapOwner = curOwner as CborMap
-            mapOwner.cachedHash = computed
-            mapOwner.hasCachedHash = true
+        val childWasCached = curCanCache
+        if (childWasCached) {
+            if (curOwner is CborArray) {
+                curOwner.cachedHash = computed
+                curOwner.hasCachedHash = true
+            } else {
+                val mapOwner = curOwner as CborMap
+                mapOwner.cachedHash = computed
+                mapOwner.hasCachedHash = true
+            }
         }
         if (sp == 0) {
             return computed
@@ -294,6 +335,7 @@ internal fun containerHashCode(root: CborDataItem): Int {
         val packedKind = st[base]
         curKind = packedKind and 0xff
         curAwaitingKey = (packedKind and 0x100) != 0
+        curCanCache = (packedKind and 0x200) != 0 && childWasCached
         curIndex = st[base + 1]
         curResult = st[base + 2]
         curKeyHash = st[base + 3]
