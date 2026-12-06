@@ -1,22 +1,153 @@
 package technology.westberg.kotlinx.cbor.dsl
 
-import technology.westberg.kotlinx.cbor.CborDecoderConfig
 import technology.westberg.kotlinx.cbor.CborEncoderConfig
 import technology.westberg.kotlinx.cbor.CborException
 import technology.westberg.kotlinx.cbor.CborGenerator
-import technology.westberg.kotlinx.cbor.CborParser
-import technology.westberg.kotlinx.cbor.CborTokenType
-import technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy
-import technology.westberg.kotlinx.cbor.MapKeyTracking
 import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer
 import technology.westberg.kotlinx.cbor.model.CborDataItem
 import java.math.BigInteger
 
-private val STAGING_DECODER_CONFIG: CborDecoderConfig =
-    CborDecoderConfig(
-        duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_ALL,
-        mapKeyTracking = MapKeyTracking.NONE,
-    )
+private const val OP_START_ARRAY: Byte = 1
+private const val OP_START_INDEFINITE_ARRAY: Byte = 2
+private const val OP_END_ARRAY: Byte = 3
+private const val OP_START_MAP: Byte = 4
+private const val OP_START_INDEFINITE_MAP: Byte = 5
+private const val OP_END_MAP: Byte = 6
+private const val OP_TAG: Byte = 7
+private const val OP_INT: Byte = 8
+private const val OP_LONG: Byte = 9
+private const val OP_UNSIGNED_LONG: Byte = 10
+private const val OP_BIG_INTEGER: Byte = 11
+private const val OP_TEXT: Byte = 12
+private const val OP_BYTES: Byte = 13
+private const val OP_TRUE: Byte = 14
+private const val OP_FALSE: Byte = 15
+private const val OP_NULL: Byte = 16
+private const val OP_UNDEFINED: Byte = 17
+private const val OP_FLOAT: Byte = 18
+private const val OP_FLOAT16: Byte = 19
+private const val OP_FLOAT32: Byte = 20
+private const val OP_FLOAT64: Byte = 21
+private const val OP_ITEM: Byte = 22
+
+private val EMPTY_STAGED_BYTES: ByteArray = ByteArray(0)
+
+internal class CborStagingTape {
+    var opLen: Int = 0
+        private set
+    var longLen: Int = 0
+        private set
+    var refLen: Int = 0
+        private set
+
+    private var ops: ByteArray = ByteArray(32)
+    private var longs: LongArray = LongArray(16)
+    private var refs: Array<Any?> = arrayOfNulls(8)
+
+    fun recordOp(op: Byte) {
+        val idx = opLen
+        if (idx == ops.size) {
+            ops = ops.copyOf(ops.size shl 1)
+        }
+        ops[idx] = op
+        opLen = idx + 1
+    }
+
+    fun recordLong(
+        op: Byte,
+        value: Long,
+    ): Int {
+        recordOp(op)
+        val slot = longLen
+        if (slot == longs.size) {
+            longs = longs.copyOf(longs.size shl 1)
+        }
+        longs[slot] = value
+        longLen = slot + 1
+        return slot
+    }
+
+    fun patchLong(
+        slot: Int,
+        value: Long,
+    ) {
+        longs[slot] = value
+    }
+
+    fun recordRef(
+        op: Byte,
+        value: Any,
+    ) {
+        recordOp(op)
+        val slot = refLen
+        if (slot == refs.size) {
+            refs = refs.copyOf(refs.size shl 1)
+        }
+        refs[slot] = value
+        refLen = slot + 1
+    }
+
+    fun recordBytes(
+        value: ByteArray,
+        offset: Int,
+        length: Int,
+    ) {
+        require(offset >= 0 && length >= 0 && offset <= value.size - length) {
+            "Slice (offset=$offset, length=$length) out of bounds for array of size ${value.size}"
+        }
+        val copied = if (length == 0) EMPTY_STAGED_BYTES else value.copyOfRange(offset, offset + length)
+        recordRef(OP_BYTES, copied)
+    }
+
+    fun rollback(
+        savedOpLen: Int,
+        savedLongLen: Int,
+        savedRefLen: Int,
+    ) {
+        if (savedRefLen < refLen) {
+            refs.fill(null, savedRefLen, refLen)
+        }
+        opLen = savedOpLen
+        longLen = savedLongLen
+        refLen = savedRefLen
+    }
+
+    fun replay(generator: CborGenerator) {
+        val opBuf = ops
+        val longBuf = longs
+        val refBuf = refs
+        val totalOps = opLen
+        var lIdx = 0
+        var rIdx = 0
+        for (i in 0 until totalOps) {
+            when (opBuf[i]) {
+                OP_START_ARRAY -> generator.writeStartArrayBlocking(longBuf[lIdx++])
+                OP_START_INDEFINITE_ARRAY -> generator.writeStartIndefiniteArrayBlocking()
+                OP_END_ARRAY -> generator.writeEndArrayBlocking()
+                OP_START_MAP -> generator.writeStartMapBlocking(longBuf[lIdx++])
+                OP_START_INDEFINITE_MAP -> generator.writeStartIndefiniteMapBlocking()
+                OP_END_MAP -> generator.writeEndMapBlocking()
+                OP_TAG -> generator.writeTagBlocking(longBuf[lIdx++])
+                OP_INT -> generator.writeIntBlocking(longBuf[lIdx++].toInt())
+                OP_LONG -> generator.writeLongBlocking(longBuf[lIdx++])
+                OP_UNSIGNED_LONG -> generator.writeUnsignedLongBlocking(longBuf[lIdx++])
+                OP_BIG_INTEGER -> generator.writeBigIntegerBlocking(refBuf[rIdx++] as BigInteger)
+                OP_TEXT -> generator.writeTextStringBlocking(refBuf[rIdx++] as String)
+                OP_BYTES -> generator.writeByteStringBlocking(refBuf[rIdx++] as ByteArray)
+                OP_TRUE -> generator.writeBooleanBlocking(true)
+                OP_FALSE -> generator.writeBooleanBlocking(false)
+                OP_NULL -> generator.writeNullBlocking()
+                OP_UNDEFINED -> generator.writeUndefinedBlocking()
+                OP_FLOAT -> generator.writeFloatBlocking(Double.fromBits(longBuf[lIdx++]))
+                OP_FLOAT16 -> generator.writeFloat16Blocking(Double.fromBits(longBuf[lIdx++]))
+                OP_FLOAT32 -> generator.writeFloat32Blocking(Float.fromBits(longBuf[lIdx++].toInt()))
+                OP_FLOAT64 -> generator.writeFloat64Blocking(Double.fromBits(longBuf[lIdx++]))
+                OP_ITEM -> generator.writeDataItemBlocking(refBuf[rIdx++] as CborDataItem)
+                else -> throw CborException("Unknown staged CBOR opcode: ${opBuf[i]}")
+            }
+        }
+    }
+}
 
 /**
  * Streams CBOR events directly into a newly allocated [ByteArray] via [CborGenerator] without materializing a [CborDataItem] AST.
@@ -37,11 +168,13 @@ public fun cborBytes(
     }
 
 /**
- * Streams CBOR events directly into this writable [LongByteBuffer] at its current `position` via [CborGenerator] without materializing a [CborDataItem] AST.
+ * Streams CBOR events directly into this writable [LongByteBuffer] starting at `position` up to `limit` via [CborGenerator] without materializing a [CborDataItem] AST, and invokes [LongByteBuffer.flip] before returning.
+ *
+ * On failure or overflow, `position` and `mark` are restored to their initial values.
  *
  * @param config Encoder configuration governing canonicalization, float narrowing, and duplicate map keys.
  * @param block Streaming DSL lambda writing CBOR items onto a [CborStreamWriter].
- * @return This [LongByteBuffer] with its `position` advanced past the written CBOR bytes.
+ * @return This [LongByteBuffer] flipped for reading (`position == 0`, `limit` at the end of the written CBOR bytes).
  * @throws CborException If encoding fails or this buffer overflows.
  */
 @JvmOverloads
@@ -50,10 +183,22 @@ public fun LongByteBuffer.writeCbor(
     config: CborEncoderConfig = CborEncoderConfig.DEFAULT,
     block: CborStreamWriter.() -> Unit,
 ): LongByteBuffer {
-    CborGenerator.toBuffer(buffer = this, config = config).use { gen ->
-        CborStreamWriter(gen).block()
+    if (isReadOnly) {
+        throw UnsupportedOperationException("LongByteBuffer is read-only")
     }
-    return this
+    validateCursorBounds()
+    val startPosition = position
+    val startMark = mark
+    try {
+        CborGenerator.toBuffer(buffer = this, config = config).use { gen ->
+            CborStreamWriter(gen).block()
+        }
+        return flip()
+    } catch (t: Throwable) {
+        position = startPosition
+        mark = startMark
+        throw t
+    }
 }
 
 /**
@@ -73,13 +218,14 @@ public class CborStreamNestedValue internal constructor(
 @CborDsl
 public class CborStreamWriter internal constructor(
     internal val generator: CborGenerator,
+    private val tape: CborStagingTape? = null,
     private val onValueWritten: (() -> Unit)? = null,
 ) {
     /**
      * Streams a CBOR array (definite-length when [chunked] is `false`, or indefinite-length `0x9f ... 0xff` when `true`).
      *
-     * When [chunked] is `false`, child events are staged into a compact byte buffer to count top-level elements
-     * before writing the definite-length array header; for zero-staging definite-length streaming when the element
+     * When [chunked] is `false`, child events are staged in memory to count top-level elements
+     * before replaying onto the target [CborGenerator]; for zero-staging definite-length streaming when the element
      * count is known up front, use the `array(size) { ... }` overload.
      *
      * @param chunked Whether to emit an indefinite-length CBOR array (`0x9f ... 0xff`).
@@ -92,38 +238,56 @@ public class CborStreamWriter internal constructor(
         chunked: Boolean = false,
         block: CborStreamWriter.() -> Unit,
     ) {
+        val currentTape = tape
         if (chunked) {
-            generator.writeStartIndefiniteArrayBlocking()
-            CborStreamWriter(generator).block()
-            generator.writeEndArrayBlocking()
+            if (currentTape == null) {
+                generator.writeStartIndefiniteArrayBlocking()
+                CborStreamWriter(generator = generator, tape = null, onValueWritten = null).block()
+                generator.writeEndArrayBlocking()
+            } else {
+                if (generator.config.definiteLengthsOnly) {
+                    throw CborException(
+                        "Indefinite-length encoding is disabled for array by CborEncoderConfig.definiteLengthsOnly",
+                    )
+                }
+                val opMark = currentTape.opLen
+                val longMark = currentTape.longLen
+                val refMark = currentTape.refLen
+                try {
+                    currentTape.recordOp(OP_START_INDEFINITE_ARRAY)
+                    CborStreamWriter(generator = generator, tape = currentTape, onValueWritten = null).block()
+                    currentTape.recordOp(OP_END_ARRAY)
+                } catch (t: Throwable) {
+                    currentTape.rollback(opMark, longMark, refMark)
+                    throw t
+                }
+            }
             onValueWritten?.invoke()
             return
         }
-        val stagingConfig =
-            CborEncoderConfig(
-                narrowFloats = generator.config.narrowFloats,
-                definiteLengthsOnly = false,
-                allowDuplicateMapKeys = true,
-            )
-        var elementCount = 0L
-        val stagedBytes =
-            CborGenerator.toByteArray(config = stagingConfig) {
-                writeStartIndefiniteArrayBlocking()
-                CborStreamWriter(this) { elementCount++ }.block()
-                writeEndArrayBlocking()
-            }
-        generator.writeStartArrayBlocking(elementCount)
-        if (elementCount > 0L) {
-            CborParser.fromBytes(stagedBytes, config = STAGING_DECODER_CONFIG).use { parser ->
-                check(parser.nextTokenBlocking() == CborTokenType.START_ARRAY)
-                for (i in 0L until elementCount) {
-                    parser.nextTokenBlocking() ?: throw CborException("Truncated staged CBOR array")
-                    generator.copyCurrentStructureBlocking(parser)
-                }
-                check(parser.nextTokenBlocking() == CborTokenType.END_ARRAY)
+        if (currentTape == null) {
+            val stagingTape = CborStagingTape()
+            val countSlot = stagingTape.recordLong(OP_START_ARRAY, 0L)
+            var elementCount = 0L
+            CborStreamWriter(generator = generator, tape = stagingTape) { elementCount++ }.block()
+            stagingTape.patchLong(countSlot, elementCount)
+            stagingTape.recordOp(OP_END_ARRAY)
+            stagingTape.replay(generator)
+        } else {
+            val opMark = currentTape.opLen
+            val longMark = currentTape.longLen
+            val refMark = currentTape.refLen
+            try {
+                val countSlot = currentTape.recordLong(OP_START_ARRAY, 0L)
+                var elementCount = 0L
+                CborStreamWriter(generator = generator, tape = currentTape) { elementCount++ }.block()
+                currentTape.patchLong(countSlot, elementCount)
+                currentTape.recordOp(OP_END_ARRAY)
+            } catch (t: Throwable) {
+                currentTape.rollback(opMark, longMark, refMark)
+                throw t
             }
         }
-        generator.writeEndArrayBlocking()
         onValueWritten?.invoke()
     }
 
@@ -139,9 +303,29 @@ public class CborStreamWriter internal constructor(
         size: Long,
         block: CborStreamWriter.() -> Unit,
     ) {
-        generator.writeStartArrayBlocking(size)
-        CborStreamWriter(generator).block()
-        generator.writeEndArrayBlocking()
+        val currentTape = tape
+        if (currentTape == null) {
+            generator.writeStartArrayBlocking(size)
+            CborStreamWriter(generator = generator, tape = null, onValueWritten = null).block()
+            generator.writeEndArrayBlocking()
+        } else {
+            require(size >= 0L) { "Array size must be non-negative, got $size" }
+            val opMark = currentTape.opLen
+            val longMark = currentTape.longLen
+            val refMark = currentTape.refLen
+            try {
+                currentTape.recordLong(OP_START_ARRAY, size)
+                var count = 0L
+                CborStreamWriter(generator = generator, tape = currentTape) { count++ }.block()
+                if (count != size) {
+                    throw CborException("CBOR array(size=$size) block emitted $count element(s)")
+                }
+                currentTape.recordOp(OP_END_ARRAY)
+            } catch (t: Throwable) {
+                currentTape.rollback(opMark, longMark, refMark)
+                throw t
+            }
+        }
         onValueWritten?.invoke()
     }
 
@@ -175,40 +359,56 @@ public class CborStreamWriter internal constructor(
         chunked: Boolean = false,
         block: CborStreamMapWriter.() -> Unit,
     ) {
+        val currentTape = tape
         if (chunked) {
-            generator.writeStartIndefiniteMapBlocking()
-            CborStreamMapWriter(generator).block()
-            generator.writeEndMapBlocking()
+            if (currentTape == null) {
+                generator.writeStartIndefiniteMapBlocking()
+                CborStreamMapWriter(generator = generator, tape = null, onEntryWritten = null).block()
+                generator.writeEndMapBlocking()
+            } else {
+                if (generator.config.definiteLengthsOnly) {
+                    throw CborException(
+                        "Indefinite-length encoding is disabled for map by CborEncoderConfig.definiteLengthsOnly",
+                    )
+                }
+                val opMark = currentTape.opLen
+                val longMark = currentTape.longLen
+                val refMark = currentTape.refLen
+                try {
+                    currentTape.recordOp(OP_START_INDEFINITE_MAP)
+                    CborStreamMapWriter(generator = generator, tape = currentTape, onEntryWritten = null).block()
+                    currentTape.recordOp(OP_END_MAP)
+                } catch (t: Throwable) {
+                    currentTape.rollback(opMark, longMark, refMark)
+                    throw t
+                }
+            }
             onValueWritten?.invoke()
             return
         }
-        val stagingConfig =
-            CborEncoderConfig(
-                narrowFloats = generator.config.narrowFloats,
-                definiteLengthsOnly = false,
-                allowDuplicateMapKeys = true,
-            )
-        var entryCount = 0L
-        val stagedBytes =
-            CborGenerator.toByteArray(config = stagingConfig) {
-                writeStartIndefiniteMapBlocking()
-                CborStreamMapWriter(this) { entryCount++ }.block()
-                writeEndMapBlocking()
-            }
-        generator.writeStartMapBlocking(entryCount)
-        if (entryCount > 0L) {
-            CborParser.fromBytes(stagedBytes, config = STAGING_DECODER_CONFIG).use { parser ->
-                check(parser.nextTokenBlocking() == CborTokenType.START_MAP)
-                for (i in 0L until entryCount) {
-                    parser.nextTokenBlocking() ?: throw CborException("Truncated staged CBOR map key")
-                    generator.copyCurrentStructureBlocking(parser)
-                    parser.nextTokenBlocking() ?: throw CborException("Truncated staged CBOR map value")
-                    generator.copyCurrentStructureBlocking(parser)
-                }
-                check(parser.nextTokenBlocking() == CborTokenType.END_MAP)
+        if (currentTape == null) {
+            val stagingTape = CborStagingTape()
+            val countSlot = stagingTape.recordLong(OP_START_MAP, 0L)
+            var entryCount = 0L
+            CborStreamMapWriter(generator = generator, tape = stagingTape) { entryCount++ }.block()
+            stagingTape.patchLong(countSlot, entryCount)
+            stagingTape.recordOp(OP_END_MAP)
+            stagingTape.replay(generator)
+        } else {
+            val opMark = currentTape.opLen
+            val longMark = currentTape.longLen
+            val refMark = currentTape.refLen
+            try {
+                val countSlot = currentTape.recordLong(OP_START_MAP, 0L)
+                var entryCount = 0L
+                CborStreamMapWriter(generator = generator, tape = currentTape) { entryCount++ }.block()
+                currentTape.patchLong(countSlot, entryCount)
+                currentTape.recordOp(OP_END_MAP)
+            } catch (t: Throwable) {
+                currentTape.rollback(opMark, longMark, refMark)
+                throw t
             }
         }
-        generator.writeEndMapBlocking()
         onValueWritten?.invoke()
     }
 
@@ -224,9 +424,29 @@ public class CborStreamWriter internal constructor(
         size: Long,
         block: CborStreamMapWriter.() -> Unit,
     ) {
-        generator.writeStartMapBlocking(size)
-        CborStreamMapWriter(generator).block()
-        generator.writeEndMapBlocking()
+        val currentTape = tape
+        if (currentTape == null) {
+            generator.writeStartMapBlocking(size)
+            CborStreamMapWriter(generator = generator, tape = null, onEntryWritten = null).block()
+            generator.writeEndMapBlocking()
+        } else {
+            require(size >= 0L) { "Map size must be non-negative, got $size" }
+            val opMark = currentTape.opLen
+            val longMark = currentTape.longLen
+            val refMark = currentTape.refLen
+            try {
+                currentTape.recordLong(OP_START_MAP, size)
+                var count = 0L
+                CborStreamMapWriter(generator = generator, tape = currentTape) { count++ }.block()
+                if (count != size) {
+                    throw CborException("CBOR map(size=$size) block emitted $count entry pair(s)")
+                }
+                currentTape.recordOp(OP_END_MAP)
+            } catch (t: Throwable) {
+                currentTape.rollback(opMark, longMark, refMark)
+                throw t
+            }
+        }
         onValueWritten?.invoke()
     }
 
@@ -256,11 +476,31 @@ public class CborStreamWriter internal constructor(
         tagNumber: ULong,
         block: CborStreamWriter.() -> Unit,
     ) {
-        generator.writeTagBlocking(tagNumber.toLong())
-        var count = 0
-        CborStreamWriter(generator) { count++ }.block()
-        if (count != 1) {
-            throw CborException("CBOR tag($tagNumber) block must emit exactly 1 enclosed value, but emitted $count")
+        val currentTape = tape
+        if (currentTape == null) {
+            generator.writeTagBlocking(tagNumber.toLong())
+            var count = 0
+            CborStreamWriter(generator = generator, tape = null) { count++ }.block()
+            if (count != 1) {
+                throw CborException("CBOR tag($tagNumber) block must emit exactly 1 enclosed value, but emitted $count")
+            }
+        } else {
+            val opMark = currentTape.opLen
+            val longMark = currentTape.longLen
+            val refMark = currentTape.refLen
+            try {
+                currentTape.recordLong(OP_TAG, tagNumber.toLong())
+                var count = 0
+                CborStreamWriter(generator = generator, tape = currentTape) { count++ }.block()
+                if (count != 1) {
+                    throw CborException(
+                        "CBOR tag($tagNumber) block must emit exactly 1 enclosed value, but emitted $count",
+                    )
+                }
+            } catch (t: Throwable) {
+                currentTape.rollback(opMark, longMark, refMark)
+                throw t
+            }
         }
         onValueWritten?.invoke()
     }
@@ -285,35 +525,60 @@ public class CborStreamWriter internal constructor(
     /** Writes signed 8-bit integer [value]. */
     @Throws(CborException::class)
     public fun int(value: Byte) {
-        generator.writeIntBlocking(value.toInt())
+        val currentTape = tape
+        if (currentTape == null) {
+            generator.writeIntBlocking(value.toInt())
+        } else {
+            currentTape.recordLong(OP_INT, value.toLong())
+        }
         onValueWritten?.invoke()
     }
 
     /** Writes signed 16-bit integer [value]. */
     @Throws(CborException::class)
     public fun int(value: Short) {
-        generator.writeIntBlocking(value.toInt())
+        val currentTape = tape
+        if (currentTape == null) {
+            generator.writeIntBlocking(value.toInt())
+        } else {
+            currentTape.recordLong(OP_INT, value.toLong())
+        }
         onValueWritten?.invoke()
     }
 
     /** Writes signed 32-bit integer [value]. */
     @Throws(CborException::class)
     public fun int(value: Int) {
-        generator.writeIntBlocking(value)
+        val currentTape = tape
+        if (currentTape == null) {
+            generator.writeIntBlocking(value)
+        } else {
+            currentTape.recordLong(OP_INT, value.toLong())
+        }
         onValueWritten?.invoke()
     }
 
     /** Writes signed 64-bit integer [value]. */
     @Throws(CborException::class)
     public fun int(value: Long) {
-        generator.writeLongBlocking(value)
+        val currentTape = tape
+        if (currentTape == null) {
+            generator.writeLongBlocking(value)
+        } else {
+            currentTape.recordLong(OP_LONG, value)
+        }
         onValueWritten?.invoke()
     }
 
     /** Writes arbitrary-precision [value] as a basic integer or Tag `2` / Tag `3` bignum. */
     @Throws(CborException::class)
     public fun int(value: BigInteger) {
-        generator.writeBigIntegerBlocking(value)
+        val currentTape = tape
+        if (currentTape == null) {
+            generator.writeBigIntegerBlocking(value)
+        } else {
+            currentTape.recordRef(OP_BIG_INTEGER, value)
+        }
         onValueWritten?.invoke()
     }
 
@@ -321,7 +586,12 @@ public class CborStreamWriter internal constructor(
     @JvmSynthetic
     @Throws(CborException::class)
     public fun uint(value: UByte) {
-        generator.writeUnsignedLongBlocking(value.toLong())
+        val currentTape = tape
+        if (currentTape == null) {
+            generator.writeUnsignedLongBlocking(value.toLong())
+        } else {
+            currentTape.recordLong(OP_UNSIGNED_LONG, value.toLong())
+        }
         onValueWritten?.invoke()
     }
 
@@ -329,7 +599,12 @@ public class CborStreamWriter internal constructor(
     @JvmSynthetic
     @Throws(CborException::class)
     public fun uint(value: UShort) {
-        generator.writeUnsignedLongBlocking(value.toLong())
+        val currentTape = tape
+        if (currentTape == null) {
+            generator.writeUnsignedLongBlocking(value.toLong())
+        } else {
+            currentTape.recordLong(OP_UNSIGNED_LONG, value.toLong())
+        }
         onValueWritten?.invoke()
     }
 
@@ -337,7 +612,12 @@ public class CborStreamWriter internal constructor(
     @JvmSynthetic
     @Throws(CborException::class)
     public fun uint(value: UInt) {
-        generator.writeUnsignedLongBlocking(value.toLong())
+        val currentTape = tape
+        if (currentTape == null) {
+            generator.writeUnsignedLongBlocking(value.toLong())
+        } else {
+            currentTape.recordLong(OP_UNSIGNED_LONG, value.toLong())
+        }
         onValueWritten?.invoke()
     }
 
@@ -345,21 +625,36 @@ public class CborStreamWriter internal constructor(
     @JvmSynthetic
     @Throws(CborException::class)
     public fun uint(value: ULong) {
-        generator.writeUnsignedLongBlocking(value.toLong())
+        val currentTape = tape
+        if (currentTape == null) {
+            generator.writeUnsignedLongBlocking(value.toLong())
+        } else {
+            currentTape.recordLong(OP_UNSIGNED_LONG, value.toLong())
+        }
         onValueWritten?.invoke()
     }
 
     /** Writes raw unsigned 64-bit [unsignedBits] as a Major Type 0 unsigned integer (convenient for Java callers). */
     @Throws(CborException::class)
     public fun uintBits(unsignedBits: Long) {
-        generator.writeUnsignedLongBlocking(unsignedBits)
+        val currentTape = tape
+        if (currentTape == null) {
+            generator.writeUnsignedLongBlocking(unsignedBits)
+        } else {
+            currentTape.recordLong(OP_UNSIGNED_LONG, unsignedBits)
+        }
         onValueWritten?.invoke()
     }
 
     /** Writes UTF-8 text string [value]. */
     @Throws(CborException::class)
     public fun text(value: String) {
-        generator.writeTextStringBlocking(value)
+        val currentTape = tape
+        if (currentTape == null) {
+            generator.writeTextStringBlocking(value)
+        } else {
+            currentTape.recordRef(OP_TEXT, value)
+        }
         onValueWritten?.invoke()
     }
 
@@ -371,38 +666,59 @@ public class CborStreamWriter internal constructor(
         offset: Int = 0,
         length: Int = value.size - offset,
     ) {
-        generator.writeByteStringBlocking(value, offset, length)
+        val currentTape = tape
+        if (currentTape == null) {
+            generator.writeByteStringBlocking(value, offset, length)
+        } else {
+            currentTape.recordBytes(value, offset, length)
+        }
         onValueWritten?.invoke()
     }
 
     /** Writes boolean simple value [value]. */
     @Throws(CborException::class)
     public fun bool(value: Boolean) {
-        generator.writeBooleanBlocking(value)
+        val currentTape = tape
+        if (currentTape == null) {
+            generator.writeBooleanBlocking(value)
+        } else {
+            currentTape.recordOp(if (value) OP_TRUE else OP_FALSE)
+        }
         onValueWritten?.invoke()
     }
 
     /** Writes CBOR `null` (`0xf6`). */
     @Throws(CborException::class)
     public fun nullValue() {
-        generator.writeNullBlocking()
+        val currentTape = tape
+        if (currentTape == null) {
+            generator.writeNullBlocking()
+        } else {
+            currentTape.recordOp(OP_NULL)
+        }
         onValueWritten?.invoke()
     }
 
     /** Writes CBOR `undefined` (`0xf7`). */
     @Throws(CborException::class)
     public fun undefinedValue() {
-        generator.writeUndefinedBlocking()
+        val currentTape = tape
+        if (currentTape == null) {
+            generator.writeUndefinedBlocking()
+        } else {
+            currentTape.recordOp(OP_UNDEFINED)
+        }
         onValueWritten?.invoke()
     }
 
     /** Writes 32-bit IEEE 754 floating-point [value] (narrowed to binary16 if lossless and enabled in [CborGenerator.config]). */
     @Throws(CborException::class)
     public fun float(value: Float) {
-        if (generator.config.narrowFloats) {
-            generator.writeFloatBlocking(value.toDouble())
-        } else {
+        val currentTape = tape
+        if (currentTape == null) {
             generator.writeFloat32Blocking(value)
+        } else {
+            currentTape.recordLong(OP_FLOAT32, value.toRawBits().toLong())
         }
         onValueWritten?.invoke()
     }
@@ -410,35 +726,60 @@ public class CborStreamWriter internal constructor(
     /** Writes 64-bit IEEE 754 floating-point [value] (narrowed if lossless and enabled in [CborGenerator.config]). */
     @Throws(CborException::class)
     public fun float(value: Double) {
-        generator.writeFloatBlocking(value)
+        val currentTape = tape
+        if (currentTape == null) {
+            generator.writeFloatBlocking(value)
+        } else {
+            currentTape.recordLong(OP_FLOAT, value.toRawBits())
+        }
         onValueWritten?.invoke()
     }
 
     /** Writes an explicit IEEE 754 half-precision (16-bit) floating-point [value]. */
     @Throws(CborException::class)
     public fun float16(value: Double) {
-        generator.writeFloat16Blocking(value)
+        val currentTape = tape
+        if (currentTape == null) {
+            generator.writeFloat16Blocking(value)
+        } else {
+            currentTape.recordLong(OP_FLOAT16, value.toRawBits())
+        }
         onValueWritten?.invoke()
     }
 
     /** Writes an explicit IEEE 754 single-precision (32-bit) floating-point [value]. */
     @Throws(CborException::class)
     public fun float32(value: Float) {
-        generator.writeFloat32Blocking(value)
+        val currentTape = tape
+        if (currentTape == null) {
+            generator.writeFloat32Blocking(value)
+        } else {
+            currentTape.recordLong(OP_FLOAT32, value.toRawBits().toLong())
+        }
         onValueWritten?.invoke()
     }
 
     /** Writes an explicit IEEE 754 double-precision (64-bit) floating-point [value]. */
     @Throws(CborException::class)
     public fun float64(value: Double) {
-        generator.writeFloat64Blocking(value)
+        val currentTape = tape
+        if (currentTape == null) {
+            generator.writeFloat64Blocking(value)
+        } else {
+            currentTape.recordLong(OP_FLOAT64, value.toRawBits())
+        }
         onValueWritten?.invoke()
     }
 
     /** Writes a pre-constructed [CborDataItem] onto the stream. */
     @Throws(CborException::class)
     public fun item(value: CborDataItem) {
-        generator.writeDataItemBlocking(value)
+        val currentTape = tape
+        if (currentTape == null) {
+            generator.writeDataItemBlocking(value)
+        } else {
+            currentTape.recordRef(OP_ITEM, value)
+        }
         onValueWritten?.invoke()
     }
 }
@@ -450,9 +791,11 @@ public class CborStreamWriter internal constructor(
 @CborDsl
 public class CborStreamMapWriter internal constructor(
     private val generator: CborGenerator,
+    private val tape: CborStagingTape? = null,
     private val onEntryWritten: (() -> Unit)? = null,
 ) {
-    private val valueWriter: CborStreamWriter = CborStreamWriter(generator)
+    private val valueWriter: CborStreamWriter =
+        CborStreamWriter(generator = generator, tape = tape, onValueWritten = null)
 
     /**
      * Creates a deferred nested array value for use on the right-hand side of `to` or inside [entry]
@@ -532,40 +875,62 @@ public class CborStreamMapWriter internal constructor(
         block: CborStreamWriter.() -> Unit,
     ): CborStreamNestedValue = CborStreamNestedValue { writer -> writer.tag(tagNumber = tagNumber, block = block) }
 
+    private inline fun writeEntryWithRollback(writePair: () -> Unit) {
+        val currentTape = tape
+        if (currentTape == null) {
+            writePair()
+        } else {
+            val opMark = currentTape.opLen
+            val longMark = currentTape.longLen
+            val refMark = currentTape.refLen
+            try {
+                writePair()
+            } catch (t: Throwable) {
+                currentTape.rollback(opMark, longMark, refMark)
+                throw t
+            }
+        }
+        onEntryWritten?.invoke()
+    }
+
     private inline fun writeEntryWithStringKey(
         key: String,
         writeValue: () -> Unit,
     ) {
-        generator.writeFieldNameBlocking(key)
-        writeValue()
-        onEntryWritten?.invoke()
+        writeEntryWithRollback {
+            valueWriter.text(key)
+            writeValue()
+        }
     }
 
     private inline fun writeEntryWithLongKey(
         key: Long,
         writeValue: () -> Unit,
     ) {
-        generator.writeFieldIdBlocking(key)
-        writeValue()
-        onEntryWritten?.invoke()
+        writeEntryWithRollback {
+            valueWriter.int(key)
+            writeValue()
+        }
     }
 
     private inline fun writeEntryWithUnsignedKey(
         key: ULong,
         writeValue: () -> Unit,
     ) {
-        generator.writeUnsignedLongBlocking(key.toLong())
-        writeValue()
-        onEntryWritten?.invoke()
+        writeEntryWithRollback {
+            valueWriter.uint(key)
+            writeValue()
+        }
     }
 
     private inline fun writeEntryWithItemKey(
         key: CborDataItem,
         writeValue: () -> Unit,
     ) {
-        generator.writeDataItemBlocking(key)
-        writeValue()
-        onEntryWritten?.invoke()
+        writeEntryWithRollback {
+            valueWriter.item(key)
+            writeValue()
+        }
     }
 
     // --- Explicit `entry(...)` overloads ---
@@ -576,13 +941,14 @@ public class CborStreamMapWriter internal constructor(
         key: String,
         valueBlock: CborStreamWriter.() -> Unit,
     ) {
-        generator.writeFieldNameBlocking(key)
-        var count = 0
-        CborStreamWriter(generator) { count++ }.valueBlock()
-        if (count != 1) {
-            throw CborException("CBOR map entry('$key') valueBlock must emit exactly 1 value, but emitted $count")
+        writeEntryWithRollback {
+            valueWriter.text(key)
+            var count = 0
+            CborStreamWriter(generator = generator, tape = tape) { count++ }.valueBlock()
+            if (count != 1) {
+                throw CborException("CBOR map entry('$key') valueBlock must emit exactly 1 value, but emitted $count")
+            }
         }
-        onEntryWritten?.invoke()
     }
 
     /** Writes a map entry with text [key] and [value] (mapping `null` to CBOR `null`). */
@@ -592,7 +958,7 @@ public class CborStreamMapWriter internal constructor(
         value: CborDataItem?,
     ): Unit =
         writeEntryWithStringKey(key) {
-            if (value == null) generator.writeNullBlocking() else generator.writeDataItemBlocking(value)
+            if (value == null) valueWriter.nullValue() else valueWriter.item(value)
         }
 
     /** Writes a map entry with text [key] and UTF-8 text [value]. */
@@ -600,42 +966,42 @@ public class CborStreamMapWriter internal constructor(
     public fun entry(
         key: String,
         value: String,
-    ): Unit = writeEntryWithStringKey(key) { generator.writeTextStringBlocking(value) }
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.text(value) }
 
     /** Writes a map entry with text [key] and signed 32-bit integer [value]. */
     @Throws(CborException::class)
     public fun entry(
         key: String,
         value: Int,
-    ): Unit = writeEntryWithStringKey(key) { generator.writeIntBlocking(value) }
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.int(value) }
 
     /** Writes a map entry with text [key] and signed 64-bit integer [value]. */
     @Throws(CborException::class)
     public fun entry(
         key: String,
         value: Long,
-    ): Unit = writeEntryWithStringKey(key) { generator.writeLongBlocking(value) }
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.int(value) }
 
     /** Writes a map entry with text [key] and boolean [value]. */
     @Throws(CborException::class)
     public fun entry(
         key: String,
         value: Boolean,
-    ): Unit = writeEntryWithStringKey(key) { generator.writeBooleanBlocking(value) }
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.bool(value) }
 
     /** Writes a map entry with text [key] and byte string [value]. */
     @Throws(CborException::class)
     public fun entry(
         key: String,
         value: ByteArray,
-    ): Unit = writeEntryWithStringKey(key) { generator.writeByteStringBlocking(value) }
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.bytes(value) }
 
     /** Writes a map entry with text [key] and floating-point [value]. */
     @Throws(CborException::class)
     public fun entry(
         key: String,
         value: Double,
-    ): Unit = writeEntryWithStringKey(key) { generator.writeFloatBlocking(value) }
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.float(value) }
 
     /** Writes a map entry with text [key] and deferred nested container/tag [nested]. */
     @Throws(CborException::class)
@@ -650,13 +1016,14 @@ public class CborStreamMapWriter internal constructor(
         key: Long,
         valueBlock: CborStreamWriter.() -> Unit,
     ) {
-        generator.writeFieldIdBlocking(key)
-        var count = 0
-        CborStreamWriter(generator) { count++ }.valueBlock()
-        if (count != 1) {
-            throw CborException("CBOR map entry($key) valueBlock must emit exactly 1 value, but emitted $count")
+        writeEntryWithRollback {
+            valueWriter.int(key)
+            var count = 0
+            CborStreamWriter(generator = generator, tape = tape) { count++ }.valueBlock()
+            if (count != 1) {
+                throw CborException("CBOR map entry($key) valueBlock must emit exactly 1 value, but emitted $count")
+            }
         }
-        onEntryWritten?.invoke()
     }
 
     /** Writes a map entry with signed 64-bit integer [key] and [value] (mapping `null` to CBOR `null`). */
@@ -666,7 +1033,7 @@ public class CborStreamMapWriter internal constructor(
         value: CborDataItem?,
     ): Unit =
         writeEntryWithLongKey(key) {
-            if (value == null) generator.writeNullBlocking() else generator.writeDataItemBlocking(value)
+            if (value == null) valueWriter.nullValue() else valueWriter.item(value)
         }
 
     /** Writes a map entry with signed 64-bit integer [key] and UTF-8 text [value]. */
@@ -674,28 +1041,28 @@ public class CborStreamMapWriter internal constructor(
     public fun entry(
         key: Long,
         value: String,
-    ): Unit = writeEntryWithLongKey(key) { generator.writeTextStringBlocking(value) }
+    ): Unit = writeEntryWithLongKey(key) { valueWriter.text(value) }
 
     /** Writes a map entry with signed 64-bit integer [key] and signed 64-bit integer [value]. */
     @Throws(CborException::class)
     public fun entry(
         key: Long,
         value: Long,
-    ): Unit = writeEntryWithLongKey(key) { generator.writeLongBlocking(value) }
+    ): Unit = writeEntryWithLongKey(key) { valueWriter.int(value) }
 
     /** Writes a map entry with signed 64-bit integer [key] and boolean [value]. */
     @Throws(CborException::class)
     public fun entry(
         key: Long,
         value: Boolean,
-    ): Unit = writeEntryWithLongKey(key) { generator.writeBooleanBlocking(value) }
+    ): Unit = writeEntryWithLongKey(key) { valueWriter.bool(value) }
 
     /** Writes a map entry with signed 64-bit integer [key] and byte string [value]. */
     @Throws(CborException::class)
     public fun entry(
         key: Long,
         value: ByteArray,
-    ): Unit = writeEntryWithLongKey(key) { generator.writeByteStringBlocking(value) }
+    ): Unit = writeEntryWithLongKey(key) { valueWriter.bytes(value) }
 
     /** Writes a map entry with signed 64-bit integer [key] and deferred nested container/tag [nested]. */
     @Throws(CborException::class)
@@ -710,13 +1077,14 @@ public class CborStreamMapWriter internal constructor(
         key: CborDataItem,
         valueBlock: CborStreamWriter.() -> Unit,
     ) {
-        generator.writeDataItemBlocking(key)
-        var count = 0
-        CborStreamWriter(generator) { count++ }.valueBlock()
-        if (count != 1) {
-            throw CborException("CBOR map entry($key) valueBlock must emit exactly 1 value, but emitted $count")
+        writeEntryWithRollback {
+            valueWriter.item(key)
+            var count = 0
+            CborStreamWriter(generator = generator, tape = tape) { count++ }.valueBlock()
+            if (count != 1) {
+                throw CborException("CBOR map entry($key) valueBlock must emit exactly 1 value, but emitted $count")
+            }
         }
-        onEntryWritten?.invoke()
     }
 
     /** Writes a map entry with [CborDataItem] [key] and [value] (mapping `null` to CBOR `null`). */
@@ -726,7 +1094,7 @@ public class CborStreamMapWriter internal constructor(
         value: CborDataItem?,
     ): Unit =
         writeEntryWithItemKey(key) {
-            if (value == null) generator.writeNullBlocking() else generator.writeDataItemBlocking(value)
+            if (value == null) valueWriter.nullValue() else valueWriter.item(value)
         }
 
     // --- `String.to(...)` infix operators ---
@@ -767,18 +1135,18 @@ public class CborStreamMapWriter internal constructor(
     @JvmSynthetic
     @Throws(CborException::class)
     public infix fun String.to(value: UInt): Unit =
-        writeEntryWithStringKey(this) { generator.writeUnsignedLongBlocking(value.toLong()) }
+        writeEntryWithStringKey(this) { valueWriter.uint(value) }
 
     /** Streams a map entry with this text key and unsigned 64-bit integer [value]. */
     @JvmSynthetic
     @Throws(CborException::class)
     public infix fun String.to(value: ULong): Unit =
-        writeEntryWithStringKey(this) { generator.writeUnsignedLongBlocking(value.toLong()) }
+        writeEntryWithStringKey(this) { valueWriter.uint(value) }
 
     /** Streams a map entry with this text key and arbitrary-precision integer [value]. */
     @Throws(CborException::class)
     public infix fun String.to(value: BigInteger): Unit =
-        writeEntryWithStringKey(this) { generator.writeBigIntegerBlocking(value) }
+        writeEntryWithStringKey(this) { valueWriter.int(value) }
 
     /** Streams a map entry with this text key and 32-bit floating-point [value]. */
     @Throws(CborException::class)
@@ -855,13 +1223,13 @@ public class CborStreamMapWriter internal constructor(
     @JvmSynthetic
     @Throws(CborException::class)
     public infix fun UInt.to(value: String): Unit =
-        writeEntryWithUnsignedKey(this.toULong()) { generator.writeTextStringBlocking(value) }
+        writeEntryWithUnsignedKey(this.toULong()) { valueWriter.text(value) }
 
     /** Streams a map entry with this unsigned 32-bit integer key and unsigned 64-bit integer [value]. */
     @JvmSynthetic
     @Throws(CborException::class)
     public infix fun UInt.to(value: ULong): Unit =
-        writeEntryWithUnsignedKey(this.toULong()) { generator.writeUnsignedLongBlocking(value.toLong()) }
+        writeEntryWithUnsignedKey(this.toULong()) { valueWriter.uint(value) }
 
     /** Streams a map entry with this unsigned 32-bit integer key and deferred nested [nested] container/tag. */
     @JvmSynthetic
@@ -873,13 +1241,13 @@ public class CborStreamMapWriter internal constructor(
     @JvmSynthetic
     @Throws(CborException::class)
     public infix fun ULong.to(value: String): Unit =
-        writeEntryWithUnsignedKey(this) { generator.writeTextStringBlocking(value) }
+        writeEntryWithUnsignedKey(this) { valueWriter.text(value) }
 
     /** Streams a map entry with this unsigned 64-bit integer key and unsigned 64-bit integer [value]. */
     @JvmSynthetic
     @Throws(CborException::class)
     public infix fun ULong.to(value: ULong): Unit =
-        writeEntryWithUnsignedKey(this) { generator.writeUnsignedLongBlocking(value.toLong()) }
+        writeEntryWithUnsignedKey(this) { valueWriter.uint(value) }
 
     /** Streams a map entry with this unsigned 64-bit integer key and deferred nested [nested] container/tag. */
     @JvmSynthetic
