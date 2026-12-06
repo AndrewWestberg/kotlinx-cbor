@@ -123,6 +123,55 @@ public class CborMapBuilder private constructor(
     )
 
     private val deferredToPairs: ArrayList<Pair<CborDataItem, CborDataItem>> = ArrayList()
+    private var prunedContainers: MutableSet<CborDataItem>? = null
+
+    private fun removeLastDeferredPairMatch(
+        key: CborDataItem,
+        value: CborDataItem,
+    ): Boolean {
+        val idx = deferredToPairs.indexOfLast { it.first === key && it.second === value }
+        if (idx >= 0) {
+            deferredToPairs.removeAt(idx)
+            return true
+        }
+        return false
+    }
+
+    private fun pruneNestedDeferredPairs(root: CborDataItem) {
+        if (deferredToPairs.isEmpty()) return
+        if (root !is CborMap && root !is CborArray) return
+        val seen =
+            prunedContainers
+                ?: Collections.newSetFromMap(IdentityHashMap<CborDataItem, Boolean>()).also {
+                    prunedContainers = it
+                }
+        if (!seen.add(root)) return
+        val stack = ArrayDeque<CborDataItem>()
+        stack.addLast(root)
+        while (stack.isNotEmpty() && deferredToPairs.isNotEmpty()) {
+            when (val current = stack.removeLast()) {
+                is CborMap -> {
+                    for ((entryKey, entryValue) in current.entryPairs) {
+                        removeLastDeferredPairMatch(entryKey, entryValue)
+                        if ((entryValue is CborMap || entryValue is CborArray) && seen.add(entryValue)) {
+                            stack.addLast(entryValue)
+                        }
+                        if ((entryKey is CborMap || entryKey is CborArray) && seen.add(entryKey)) {
+                            stack.addLast(entryKey)
+                        }
+                    }
+                }
+                is CborArray -> {
+                    for (element in current) {
+                        if ((element is CborMap || element is CborArray) && seen.add(element)) {
+                            stack.addLast(element)
+                        }
+                    }
+                }
+                else -> {}
+            }
+        }
+    }
 
     private fun flushDeferredToPairs() {
         if (deferredToPairs.isEmpty()) return
@@ -141,7 +190,11 @@ public class CborMapBuilder private constructor(
         key: CborDataItem,
         value: CborDataItem,
     ): CborDataItem? {
-        flushDeferredToPairs()
+        if (deferredToPairs.isNotEmpty()) {
+            pruneNestedDeferredPairs(key)
+            pruneNestedDeferredPairs(value)
+            flushDeferredToPairs()
+        }
         return if (canonicalStager != null) {
             canonicalStager.put(key, value)
         } else {
@@ -153,6 +206,10 @@ public class CborMapBuilder private constructor(
         key: CborDataItem,
         value: CborDataItem,
     ): Pair<CborDataItem, CborDataItem> {
+        if (deferredToPairs.isNotEmpty()) {
+            pruneNestedDeferredPairs(key)
+            pruneNestedDeferredPairs(value)
+        }
         val pair = Pair(key, value)
         deferredToPairs.add(pair)
         return pair
@@ -184,10 +241,17 @@ public class CborMapBuilder private constructor(
             val idx = deferredToPairs.indexOfLast { it === entry }
             if (idx >= 0) {
                 deferredToPairs.removeAt(idx)
+            } else {
+                pruneNestedDeferredPairs(entry.first)
+                pruneNestedDeferredPairs(entry.second)
             }
             flushDeferredToPairs()
         }
-        stage(entry.first, entry.second)
+        if (canonicalStager != null) {
+            canonicalStager.put(entry.first, entry.second)
+        } else {
+            items!!.put(entry.first, entry.second)
+        }
     }
 
     /**
@@ -198,9 +262,15 @@ public class CborMapBuilder private constructor(
     public fun putAll(entries: Iterable<Pair<CborDataItem, CborDataItem>>) {
         val materialized = entries as? Collection<Pair<CborDataItem, CborDataItem>> ?: entries.toList()
         if (deferredToPairs.isNotEmpty()) {
-            val consumed = Collections.newSetFromMap(IdentityHashMap<Pair<CborDataItem, CborDataItem>, Boolean>())
-            consumed.addAll(materialized)
-            deferredToPairs.removeAll { consumed.contains(it) }
+            for (entry in materialized) {
+                val idx = deferredToPairs.indexOfLast { it === entry }
+                if (idx >= 0) {
+                    deferredToPairs.removeAt(idx)
+                } else {
+                    pruneNestedDeferredPairs(entry.first)
+                    pruneNestedDeferredPairs(entry.second)
+                }
+            }
             flushDeferredToPairs()
         }
         if (canonicalStager != null) {
@@ -220,8 +290,11 @@ public class CborMapBuilder private constructor(
      */
     public fun putAll(map: Map<out CborDataItem, CborDataItem>) {
         if (deferredToPairs.isNotEmpty()) {
-            deferredToPairs.removeAll { p ->
-                map.entries.any { e -> e.key === p.first && e.value === p.second }
+            for ((entryKey, entryValue) in map.entries) {
+                if (!removeLastDeferredPairMatch(entryKey, entryValue)) {
+                    pruneNestedDeferredPairs(entryKey)
+                    pruneNestedDeferredPairs(entryValue)
+                }
             }
             flushDeferredToPairs()
         }
