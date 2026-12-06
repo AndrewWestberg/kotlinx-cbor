@@ -170,6 +170,17 @@ internal suspend fun assertRejectedAcrossBufferAndStreaming(
     }
     assertEquals(2, lazyBb.position(), "ByteBuffer position mutated on decodeLazyFull '$label'")
 
+    val directLazyBb =
+        ByteBuffer.allocateDirect(sliceBacking.size).apply {
+            put(sliceBacking)
+            position(2)
+            limit(2 + bytes.size)
+        }
+    assertFailsWith<CborException>("Expected Cbor.decodeLazyFull(direct ByteBuffer) rejection for '$label'") {
+        Cbor.decodeLazyFull(directLazyBb, config)
+    }
+    assertEquals(2, directLazyBb.position(), "Direct ByteBuffer position mutated on decodeLazyFull '$label'")
+
     val channel = CborChannel(maxOf(bytes.size, 1).toLong(), decoderConfig = config)
     channel.write(LongByteBuffer.wrap(bytes))
     channel.close()
@@ -184,8 +195,20 @@ internal suspend fun assertRejectedAcrossBufferAndStreaming(
         CborParser(pipe, config).use { it.readDataItemFull() }
     }
 
+    val fullTrackingConfig =
+        if (config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.REJECT &&
+            config.mapKeyTracking != MapKeyTracking.FULL
+        ) {
+            config.copy(mapKeyTracking = MapKeyTracking.FULL)
+        } else {
+            config
+        }
+
     assertFailsWith<CborException>("Expected CborParser.fromBytes.readDataItemFullBlocking rejection for '$label'") {
         CborParser.fromBytes(bytes, config).use { it.readDataItemFullBlocking() }
+    }
+    assertFailsWith<CborException>("Expected FULL CborParser.fromBytes.readDataItemFullBlocking rejection for '$label'") {
+        CborParser.fromBytes(bytes, fullTrackingConfig).use { it.readDataItemFullBlocking() }
     }
 
     if (checkTokenStream && bytes.isNotEmpty()) {
@@ -198,6 +221,13 @@ internal suspend fun assertRejectedAcrossBufferAndStreaming(
                         CborTokenType.TEXT_STRING -> parser.readTextBlocking()
                         else -> Unit
                     }
+                }
+            }
+        }
+        assertFailsWith<CborException>("Expected FULL CborParser lazy token stream rejection for '$label'") {
+            CborParser.fromBytes(bytes, fullTrackingConfig).use { parser ->
+                while (parser.nextTokenBlocking() != null) {
+                    // Intentionally skip string payloads lazily via nextTokenBlocking()
                 }
             }
         }
@@ -368,9 +398,16 @@ internal object Rfc8949TestVectors {
             "a1",
             "a100",
             "a101",
+            "a16161",
+            "a162c3bc",
+            "a142cafe",
+            "a1c06a323032362d30312d3031",
+            "a1d7420102",
+            "a161618201",
             "a20102",
             "a2010203",
             "a2000000",
+            "a26161016162",
             "c0",
             "c2",
             "5f4100",
@@ -380,7 +417,9 @@ internal object Rfc8949TestVectors {
             "9f01",
             "9f0102",
             "bf",
+            "bf6161",
             "bf616101",
+            "bf6161016162",
             "bf01020102",
             "819f",
             "9f8000",
