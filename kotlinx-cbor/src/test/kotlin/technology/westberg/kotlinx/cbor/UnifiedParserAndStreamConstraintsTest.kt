@@ -16,6 +16,7 @@ import technology.westberg.kotlinx.cbor.model.decodeEmbeddedCbor
 import technology.westberg.kotlinx.cbor.model.validateContainerSlice
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -1111,12 +1112,244 @@ class UnifiedParserAndStreamConstraintsTest {
                 CborEmbedded.decode(streamedOuter[0], depth4Cfg)
             }
 
-            // CborChannel.read(tag) accounts for synthetic outer tag depth
-            val taggedCh = CborChannel(64, decoderConfig = depth1Cfg)
-            taggedCh.write(LongByteBuffer.wrap("80".hexToByteArray()))
-            taggedCh.close()
+            // CborChannel.read(tag), readFull(tag), tryReadOrThrowIncomplete, and asTokenFlow single-count outer tags
+            val depth3Cfg = CborDecoderConfig(streamConstraints = CborStreamConstraints(maxNestingDepth = 3))
+            val tag42 = CborTag(42uL)
+            val twoOuterTags = CborTag(42uL, tag = CborTag(43uL))
+
+            for (payloadHex in listOf("80", "a0", "c001", "5f4101ff", "7f6161ff")) {
+                val payloadBytes = payloadHex.hexToByteArray()
+
+                // Fails at maxNestingDepth = 1 (outer tag = 1, inner container/tag/chunked-string = 2)
+                val failReadCh = CborChannel(64, decoderConfig = depth1Cfg)
+                failReadCh.write(LongByteBuffer.wrap(payloadBytes))
+                failReadCh.close()
+                assertFailsWith<CborException>("Expected read(tag) on $payloadHex to fail at depth 1") {
+                    failReadCh.read(tag = tag42)
+                }
+
+                val failReadFullCh = CborChannel(8, decoderConfig = depth1Cfg)
+                kotlinx.coroutines.supervisorScope {
+                    val blockedWriter =
+                        async {
+                            failReadFullCh.write(LongByteBuffer.wrap(payloadBytes + ByteArray(32) { 0x01 }))
+                        }
+                    assertFailsWith<CborException>("Expected readFull(tag) on $payloadHex to fail and abort at depth 1") {
+                        failReadFullCh.readFull(tag = tag42)
+                    }
+                    assertTrue(failReadFullCh.bytePipe.isAborted)
+                    assertFailsWith<CborException> {
+                        blockedWriter.await()
+                    }
+                }
+
+                assertFailsWith<CborException>("Expected tryReadOrThrowIncomplete on $payloadHex to fail at depth 1") {
+                    CborSliceParsers.tryReadOrThrowIncomplete(
+                        segment = MemorySegment.ofArray(payloadBytes),
+                        baseOffset = 0L,
+                        config = depth1Cfg,
+                        pendingTag = tag42,
+                        onIncomplete = { error("Unexpected incomplete input") },
+                    )
+                }
+
+                // Succeeds at exact maxNestingDepth = 2 without aborting the channel
+                val okReadCh = CborChannel(64, decoderConfig = depth2Cfg)
+                okReadCh.write(LongByteBuffer.wrap(payloadBytes))
+                okReadCh.close()
+                val readItem = okReadCh.read(tag = tag42)
+                assertTrue(CborTag.hasOutermostTag(readItem, 42L))
+
+                val okReadFullCh = CborChannel(64, decoderConfig = depth2Cfg)
+                okReadFullCh.write(LongByteBuffer.wrap(payloadBytes))
+                okReadFullCh.close()
+                val readFullItem = okReadFullCh.readFull(tag = tag42)
+                assertFalse(okReadFullCh.bytePipe.isAborted)
+                assertEquals(readItem, readFullItem)
+
+                val sliceRes =
+                    CborSliceParsers.tryReadOrThrowIncomplete(
+                        segment = MemorySegment.ofArray(payloadBytes),
+                        baseOffset = 0L,
+                        config = depth2Cfg,
+                        pendingTag = tag42,
+                        onIncomplete = { error("Unexpected incomplete input") },
+                    )
+                assertEquals(payloadBytes.size.toLong(), sliceRes.bytesConsumed)
+                assertEquals(readItem, sliceRes.item)
+            }
+
+            // Chained outer tags: 43(42(1)) has depth 2; 43(42([])) has depth 3
+            val scalar01 = "01".hexToByteArray()
             assertFailsWith<CborException> {
-                taggedCh.read(tag = CborTag(42uL))
+                CborSliceParsers.tryReadOrThrowIncomplete(
+                    segment = MemorySegment.ofArray(scalar01),
+                    baseOffset = 0L,
+                    config = depth1Cfg,
+                    pendingTag = twoOuterTags,
+                    onIncomplete = { error("Unexpected incomplete") },
+                )
+            }
+            val twoTagScalar =
+                CborSliceParsers.tryReadOrThrowIncomplete(
+                    segment = MemorySegment.ofArray(scalar01),
+                    baseOffset = 0L,
+                    config = depth2Cfg,
+                    pendingTag = twoOuterTags,
+                    onIncomplete = { error("Unexpected incomplete") },
+                )
+            assertEquals(listOf(43L, 42L), CborTag.allTags(twoTagScalar.item))
+
+            val emptyArrBytes = "80".hexToByteArray()
+            val failTwoTagCh = CborChannel(64, decoderConfig = depth2Cfg)
+            failTwoTagCh.write(LongByteBuffer.wrap(emptyArrBytes))
+            failTwoTagCh.close()
+            assertFailsWith<CborException> {
+                failTwoTagCh.readFull(tag = twoOuterTags)
+            }
+            val okTwoTagCh = CborChannel(64, decoderConfig = depth3Cfg)
+            okTwoTagCh.write(LongByteBuffer.wrap(emptyArrBytes))
+            okTwoTagCh.close()
+            val okTwoTagArr = okTwoTagCh.readFull(tag = twoOuterTags)
+            assertFalse(okTwoTagCh.bytePipe.isAborted)
+            assertEquals(listOf(43L, 42L), CborTag.allTags(okTwoTagArr))
+
+            // Pre-consumed wire tag via parser().nextToken() + read(tag) chains tags and enforces exact depth
+            val preConsumedFailScalar = CborChannel(64, decoderConfig = depth1Cfg)
+            preConsumedFailScalar.write(LongByteBuffer.wrap("c001".hexToByteArray()))
+            preConsumedFailScalar.close()
+            assertEquals(CborTokenType.TAG, preConsumedFailScalar.parser().nextToken())
+            assertFailsWith<CborException> {
+                preConsumedFailScalar.read(tag = tag42)
+            }
+
+            val preConsumedOkScalar = CborChannel(64, decoderConfig = depth2Cfg)
+            preConsumedOkScalar.write(LongByteBuffer.wrap("c001".hexToByteArray()))
+            preConsumedOkScalar.close()
+            assertEquals(CborTokenType.TAG, preConsumedOkScalar.parser().nextToken())
+            val chainedScalar = preConsumedOkScalar.read(tag = tag42)
+            assertEquals(listOf(42L, 0L), CborTag.allTags(chainedScalar))
+
+            val preConsumedFailArr = CborChannel(64, decoderConfig = depth2Cfg)
+            preConsumedFailArr.write(LongByteBuffer.wrap("c080".hexToByteArray()))
+            preConsumedFailArr.close()
+            assertEquals(CborTokenType.TAG, preConsumedFailArr.parser().nextToken())
+            assertFailsWith<CborException> {
+                preConsumedFailArr.read(tag = tag42)
+            }
+
+            val preConsumedOkArr = CborChannel(64, decoderConfig = depth3Cfg)
+            preConsumedOkArr.write(LongByteBuffer.wrap("c080".hexToByteArray()))
+            preConsumedOkArr.close()
+            assertEquals(CborTokenType.TAG, preConsumedOkArr.parser().nextToken())
+            val chainedArr = preConsumedOkArr.read(tag = tag42)
+            assertEquals(listOf(42L, 0L), CborTag.allTags(chainedArr))
+
+            CborParser.fromBytes("c080".hexToByteArray(), depth3Cfg).use { sp ->
+                assertEquals(CborTokenType.TAG, sp.nextTokenBlocking())
+                val sliceChained = sp.readNextItemSlice(initialTag = tag42, allowRootEof = false)!!
+                assertEquals(listOf(42L, 0L), CborTag.allTags(sliceChained))
+            }
+
+            // Outer-tagged container propagating parsedDepth into nested Tag 24 CborEmbedded:
+            // 42([ 24(h'8180') ]) -> tag 42 (1) + outer array (2) + tag 24 (3) + inner array (4) + inner empty array (5)
+            val untaggedOuterEmbedded = "81d818428180".hexToByteArray()
+            val embCh4 = CborChannel(64, decoderConfig = depth4Cfg)
+            embCh4.write(LongByteBuffer.wrap(untaggedOuterEmbedded))
+            embCh4.close()
+            val embOuter4 = embCh4.readFull(tag = tag42) as CborArray
+            assertFailsWith<CborException> {
+                CborEmbedded.decode(embOuter4[0], depth4Cfg)
+            }
+
+            val embCh5 = CborChannel(64, decoderConfig = depth5Cfg)
+            embCh5.write(LongByteBuffer.wrap(untaggedOuterEmbedded))
+            embCh5.close()
+            val embOuter5 = embCh5.readFull(tag = tag42) as CborArray
+            assertEquals(CborArray(mutableListOf(CborArray())), CborEmbedded.decode(embOuter5[0], depth5Cfg))
+
+            val sliceEmb5 =
+                CborSliceParsers.tryReadOrThrowIncomplete(
+                    segment = MemorySegment.ofArray(untaggedOuterEmbedded),
+                    baseOffset = 0L,
+                    config = depth5Cfg,
+                    pendingTag = tag42,
+                    onIncomplete = { error("Unexpected incomplete") },
+                ).item as CborArray
+            assertEquals(CborArray(mutableListOf(CborArray())), CborEmbedded.decode(sliceEmb5[0], depth5Cfg))
+
+            // CborChannel.asTokenFlow enforces maxNestingDepth across containers, tags, and chunked strings
+            val depth1ValidFlows =
+                mapOf(
+                    "80" to listOf(CborTokenType.START_ARRAY, CborTokenType.END_ARRAY),
+                    "a0" to listOf(CborTokenType.START_MAP, CborTokenType.END_MAP),
+                    "c001" to listOf(CborTokenType.TAG, CborTokenType.UNSIGNED_INTEGER),
+                    "5f4101ff" to
+                        listOf(
+                            CborTokenType.START_INDEFINITE_BYTE_STRING,
+                            CborTokenType.BYTE_STRING,
+                            CborTokenType.END_INDEFINITE_BYTE_STRING,
+                        ),
+                    "7f6161ff" to
+                        listOf(
+                            CborTokenType.START_INDEFINITE_TEXT_STRING,
+                            CborTokenType.TEXT_STRING,
+                            CborTokenType.END_INDEFINITE_TEXT_STRING,
+                        ),
+                )
+            for ((hex, expectedTokens) in depth1ValidFlows) {
+                val flowCh = CborChannel(64, decoderConfig = depth1Cfg)
+                flowCh.write(LongByteBuffer.wrap(hex.hexToByteArray()))
+                flowCh.close()
+                assertEquals(expectedTokens, flowCh.asTokenFlow().toList(), "Expected valid depth-1 token flow for $hex")
+            }
+
+            val depth2OnlyFlows =
+                mapOf(
+                    "8180" to
+                        listOf(
+                            CborTokenType.START_ARRAY,
+                            CborTokenType.START_ARRAY,
+                            CborTokenType.END_ARRAY,
+                            CborTokenType.END_ARRAY,
+                        ),
+                    "a101a0" to
+                        listOf(
+                            CborTokenType.START_MAP,
+                            CborTokenType.UNSIGNED_INTEGER,
+                            CborTokenType.START_MAP,
+                            CborTokenType.END_MAP,
+                            CborTokenType.END_MAP,
+                        ),
+                    "c0c101" to listOf(CborTokenType.TAG, CborTokenType.TAG, CborTokenType.UNSIGNED_INTEGER),
+                    "c080" to listOf(CborTokenType.TAG, CborTokenType.START_ARRAY, CborTokenType.END_ARRAY),
+                    "c05f4101ff" to
+                        listOf(
+                            CborTokenType.TAG,
+                            CborTokenType.START_INDEFINITE_BYTE_STRING,
+                            CborTokenType.BYTE_STRING,
+                            CborTokenType.END_INDEFINITE_BYTE_STRING,
+                        ),
+                    "c07f6161ff" to
+                        listOf(
+                            CborTokenType.TAG,
+                            CborTokenType.START_INDEFINITE_TEXT_STRING,
+                            CborTokenType.TEXT_STRING,
+                            CborTokenType.END_INDEFINITE_TEXT_STRING,
+                        ),
+                )
+            for ((hex, expectedTokens) in depth2OnlyFlows) {
+                val failFlowCh = CborChannel(64, decoderConfig = depth1Cfg)
+                failFlowCh.write(LongByteBuffer.wrap(hex.hexToByteArray()))
+                failFlowCh.close()
+                assertFailsWith<CborException>("Expected asTokenFlow on $hex to fail at depth 1") {
+                    failFlowCh.asTokenFlow().toList()
+                }
+
+                val okFlowCh = CborChannel(64, decoderConfig = depth2Cfg)
+                okFlowCh.write(LongByteBuffer.wrap(hex.hexToByteArray()))
+                okFlowCh.close()
+                assertEquals(expectedTokens, okFlowCh.asTokenFlow().toList(), "Expected valid depth-2 token flow for $hex")
             }
         }
     }
