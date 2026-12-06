@@ -621,11 +621,6 @@ subprojects {
             reportFile.set(layout.buildDirectory.file("reports/samples/runSamples.txt"))
         }
 
-    tasks.named("test") {
-        dependsOn(runSamples)
-        dependsOn(verifyReadmeSamples)
-    }
-
     tasks.named("check") {
         dependsOn(runSamples)
         dependsOn(verifyReadmeSamples)

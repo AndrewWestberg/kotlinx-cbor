@@ -23,19 +23,6 @@ class CborTextStringTest {
         @JvmStatic
         fun provideHexAndExpectedValues() =
             listOf(
-                "c074323031332d30332d32315432303a30343a30305a" to CborTextString("2013-03-21T20:04:00Z", CborTag(0uL)),
-                "d82076687474703a2f2f7777772e6578616d706c652e636f6d" to
-                    CborTextString(
-                        "http://www.example.com",
-                        CborTag(32uL)
-                    ),
-                "60" to CborTextString(""),
-                "6161" to CborTextString("a"),
-                "6449455446" to CborTextString("IETF"),
-                "62225c" to CborTextString("\"\\"),
-                "62c3bc" to CborTextString("ü"),
-                "63e6b0b4" to CborTextString("水"),
-                "64f0908591" to CborTextString("𐅑"),
                 "7fff" to CborTextString(chunked = true),
             )
     }

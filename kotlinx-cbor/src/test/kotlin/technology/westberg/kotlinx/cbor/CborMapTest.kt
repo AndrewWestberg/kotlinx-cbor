@@ -22,73 +22,25 @@ class CborMapTest {
         @JvmStatic
         fun provideHexAndExpectedValues() =
             listOf(
-                "a0" to CborMap(),
-                "a201020304" to
+                "bfff" to CborMap(chunked = true),
+                "d8aaa10102" to
                     CborMap(
-                        mutableMapOf(
-                            CborInteger(1) to CborInteger(2),
-                            CborInteger(3) to CborInteger(4),
-                        )
+                        mutableMapOf(CborInteger(1) to CborInteger(2)),
+                        tag = CborTag(0xaauL),
                     ),
-                "a201020304" to
+                "a202030405" to
                     cborMap(canonical = true) {
-                        add(CborInteger(3) to CborInteger(4))
-                        add(CborInteger(1) to CborInteger(2))
+                        add(CborInteger(4) to CborInteger(5))
+                        add(CborInteger(2) to CborInteger(3))
                     },
-                "a26161016162820203" to
-                    CborMap(
-                        mutableMapOf(
-                            CborTextString("a") to CborInteger(1),
-                            CborTextString("b") to
-                                CborArray(
-                                    mutableListOf(
-                                        CborInteger(2),
-                                        CborInteger(3),
-                                    )
-                                )
-                        ),
-                    ),
-                "a56161614161626142616361436164614461656145" to
-                    CborMap(
-                        mutableMapOf(
-                            CborTextString("a") to CborTextString("A"),
-                            CborTextString("b") to CborTextString("B"),
-                            CborTextString("c") to CborTextString("C"),
-                            CborTextString("d") to CborTextString("D"),
-                            CborTextString("e") to CborTextString("E"),
-                        )
-                    ),
-                "bf61610161629f0203ffff" to
-                    CborMap(
-                        mutableMapOf(
-                            CborTextString("a") to CborInteger(1),
-                            CborTextString("b") to
-                                CborArray(
-                                    mutableListOf(
-                                        CborInteger(2),
-                                        CborInteger(3),
-                                    ),
-                                    chunked = true
-                                )
-                        ),
-                        chunked = true
-                    ),
-                "bf6346756ef563416d7421ff" to
-                    CborMap(
-                        mutableMapOf(
-                            CborTextString("Fun") to CborSimpleValue.TRUE,
-                            CborTextString("Amt") to CborInteger(-2),
-                        ),
-                        chunked = true
-                    ),
-                "bf6346756ef563416d7421ff" to
+                "bf617801617902ff" to
                     CborMap(
                         chunked = true,
                         chunkWriterFlow =
                             flow {
-                                emit(CborTextString("Fun") to CborSimpleValue.TRUE)
-                                emit(CborTextString("Amt") to CborInteger(-2))
-                            }
+                                emit(CborTextString("x") to CborInteger(1))
+                                emit(CborTextString("y") to CborInteger(2))
+                            },
                     ),
             )
     }

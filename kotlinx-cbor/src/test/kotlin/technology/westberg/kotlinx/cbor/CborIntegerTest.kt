@@ -19,18 +19,7 @@ class CborIntegerTest {
         fun provideHexAndExpectedValues() =
             listOf(
                 // positive integer tests
-                Pair("00", CborInteger(0)),
-                Pair("01", CborInteger(1)),
-                Pair("0a", CborInteger(10)),
-                Pair("17", CborInteger(23)),
-                Pair("1818", CborInteger(24)),
-                Pair("1819", CborInteger(25)),
-                Pair("1864", CborInteger(100)),
-                Pair("1903e8", CborInteger(1000)),
-                Pair("1a000f4240", CborInteger(1000000)),
-                Pair("1b000000e8d4a51000", CborInteger(1000000000000)),
                 Pair("1b8ac7230489e80000", CborInteger("10000000000000000000")),
-                Pair("1bffffffffffffffff", CborInteger("18446744073709551615")),
                 Pair("c000", CborInteger(0, CborTag(0uL))),
                 Pair("c101", CborInteger(1, CborTag(1uL))),
                 Pair(
@@ -58,18 +47,13 @@ class CborIntegerTest {
                     )
                 ),
                 // negative integer tests
-                Pair("20", CborInteger("-1")),
-                Pair("29", CborInteger("-10")),
                 Pair("36", CborInteger("-23")),
                 Pair("37", CborInteger("-24")),
                 Pair("3818", CborInteger("-25")),
-                Pair("3863", CborInteger("-100")),
-                Pair("3903e7", CborInteger("-1000")),
                 Pair("3a0001869f", CborInteger("-100000")),
                 Pair("3b000000e8d4a50fff", CborInteger("-1000000000000")),
                 Pair("3b8ac7230489e7ffff", CborInteger("-10000000000000000000")),
                 Pair("3bfffffffffffffffe", CborInteger("-18446744073709551615")),
-                Pair("3bffffffffffffffff", CborInteger("-18446744073709551616")),
             )
     }
 

@@ -22,7 +22,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
 import java.io.File
 import java.io.OutputStream
 import java.lang.foreign.Arena
@@ -641,78 +640,5 @@ class CborGeneratorBytecodeAndStreamingTest {
             }
         }
         return entries
-    }
-
-    private data class MethodSizeInfo(
-        val name: String,
-        val descriptor: String,
-        val codeLength: Int,
-    )
-
-    private fun parseClassMethodCodeLengths(bytes: ByteArray): List<MethodSizeInfo> {
-        val dis = DataInputStream(bytes.inputStream())
-        check(dis.readInt() == 0xCAFEBABE.toInt()) { "Invalid class magic" }
-        dis.readUnsignedShort() // minor
-        dis.readUnsignedShort() // major
-        val cpCount = dis.readUnsignedShort()
-        val utf8Pool = arrayOfNulls<String>(cpCount)
-        var i = 1
-        while (i < cpCount) {
-            when (val tag = dis.readUnsignedByte()) {
-                1 -> utf8Pool[i] = dis.readUTF()
-                3, 4 -> dis.skipBytes(4)
-                5, 6 -> {
-                    dis.skipBytes(8)
-                    i++
-                }
-                7, 8, 16, 19, 20 -> dis.skipBytes(2)
-                9, 10, 11, 12, 17, 18 -> dis.skipBytes(4)
-                15 -> dis.skipBytes(3)
-                else -> error("Unknown constant pool tag: $tag")
-            }
-            i++
-        }
-        dis.skipBytes(6) // access_flags, this_class, super_class
-        val interfacesCount = dis.readUnsignedShort()
-        dis.skipBytes(interfacesCount * 2)
-        val fieldsCount = dis.readUnsignedShort()
-        repeat(fieldsCount) {
-            dis.skipBytes(6)
-            val attrCount = dis.readUnsignedShort()
-            repeat(attrCount) {
-                dis.skipBytes(2)
-                val attrLen = dis.readInt()
-                dis.skipBytes(attrLen)
-            }
-        }
-        val methodsCount = dis.readUnsignedShort()
-        val result = ArrayList<MethodSizeInfo>(methodsCount)
-        repeat(methodsCount) {
-            dis.readUnsignedShort() // access_flags
-            val nameIdx = dis.readUnsignedShort()
-            val descIdx = dis.readUnsignedShort()
-            val attrCount = dis.readUnsignedShort()
-            var codeLen = 0
-            repeat(attrCount) {
-                val attrNameIdx = dis.readUnsignedShort()
-                val attrLen = dis.readInt()
-                if (utf8Pool[attrNameIdx] == "Code") {
-                    dis.readUnsignedShort() // max_stack
-                    dis.readUnsignedShort() // max_locals
-                    codeLen = dis.readInt()
-                    dis.skipBytes(attrLen - 8)
-                } else {
-                    dis.skipBytes(attrLen)
-                }
-            }
-            result.add(
-                MethodSizeInfo(
-                    name = utf8Pool[nameIdx] ?: "",
-                    descriptor = utf8Pool[descIdx] ?: "",
-                    codeLength = codeLen,
-                ),
-            )
-        }
-        return result
     }
 }

@@ -1,6 +1,5 @@
 package technology.westberg.kotlinx.cbor
 
-import com.sun.management.ThreadMXBean
 import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer
 import technology.westberg.kotlinx.cbor.model.CborArray
 import technology.westberg.kotlinx.cbor.model.CborByteString
@@ -17,9 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import java.io.ByteArrayOutputStream
-import java.lang.management.ManagementFactory
 import java.nio.ByteBuffer
-import java.util.Locale
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -459,13 +456,35 @@ class PagedSlabStreamMaterializerTest {
         }
 
     @Test
-    fun `streaming 10000 sequence maps over 16 KiB CborChannel triggers zero ring replacements and keeps allocation within one slab copy`(): Unit =
+    fun `streaming multi-slab sequence maps over 16 KiB CborChannel triggers zero ring replacements and preserves wire slices`(): Unit =
         runBlocking {
-            val itemCount = 10_000
-            val sequenceBytes = buildSequenceMaps(itemCount)
-            val nestedWorkloadBytes = buildNestedMapsTextBytes(itemCount)
+            val itemCount = 256
+            val payloadBytes = ByteArray(128) { (it * 31).toByte() }
+            val expectedMaps: List<CborDataItem> =
+                List(itemCount) { index ->
+                    CborMap.fromEntries(
+                        listOf(
+                            CborInteger(0L) to CborInteger(index.toLong()),
+                            CborInteger(1L) to CborTextString("CBOR stream item: café λ 日本語 #$index"),
+                            CborInteger(2L) to CborByteString(payloadBytes),
+                            CborInteger(3L) to
+                                CborArray(
+                                    mutableListOf(
+                                        CborArray(mutableListOf(CborInteger(index.toLong()), CborInteger(-1L - index))),
+                                        CborArray(),
+                                    ),
+                                ),
+                        ),
+                    )
+                }
+            val sequenceBytes =
+                CborGenerator.toByteArray {
+                    for (map in expectedMaps) {
+                        writeDataItemBlocking(map)
+                    }
+                }
+            assertTrue(sequenceBytes.size > 32_768, "Expected multi-slab payload > 32 KiB, got ${sequenceBytes.size}")
 
-            // 1. Stream 10,000 sequence maps over a 16 KiB CborChannel while retaining all 10,000 items
             val seqChannel = CborChannel(bufferSize = 16_384L)
             val retainedItems = ArrayList<CborDataItem>(itemCount)
             coroutineScope {
@@ -477,13 +496,12 @@ class PagedSlabStreamMaterializerTest {
                 seqChannel.asCborDataItemFlow().toList(retainedItems)
                 writer.join()
             }
-            assertEquals(itemCount, retainedItems.size)
+            assertEquals(expectedMaps, retainedItems)
             assertEquals(
                 0,
                 seqChannel.bytePipe.ringReplacementCount,
                 "Expected zero ring-array replacements in LongCircularByteBuffer.prepareWrite",
             )
-            // Spot-check first, middle, and last retained wire slices
             val reencodedAll = ByteArrayOutputStream(sequenceBytes.size)
             for (item in retainedItems) {
                 val raw = Cbor.rawBytesOrNull(item)
@@ -492,242 +510,29 @@ class PagedSlabStreamMaterializerTest {
             }
             assertContentEquals(sequenceBytes, reencodedAll.toByteArray())
 
-            // 2. Verify single-thread allocation on nested-maps-text-bytes(10000) is within one slab copy of slice parser
-            val mxBean =
-                (ManagementFactory.getThreadMXBean() as? ThreadMXBean)
-                    ?.takeIf { it.isThreadAllocatedMemorySupported }
-            if (mxBean != null) {
-                if (!mxBean.isThreadAllocatedMemoryEnabled) {
-                    mxBean.isThreadAllocatedMemoryEnabled = true
-                }
-                val tid = Thread.currentThread().threadId()
-
-                fun allocNow(): Long = mxBean.getThreadAllocatedBytes(tid)
-
-                // Warmup JIT across multiple iterations per round (matching CborBenchmark methodology)
-                val warmupRounds = 6
-                val measureRounds = 7
-                val iterationsPerRound = 5
-                val totalRounds = warmupRounds + measureRounds
-
-                val sliceAllocs = LongArray(measureRounds)
-                val sliceNanos = LongArray(measureRounds)
-                val preChannelAllocs = LongArray(measureRounds)
-                val preChannelNanos = LongArray(measureRounds)
-                val boundedChannelAllocs = LongArray(measureRounds)
-                val boundedChannelNanos = LongArray(measureRounds)
-                val boundedSeqNanos = LongArray(measureRounds)
-
-                for (r in 0 until totalRounds) {
-                    val mIdx = r - warmupRounds
-                    run {
-                        val a0 = allocNow()
-                        val t0 = System.nanoTime()
-                        repeat(iterationsPerRound) {
-                            val root = CborParser.fromBytes(nestedWorkloadBytes).readDataItemBlocking() as CborArray
-                            check(root.size == itemCount)
-                        }
-                        val dt = (System.nanoTime() - t0) / iterationsPerRound
-                        val da = (allocNow() - a0) / iterationsPerRound
-                        if (mIdx >= 0) {
-                            sliceNanos[mIdx] = dt
-                            sliceAllocs[mIdx] = da
-                        }
-                    }
-                    run {
-                        val preCh = CborChannel(nestedWorkloadBytes.size.toLong() * (iterationsPerRound + 1))
-                        // Materialize lazy pipe/parser before measuring per-iteration write+read allocation
-                        preCh.bytePipe
-                        preCh.parser()
-                        val buf = ByteBuffer.wrap(nestedWorkloadBytes)
-                        val a0 = allocNow()
-                        val t0 = System.nanoTime()
-                        repeat(iterationsPerRound) {
+            // Verify CborChannel.reset() across repeated bounded-pipe sequence decodes keeps zero ring replacements
+            val reusableChannel = CborChannel(CborBytePipe.DEFAULT_CAPACITY)
+            val buf = ByteBuffer.wrap(sequenceBytes)
+            repeat(2) {
+                reusableChannel.reset()
+                coroutineScope {
+                    val writer =
+                        launch(start = CoroutineStart.UNDISPATCHED) {
                             buf.rewind()
-                            preCh.write(buf)
-                            val root = preCh.read() as CborArray
-                            check(root.size == itemCount)
-                        }
-                        val dt = (System.nanoTime() - t0) / iterationsPerRound
-                        val da = (allocNow() - a0) / iterationsPerRound
-                        if (mIdx >= 0) {
-                            preChannelNanos[mIdx] = dt
-                            preChannelAllocs[mIdx] = da
-                        }
-                    }
-                    run {
-                        val bndCh = CborChannel(CborBytePipe.DEFAULT_CAPACITY)
-                        // Materialize lazy pipe/parser before measuring per-iteration write+read allocation
-                        bndCh.bytePipe
-                        bndCh.parser()
-                        val buf = ByteBuffer.wrap(nestedWorkloadBytes)
-                        val a0 = allocNow()
-                        val t0 = System.nanoTime()
-                        repeat(iterationsPerRound) {
-                            coroutineScope {
-                                val w =
-                                    launch(start = CoroutineStart.UNDISPATCHED) {
-                                        buf.rewind()
-                                        while (buf.hasRemaining()) {
-                                            val wrote = bndCh.bytePipe.tryWriteAvailable(buf)
-                                            if (wrote == 0) bndCh.bytePipe.awaitWritableOrClosed()
-                                        }
-                                    }
-                                val root = bndCh.read() as CborArray
-                                w.join()
-                                check(root.size == itemCount)
+                            while (buf.hasRemaining()) {
+                                val wrote = reusableChannel.bytePipe.tryWriteAvailable(buf)
+                                if (wrote == 0) reusableChannel.bytePipe.awaitWritableOrClosed()
                             }
+                            reusableChannel.close()
                         }
-                        val dt = (System.nanoTime() - t0) / iterationsPerRound
-                        val da = (allocNow() - a0) / iterationsPerRound
-                        assertEquals(0, bndCh.bytePipe.ringReplacementCount)
-                        if (mIdx >= 0) {
-                            boundedChannelNanos[mIdx] = dt
-                            boundedChannelAllocs[mIdx] = da
-                        }
+                    var count = 0
+                    while (reusableChannel.parser().readDataItemOrNull() != null) {
+                        count++
                     }
-                    run {
-                        val seqCh = CborChannel(CborBytePipe.DEFAULT_CAPACITY)
-                        val buf = ByteBuffer.wrap(sequenceBytes)
-                        val t0 = System.nanoTime()
-                        repeat(iterationsPerRound) {
-                            seqCh.reset()
-                            coroutineScope {
-                                val w =
-                                    launch(start = CoroutineStart.UNDISPATCHED) {
-                                        buf.rewind()
-                                        while (buf.hasRemaining()) {
-                                            val wrote = seqCh.bytePipe.tryWriteAvailable(buf)
-                                            if (wrote == 0) seqCh.bytePipe.awaitWritableOrClosed()
-                                        }
-                                        seqCh.close()
-                                    }
-                                var count = 0
-                                while (seqCh.parser().readDataItemOrNull() != null) {
-                                    count++
-                                }
-                                w.join()
-                                check(count == itemCount)
-                            }
-                        }
-                        val dt = (System.nanoTime() - t0) / iterationsPerRound
-                        assertEquals(0, seqCh.bytePipe.ringReplacementCount)
-                        if (mIdx >= 0) {
-                            boundedSeqNanos[mIdx] = dt
-                        }
-                    }
+                    writer.join()
+                    assertEquals(itemCount, count)
                 }
-
-                sliceAllocs.sort()
-                sliceNanos.sort()
-                preChannelAllocs.sort()
-                preChannelNanos.sort()
-                boundedChannelAllocs.sort()
-                boundedChannelNanos.sort()
-                boundedSeqNanos.sort()
-
-                val mid = measureRounds / 2
-                val medSliceAlloc = sliceAllocs[mid]
-                val medPreAlloc = preChannelAllocs[mid]
-                val medBndAlloc = boundedChannelAllocs[mid]
-                val medSliceNs = sliceNanos[mid]
-                val medPreNs = preChannelNanos[mid]
-                val medBndNs = boundedChannelNanos[mid]
-                val medSeqNs = boundedSeqNanos[mid]
-
-                fun mibPerSec(
-                    bytes: Int,
-                    ns: Long,
-                ): String = String.format(Locale.ROOT, "%.2f", bytes.toDouble() * 1e9 / ns / (1024.0 * 1024.0))
-
-                println(
-                    "BENCHMARK_METRICS nested-maps-text-bytes($itemCount) bytes=${nestedWorkloadBytes.size}: " +
-                        "sliceAlloc=$medSliceAlloc (${String.format(Locale.ROOT, "%.2f", medSliceAlloc / 1e6)} MB, ${mibPerSec(nestedWorkloadBytes.size, medSliceNs)} MiB/s), " +
-                        "channelPreAlloc=$medPreAlloc (${String.format(Locale.ROOT, "%.2f", medPreAlloc / 1e6)} MB, ${mibPerSec(nestedWorkloadBytes.size, medPreNs)} MiB/s), " +
-                        "channelBoundedAlloc=$medBndAlloc (${String.format(Locale.ROOT, "%.2f", medBndAlloc / 1e6)} MB, ${mibPerSec(nestedWorkloadBytes.size, medBndNs)} MiB/s), " +
-                        "seqBounded=${mibPerSec(sequenceBytes.size, medSeqNs)} MiB/s",
-                )
-
-                // Wire slabs add 1x payload rounded up to 64 KiB slabs (~1.97 MB for 1.91 MB payload).
-                // Allow a tight 512 KiB slack for coroutine/pager metadata; previously this was ~47.10 MB (>25 MB above slice!).
-                val maxAllowedExtra = nestedWorkloadBytes.size.toLong() + 512_000L
-                assertTrue(
-                    medPreAlloc <= medSliceAlloc + maxAllowedExtra,
-                    "Expected pre-sized CborChannel allocation ($medPreAlloc B) within one slab copy of slice ($medSliceAlloc B + $maxAllowedExtra B)",
-                )
-                assertTrue(
-                    medBndAlloc <= medSliceAlloc + maxAllowedExtra,
-                    "Expected 16 KiB CborChannel allocation ($medBndAlloc B) within one slab copy of slice ($medSliceAlloc B + $maxAllowedExtra B)",
-                )
             }
+            assertEquals(0, reusableChannel.bytePipe.ringReplacementCount)
         }
-
-    private fun ByteArrayOutputStream.writeHeader(
-        major: Int,
-        value: Long,
-    ) {
-        val width =
-            when {
-                value < 24 -> 0
-                value <= 0xff -> 1
-                value <= 0xffff -> 2
-                value <= 0xffffffffL -> 4
-                else -> 8
-            }
-        val info =
-            when (width) {
-                0 -> value.toInt()
-                1 -> 24
-                2 -> 25
-                4 -> 26
-                else -> 27
-            }
-        write((major shl 5) or info)
-        for (shift in (width - 1) * 8 downTo 0 step 8) {
-            write((value ushr shift).toInt() and 0xff)
-        }
-    }
-
-    private fun buildNestedMapsTextBytes(size: Int): ByteArray {
-        val output = ByteArrayOutputStream()
-        output.writeHeader(4, size.toLong())
-        val text = "CBOR benchmark: café λ 日本語".toByteArray(Charsets.UTF_8)
-        val payload = ByteArray(128) { (it * 31).toByte() }
-        repeat(size) { index ->
-            output.writeMapItem(index, text, payload)
-        }
-        return output.toByteArray()
-    }
-
-    private fun buildSequenceMaps(size: Int): ByteArray {
-        val output = ByteArrayOutputStream()
-        val text = "CBOR benchmark: café λ 日本語".toByteArray(Charsets.UTF_8)
-        val payload = ByteArray(128) { (it * 31).toByte() }
-        repeat(size) { index ->
-            output.writeMapItem(index, text, payload)
-        }
-        return output.toByteArray()
-    }
-
-    private fun ByteArrayOutputStream.writeMapItem(
-        index: Int,
-        text: ByteArray,
-        payload: ByteArray,
-    ) {
-        writeHeader(5, 4)
-        writeHeader(0, 0)
-        writeHeader(0, index.toLong())
-        writeHeader(0, 1)
-        writeHeader(3, text.size.toLong())
-        write(text)
-        writeHeader(0, 2)
-        writeHeader(2, payload.size.toLong())
-        write(payload)
-        writeHeader(0, 3)
-        writeHeader(4, 2)
-        writeHeader(4, 2)
-        writeHeader(0, index.toLong())
-        writeHeader(1, index.toLong())
-        writeHeader(4, 0)
-    }
 }

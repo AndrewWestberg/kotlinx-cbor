@@ -527,8 +527,20 @@ internal object CborDirectEncoder {
         root: CborDataItem,
         config: CborEncoderConfig,
         buffer: LongByteBuffer?,
+    ): LongByteBuffer = encodeToBuffer(root, config, buffer, Int.MAX_VALUE.toLong())
+
+    @JvmSynthetic
+    internal fun encodeToBuffer(
+        root: CborDataItem,
+        config: CborEncoderConfig,
+        buffer: LongByteBuffer?,
+        autoAllocThreshold: Long,
     ): LongByteBuffer {
-        if ((config == CborEncoderConfig.DEFAULT || root.isRawSliceLocked) && root.hasCompleteRawSlice()) {
+        if (
+            autoAllocThreshold >= Int.MAX_VALUE.toLong() &&
+            (config == CborEncoderConfig.DEFAULT || root.isRawSliceLocked) &&
+            root.hasCompleteRawSlice()
+        ) {
             return copyCompleteRawSliceToBuffer(root, buffer)
         }
         val pooledCandidate = CONTEXT_POOL.get()
@@ -547,7 +559,7 @@ internal object CborDirectEncoder {
             if (buffer == null) {
                 val exactLen = computeLength(ctx, root, false, 0)
                 ctx.beginReplay()
-                if (exactLen <= Int.MAX_VALUE.toLong()) {
+                if (exactLen <= autoAllocThreshold && exactLen <= Int.MAX_VALUE.toLong()) {
                     val out = ByteArray(exactLen.toInt())
                     val outSeg = MemorySegment.ofArray(out)
                     val endPos = writeByteArray(ctx, root, false, out, outSeg, 0, 0)

@@ -574,6 +574,18 @@ public class CborBytePipe
         }
 
         @JvmSynthetic
+        internal fun seedByteCountersForTest(initialBytes: Long) {
+            require(initialBytes >= 0L) { "initialBytes must be non-negative, got $initialBytes" }
+            synchronized(lock) {
+                check(ring.currentSize == 0L) { "Cannot seed byte counters while unread bytes are buffered" }
+                bytesWrittenTotal = initialBytes
+                bytesReadTotal = initialBytes
+                ++readEpoch
+                ++clearEpoch
+            }
+        }
+
+        @JvmSynthetic
         internal fun tryPeekContiguous(retainSlice: Boolean): MemorySegment? =
             synchronized(lock) {
                 if (ring.currentSize == 0L) null else ring.peekContiguousUnread(retainSlice)

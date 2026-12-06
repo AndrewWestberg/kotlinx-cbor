@@ -14,8 +14,12 @@ import technology.westberg.kotlinx.cbor.model.CborDataItem
 import technology.westberg.kotlinx.cbor.model.CborFloat
 import technology.westberg.kotlinx.cbor.model.CborInteger
 import technology.westberg.kotlinx.cbor.model.CborMap
+import technology.westberg.kotlinx.cbor.model.CborOtherType
+import technology.westberg.kotlinx.cbor.model.CborSimpleValue
 import technology.westberg.kotlinx.cbor.model.CborTag
 import technology.westberg.kotlinx.cbor.model.CborTextString
+import technology.westberg.kotlinx.cbor.model.decodeEmbeddedCborSequence
+import technology.westberg.kotlinx.cbor.model.outermostTag
 import technology.westberg.kotlinx.cbor.model.toBigInteger
 import technology.westberg.kotlinx.cbor.model.toDiagnosticNotation
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +27,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
+import java.lang.foreign.Arena
 import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.util.Random
@@ -772,4 +777,135 @@ class Rfc8949AppendixAndConfigTest {
                 channelOf("4105", CborDecoderConfig.CORE_DETERMINISTIC).readFull(CborTag(2uL))
             }
         }
+
+    @Test
+    fun `RFC 8742 section 2 CBOR sequences decode adjacent scalars enforce maxDocumentBytes and handle Tag 63`() {
+        // 1. Empty sequence yields emptyList() on both ByteArray and LongByteBuffer without mutating position
+        assertEquals(emptyList(), Cbor.decodeSequence(ByteArray(0)))
+        val emptyLbb = LongByteBuffer.wrap(byteArrayOf(0x01, 0x02)).apply { position(2L) }
+        assertEquals(emptyList(), Cbor.decodeSequence(emptyLbb))
+        assertEquals(2L, emptyLbb.position())
+
+        // 2. Adjacent self-delimiting scalars concatenated without delimiters (RFC 8742 §2):
+        // 00 (0), 01 (1), 20 (-1), 3863 (-100), f4 (false), f5 (true), f6 (null), f7 (undefined),
+        // f93c00 (1.0), fa47c35000 (100000.0), fb3ff199999999999a (1.1), 40 (h''), 60 (""), c100 (1(0))
+        val adjacentScalarsHex = "0001203863f4f5f6f7f93c00fa47c35000fb3ff199999999999a4060c100"
+        val adjacentBytes = adjacentScalarsHex.hexToByteArray()
+        val expectedScalars =
+            listOf<CborDataItem>(
+                CborInteger(0L),
+                CborInteger(1L),
+                CborInteger(-1L),
+                CborInteger(-100L),
+                CborSimpleValue.FALSE,
+                CborSimpleValue.TRUE,
+                CborSimpleValue.NULL,
+                CborSimpleValue.UNDEFINED,
+                CborFloat(1.0, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT),
+                CborFloat(100000.0f),
+                CborFloat(1.1),
+                CborByteString(ByteArray(0)),
+                CborTextString(""),
+                CborInteger(0L, CborTag(1L)),
+            )
+
+        assertEquals(expectedScalars, Cbor.decodeSequence(adjacentBytes))
+        assertEquals(expectedScalars, Cbor.CORE_DETERMINISTIC.decodeSequence(adjacentBytes))
+
+        val prefix = byteArrayOf(0xaa.toByte(), 0xbb.toByte(), 0xcc.toByte())
+        val suffix = byteArrayOf(0xdd.toByte())
+        val framed = prefix + adjacentBytes + suffix
+        val heapLbb =
+            LongByteBuffer.wrap(framed.copyOf()).apply {
+                position(prefix.size.toLong())
+                limit((prefix.size + adjacentBytes.size).toLong())
+            }
+        assertEquals(expectedScalars, Cbor.decodeSequence(heapLbb, CborDecoderConfig.CORE_DETERMINISTIC))
+        assertEquals((prefix.size + adjacentBytes.size).toLong(), heapLbb.position())
+
+        val directSegment =
+            Arena.ofAuto().allocate(framed.size.toLong()).apply {
+                asByteBuffer().put(framed)
+            }
+        val directLbb =
+            LongByteBuffer(
+                position = prefix.size.toLong(),
+                limit = (prefix.size + adjacentBytes.size).toLong(),
+                capacity = framed.size.toLong(),
+                memorySegment = directSegment,
+            )
+        assertEquals(expectedScalars, Cbor.DEFAULT.decodeSequence(directLbb))
+        assertEquals((prefix.size + adjacentBytes.size).toLong(), directLbb.position())
+
+        // 3. maxDocumentBytes bounds total sequence byte length and rolls back LongByteBuffer cursor on failure
+        val exactBudgetCfg =
+            CborDecoderConfig(
+                streamConstraints = CborStreamConstraints(maxDocumentBytes = adjacentBytes.size.toLong()),
+            )
+        assertEquals(expectedScalars, Cbor.decodeSequence(adjacentBytes, exactBudgetCfg))
+        val exactLbb =
+            LongByteBuffer.wrap(framed.copyOf()).apply {
+                position(prefix.size.toLong())
+                limit((prefix.size + adjacentBytes.size).toLong())
+            }
+        assertEquals(expectedScalars, Cbor.decodeSequence(exactLbb, exactBudgetCfg))
+        assertEquals((prefix.size + adjacentBytes.size).toLong(), exactLbb.position())
+
+        for (tightLimit in listOf(1L, 10L, adjacentBytes.size.toLong() - 1L)) {
+            val tightCfg = CborDecoderConfig(streamConstraints = CborStreamConstraints(maxDocumentBytes = tightLimit))
+            assertFailsWith<CborException>("Expected maxDocumentBytes=$tightLimit failure on ByteArray") {
+                Cbor.decodeSequence(adjacentBytes, tightCfg)
+            }
+            val rollbackLbb =
+                LongByteBuffer.wrap(framed.copyOf()).apply {
+                    position(prefix.size.toLong())
+                    limit((prefix.size + adjacentBytes.size).toLong())
+                }
+            assertFailsWith<CborException>("Expected maxDocumentBytes=$tightLimit failure on LongByteBuffer") {
+                Cbor.decodeSequence(rollbackLbb, tightCfg)
+            }
+            assertEquals(prefix.size.toLong(), rollbackLbb.position())
+        }
+
+        // 4. Tag 63 (0xd83f, Encoded CBOR Sequence) wrapping a byte-string CBOR sequence and inside a top-level sequence
+        // Inner sequence: 01 (1), 20 (-1), f5 (true), 626f6b ("ok"), f93c00 (1.0) => 9 bytes (49 ...)
+        val innerSeqHex = "0120f5626f6bf93c00"
+        val tag63WrappedHex = "d83f49$innerSeqHex"
+        val expectedInnerSeq =
+            listOf<CborDataItem>(
+                CborInteger(1L),
+                CborInteger(-1L),
+                CborSimpleValue.TRUE,
+                CborTextString("ok"),
+                CborFloat(1.0, CborOtherType.IEEE_754_HALF_PRECISION_FLOAT),
+            )
+
+        val decodedTag63 = Cbor.decodeFull(tag63WrappedHex.hexToByteArray(), CborDecoderConfig.CORE_DETERMINISTIC)
+        assertIs<CborByteString>(decodedTag63)
+        assertEquals(63L, decodedTag63.outermostTag())
+        assertEquals(tag63WrappedHex, Cbor.CORE_DETERMINISTIC.encodeToByteArray(decodedTag63).toHexString())
+        assertEquals(expectedInnerSeq, Cbor.decodeSequence(decodedTag63.toByteArray(), CborDecoderConfig.CORE_DETERMINISTIC))
+        assertEquals(
+            expectedInnerSeq,
+            decodedTag63.decodeEmbeddedCborSequence(
+                config = CborDecoderConfig.CORE_DETERMINISTIC,
+                requireTag = false,
+                ignoreOuterTags = true,
+            ),
+        )
+
+        // Top-level CBOR sequence containing Tag 63 encoded sequence followed by adjacent scalars
+        val outerSeqWire = (tag63WrappedHex + "20f4626869").hexToByteArray()
+        val expectedOuterSeq =
+            listOf<CborDataItem>(
+                decodedTag63,
+                CborInteger(-1L),
+                CborSimpleValue.FALSE,
+                CborTextString("hi"),
+            )
+        assertEquals(expectedOuterSeq, Cbor.decodeSequence(outerSeqWire, CborDecoderConfig.CORE_DETERMINISTIC))
+        val outerSeqLbb = LongByteBuffer.wrap(outerSeqWire)
+        assertEquals(expectedOuterSeq, Cbor.decodeSequence(outerSeqLbb, CborDecoderConfig.CORE_DETERMINISTIC))
+        assertFalse(outerSeqLbb.hasRemaining())
+    }
 }

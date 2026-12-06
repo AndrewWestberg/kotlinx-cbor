@@ -23,75 +23,6 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class DeterministicRulesAndSliceLocksTest {
-    private fun hex(s: String): ByteArray {
-        val clean = s.replace(" ", "")
-        require(clean.length % 2 == 0) { "Odd hex length: $s" }
-        return ByteArray(clean.length / 2) { i ->
-            clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
-        }
-    }
-
-    private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it.toInt() and 0xff) }
-
-    private fun decodeAcrossAllEntryPoints(
-        bytes: ByteArray,
-        config: CborDecoderConfig,
-    ): CborDataItem {
-        val fromArray = Cbor.decodeFull(bytes, config)
-        val fromByteBuffer = Cbor.decodeFull(ByteBuffer.wrap(bytes.copyOf()), config)
-        val fromLongBuffer = Cbor.decodeFull(LongByteBuffer.wrap(bytes.copyOf()), config)
-        val fromPipe =
-            runBlocking {
-                CborBytePipe(capacity = 16L).use { pipe ->
-                    val writer =
-                        launch {
-                            for (b in bytes) {
-                                pipe.write(byteArrayOf(b), 0, 1)
-                            }
-                            pipe.close()
-                        }
-                    val parsed = CborParser(pipe, config).readDataItemFull()
-                    writer.join()
-                    parsed
-                }
-            }
-        assertEquals(fromArray, fromByteBuffer)
-        assertEquals(fromArray, fromLongBuffer)
-        assertEquals(fromArray, fromPipe)
-        return fromArray
-    }
-
-    private fun assertRejectedAcrossAllEntryPoints(
-        bytes: ByteArray,
-        config: CborDecoderConfig,
-    ) {
-        assertFailsWith<CborException> { Cbor.decodeFull(bytes, config) }
-        assertFailsWith<CborException> { Cbor.decodeFull(ByteBuffer.wrap(bytes.copyOf()), config) }
-        assertFailsWith<CborException> { Cbor.decodeFull(LongByteBuffer.wrap(bytes.copyOf()), config) }
-        assertFailsWith<CborException> {
-            runBlocking {
-                CborBytePipe(capacity = 16L).use { pipe ->
-                    val writer =
-                        launch {
-                            try {
-                                for (b in bytes) {
-                                    pipe.write(byteArrayOf(b), 0, 1)
-                                }
-                                pipe.close()
-                            } catch (_: Throwable) {
-                                // reader may reject invalid stream and close pipe early
-                            }
-                        }
-                    try {
-                        CborParser(pipe, config).readDataItemFull()
-                    } finally {
-                        writer.join()
-                    }
-                }
-            }
-        }
-    }
-
     private suspend fun encodeViaChannelRoot(
         item: CborDataItem,
         cfg: CborEncoderConfig,
@@ -120,54 +51,55 @@ class DeterministicRulesAndSliceLocksTest {
     }
 
     @Test
-    fun `preferred serialization accepts shortest-width NaNs when requireCanonicalNaN is false and rejects over-wide NaNs`() {
-        val defaultPreferred = CborDecoderConfig(requirePreferredSerialization = true)
-        assertTrue(defaultPreferred.requireCanonicalNaN)
-        for (nonCanonicalHex in listOf("f97e01", "f97c01", "fa7fc00001", "fb7ff8000000000001")) {
-            assertRejectedAcrossAllEntryPoints(hex(nonCanonicalHex), defaultPreferred)
-        }
-
-        val configs =
-            listOf(
-                CborDecoderConfig(requirePreferredSerialization = true, requireCanonicalNaN = false),
-                CborDecoderConfig.CORE_DETERMINISTIC.copy(requireCanonicalNaN = false),
-                CborDecoderConfig.LENGTH_FIRST_CANONICAL.copy(requireCanonicalNaN = false),
-            )
-
-        val validShortestNaNs =
-            listOf(
-                "f97e00" to 0x7ff8000000000000L,
-                "f97e01" to 0x7ff8040000000000L,
-                "f97c01" to 0x7ff0040000000000L,
-                "f9fe01" to -0x0007fc0000000000L,
-                "fa7fc00001" to 0x7ff8000020000000L,
-                "fa7fc00400" to 0x7ff8008000000000L,
-                "fa7f800001" to 0x7ff0000020000000L,
-                "fb7ff8000000000001" to 0x7ff8000000000001L,
-                "fbfff8000000000001" to -0x0007ffffffffffffL,
-            )
-
-        for (cfg in configs) {
-            for ((wireHex, expectedRawBits) in validShortestNaNs) {
-                val decoded = decodeAcrossAllEntryPoints(hex(wireHex), cfg) as CborFloat
-                assertTrue(decoded.value.isNaN())
-                assertEquals(expectedRawBits, decoded.value.toRawBits(), "Unexpected bits for $wireHex")
+    fun `preferred serialization accepts shortest-width NaNs when requireCanonicalNaN is false and rejects over-wide NaNs`(): Unit =
+        runBlocking {
+            val defaultPreferred = CborDecoderConfig(requirePreferredSerialization = true)
+            assertTrue(defaultPreferred.requireCanonicalNaN)
+            for (nonCanonicalHex in listOf("f97e01", "f97c01", "fa7fc00001", "fb7ff8000000000001")) {
+                assertRejectedAcrossBufferAndStreaming(nonCanonicalHex.hexToByteArray(), defaultPreferred, label = nonCanonicalHex)
             }
 
-            // Over-wide NaNs whose sign + payload fit losslessly in a narrower IEEE 754 width must fail
-            val overWideNaNs =
+            val configs =
                 listOf(
-                    "fa7fc00000",
-                    "fa7fc02000",
-                    "fb7ff8000000000000",
-                    "fb7ff8040000000000",
-                    "fb7ff8000020000000",
+                    CborDecoderConfig(requirePreferredSerialization = true, requireCanonicalNaN = false),
+                    CborDecoderConfig.CORE_DETERMINISTIC.copy(requireCanonicalNaN = false),
+                    CborDecoderConfig.LENGTH_FIRST_CANONICAL.copy(requireCanonicalNaN = false),
                 )
-            for (badHex in overWideNaNs) {
-                assertRejectedAcrossAllEntryPoints(hex(badHex), cfg)
+
+            val validShortestNaNs =
+                listOf(
+                    "f97e00" to 0x7ff8000000000000L,
+                    "f97e01" to 0x7ff8040000000000L,
+                    "f97c01" to 0x7ff0040000000000L,
+                    "f9fe01" to -0x0007fc0000000000L,
+                    "fa7fc00001" to 0x7ff8000020000000L,
+                    "fa7fc00400" to 0x7ff8008000000000L,
+                    "fa7f800001" to 0x7ff0000020000000L,
+                    "fb7ff8000000000001" to 0x7ff8000000000001L,
+                    "fbfff8000000000001" to -0x0007ffffffffffffL,
+                )
+
+            for (cfg in configs) {
+                for ((wireHex, expectedRawBits) in validShortestNaNs) {
+                    val decoded = decodeAcrossBufferAndStreaming(wireHex.hexToByteArray(), cfg) as CborFloat
+                    assertTrue(decoded.value.isNaN())
+                    assertEquals(expectedRawBits, decoded.value.toRawBits(), "Unexpected bits for $wireHex")
+                }
+
+                // Over-wide NaNs whose sign + payload fit losslessly in a narrower IEEE 754 width must fail
+                val overWideNaNs =
+                    listOf(
+                        "fa7fc00000",
+                        "fa7fc02000",
+                        "fb7ff8000000000000",
+                        "fb7ff8040000000000",
+                        "fb7ff8000020000000",
+                    )
+                for (badHex in overWideNaNs) {
+                    assertRejectedAcrossBufferAndStreaming(badHex.hexToByteArray(), cfg, label = badHex)
+                }
             }
         }
-    }
 
     @Test
     fun `canonicalizeNaN emits 0xf97e00 across tree and streaming fixed-width encoders when narrowFloats is false`() {
@@ -177,7 +109,7 @@ class DeterministicRulesAndSliceLocksTest {
                 CborEncoderConfig.CORE_DETERMINISTIC.copy(narrowFloats = false, canonicalizeNaN = true),
                 CborEncoderConfig.LENGTH_FIRST_CANONICAL.copy(narrowFloats = false, canonicalizeNaN = true),
             )
-        val expected = hex("f97e00")
+        val expected = "f97e00".hexToByteArray()
 
         val items =
             listOf(
@@ -253,14 +185,14 @@ class DeterministicRulesAndSliceLocksTest {
             // copyCurrentEvent across 2-, 4-, and 8-byte NaNs
             for (rawNaNHex in listOf("f97e01", "fa7fc00001", "fb7ff8000000000001")) {
                 CborGenerator(cfg).use { gen ->
-                    val parser = CborParser.fromBuffer(ByteBuffer.wrap(hex(rawNaNHex)))
+                    val parser = CborParser.fromBuffer(ByteBuffer.wrap(rawNaNHex.hexToByteArray()))
                     assertEquals(CborTokenType.FLOAT, parser.nextTokenBlocking())
                     gen.copyCurrentEventBlocking(parser)
                     assertContentEquals(expected, gen.toByteArray())
                 }
                 runBlocking {
                     CborGenerator(cfg).use { gen ->
-                        val parser = CborParser.fromBuffer(ByteBuffer.wrap(hex(rawNaNHex)))
+                        val parser = CborParser.fromBuffer(ByteBuffer.wrap(rawNaNHex.hexToByteArray()))
                         assertEquals(CborTokenType.FLOAT, parser.nextToken())
                         gen.copyCurrentEvent(parser)
                         assertContentEquals(expected, gen.toByteArray())
@@ -271,11 +203,11 @@ class DeterministicRulesAndSliceLocksTest {
             // Finite floats still honor narrowFloats = false
             CborGenerator(cfg).use { gen ->
                 gen.writeFloat32Blocking(1.0f)
-                assertContentEquals(hex("fa3f800000"), gen.toByteArray())
+                assertContentEquals("fa3f800000".hexToByteArray(), gen.toByteArray())
             }
             CborGenerator(cfg).use { gen ->
                 gen.writeFloat64Blocking(1.0)
-                assertContentEquals(hex("fb3ff0000000000000"), gen.toByteArray())
+                assertContentEquals("fb3ff0000000000000".hexToByteArray(), gen.toByteArray())
             }
         }
     }
@@ -287,63 +219,66 @@ class DeterministicRulesAndSliceLocksTest {
 
         // Standalone unlocked parsed NaNs
         for (wireHex in listOf("f97e01", "fa7fc00001", "fb7ff8000000000001")) {
-            val parsed = Cbor.decodeFull(hex(wireHex))
-            assertContentEquals(hex("f97e00"), Cbor.encodeToByteArray(parsed, cfg))
-            assertContentEquals(hex("f97e00"), Cbor.encodeEmbeddedCborSequence(listOf(parsed), cfg).longByteBuffer.toByteArray())
+            val parsed = Cbor.decodeFull(wireHex.hexToByteArray())
+            assertContentEquals("f97e00".hexToByteArray(), Cbor.encodeToByteArray(parsed, cfg))
+            assertContentEquals(
+                "f97e00".hexToByteArray(),
+                Cbor.encodeEmbeddedCborSequence(listOf(parsed), cfg).longByteBuffer.toByteArray(),
+            )
             CborGenerator(cfg).use { gen ->
                 gen.writeDataItemBlocking(parsed)
-                assertContentEquals(hex("f97e00"), gen.toByteArray())
+                assertContentEquals("f97e00".hexToByteArray(), gen.toByteArray())
             }
             runBlocking {
-                assertContentEquals(hex("f97e00"), encodeViaChannelRoot(parsed, cfg))
+                assertContentEquals("f97e00".hexToByteArray(), encodeViaChannelRoot(parsed, cfg))
             }
         }
 
         // Tagged unlocked parsed NaN retains non-preferred tag wire slice (d801) while normalizing NaN body to f97e00
-        val taggedNaN = Cbor.decodeFull(hex("d801fb7ff8000000000001"))
-        assertContentEquals(hex("d801f97e00"), Cbor.encodeToByteArray(taggedNaN, cfg))
+        val taggedNaN = Cbor.decodeFull("d801fb7ff8000000000001".hexToByteArray())
+        assertContentEquals("d801f97e00".hexToByteArray(), Cbor.encodeToByteArray(taggedNaN, cfg))
         CborGenerator(cfg).use { gen ->
             gen.writeDataItemBlocking(taggedNaN)
-            assertContentEquals(hex("d801f97e00"), gen.toByteArray())
+            assertContentEquals("d801f97e00".hexToByteArray(), gen.toByteArray())
         }
 
         // Container with non-preferred integer sibling (1801) + unlocked NaN (fb7ff8000000000001):
         // container slice is bypassed, sibling slice 1801 is preserved, and NaN is normalized to f97e00
-        val nestedArray = Cbor.decodeFull(hex("821801fb7ff8000000000001"))
-        assertEquals("821801f97e00", Cbor.encodeToByteArray(nestedArray, cfg).toHex())
+        val nestedArray = Cbor.decodeFull("821801fb7ff8000000000001".hexToByteArray())
+        assertEquals("821801f97e00", Cbor.encodeToByteArray(nestedArray, cfg).toHexString())
         CborGenerator(cfg).use { gen ->
             gen.writeDataItemBlocking(nestedArray)
-            assertEquals("821801f97e00", gen.toByteArray().toHex())
+            assertEquals("821801f97e00", gen.toByteArray().toHexString())
         }
         runBlocking {
             CborGenerator(cfg).use { gen ->
                 gen.writeDataItem(nestedArray)
-                assertEquals("821801f97e00", gen.toByteArray().toHex())
+                assertEquals("821801f97e00", gen.toByteArray().toHexString())
             }
         }
 
         // Nested map containing unlocked NaN inside value array
-        val nestedMap = Cbor.decodeFull(hex("a1180181fb7ff8000000000001"))
-        assertEquals("a1180181f97e00", Cbor.encodeToByteArray(nestedMap, cfg).toHex())
+        val nestedMap = Cbor.decodeFull("a1180181fb7ff8000000000001".hexToByteArray())
+        assertEquals("a1180181f97e00", Cbor.encodeToByteArray(nestedMap, cfg).toHexString())
 
         // Locked NaN item and locked container preserve exact raw wire slices
-        val lockedNaN = Cbor.lockRawSlice(Cbor.decodeFull(hex("fb7ff8000000000001")))
-        assertEquals("fb7ff8000000000001", Cbor.encodeToByteArray(lockedNaN, cfg).toHex())
+        val lockedNaN = Cbor.lockRawSlice(Cbor.decodeFull("fb7ff8000000000001".hexToByteArray()))
+        assertEquals("fb7ff8000000000001", Cbor.encodeToByteArray(lockedNaN, cfg).toHexString())
         CborGenerator(cfg).use { gen ->
             gen.writeDataItemBlocking(lockedNaN)
-            assertEquals("fb7ff8000000000001", gen.toByteArray().toHex())
+            assertEquals("fb7ff8000000000001", gen.toByteArray().toHexString())
         }
         runBlocking {
-            assertEquals("fb7ff8000000000001", encodeViaChannelRoot(lockedNaN, cfg).toHex())
+            assertEquals("fb7ff8000000000001", encodeViaChannelRoot(lockedNaN, cfg).toHexString())
         }
 
-        val lockedArray = Cbor.lockRawSlice(Cbor.decodeFull(hex("81fb7ff8000000000001")))
-        assertEquals("81fb7ff8000000000001", Cbor.encodeToByteArray(lockedArray, cfg).toHex())
+        val lockedArray = Cbor.lockRawSlice(Cbor.decodeFull("81fb7ff8000000000001".hexToByteArray()))
+        assertEquals("81fb7ff8000000000001", Cbor.encodeToByteArray(lockedArray, cfg).toHexString())
 
         // Colliding unlocked NaN keys in KEEP_ALL map fail duplicate-key check when canonicalizeNaN = true
         val collidingNaNMap =
             Cbor.decodeFull(
-                hex("a2f97e0101fb7ff800000000000102"),
+                "a2f97e0101fb7ff800000000000102".hexToByteArray(),
                 CborDecoderConfig(duplicateMapKeyPolicy = DuplicateMapKeyPolicy.KEEP_ALL),
             )
         assertFailsWith<CborException> { Cbor.encodeToByteArray(collidingNaNMap, cfg) }
@@ -353,98 +288,116 @@ class DeterministicRulesAndSliceLocksTest {
     }
 
     @Test
-    fun `deterministic decoders reject negative zero anywhere inside map keys while permitting it in values and non-keys`() {
-        val configs =
-            listOf(
-                CborDecoderConfig.CORE_DETERMINISTIC,
-                CborDecoderConfig.LENGTH_FIRST_CANONICAL,
-                CborDecoderConfig(
-                    requirePreferredSerialization = true,
-                    mapOrderValidation = CanonicalSortOrder.CORE_DETERMINISTIC,
-                ),
-            )
+    fun `deterministic decoders reject negative zero anywhere inside map keys while permitting it in values and non-keys`(): Unit =
+        runBlocking {
+            val configs =
+                listOf(
+                    CborDecoderConfig.CORE_DETERMINISTIC,
+                    CborDecoderConfig.LENGTH_FIRST_CANONICAL,
+                    CborDecoderConfig(
+                        requirePreferredSerialization = true,
+                        mapOrderValidation = CanonicalSortOrder.CORE_DETERMINISTIC,
+                    ),
+                )
 
-        val rejectedMapKeyPayloads =
-            listOf(
-                "a2f93c0001f9800002", // {1.0: 1, -0.0: 2}
-                "a1f9800001", // {-0.0: 1}
-                "a1fa8000000001", // {-0.0f: 1}
-                "a1fb800000000000000001", // {-0.0d: 1}
-                "a181f9800001", // {[-0.0]: 1}
-                "a1a101f9800002", // {{1: -0.0}: 2}
-                "a1c1f9800001", // {1(-0.0): 1}
-            )
+            val rejectedMapKeyPayloads =
+                listOf(
+                    "a2f93c0001f9800002", // {1.0: 1, -0.0: 2}
+                    "a1f9800001", // {-0.0: 1}
+                    "a1fa8000000001", // {-0.0f: 1}
+                    "a1fb800000000000000001", // {-0.0d: 1}
+                    "a181f9800001", // {[-0.0]: 1}
+                    "a1a101f9800002", // {{1: -0.0}: 2}
+                    "a1c1f9800001", // {1(-0.0): 1}
+                )
 
-        val acceptedNonKeyPayloads =
-            listOf(
-                "f98000", // standalone -0.0
-                "81f98000", // [-0.0]
-                "a101f98000", // {1: -0.0}
-                "a10181f98000", // {1: [-0.0]}
-                "a1f9000001", // {+0.0: 1}
-            )
+            val acceptedNonKeyPayloads =
+                listOf(
+                    "f98000", // standalone -0.0
+                    "81f98000", // [-0.0]
+                    "a101f98000", // {1: -0.0}
+                    "a10181f98000", // {1: [-0.0]}
+                    "a1f9000001", // {+0.0: 1}
+                )
 
-        for (cfg in configs) {
-            for (badHex in rejectedMapKeyPayloads) {
-                assertRejectedAcrossAllEntryPoints(hex(badHex), cfg)
-            }
-            assertFailsWith<CborException> {
-                Cbor.configured(cfg, CborEncoderConfig.CORE_DETERMINISTIC).parseDiagnostic("{-0.0_0: 1}")
-            }
-            for (goodHex in acceptedNonKeyPayloads) {
-                assertNotNull(decodeAcrossAllEntryPoints(hex(goodHex), cfg))
+            for (cfg in configs) {
+                for (badHex in rejectedMapKeyPayloads) {
+                    assertRejectedAcrossBufferAndStreaming(badHex.hexToByteArray(), cfg, label = badHex)
+                }
+                assertFailsWith<CborException> {
+                    Cbor.configured(cfg, CborEncoderConfig.CORE_DETERMINISTIC).parseDiagnostic("{-0.0_0: 1}")
+                }
+                for (goodHex in acceptedNonKeyPayloads) {
+                    assertNotNull(decodeAcrossBufferAndStreaming(goodHex.hexToByteArray(), cfg))
+                }
             }
         }
-    }
 
     @Test
-    fun `standalone mapOrderValidation canonicalizes keys before comparing under both sort orders`() {
-        for (order in listOf(CanonicalSortOrder.CORE_DETERMINISTIC, CanonicalSortOrder.LENGTH_FIRST)) {
-            val cfg = CborDecoderConfig(mapOrderValidation = order)
+    fun `standalone mapOrderValidation canonicalizes keys before comparing under both sort orders`(): Unit =
+        runBlocking {
+            for (order in listOf(CanonicalSortOrder.CORE_DETERMINISTIC, CanonicalSortOrder.LENGTH_FIRST)) {
+                val cfg = CborDecoderConfig(mapOrderValidation = order)
 
-            // Overlong integer keys: 1864 (100, canonical 1864) vs 190002 (2, canonical 02)
-            assertRejectedAcrossAllEntryPoints(hex("a218640119000202"), cfg)
-            val decodedOrdered = decodeAcrossAllEntryPoints(hex("a219000201186402"), cfg) as CborMap
-            assertEquals(2, decodedOrdered.size)
+                // Overlong integer keys: 1864 (100, canonical 1864) vs 190002 (2, canonical 02)
+                assertRejectedAcrossBufferAndStreaming("a218640119000202".hexToByteArray(), cfg, label = "a218640119000202")
+                val decodedOrdered = decodeAcrossBufferAndStreaming("a219000201186402".hexToByteArray(), cfg) as CborMap
+                assertEquals(2, decodedOrdered.size)
 
-            // Diagnostic entry point
-            val codec = Cbor.configured(cfg, CborEncoderConfig.DEFAULT)
-            assertFailsWith<CborException> { codec.parseDiagnostic("{100_1: 1, 2_2: 2}") }
-            assertEquals(decodedOrdered, codec.parseDiagnostic("{2_2: 1, 100_1: 2}"))
+                // Diagnostic entry point
+                val codec = Cbor.configured(cfg, CborEncoderConfig.DEFAULT)
+                assertFailsWith<CborException> { codec.parseDiagnostic("{100_1: 1, 2_2: 2}") }
+                assertEquals(decodedOrdered, codec.parseDiagnostic("{2_2: 1, 100_1: 2}"))
 
-            // Indefinite-length text string keys: (_ "a") canonicalizes to 6161 ("a"), "aa" to 626161 ("aa")
-            assertNotNull(decodeAcrossAllEntryPoints(hex("a27f6161ff0162616102"), cfg))
-            assertRejectedAcrossAllEntryPoints(hex("a2626161017f6161ff02"), cfg)
+                // Indefinite-length text string keys: (_ "a") canonicalizes to 6161 ("a"), "aa" to 626161 ("aa")
+                assertNotNull(decodeAcrossBufferAndStreaming("a27f6161ff0162616102".hexToByteArray(), cfg))
+                assertRejectedAcrossBufferAndStreaming("a2626161017f6161ff02".hexToByteArray(), cfg, label = "a2626161017f6161ff02")
 
-            // Overlong bignum tag 2 key: c24102 (2, canonical 02) vs 1864 (100, canonical 1864)
-            assertNotNull(decodeAcrossAllEntryPoints(hex("a2c2410201186402"), cfg))
-            assertRejectedAcrossAllEntryPoints(hex("a2186401c2410202"), cfg)
+                // Overlong bignum tag 2 key: c24102 (2, canonical 02) vs 1864 (100, canonical 1864)
+                assertNotNull(decodeAcrossBufferAndStreaming("a2c2410201186402".hexToByteArray(), cfg))
+                assertRejectedAcrossBufferAndStreaming("a2186401c2410202".hexToByteArray(), cfg, label = "a2186401c2410202")
 
-            // Non-preferred float key: fb3ff0000000000000 (1.0 -> f93c00) vs f94000 (2.0 -> f94000)
-            assertNotNull(decodeAcrossAllEntryPoints(hex("a2fb3ff000000000000001f9400002"), cfg))
-            assertRejectedAcrossAllEntryPoints(hex("a2f9400001fb3ff000000000000002"), cfg)
+                // Non-preferred float key: fb3ff0000000000000 (1.0 -> f93c00) vs f94000 (2.0 -> f94000)
+                assertNotNull(
+                    decodeAcrossBufferAndStreaming("a2fb3ff000000000000001f9400002".hexToByteArray(), cfg),
+                )
+                assertRejectedAcrossBufferAndStreaming(
+                    "a2f9400001fb3ff000000000000002".hexToByteArray(),
+                    cfg,
+                    label = "a2f9400001fb3ff000000000000002",
+                )
 
-            // +0.0 and -0.0 both canonicalize to f90000 (equal canonical keys -> not strictly ascending)
-            assertRejectedAcrossAllEntryPoints(hex("a2f9000001f9800002"), cfg)
+                // +0.0 and -0.0 both canonicalize to f90000 (equal canonical keys -> not strictly ascending)
+                assertRejectedAcrossBufferAndStreaming("a2f9000001f9800002".hexToByteArray(), cfg, label = "a2f9000001f9800002")
 
-            // Non-canonical NaN keys when requireCanonicalNaN = false
-            val nonCanonicalNaNCfg = CborDecoderConfig(mapOrderValidation = order, requireCanonicalNaN = false)
-            assertNotNull(decodeAcrossAllEntryPoints(hex("a20101fb7ff800000000000102"), nonCanonicalNaNCfg))
-            assertRejectedAcrossAllEntryPoints(hex("a2fb7ff8000000000001010102"), nonCanonicalNaNCfg)
-            assertRejectedAcrossAllEntryPoints(hex("a2f97e0101fb7ff800000000000102"), nonCanonicalNaNCfg)
+                // Non-canonical NaN keys when requireCanonicalNaN = false
+                val nonCanonicalNaNCfg = CborDecoderConfig(mapOrderValidation = order, requireCanonicalNaN = false)
+                assertNotNull(
+                    decodeAcrossBufferAndStreaming("a20101fb7ff800000000000102".hexToByteArray(), nonCanonicalNaNCfg),
+                )
+                assertRejectedAcrossBufferAndStreaming(
+                    "a2fb7ff8000000000001010102".hexToByteArray(),
+                    nonCanonicalNaNCfg,
+                    label = "a2fb7ff8000000000001010102",
+                )
+                assertRejectedAcrossBufferAndStreaming(
+                    "a2f97e0101fb7ff800000000000102".hexToByteArray(),
+                    nonCanonicalNaNCfg,
+                    label = "a2f97e0101fb7ff800000000000102",
+                )
+            }
+
+            // Verify CORE_DETERMINISTIC vs LENGTH_FIRST diverge properly after canonicalization:
+            // key 100 (1864, 2 bytes) vs key -1 (20, 1 byte) encoded overlong as 390000 (-1) and 190064 (100)
+            val coreCfg = CborDecoderConfig(mapOrderValidation = CanonicalSortOrder.CORE_DETERMINISTIC)
+            val lenCfg = CborDecoderConfig(mapOrderValidation = CanonicalSortOrder.LENGTH_FIRST)
+            // In CORE_DETERMINISTIC: 1864 < 20 (0x18 < 0x20)
+            assertNotNull(decodeAcrossBufferAndStreaming("a21900640139000002".hexToByteArray(), coreCfg))
+            assertRejectedAcrossBufferAndStreaming("a23900000119006402".hexToByteArray(), coreCfg, label = "a23900000119006402")
+            // In LENGTH_FIRST: 20 (1 byte) < 1864 (2 bytes)
+            assertNotNull(decodeAcrossBufferAndStreaming("a23900000119006402".hexToByteArray(), lenCfg))
+            assertRejectedAcrossBufferAndStreaming("a21900640139000002".hexToByteArray(), lenCfg, label = "a21900640139000002")
         }
-
-        // Verify CORE_DETERMINISTIC vs LENGTH_FIRST diverge properly after canonicalization:
-        // key 100 (1864, 2 bytes) vs key -1 (20, 1 byte) encoded overlong as 390000 (-1) and 190064 (100)
-        val coreCfg = CborDecoderConfig(mapOrderValidation = CanonicalSortOrder.CORE_DETERMINISTIC)
-        val lenCfg = CborDecoderConfig(mapOrderValidation = CanonicalSortOrder.LENGTH_FIRST)
-        // In CORE_DETERMINISTIC: 1864 < 20 (0x18 < 0x20)
-        assertNotNull(decodeAcrossAllEntryPoints(hex("a21900640139000002"), coreCfg))
-        assertRejectedAcrossAllEntryPoints(hex("a23900000119006402"), coreCfg)
-        // In LENGTH_FIRST: 20 (1 byte) < 1864 (2 bytes)
-        assertNotNull(decodeAcrossAllEntryPoints(hex("a23900000119006402"), lenCfg))
-        assertRejectedAcrossAllEntryPoints(hex("a21900640139000002"), lenCfg)
-    }
 
     @Test
     fun `CanonicalMap rejects non-canonical NaN keys and values while narrowing canonical quiet NaN`() {
@@ -453,10 +406,10 @@ class DeterministicRulesAndSliceLocksTest {
                 CborFloat(Double.fromBits(0x7ff8000000000001L)),
                 CborFloat(Double.fromBits(0x7ff4000000000000L)),
                 CborFloat(Double.fromBits(-0x0008000000000000L)),
-                Cbor.decodeFull(hex("f97c01")),
-                Cbor.decodeFull(hex("f97e01")),
-                Cbor.decodeFull(hex("fa7fc00001")),
-                Cbor.decodeFull(hex("fb7ff8000000000001")),
+                Cbor.decodeFull("f97c01".hexToByteArray()),
+                Cbor.decodeFull("f97e01".hexToByteArray()),
+                Cbor.decodeFull("fa7fc00001".hexToByteArray()),
+                Cbor.decodeFull("fb7ff8000000000001".hexToByteArray()),
                 CborArray(mutableListOf<CborDataItem>(CborFloat(Double.fromBits(0x7ff8000000000001L)))),
                 CborFloat(Double.fromBits(0x7ff8000000000001L), CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT, CborTag(1uL)),
             )
@@ -477,15 +430,15 @@ class DeterministicRulesAndSliceLocksTest {
             val storedVal = map[CborFloat(Double.NaN)] as CborFloat
             assertEquals(CborOtherType.IEEE_754_HALF_PRECISION_FLOAT, storedKey.type)
             assertEquals(CborOtherType.IEEE_754_HALF_PRECISION_FLOAT, storedVal.type)
-            assertEquals("a1f97e00f97e00", Cbor.CORE_DETERMINISTIC.encodeToByteArray(CborMap(map)).toHex())
+            assertEquals("a1f97e00f97e00", Cbor.CORE_DETERMINISTIC.encodeToByteArray(CborMap(map)).toHexString())
         }
     }
 
     @Test
     fun `CanonicalMap preserves raw-slice-locked keys and values consistently across lookup, order, and encoding`() {
-        val lockedTwo = Cbor.lockRawSlice(Cbor.decodeFull(hex("190002"))) // 2 encoded in 3 bytes
+        val lockedTwo = Cbor.lockRawSlice(Cbor.decodeFull("190002".hexToByteArray())) // 2 encoded in 3 bytes
         val plainHundred = CborInteger(100L) // 100 encoded in 2 bytes (1864)
-        val lockedNonCanonicalNaNVal = Cbor.lockRawSlice(Cbor.decodeFull(hex("fb7ff8000000000001")))
+        val lockedNonCanonicalNaNVal = Cbor.lockRawSlice(Cbor.decodeFull("fb7ff8000000000001".hexToByteArray()))
 
         val lenMap = CanonicalMap(CanonicalSortOrder.LENGTH_FIRST)
         lenMap[lockedTwo] = lockedNonCanonicalNaNVal
@@ -495,16 +448,16 @@ class DeterministicRulesAndSliceLocksTest {
         assertEquals(plainHundred, lenMap.firstKey())
         assertEquals(lockedTwo, lenMap.lastKey())
         assertTrue(Cbor.isRawSliceLocked(lenMap.lastKey()))
-        assertContentEquals(hex("190002"), Cbor.rawBytesOrNull(lenMap.lastKey()))
+        assertContentEquals("190002".hexToByteArray(), Cbor.rawBytesOrNull(lenMap.lastKey()))
 
         // Lookup and containsKey agree with comparator
         assertTrue(lenMap.containsKey(lockedTwo))
         val retrievedVal = assertNotNull(lenMap[lockedTwo])
         assertTrue(Cbor.isRawSliceLocked(retrievedVal))
-        assertContentEquals(hex("fb7ff8000000000001"), Cbor.rawBytesOrNull(retrievedVal))
+        assertContentEquals("fb7ff8000000000001".hexToByteArray(), Cbor.rawBytesOrNull(retrievedVal))
 
         // Encoding preserves locked key and value slices verbatim
-        val encodedHex = Cbor.LENGTH_FIRST_CANONICAL.encodeToByteArray(CborMap(lenMap)).toHex()
+        val encodedHex = Cbor.LENGTH_FIRST_CANONICAL.encodeToByteArray(CborMap(lenMap)).toHexString()
         assertEquals("a2186401190002fb7ff8000000000001", encodedHex)
     }
 

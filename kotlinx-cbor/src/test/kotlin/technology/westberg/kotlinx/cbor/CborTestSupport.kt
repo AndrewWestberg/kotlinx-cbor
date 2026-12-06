@@ -11,7 +11,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
 import java.nio.ByteBuffer
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -97,11 +99,29 @@ internal suspend fun decodeAcrossBufferAndStreaming(
     val fromPipeParser = CborParser(pipe, config).use { it.readDataItemFull() }
     val fromSliceParser = CborParser.fromBytes(bytes, config).use { it.readDataItemFullBlocking() }
 
+    val fromLazyArray = Cbor.decodeLazyFull(bytes, config)
+    val padded = byteArrayOf(0xaa.toByte(), 0xbb.toByte()) + bytes + byteArrayOf(0xcc.toByte())
+    val fromLazySlice = Cbor.decodeLazyFull(padded, 2, bytes.size, config)
+    val lazyLbb =
+        LongByteBuffer.wrap(padded).apply {
+            position(2L)
+            limit(2L + bytes.size.toLong())
+        }
+    val fromLazyLbb = Cbor.decodeLazyFull(lazyLbb, config)
+    assertEquals(2L + bytes.size.toLong(), lazyLbb.position())
+    val lazyBb = ByteBuffer.wrap(padded, 2, bytes.size)
+    val fromLazyBb = Cbor.decodeLazyFull(lazyBb, config)
+    assertEquals(2 + bytes.size, lazyBb.position())
+
     assertEquals(fromArray, fromLbb)
     assertEquals(fromArray, fromBb)
     assertEquals(fromArray, fromChannel)
     assertEquals(fromArray, fromPipeParser)
     assertEquals(fromArray, fromSliceParser)
+    assertEquals(fromArray, fromLazyArray)
+    assertEquals(fromArray, fromLazySlice)
+    assertEquals(fromArray, fromLazyLbb)
+    assertEquals(fromArray, fromLazyBb)
     return fromArray
 }
 
@@ -114,20 +134,41 @@ internal suspend fun assertRejectedAcrossBufferAndStreaming(
     assertFailsWith<CborException>("Expected Cbor.decodeFull(ByteArray) rejection for '$label'") {
         Cbor.decodeFull(bytes, config)
     }
+    assertFailsWith<CborException>("Expected Cbor.decodeLazyFull(ByteArray) rejection for '$label'") {
+        Cbor.decodeLazyFull(bytes, config)
+    }
 
     val pad = byteArrayOf(0xaa.toByte(), 0xbb.toByte())
+    val suffix = byteArrayOf(0xcc.toByte())
     val padded = pad + bytes
+    val sliceBacking = padded + suffix
+    assertFailsWith<CborException>("Expected Cbor.decodeLazyFull(ByteArray, offset, length) rejection for '$label'") {
+        Cbor.decodeLazyFull(sliceBacking, 2, bytes.size, config)
+    }
+
     val lbb = LongByteBuffer.wrap(padded).apply { position(2L) }
     assertFailsWith<CborException>("Expected Cbor.decodeFull(LongByteBuffer) rejection for '$label'") {
         Cbor.decodeFull(lbb, config)
     }
     assertEquals(2L, lbb.position(), "LongByteBuffer position mutated on '$label'")
 
+    val lazyLbb = LongByteBuffer.wrap(padded).apply { position(2L) }
+    assertFailsWith<CborException>("Expected Cbor.decodeLazyFull(LongByteBuffer) rejection for '$label'") {
+        Cbor.decodeLazyFull(lazyLbb, config)
+    }
+    assertEquals(2L, lazyLbb.position(), "LongByteBuffer position mutated on decodeLazyFull '$label'")
+
     val bb = ByteBuffer.wrap(padded, 2, bytes.size).asReadOnlyBuffer()
     assertFailsWith<CborException>("Expected Cbor.decodeFull(ByteBuffer) rejection for '$label'") {
         Cbor.decodeFull(bb, config)
     }
     assertEquals(2, bb.position(), "ByteBuffer position mutated on '$label'")
+
+    val lazyBb = ByteBuffer.wrap(padded, 2, bytes.size).asReadOnlyBuffer()
+    assertFailsWith<CborException>("Expected Cbor.decodeLazyFull(ByteBuffer) rejection for '$label'") {
+        Cbor.decodeLazyFull(lazyBb, config)
+    }
+    assertEquals(2, lazyBb.position(), "ByteBuffer position mutated on decodeLazyFull '$label'")
 
     val channel = CborChannel(maxOf(bytes.size, 1).toLong(), decoderConfig = config)
     channel.write(LongByteBuffer.wrap(bytes))
@@ -444,4 +485,77 @@ internal object Rfc8949TestVectors {
             CborTextString("aa"),
             CborArray(mutableListOf(CborInteger(100))),
         )
+}
+
+internal data class ClassMethodCodeInfo(
+    val name: String,
+    val descriptor: String,
+    val codeLength: Int,
+)
+
+internal fun parseClassMethodCodeLengths(classBytes: ByteArray): List<ClassMethodCodeInfo> {
+    val dis = DataInputStream(ByteArrayInputStream(classBytes))
+    check(dis.readInt() == 0xCAFEBABE.toInt()) { "Invalid class magic" }
+    dis.readUnsignedShort() // minor
+    dis.readUnsignedShort() // major
+    val cpCount = dis.readUnsignedShort()
+    val utf8Pool = arrayOfNulls<String>(cpCount)
+    var i = 1
+    while (i < cpCount) {
+        when (val tag = dis.readUnsignedByte()) {
+            1 -> utf8Pool[i] = dis.readUTF()
+            3, 4 -> dis.skipBytes(4)
+            5, 6 -> {
+                dis.skipBytes(8)
+                i++
+            }
+            7, 8, 16, 19, 20 -> dis.skipBytes(2)
+            9, 10, 11, 12, 17, 18 -> dis.skipBytes(4)
+            15 -> dis.skipBytes(3)
+            else -> error("Unsupported constant pool tag: $tag")
+        }
+        i++
+    }
+    dis.skipBytes(6) // access_flags, this_class, super_class
+    val interfacesCount = dis.readUnsignedShort()
+    dis.skipBytes(interfacesCount * 2)
+    val fieldsCount = dis.readUnsignedShort()
+    repeat(fieldsCount) {
+        dis.skipBytes(6)
+        val attrCount = dis.readUnsignedShort()
+        repeat(attrCount) {
+            dis.skipBytes(2)
+            val attrLen = dis.readInt()
+            dis.skipBytes(attrLen)
+        }
+    }
+    val methodsCount = dis.readUnsignedShort()
+    val result = ArrayList<ClassMethodCodeInfo>(methodsCount)
+    repeat(methodsCount) {
+        dis.readUnsignedShort() // access_flags
+        val nameIdx = dis.readUnsignedShort()
+        val descIdx = dis.readUnsignedShort()
+        val attrCount = dis.readUnsignedShort()
+        var codeLen = 0
+        repeat(attrCount) {
+            val attrNameIdx = dis.readUnsignedShort()
+            val attrLen = dis.readInt()
+            if (utf8Pool[attrNameIdx] == "Code") {
+                dis.readUnsignedShort() // max_stack
+                dis.readUnsignedShort() // max_locals
+                codeLen = dis.readInt()
+                dis.skipBytes(attrLen - 8)
+            } else {
+                dis.skipBytes(attrLen)
+            }
+        }
+        result.add(
+            ClassMethodCodeInfo(
+                name = utf8Pool[nameIdx] ?: "",
+                descriptor = utf8Pool[descIdx] ?: "",
+                codeLength = codeLen,
+            ),
+        )
+    }
+    return result
 }
