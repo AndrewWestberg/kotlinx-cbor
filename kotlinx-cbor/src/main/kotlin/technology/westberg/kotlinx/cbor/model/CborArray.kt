@@ -11,6 +11,9 @@ import java.math.BigInteger
 private const val ARRAY_WIDTH_INDICATOR_SHIFT: Int = 12
 private const val ARRAY_WIDTH_INDICATOR_MASK: Int = 0x7 shl ARRAY_WIDTH_INDICATOR_SHIFT
 
+private val DEFAULT_ARRAY_ITEMS_SENTINEL: MutableList<CborDataItem> =
+    java.util.Collections.emptyList()
+
 private class ArrayAux(
     cachedParents: Any? = null,
     var chunkWriterFlow: Flow<CborDataItem>? = null,
@@ -47,6 +50,7 @@ public class CborArray
         chunkWriterFlow: Flow<CborDataItem>?,
         trustedSlice: Boolean,
         preserveIndefiniteFraming: Boolean = false,
+        exclusiveRawItems: Boolean = false,
         skipRegisterCachedSubtree: Boolean = false,
     ) : CborDataItem(CborMajorType.ARRAY, tag, rawSlice), MutableList<CborDataItem> {
         /**
@@ -64,13 +68,13 @@ public class CborArray
          */
         @JvmOverloads
         public constructor(
-            items: MutableList<CborDataItem> = mutableListOf(),
+            items: MutableList<CborDataItem> = DEFAULT_ARRAY_ITEMS_SENTINEL,
             tag: CborTag? = null,
             chunked: Boolean = false,
             chunkWriterFlow: Flow<CborDataItem>? = null,
             preserveIndefiniteFraming: Boolean = false,
         ) : this(
-            items,
+            if (items === DEFAULT_ARRAY_ITEMS_SENTINEL) ArrayList() else items,
             tag,
             null,
             0,
@@ -79,6 +83,7 @@ public class CborArray
             if (chunkWriterFlow == null || chunkWriterFlow === emptyFlow<CborDataItem>()) null else chunkWriterFlow,
             trustedSlice = false,
             preserveIndefiniteFraming = preserveIndefiniteFraming,
+            exclusiveRawItems = items === DEFAULT_ARRAY_ITEMS_SENTINEL,
         )
 
         /**
@@ -213,6 +218,13 @@ public class CborArray
         public val preserveIndefiniteFraming: Boolean
             get() = (flags and FLAG_SUBCLASS_EXTRA) != 0
 
+        @get:JvmSynthetic
+        internal val exclusiveRawItems: Boolean
+            get() = (flags and FLAG_EXCLUSIVE_RAW_ITEMS) != 0
+
+        @JvmSynthetic
+        internal fun canCacheHashStorage(): Boolean = exclusiveRawItems
+
         private var flowCollected: Boolean
             get() = (flags and FLAG_FLOW_COLLECTED) != 0
             set(value) {
@@ -220,8 +232,11 @@ public class CborArray
             }
 
         init {
-            if (chunked) flags = flags or FLAG_CHUNKED
-            if (preserveIndefiniteFraming) flags = flags or FLAG_SUBCLASS_EXTRA
+            var f = flags
+            if (chunked) f = f or FLAG_CHUNKED
+            if (preserveIndefiniteFraming) f = f or FLAG_SUBCLASS_EXTRA
+            if (exclusiveRawItems) f = f or FLAG_EXCLUSIVE_RAW_ITEMS
+            flags = f
             if (chunkWriterFlow != null) {
                 parentState = ArrayAux(chunkWriterFlow = chunkWriterFlow)
             }
@@ -372,6 +387,7 @@ public class CborArray
         @JvmSynthetic
         internal fun copyWithTag(newTag: CborTag?): CborArray {
             val slice = rawWire
+            val wasExclusive = exclusiveRawItems
             // Ensure both original and copy share the same MutableList so structural mutations stay in sync.
             val sharedList = promoteToMutableList()
             return CborArray(
@@ -384,6 +400,7 @@ public class CborArray
                 chunkWriterFlow = chunkWriterFlowOrNull(),
                 trustedSlice = slice != null,
                 preserveIndefiniteFraming = preserveIndefiniteFraming,
+                exclusiveRawItems = wasExclusive,
             ).also { copy ->
                 copy.flowCollected = flowCollected
                 copy.headerWidthIndicator = headerWidthIndicator
@@ -1619,14 +1636,14 @@ public class CborArray
         internal companion object {
             @JvmSynthetic
             internal operator fun invoke(
-                items: MutableList<CborDataItem> = mutableListOf(),
+                items: MutableList<CborDataItem> = DEFAULT_ARRAY_ITEMS_SENTINEL,
                 tag: CborTag? = null,
                 cbor: MemorySegment?,
                 chunked: Boolean = false,
                 chunkWriterFlow: Flow<CborDataItem> = emptyFlow(),
             ): CborArray =
                 CborArray(
-                    rawStorage = items,
+                    rawStorage = if (items === DEFAULT_ARRAY_ITEMS_SENTINEL) ArrayList() else items,
                     tag = tag,
                     rawSlice = cbor,
                     rawWireOffset = 0,
@@ -1634,6 +1651,28 @@ public class CborArray
                     chunked = chunked,
                     chunkWriterFlow = if (chunkWriterFlow === emptyFlow<CborDataItem>()) null else chunkWriterFlow,
                     trustedSlice = false,
+                    exclusiveRawItems = items === DEFAULT_ARRAY_ITEMS_SENTINEL,
+                )
+
+            @JvmSynthetic
+            internal fun owned(
+                items: MutableList<CborDataItem>,
+                tag: CborTag? = null,
+                chunked: Boolean = false,
+                chunkWriterFlow: Flow<CborDataItem>? = null,
+                preserveIndefiniteFraming: Boolean = false,
+            ): CborArray =
+                CborArray(
+                    rawStorage = items,
+                    tag = tag,
+                    rawSlice = null,
+                    rawWireOffset = 0,
+                    rawWireLength = -1,
+                    chunked = chunked || preserveIndefiniteFraming,
+                    chunkWriterFlow = if (chunkWriterFlow == null || chunkWriterFlow === emptyFlow<CborDataItem>()) null else chunkWriterFlow,
+                    trustedSlice = false,
+                    preserveIndefiniteFraming = preserveIndefiniteFraming,
+                    exclusiveRawItems = true,
                 )
 
             @JvmSynthetic
@@ -1657,6 +1696,7 @@ public class CborArray
                     chunkWriterFlow = null,
                     trustedSlice = true,
                     preserveIndefiniteFraming = preserveIndefiniteFraming,
+                    exclusiveRawItems = true,
                     skipRegisterCachedSubtree = skipRegisterCachedSubtree,
                 )
 
@@ -1681,6 +1721,7 @@ public class CborArray
                     chunkWriterFlow = null,
                     trustedSlice = true,
                     preserveIndefiniteFraming = preserveIndefiniteFraming,
+                    exclusiveRawItems = true,
                     skipRegisterCachedSubtree = skipRegisterCachedSubtree,
                 )
 
@@ -1704,6 +1745,7 @@ public class CborArray
                     chunkWriterFlow = null,
                     trustedSlice = true,
                     preserveIndefiniteFraming = preserveIndefiniteFraming,
+                    exclusiveRawItems = true,
                     skipRegisterCachedSubtree = true,
                 ).also { lazyItems.owner = it }
         }
