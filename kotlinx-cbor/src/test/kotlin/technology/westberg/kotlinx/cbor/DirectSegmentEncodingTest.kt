@@ -600,7 +600,7 @@ class DirectSegmentEncodingTest {
                 ),
             )
 
-        // Definite-length & canonical modes merge split surrogate chunks into valid UTF-8
+        // Every text chunk must individually be valid UTF-8 (RFC 8949 §3.2.3); split surrogates across chunks fail
         val definiteConfigs =
             listOf(
                 Cbor(encoderConfig = CborEncoderConfig(definiteLengthsOnly = true)),
@@ -608,12 +608,12 @@ class DirectSegmentEncodingTest {
                 Cbor.LENGTH_FIRST_CANONICAL,
             )
         for (cbor in definiteConfigs) {
-            assertDirectEncodingParity(listOf(splitSurrogateText, splitSurrogateMap), cbor)
+            for (invalid in listOf(splitSurrogateText, splitSurrogateMap)) {
+                assertFailsWith<CborException> { cbor.encodeToByteArray(invalid) }
+                assertFailsWith<CborException> { cbor.encode(invalid, null) }
+                assertFailsWith<CborException> { CborEmbedded.encodeSequence(listOf(invalid), config = cbor.encoderConfig) }
+            }
         }
-        assertEquals(
-            "start-λ-🚀-mid-𝄞-end",
-            (Cbor.decodeFull(Cbor.CORE_DETERMINISTIC.encodeToByteArray(splitSurrogateText)) as CborTextString).value,
-        )
 
         // Chunked text string whose chunks are decoded from a heap ByteArray (rawPayloadByteArrayOrNull() fast path)
         val rawChunkedWire = "7f6568656c6c6f662d776f726c64ff".hexToByteArray()
@@ -1013,14 +1013,14 @@ class DirectSegmentEncodingTest {
 
     @Test
     fun `memoized Pass 1 tape replays narrowed floats normalized bignums and chunked strings across sorted maps`() {
-        // Chunked text string with surrogate pair 🚀 (\uD83D\uDE80) split across chunks, plus valid multi-chunk text & bytes
+        // Chunked text string with valid supplementary-plane UTF-8 characters (🚀, 𝄞) across chunks
         val splitSurrogateChunks =
             CborTextString(
                 chunked = true,
                 chunks =
                     mutableListOf(
-                        CborTextString("pre-\uD83D"),
-                        CborTextString("\uDE80-post"),
+                        CborTextString("pre-\uD83D\uDE80"),
+                        CborTextString("-post-\uD834\uDD1E"),
                     ),
             )
         val multiTextChunks =
