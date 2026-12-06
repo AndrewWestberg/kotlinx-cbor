@@ -198,6 +198,7 @@ internal object CardanoStreamDecoders {
         context: String,
         block: (CardanoByteSource, Long, Long, ConsumedHolder) -> T,
     ): T {
+        buffer.validateCursorBounds()
         val startPos = buffer.position()
         val oldLimit = buffer.limit()
         val remaining = oldLimit - startPos

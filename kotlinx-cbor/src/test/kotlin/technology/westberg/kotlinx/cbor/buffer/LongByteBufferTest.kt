@@ -1,8 +1,11 @@
 package technology.westberg.kotlinx.cbor.buffer
 
 import technology.westberg.kotlinx.cbor.Cbor
+import technology.westberg.kotlinx.cbor.CborBytePipe
 import technology.westberg.kotlinx.cbor.CborException
+import technology.westberg.kotlinx.cbor.CborParser
 import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
+import technology.westberg.kotlinx.cbor.model.CborInteger
 import org.junit.jupiter.api.Test
 import java.lang.foreign.Arena
 import java.nio.charset.CharacterCodingException
@@ -417,5 +420,204 @@ class LongByteBufferTest {
         val taggedSlice = assertNotNull(Cbor.rawSliceOrNull(tagged))
         assertTrue(taggedSlice.isReadOnly)
         assertFailsWith<UnsupportedOperationException> { taggedSlice.put(0x00) }
+    }
+
+    private fun invalidBuffers(samplePayload: ByteArray = byteArrayOf(0x01, 0x02)): List<Pair<String, () -> LongByteBuffer>> =
+        listOf(
+            "negative position" to {
+                LongByteBuffer.wrap(samplePayload.copyOf()).apply {
+                    position = -1L
+                    limit = samplePayload.size.toLong()
+                }
+            },
+            "position greater than limit" to {
+                LongByteBuffer.wrap(samplePayload.copyOf()).apply {
+                    position = 2L
+                    limit = 1L
+                }
+            },
+            "limit greater than capacity" to {
+                LongByteBuffer.wrap(samplePayload.copyOf()).apply {
+                    position = 0L
+                    limit = samplePayload.size.toLong() + 1L
+                }
+            },
+            "negative capacity" to {
+                LongByteBuffer.wrap(samplePayload.copyOf()).apply {
+                    capacity = -1L
+                    position = 0L
+                    limit = 0L
+                }
+            },
+            "capacity greater than segment byteSize" to {
+                LongByteBuffer.wrap(samplePayload.copyOf()).apply {
+                    capacity = samplePayload.size.toLong() + 1L
+                    position = 0L
+                    limit = samplePayload.size.toLong()
+                }
+            },
+        )
+
+    @Test
+    fun testPutLongByteBufferAndByteArrayHonorLimitAndCheckedCborException() {
+        val sentinel = 0x7e.toByte()
+
+        // 1. Exact fit within [position=3, limit=7) on a 12-byte backing array via put(LongByteBuffer)
+        val backing1 = ByteArray(12) { sentinel }
+        val dst1 =
+            LongByteBuffer.wrap(backing1).apply {
+                position(3L)
+                limit(7L)
+                mark()
+            }
+        val srcBacking1 = byteArrayOf(0x55, 10, 20, 30, 40, 0x66)
+        val src1 =
+            LongByteBuffer.wrap(srcBacking1).apply {
+                position(1L)
+                limit(5L)
+                mark()
+            }
+        dst1.put(src1)
+        assertCursor(dst1, position = 7L, limit = 7L, capacity = 12L, mark = 3L)
+        assertCursor(src1, position = 5L, limit = 5L, capacity = 6L, mark = 1L)
+        assertContentEquals(
+            byteArrayOf(sentinel, sentinel, sentinel, 10, 20, 30, 40, sentinel, sentinel, sentinel, sentinel, sentinel),
+            backing1,
+        )
+
+        // 2. Overflow against limit (5 bytes into [3, 7) even though 3 + 5 <= capacity=12) throws CborException cleanly
+        val backing2 = ByteArray(12) { sentinel }
+        val dst2 =
+            LongByteBuffer.wrap(backing2).apply {
+                position(3L)
+                limit(7L)
+                mark()
+            }
+        val src2 =
+            LongByteBuffer.wrap(byteArrayOf(0x55, 1, 2, 3, 4, 5, 0x66)).apply {
+                position(1L)
+                limit(6L)
+                mark()
+            }
+        val overflowBufEx = assertFailsWith<CborException> { dst2.put(src2) }
+        assertTrue(overflowBufEx.message!!.contains("LongByteBuffer"))
+        assertCursor(dst2, position = 3L, limit = 7L, capacity = 12L, mark = 3L)
+        assertCursor(src2, position = 1L, limit = 6L, capacity = 7L, mark = 1L)
+        assertContentEquals(ByteArray(12) { sentinel }, backing2)
+
+        // 3. Valid empty source slice [2, 2) succeeds without mutating destination
+        val emptySrc =
+            LongByteBuffer.wrap(byteArrayOf(1, 2, 3)).apply {
+                position(2L)
+                limit(2L)
+            }
+        dst2.put(emptySrc)
+        assertCursor(dst2, position = 3L, limit = 7L, capacity = 12L, mark = 3L)
+
+        // 4. put(ByteArray, offset, length) honors [position, limit) and rejects overflow past limit
+        dst2.put(byteArrayOf(99, 11, 22, 33, 88), 1, 3)
+        assertCursor(dst2, position = 6L, limit = 7L, capacity = 12L, mark = 3L)
+        assertContentEquals(
+            byteArrayOf(sentinel, sentinel, sentinel, 11, 22, 33, sentinel, sentinel, sentinel, sentinel, sentinel, sentinel),
+            backing2,
+        )
+        // Only 1 byte remaining in [6, 7), attempting to put 2 bytes (6 + 2 <= capacity=12) must fail with CborException
+        val overflowArrEx = assertFailsWith<CborException> { dst2.put(byteArrayOf(44, 55), 0, 2) }
+        assertTrue(overflowArrEx.message!!.contains("LongByteBuffer"))
+        assertCursor(dst2, position = 6L, limit = 7L, capacity = 12L, mark = 3L)
+        assertEquals(sentinel, backing2[6])
+        assertEquals(sentinel, backing2[7])
+
+        // 5. Read-only buffers throw UnsupportedOperationException before array bounds or cursor bounds checks
+        val ro = dst2.asReadOnly()
+        assertFailsWith<UnsupportedOperationException> { ro.put(ByteArray(0), 0, 0) }
+        assertFailsWith<UnsupportedOperationException> { ro.put(ByteArray(2), -1, 5) }
+        assertFailsWith<UnsupportedOperationException> { ro.put(emptySrc) }
+        val roInvalid = LongByteBuffer.wrap(byteArrayOf(1, 2)).asReadOnly().apply { position = -1L }
+        assertFailsWith<UnsupportedOperationException> { roInvalid.put(ByteArray(0), 0, 0) }
+        assertFailsWith<UnsupportedOperationException> { roInvalid.put(emptySrc) }
+
+        // 6. Out-of-bounds ByteArray offset/length still throws IllegalArgumentException on writable buffer
+        assertFailsWith<IllegalArgumentException> { dst2.put(byteArrayOf(1, 2), -1, 1) }
+        assertFailsWith<IllegalArgumentException> { dst2.put(byteArrayOf(1, 2), 0, -1) }
+        assertFailsWith<IllegalArgumentException> { dst2.put(byteArrayOf(1, 2), 1, 2) }
+
+        // 7. Invalid cursors on target or source throw CborException even on zero-length puts
+        for ((label, factory) in invalidBuffers()) {
+            val badTarget = factory()
+            val posBefore = badTarget.position
+            val limBefore = badTarget.limit
+            val capBefore = badTarget.capacity
+            val exZeroArr =
+                assertFailsWith<CborException>("target put(ByteArray,0,0) $label") {
+                    badTarget.put(ByteArray(0), 0, 0)
+                }
+            assertTrue(exZeroArr.message!!.contains("LongByteBuffer"), label)
+            assertEquals(posBefore, badTarget.position, label)
+            assertEquals(limBefore, badTarget.limit, label)
+            assertEquals(capBefore, badTarget.capacity, label)
+
+            val exZeroBuf =
+                assertFailsWith<CborException>("target put(empty LongByteBuffer) $label") {
+                    badTarget.put(LongByteBuffer.allocate(0))
+                }
+            assertTrue(exZeroBuf.message!!.contains("LongByteBuffer"), label)
+
+            val goodTarget = LongByteBuffer.allocate(8)
+            val badSrc = factory()
+            val exBadSrc =
+                assertFailsWith<CborException>("src put(LongByteBuffer) $label") {
+                    goodTarget.put(badSrc)
+                }
+            assertTrue(exBadSrc.message!!.contains("LongByteBuffer"), label)
+            assertCursor(goodTarget, position = 0L, limit = 8L, capacity = 8L)
+        }
+    }
+
+    @Test
+    fun testCoreEncodersDecodersAndParsersRejectInvalidCursorAndCapacityBoundsWithCborException() {
+        val reusableParser = CborParser.fromBytes(byteArrayOf(0x01))
+        val lockedRawItem = Cbor.lockRawSlice(Cbor.decodeFull(byteArrayOf(0x18, 0x2a)))
+
+        for ((label, factory) in invalidBuffers(byteArrayOf(0x01, 0x02, 0x03, 0x04))) {
+            fun assertRejected(opName: String, block: (LongByteBuffer) -> Any?) {
+                val buf = factory()
+                val pos = buf.position
+                val lim = buf.limit
+                val cap = buf.capacity
+                val ex = assertFailsWith<CborException>("$opName ($label)") { block(buf) }
+                assertTrue(ex.message!!.contains("LongByteBuffer"), "$opName ($label): ${ex.message}")
+                assertEquals(pos, buf.position, "$opName ($label) mutated position")
+                assertEquals(lim, buf.limit, "$opName ($label) mutated limit")
+                assertEquals(cap, buf.capacity, "$opName ($label) mutated capacity")
+            }
+
+            assertRejected("Cbor.decodeFull") { Cbor.decodeFull(it) }
+            assertRejected("Cbor.decodeLazyFull") { Cbor.decodeLazyFull(it) }
+            assertRejected("Cbor.decodeFirst") { Cbor.decodeFirst(it) }
+            assertRejected("Cbor.decodeSequence") { Cbor.decodeSequence(it) }
+            assertRejected("Cbor.DEFAULT.decodeFull") { Cbor.DEFAULT.decodeFull(it) }
+            assertRejected("Cbor.DEFAULT.decodeLazyFull") { Cbor.DEFAULT.decodeLazyFull(it) }
+            assertRejected("Cbor.DEFAULT.decodeFirst") { Cbor.DEFAULT.decodeFirst(it) }
+            assertRejected("Cbor.DEFAULT.decodeSequence") { Cbor.DEFAULT.decodeSequence(it) }
+            assertRejected("CborParser.fromBuffer") { CborParser.fromBuffer(it) }
+            assertRejected("Cbor.DEFAULT.createParser") { Cbor.DEFAULT.createParser(it) }
+            assertRejected("CborParser.reset") { reusableParser.reset(it) }
+            assertRejected("Cbor.encode") { Cbor.encode(CborInteger(7L), buffer = it) }
+            assertRejected("Cbor.DEFAULT.encode") { Cbor.DEFAULT.encode(CborInteger(7L), it) }
+            assertRejected("CborDataItem.encodeCbor") {
+                kotlinx.coroutines.runBlocking { CborInteger(7L).encodeCbor(it) }
+            }
+            assertRejected("Cbor.encode(lockedRawItem)") { Cbor.encode(lockedRawItem, buffer = it) }
+        }
+        reusableParser.close()
+
+        // Pipe-backed parser.reset(LongByteBuffer) still prioritizes IllegalStateException
+        CborBytePipe(64L).use { pipe ->
+            CborParser(pipe).use { pipeParser ->
+                val corrupted = LongByteBuffer.wrap(byteArrayOf(0x01)).apply { position = -1L }
+                assertFailsWith<IllegalStateException> { pipeParser.reset(corrupted) }
+            }
+        }
     }
 }

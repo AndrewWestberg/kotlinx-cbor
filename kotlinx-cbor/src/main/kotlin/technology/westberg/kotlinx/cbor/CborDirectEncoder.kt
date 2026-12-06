@@ -576,14 +576,13 @@ internal object CborDirectEncoder {
                 return seg.asLongByteBuffer()
             }
 
+            val dstSeg = buffer.internalSegment()
+            if (dstSeg.isReadOnly) {
+                throw UnsupportedOperationException("LongByteBuffer is read-only")
+            }
+            buffer.validateCursorBounds()
             val startPos = buffer.position
             val limitPos = buffer.limit
-            val dstSeg = buffer.internalSegment()
-            if (startPos < 0L || limitPos < startPos || limitPos > dstSeg.byteSize()) {
-                throw CborException(
-                    "LongByteBuffer overflow: invalid bounds (position=$startPos, limit=$limitPos, segmentSize=${dstSeg.byteSize()})",
-                )
-            }
             try {
                 val endPos = writeSegmentChecked(ctx, root, false, dstSeg, startPos, limitPos, 0)
                 buffer.position = endPos
@@ -721,10 +720,13 @@ internal object CborDirectEncoder {
         buffer: LongByteBuffer,
         exactLen: Long,
     ) {
+        if (buffer.isReadOnly) {
+            throw UnsupportedOperationException("LongByteBuffer is read-only")
+        }
+        buffer.validateCursorBounds()
         val pos = buffer.position
         val rem = buffer.remaining()
-        val segSize = buffer.internalSegment().byteSize()
-        if (pos < 0L || rem < exactLen || pos > segSize - exactLen) {
+        if (rem < exactLen) {
             throw CborException(
                 "LongByteBuffer overflow: attempted to write $exactLen byte(s) with $rem byte(s) remaining (position=$pos, limit=${buffer.limit})",
             )

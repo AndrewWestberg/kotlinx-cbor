@@ -873,6 +873,7 @@ public final class technology/westberg/kotlinx/cbor/buffer/LongByteBuffer {
 	public final fun setPosition (J)V
 	public final fun toByteArray ()[B
 	public fun toString ()Ljava/lang/String;
+	public final synthetic fun validateCursorBounds ()V
 	public static final fun wrap ([B)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;
 }
 

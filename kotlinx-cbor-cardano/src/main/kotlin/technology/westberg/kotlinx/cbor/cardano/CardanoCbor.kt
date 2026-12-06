@@ -51,6 +51,7 @@ public class CardanoCbor
         }
 
         private fun checkPayloadSize(buffer: LongByteBuffer) {
+            buffer.validateCursorBounds()
             val remaining = buffer.remaining()
             if (remaining > maxMessageBytes) {
                 throw CborException("CBOR payload length ($remaining bytes) exceeds maxMessageBytes ($maxMessageBytes)")
@@ -64,8 +65,7 @@ public class CardanoCbor
             if (buffer == null) {
                 return LongByteBuffer.wrap(encoded)
             }
-            buffer.put(LongByteBuffer.wrap(encoded))
-            return buffer
+            return buffer.put(encoded, 0, encoded.size)
         }
 
         // --- Core CborDataItem decode / encode ---
@@ -123,6 +123,7 @@ public class CardanoCbor
          */
         @Throws(CborException::class)
         public fun decodeFirst(buffer: LongByteBuffer): CborDataItem {
+            buffer.validateCursorBounds()
             val startPos = buffer.position()
             val item = cbor.decodeFirst(buffer)
             val consumed = buffer.position() - startPos
@@ -628,8 +629,10 @@ public class CardanoCbor
          * @param item [KeepRaw] wrapper whose retained wire bytes are written verbatim.
          * @param buffer Optional destination buffer to append to, or `null` to allocate a new readable buffer.
          * @return Destination [buffer] (with advanced position) or newly allocated readable [LongByteBuffer].
+         * @throws CborException If [buffer] has invalid cursor bounds or insufficient remaining space.
          */
         @JvmOverloads
+        @Throws(CborException::class)
         public fun encodeKeepRaw(
             item: KeepRaw<*>,
             buffer: LongByteBuffer? = null,
@@ -1028,6 +1031,7 @@ public class CardanoCbor
             keyDecoder: CborItemDecoder<K>,
             valueDecoder: CborItemDecoder<V>,
         ): CborOrderedMap<K, V> {
+            buffer.validateCursorBounds()
             val startPos = buffer.position()
             try {
                 val item = Cbor.decodeFirst(buffer, strictNoDupDecoderConfig)

@@ -1083,8 +1083,7 @@ private fun appendEncodedBytes(
     if (buffer == null) {
         return LongByteBuffer.wrap(encoded)
     }
-    buffer.put(LongByteBuffer.wrap(encoded))
-    return buffer
+    return buffer.put(encoded, 0, encoded.size)
 }
 
 private fun decodeUint64RationalPair(

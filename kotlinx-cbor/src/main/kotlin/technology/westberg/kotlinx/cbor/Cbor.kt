@@ -431,7 +431,9 @@ public class CborCodec
          *
          * @param buffer Source buffer whose remaining bytes will be parsed.
          * @return A zero-copy [CborParser] bound to the snapshotted slice.
+         * @throws CborException If [buffer] has invalid cursor bounds.
          */
+        @Throws(CborException::class)
         public fun createParser(buffer: LongByteBuffer): CborParser = CborParser.fromBuffer(buffer, decoderConfig)
 
         /**
@@ -646,7 +648,7 @@ public object Cbor {
         buffer: LongByteBuffer,
         config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
     ): CborDataItem {
-        val slice = buffer.asSlice()
+        val slice = buffer.checkedSlice()
         val (item, consumed) = decodeSegmentFirst(slice, baseOffset = 0L, config = config)
         if (consumed != slice.byteSize()) {
             val trailing = slice.get(ValueLayout.JAVA_BYTE, consumed).toInt() and 0xff
@@ -874,7 +876,7 @@ public object Cbor {
         buffer: LongByteBuffer,
         config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
     ): CborDataItem {
-        val slice = buffer.asSlice()
+        val slice = buffer.checkedSlice()
         val (item, consumed) = decodeSegmentFirst(slice, baseOffset = 0L, config = config)
         buffer.position(buffer.position() + consumed)
         return item
@@ -939,8 +941,8 @@ public object Cbor {
         buffer: LongByteBuffer,
         config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
     ): List<CborDataItem> {
+        val slice = buffer.checkedSlice()
         if (!buffer.hasRemaining()) return emptyList()
-        val slice = buffer.asSlice()
         val items = CborSliceParsers.decodeSequenceSegment(slice, config, initialDepth = 0)
         buffer.position(buffer.position() + slice.byteSize())
         return items

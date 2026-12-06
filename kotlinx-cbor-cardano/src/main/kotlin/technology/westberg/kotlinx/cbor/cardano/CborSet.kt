@@ -190,8 +190,7 @@ public class CborSet<T> private constructor(
         if (buffer == null) {
             return LongByteBuffer.wrap(encoded)
         }
-        buffer.put(LongByteBuffer.wrap(encoded))
-        return buffer
+        return buffer.put(encoded, 0, encoded.size)
     }
 
     /**
@@ -603,12 +602,13 @@ public class CborSet<T> private constructor(
             nonEmpty: Boolean,
             elementDecoder: CborItemDecoder<T>,
         ): CborSet<T> {
+            val effective = KeepRaw.constrainMaxMessageBytes(config, maxMessageBytes)
+            buffer.validateCursorBounds()
             val remaining = buffer.remaining()
             if (remaining > maxMessageBytes) {
                 throw CborException("CBOR payload length ($remaining bytes) exceeds maxMessageBytes ($maxMessageBytes)")
             }
             val startPos = buffer.position()
-            val effective = KeepRaw.constrainMaxMessageBytes(config, maxMessageBytes)
             try {
                 if (effective.duplicateMapKeyPolicy == technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy.REJECT ||
                     effective.duplicateMapKeyPolicy == technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST
@@ -671,8 +671,9 @@ public class CborSet<T> private constructor(
             nonEmpty: Boolean,
             elementDecoder: CborItemDecoder<T>,
         ): CborSet<T> {
-            val startPos = buffer.position()
             val effective = KeepRaw.constrainMaxMessageBytes(config, maxMessageBytes)
+            buffer.validateCursorBounds()
+            val startPos = buffer.position()
             try {
                 if (effective.duplicateMapKeyPolicy == technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy.REJECT ||
                     effective.duplicateMapKeyPolicy == technology.westberg.kotlinx.cbor.DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST

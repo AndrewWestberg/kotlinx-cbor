@@ -1116,6 +1116,61 @@ class CardanoPublishingAndJavaApiTest {
         val checkedMethods =
             listOf(
                 requireMethod("technology/westberg/kotlinx/cbor/cardano/CardanoCbor", "decodePlutusData", "([B)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData;"),
+                requireMethod(
+                    "technology/westberg/kotlinx/cbor/cardano/CardanoCbor",
+                    "encodeKeepRaw",
+                    "(Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;",
+                ),
+                requireMethod(
+                    "technology/westberg/kotlinx/cbor/cardano/CardanoCbor",
+                    "encodeKeepRaw",
+                    "(Ltechnology/westberg/kotlinx/cbor/cardano/KeepRaw;Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;",
+                ),
+                requireMethod(
+                    "technology/westberg/kotlinx/cbor/cardano/KeepRaw",
+                    "encode",
+                    "()Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;",
+                ),
+                requireMethod(
+                    "technology/westberg/kotlinx/cbor/cardano/KeepRaw",
+                    "encode",
+                    "(Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;",
+                ),
+                requireMethod(
+                    "technology/westberg/kotlinx/cbor/cardano/CborSet",
+                    "encode",
+                    "(Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CborItemEncoder;)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;",
+                ),
+                requireMethod(
+                    "technology/westberg/kotlinx/cbor/cardano/CborOrderedMap",
+                    "encode",
+                    "(Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/cardano/CborItemEncoder;Ltechnology/westberg/kotlinx/cbor/cardano/CborItemEncoder;)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;",
+                ),
+                requireMethod(
+                    "technology/westberg/kotlinx/cbor/cardano/UnitInterval",
+                    "encode",
+                    "(Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;",
+                ),
+                requireMethod(
+                    "technology/westberg/kotlinx/cbor/cardano/NonNegativeInterval",
+                    "encode",
+                    "(Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;",
+                ),
+                requireMethod(
+                    "technology/westberg/kotlinx/cbor/cardano/PositiveInterval",
+                    "encode",
+                    "(Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;",
+                ),
+                requireMethod(
+                    "technology/westberg/kotlinx/cbor/cardano/PlutusData",
+                    "encode",
+                    "(Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;",
+                ),
+                requireMethod(
+                    "technology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript",
+                    "encode",
+                    "(Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;",
+                ),
                 requireMethod("technology/westberg/kotlinx/cbor/cardano/CborItemDecoder", "decode", "(Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Ljava/lang/Object;"),
                 requireMethod("technology/westberg/kotlinx/cbor/cardano/CborItemEncoder", "encode", "(Ljava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;"),
                 requireMethod(

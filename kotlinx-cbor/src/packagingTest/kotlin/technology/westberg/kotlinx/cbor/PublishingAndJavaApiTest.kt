@@ -1551,6 +1551,46 @@ class PublishingAndJavaApiTest {
                 requireMethod("technology/westberg/kotlinx/cbor/model/CborDiagnosticNotation", "parseToByteArray", "(Ljava/lang/String;)[B"),
                 requireMethod("technology/westberg/kotlinx/cbor/buffer/LongByteBuffer", "asString", "()Ljava/lang/String;"),
                 requireMethod("technology/westberg/kotlinx/cbor/buffer/LongByteBuffer", "asString", "(Z)Ljava/lang/String;"),
+                requireMethod(
+                    "technology/westberg/kotlinx/cbor/buffer/LongByteBuffer",
+                    "put",
+                    "(Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;",
+                ),
+                requireMethod(
+                    "technology/westberg/kotlinx/cbor/buffer/LongByteBuffer",
+                    "put",
+                    "([B)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;",
+                ),
+                requireMethod(
+                    "technology/westberg/kotlinx/cbor/buffer/LongByteBuffer",
+                    "put",
+                    "([BII)Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;",
+                ),
+                requireMethod(
+                    "technology/westberg/kotlinx/cbor/CborParser",
+                    "reset",
+                    "(Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)V",
+                ),
+                requireMethod(
+                    "technology/westberg/kotlinx/cbor/CborParser",
+                    "reset",
+                    "(Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;)V",
+                ),
+                requireMethod(
+                    "technology/westberg/kotlinx/cbor/CborParser",
+                    "fromBuffer",
+                    "(Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/CborParser;",
+                ),
+                requireMethod(
+                    "technology/westberg/kotlinx/cbor/CborParser",
+                    "fromBuffer",
+                    "(Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;Ltechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ltechnology/westberg/kotlinx/cbor/CborParser;",
+                ),
+                requireMethod(
+                    "technology/westberg/kotlinx/cbor/CborCodec",
+                    "createParser",
+                    "(Ltechnology/westberg/kotlinx/cbor/buffer/LongByteBuffer;)Ltechnology/westberg/kotlinx/cbor/CborParser;",
+                ),
                 requireMethod("technology/westberg/kotlinx/cbor/model/CborDataItem", "encodedSize", "()J"),
                 requireMethod("technology/westberg/kotlinx/cbor/model/CborTag", "encodedSize", "()J"),
                 requireMethod("technology/westberg/kotlinx/cbor/model/CborDateTime", "decodeInstant", "([B)Ljava/time/Instant;"),
@@ -1658,6 +1698,14 @@ class PublishingAndJavaApiTest {
         assertTrue(floatRawBitsMethods.isNotEmpty(), "Expected floatRawBits on CborFloat")
         assertTrue(floatRawBitsMethods.all { it.synthetic }, "Expected CborFloat.floatRawBits to be @JvmSynthetic: $floatRawBitsMethods")
 
+        val longByteBufferClass = requireNotNull(classesByName["technology/westberg/kotlinx/cbor/buffer/LongByteBuffer"])
+        val validateCursorMethods = longByteBufferClass.methods.filter { it.name.startsWith("validateCursorBounds") }
+        assertTrue(validateCursorMethods.isNotEmpty(), "Expected validateCursorBounds on LongByteBuffer")
+        assertTrue(
+            validateCursorMethods.all { it.synthetic },
+            "Expected LongByteBuffer.validateCursorBounds to be @JvmSynthetic: $validateCursorMethods",
+        )
+
         for (companionName in listOf("technology/westberg/kotlinx/cbor/model/CborFloat\$Companion", "technology/westberg/kotlinx/cbor/CborGenerator\$Companion")) {
             val companionCls = classesByName[companionName] ?: continue
             val duplicateFloatHelpers = companionCls.methods.filter { "floatBits" in it.name }
@@ -1737,6 +1785,34 @@ class PublishingAndJavaApiTest {
                     public class SyntheticCborFloatRawBitsRef {
                         public int mustFailToCompile() {
                             return new CborFloat(1.5f).floatRawBits();
+                        }
+                    }
+                    """.trimIndent(),
+                "SyntheticValidateCursorBoundsRef.java" to
+                    """
+                    import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer;
+                    public class SyntheticValidateCursorBoundsRef {
+                        public void mustFailToCompile(LongByteBuffer buf) {
+                            buf.validateCursorBounds();
+                        }
+                    }
+                    """.trimIndent(),
+                "UncaughtBufferPutCborException.java" to
+                    """
+                    import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer;
+                    public class UncaughtBufferPutCborException {
+                        public LongByteBuffer mustFailToCompile(LongByteBuffer dst, LongByteBuffer src) {
+                            return dst.put(src);
+                        }
+                    }
+                    """.trimIndent(),
+                "UncaughtParserFromBufferCborException.java" to
+                    """
+                    import technology.westberg.kotlinx.cbor.CborParser;
+                    import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer;
+                    public class UncaughtParserFromBufferCborException {
+                        public CborParser mustFailToCompile(LongByteBuffer buf) {
+                            return CborParser.fromBuffer(buf);
                         }
                     }
                     """.trimIndent(),
