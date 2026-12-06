@@ -290,6 +290,21 @@ public class CborGenerator private constructor(
     internal fun hasPendingChannelCursor(): Boolean = pendingChannelCursor != null
 
     @JvmSynthetic
+    internal fun stagedBufferArray(): ByteArray = buffer
+
+    @JvmSynthetic
+    internal fun consumeStagedBytes(consumed: Int) {
+        if (consumed <= 0) return
+        val rem = pos - consumed
+        if (rem <= 0) {
+            pos = 0
+        } else {
+            System.arraycopy(buffer, consumed, buffer, 0, rem)
+            pos = rem
+        }
+    }
+
+    @JvmSynthetic
     internal fun resetStateForChannelReuse(
         keepStagedPos: Int = 0,
         keepBytesWritten: Long = if (keepStagedPos == 0) 0L else bytesWritten,
