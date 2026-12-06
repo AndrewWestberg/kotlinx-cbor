@@ -330,6 +330,85 @@ class CborChannelGeneratorReuseTest {
                 mixedGate.complete(Unit)
                 mixedSub.await()
                 assertEquals(listOf("01", "0203", "04", "05"), chunksHex)
+
+                // 3. CborChannel.parser() reads staged write(CborDataItem) bytes without hanging while preserving subscriber bytes
+                val parserCh = CborChannel()
+                val parserGate = CompletableDeferred<Unit>()
+                val parserSubBytes = ByteArrayOutputStream()
+                val parserSub =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        var seen = 0
+                        parserCh.asByteBufferFlow().collect { chunk ->
+                            seen++
+                            parserSubBytes.write(chunk.toByteArray())
+                            if (seen == 1) parserGate.await()
+                        }
+                    }
+                parserCh.write(CborInteger(100L)) // wakes subscriber -> pauses at parserGate
+                parserCh.write(CborInteger(101L)) // queued in subscriber
+                parserCh.write(CborTextString("staged-for-parser")) // staged in channelGenerator!
+                parserCh.write(CborArray(mutableListOf(CborInteger(7L), CborInteger(8L)))) // staged in channelGenerator!
+
+                val p = parserCh.parser()
+                assertEquals<CborDataItem>(CborTextString("staged-for-parser"), p.readDataItem())
+                assertEquals(CborTokenType.START_ARRAY, p.nextTokenBlocking())
+                assertEquals(CborTokenType.UNSIGNED_INTEGER, p.nextToken())
+                assertEquals(7L, p.longValue)
+                assertEquals<CborDataItem>(CborInteger(8L), p.readDataItemBlocking())
+                assertEquals(CborTokenType.END_ARRAY, p.nextToken())
+
+                parserGate.complete(Unit)
+                parserCh.close()
+                parserSub.await()
+                assertEquals<List<CborDataItem>>(
+                    listOf(
+                        CborInteger(100L),
+                        CborInteger(101L),
+                        CborTextString("staged-for-parser"),
+                        CborArray(mutableListOf(CborInteger(7L), CborInteger(8L))),
+                    ),
+                    Cbor.decodeSequence(parserSubBytes.toByteArray()),
+                )
+
+                // 4. Tiny bufferSize (< MIN_CHUNK_SIZE = 16) + full subscriber queue flushes staged slices incrementally without deadlock
+                val tinyStagedCh = CborChannel(bufferSize = 4L)
+                val tinyGate = CompletableDeferred<Unit>()
+                val tinySubBytes = ByteArrayOutputStream()
+                val tinySub =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        var seen = 0
+                        tinyStagedCh.asByteBufferFlow().collect { chunk ->
+                            seen++
+                            tinySubBytes.write(chunk.toByteArray())
+                            if (seen == 1) tinyGate.await()
+                        }
+                    }
+                // Wake subscriber (chunk 1) and fill its 4-slot queue with uncoalesced raw chunks while paused
+                tinyStagedCh.write(ByteBuffer.wrap(byteArrayOf(0x01)))
+                repeat(4) { idx ->
+                    tinyStagedCh.write(ByteBuffer.wrap(byteArrayOf((idx + 2).toByte())))
+                }
+                // Stage 13 bytes (> 4-byte pipe capacity, <= 16-byte generator chunk size) while subscriber queue is full
+                val stagedPayload = CborTextString("twelve-bytes") // 1 + 12 = 13 wire bytes
+                tinyStagedCh.write(stagedPayload)
+
+                val tinyParser = tinyStagedCh.parser()
+                assertEquals<CborDataItem>(stagedPayload, tinyParser.readDataItem())
+
+                tinyGate.complete(Unit)
+                tinyStagedCh.close()
+                tinySub.await()
+                assertEquals<List<CborDataItem>>(
+                    listOf(
+                        CborInteger(1L),
+                        CborInteger(2L),
+                        CborInteger(3L),
+                        CborInteger(4L),
+                        CborInteger(5L),
+                        stagedPayload,
+                    ),
+                    Cbor.decodeSequence(tinySubBytes.toByteArray()),
+                )
             }
         }
 
@@ -425,6 +504,98 @@ class CborChannelGeneratorReuseTest {
                 assertNull(gen.currentName)
                 gen.writeInt(42)
                 assertContentEquals(byteArrayOf(0x18, 0x2a), gen.toByteArray())
+
+                // 5. clear() and reset() discard uncommitted stagedGeneratorBytes without leaking them to subscribers, while close() flushes
+                val clearLeakCh = CborChannel()
+                val clearGate = CompletableDeferred<Unit>()
+                val clearSubOut = ByteArrayOutputStream()
+                val clearSub =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        var idx = 0
+                        clearLeakCh.asByteBufferFlow().collect { chunk ->
+                            idx++
+                            clearSubOut.write(chunk.toByteArray())
+                            if (idx == 1) clearGate.await()
+                        }
+                    }
+                clearLeakCh.write(CborTextString("committed-1")) // delivered to waiting subscriber -> pauses
+                clearLeakCh.write(CborTextString("committed-2")) // queued in subscriber (hasQueuedChunks = true)
+                clearLeakCh.write(CborTextString("uncommitted-before-clear")) // staged in channelGenerator!
+                clearLeakCh.clear() // must discard "uncommitted-before-clear" without flushing to clearSub
+
+                val postClearSubOut = ByteArrayOutputStream()
+                val postClearSub =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        clearLeakCh.asByteBufferFlow().collect { chunk ->
+                            postClearSubOut.write(chunk.toByteArray())
+                        }
+                    }
+                clearLeakCh.write(CborTextString("after-clear-1"))
+                clearLeakCh.write(CborTextString("after-clear-staged")) // staged while clearSub is still paused!
+                clearGate.complete(Unit)
+                clearLeakCh.close() // normal close() flushes "after-clear-staged"
+                clearSub.await()
+                postClearSub.await()
+
+                assertEquals<List<CborDataItem>>(
+                    listOf(
+                        CborTextString("committed-1"),
+                        CborTextString("committed-2"),
+                        CborTextString("after-clear-1"),
+                        CborTextString("after-clear-staged"),
+                    ),
+                    Cbor.decodeSequence(clearSubOut.toByteArray()),
+                )
+                assertEquals<List<CborDataItem>>(
+                    listOf(
+                        CborTextString("after-clear-1"),
+                        CborTextString("after-clear-staged"),
+                    ),
+                    Cbor.decodeSequence(postClearSubOut.toByteArray()),
+                )
+
+                val resetLeakCh = CborChannel()
+                val resetGate = CompletableDeferred<Unit>()
+                val resetSubOut = ByteArrayOutputStream()
+                val resetSub =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        var idx = 0
+                        resetLeakCh.asByteBufferFlow().collect { chunk ->
+                            idx++
+                            resetSubOut.write(chunk.toByteArray())
+                            if (idx == 1) resetGate.await()
+                        }
+                    }
+                resetLeakCh.write(CborTextString("pre-reset-1")) // delivered -> pauses
+                resetLeakCh.write(CborTextString("pre-reset-2")) // queued (hasQueuedChunks = true)
+                resetLeakCh.write(CborTextString("uncommitted-before-reset")) // staged in channelGenerator!
+                resetLeakCh.reset() // must discard "uncommitted-before-reset" without flushing to resetSub
+
+                val postResetSubOut = ByteArrayOutputStream()
+                val postResetSub =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        resetLeakCh.asByteBufferFlow().collect { chunk ->
+                            postResetSubOut.write(chunk.toByteArray())
+                        }
+                    }
+                resetLeakCh.write(CborTextString("after-reset"))
+                resetGate.complete(Unit)
+                resetLeakCh.close()
+                resetSub.await()
+                postResetSub.await()
+
+                assertEquals<List<CborDataItem>>(
+                    listOf(
+                        CborTextString("pre-reset-1"),
+                        CborTextString("pre-reset-2"),
+                        CborTextString("after-reset"),
+                    ),
+                    Cbor.decodeSequence(resetSubOut.toByteArray()),
+                )
+                assertEquals<List<CborDataItem>>(
+                    listOf(CborTextString("after-reset")),
+                    Cbor.decodeSequence(postResetSubOut.toByteArray()),
+                )
             }
         }
 
