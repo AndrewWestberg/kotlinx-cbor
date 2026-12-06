@@ -1242,7 +1242,7 @@ private class CanonicalPrimitiveCursor(
             return count
         }
 
-        val rawPairs = cur.internalEntryPairs()
+        val rawPairs = cur.materializeStreamingPairsForEncoding()
         if (rawPairs != null) {
             val count = rawPairs.size
             if (count == 0) return 0
@@ -2729,7 +2729,7 @@ internal object CanonicalKeyCompare {
                     }
                 }
                 is CborMap -> {
-                    val rawPairs = cur.internalEntryPairs()
+                    val rawPairs = cur.materializeStreamingPairsForEncoding()
                     if (rawPairs != null) {
                         val count = rawPairs.size
                         if (childCountRaw) {
@@ -3357,7 +3357,7 @@ internal object CanonicalKeyCompare {
                         if (rawBody != null) {
                             total = addCheckedEncodedSize(total, rawBody.toULong(), comparatorName)
                         } else {
-                            val pairs = cur.internalEntryPairs()
+                            val pairs = cur.materializeStreamingPairsForEncoding()
                             if (pairs != null) {
                                 val hdr = rawContainerHeaderBytes(cur.chunked, pairs.size, cur.headerWidthIndicator)
                                 total = addCheckedEncodedSize(total, hdr, comparatorName)
@@ -3429,7 +3429,7 @@ internal object CanonicalKeyCompare {
         entries: Map<CborDataItem, CborDataItem>?,
         config: CborEncoderConfig,
     ): Boolean {
-        if (map.internalEntryPairs() != null) return false
+        if (map.materializeStreamingPairsForEncoding() != null) return false
         val canonical: CanonicalMap =
             if (entries is CanonicalMap) {
                 entries

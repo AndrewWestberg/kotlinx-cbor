@@ -565,7 +565,7 @@ public class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
     override fun putAll(from: Map<out CborDataItem, CborDataItem>) {
         if (from === this) return
         if (from is CborMap) {
-            val rawPairs = from.internalEntryPairs()
+            val rawPairs = from.materializeStreamingPairsForEncoding()
             if (rawPairs != null) {
                 putNormalizedBatch(rawPairs)
                 return
@@ -1227,7 +1227,7 @@ public class CanonicalMapBuilder
         @Throws(CborException::class)
         public fun putAll(map: Map<out CborDataItem, CborDataItem>) {
             if (map is CborMap) {
-                val rawPairs = map.internalEntryPairs()
+                val rawPairs = map.materializeStreamingPairsForEncoding()
                 if (rawPairs != null) {
                     putAll(rawPairs)
                     return
@@ -1770,7 +1770,7 @@ private fun normalizeCompositeFast(
         }
 
         is CborMap -> {
-            val rawPairs = item.internalEntryPairs()
+            val rawPairs = item.materializeStreamingPairsForEncoding()
             item.ensureMaterializedForRead()
             val normTag = normalizeTagChain(item.tag)
             val backing = if (rawPairs == null) item.mapStorageOrNull() else null
@@ -1974,7 +1974,7 @@ private fun normalizeCanonicalItemIterative(
                     }
                 }
                 is CborMap -> {
-                    val rawPairs = item.internalEntryPairs()
+                    val rawPairs = item.materializeStreamingPairsForEncoding()
                     item.semanticItems()
                     val backing = item.rawItems
                     val normTag = normalizeTagChain(item.tag)
@@ -2306,6 +2306,8 @@ private fun normalizeScalarItem(
         is CborTextString -> {
             if (inMapKey) {
                 CanonicalKeyCompare.validateTextStringForKey(item, comparatorNameForOrder(sortOrder))
+            } else {
+                CanonicalKeyCompare.textStringTotalUtf8LengthValidating(item, comparatorNameForOrder(sortOrder))
             }
             val normTag = normalizeTagChain(item.tag)
             if (!item.chunked && !item.hasRawWire && normTag === item.tag) {
