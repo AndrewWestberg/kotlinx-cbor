@@ -217,13 +217,88 @@ class UnifiedParserAndStreamConstraintsTest {
         assertNotNull(Cbor.decodeFull("5f41014102ff".hexToByteArray(), chunkCfg))
         assertFailsWith<CborException> { Cbor.decodeFull("5f410141024103ff".hexToByteArray(), chunkCfg) }
 
-        // Document byte cap across decodeFull, decodeFirst, decodeSequence, and CborChannel
+        // Document byte cap enforced per root item across decodeFull, decodeFirst, decodeSequence, CborEmbedded.decodeSequence, CborParser, and CborChannel
         val docCfg = CborDecoderConfig(streamConstraints = CborStreamConstraints(maxDocumentBytes = 4L))
         assertNotNull(Cbor.decodeFull("83010203".hexToByteArray(), docCfg))
         assertFailsWith<CborException> { Cbor.decodeFull("8401020304".hexToByteArray(), docCfg) }
         assertFailsWith<CborException> { Cbor.decodeFirst("8401020304".hexToByteArray(), docCfg) }
-        assertFailsWith<CborException> { Cbor.decodeSequence("0102030405".hexToByteArray(), docCfg) }
+        assertEquals(
+            listOf<CborDataItem>(
+                CborInteger(1),
+                CborInteger(2),
+                CborInteger(3),
+                CborInteger(4),
+                CborInteger(5),
+            ),
+            Cbor.decodeSequence("0102030405".hexToByteArray(), docCfg),
+        )
+        assertFailsWith<CborException> { Cbor.decodeSequence("01028401020304".hexToByteArray(), docCfg) }
+
+        val validEmbeddedSeq = CborByteString("830102038304050607".hexToByteArray(), CborTag(24uL))
+        assertEquals(
+            listOf<CborDataItem>(
+                CborArray(mutableListOf(CborInteger(1), CborInteger(2), CborInteger(3))),
+                CborArray(mutableListOf(CborInteger(4), CborInteger(5), CborInteger(6))),
+                CborInteger(7),
+            ),
+            CborEmbedded.decodeSequence(validEmbeddedSeq, docCfg),
+        )
+        val oversizedEmbeddedSeq = CborByteString("018401020304".hexToByteArray(), CborTag(24uL))
+        assertFailsWith<CborException> { CborEmbedded.decodeSequence(oversizedEmbeddedSeq, docCfg) }
+
+        // Enclosing root tags count toward the active root item's document budget (c0 + 63616263 = 5 bytes > 4)
+        assertFailsWith<CborException> { Cbor.decodeSequence("01c063616263".hexToByteArray(), docCfg) }
+        assertEquals(
+            listOf<CborDataItem>(
+                CborInteger(1),
+                CborTextString("ab", CborTag(0uL)),
+                CborArray(mutableListOf(CborInteger(1), CborInteger(2), CborInteger(3))),
+            ),
+            Cbor.decodeSequence("01c062616283010203".hexToByteArray(), docCfg),
+        )
+
+        // CborParser slice & pipe (both tree materialization, token streaming, skipBytes, and recovery)
+        val slowDocCfg =
+            CborDecoderConfig(
+                requirePreferredSerialization = true,
+                streamConstraints = CborStreamConstraints(maxDocumentBytes = 4L),
+            )
+        for (cfg in listOf(docCfg, slowDocCfg)) {
+            CborParser.fromBytes("830102039f0102ff07".hexToByteArray(), cfg).use { p ->
+                assertEquals(CborArray(mutableListOf(CborInteger(1), CborInteger(2), CborInteger(3))), p.readDataItemBlocking())
+                assertEquals(CborArray(mutableListOf(CborInteger(1), CborInteger(2)), chunked = true), p.readDataItemBlocking())
+                assertEquals(CborInteger(7), p.readDataItemBlocking())
+                assertNull(p.readDataItemOrNullBlocking())
+            }
+            CborParser.fromBytes("83010203999983040506".hexToByteArray(), cfg).use { p ->
+                assertEquals(CborArray(mutableListOf(CborInteger(1), CborInteger(2), CborInteger(3))), p.readDataItemBlocking())
+                assertEquals(2L, p.skipBytesBlocking(2L))
+                assertEquals(CborArray(mutableListOf(CborInteger(4), CborInteger(5), CborInteger(6))), p.readDataItemBlocking())
+                assertNull(p.readDataItemOrNullBlocking())
+            }
+        }
+
         runBlocking {
+            val pipe = CborBytePipe(64L)
+            pipe.write("830102038501020304999983050607".hexToByteArray())
+            pipe.close()
+            CborParser(pipe, docCfg).use { p ->
+                assertEquals(CborArray(mutableListOf(CborInteger(1), CborInteger(2), CborInteger(3))), p.readDataItem())
+                // Second item (85 01 02 03 04 99 99) exceeds 4 bytes on header 04; skip remaining 99 99 and read next 4-byte item
+                assertFailsWith<CborException> { p.readDataItem() }
+                assertEquals(2L, p.skipBytes(2L))
+                assertEquals(CborArray(mutableListOf(CborInteger(5), CborInteger(6), CborInteger(7))), p.readDataItem())
+                assertNull(p.readDataItemOrNull())
+            }
+
+            val seqCh = CborChannel(64, decoderConfig = docCfg)
+            seqCh.write(LongByteBuffer.wrap("830102038304050607".hexToByteArray()))
+            seqCh.close()
+            assertEquals(CborArray(mutableListOf(CborInteger(1), CborInteger(2), CborInteger(3))), seqCh.read())
+            assertEquals(CborArray(mutableListOf(CborInteger(4), CborInteger(5), CborInteger(6))), seqCh.read())
+            assertEquals(CborInteger(7), seqCh.read())
+            assertFailsWith<CborException> { seqCh.read() }
+
             val ch = CborChannel(64, decoderConfig = docCfg)
             ch.write(LongByteBuffer.wrap("8401020304".hexToByteArray()))
             ch.close()
