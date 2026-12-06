@@ -903,6 +903,11 @@ public class CborMap
         }
 
         @JvmSynthetic
+        internal fun hasDuplicateSliceHazard(): Boolean =
+            rawEntryPairsOrNull() != null ||
+                (rawStorage as? LazySliceMutableMap)?.mayContainDuplicatePairs == true
+
+        @JvmSynthetic
         internal fun materializeStreamingPairsForEncoding(): List<Pair<CborDataItem, CborDataItem>>? {
             val flow = streamingFlowOrNull() ?: return internalEntryPairs()
             val pairs = ArrayList<Pair<CborDataItem, CborDataItem>>()
@@ -912,6 +917,23 @@ public class CborMap
                     pairs.add(pair)
                     map[pair.first] = pair.second
                 }
+            }
+            flowCollected = true
+            if (pairs.size != map.size) {
+                setRawEntryPairs(pairs)
+                return pairs
+            }
+            return null
+        }
+
+        @JvmSynthetic
+        internal suspend fun materializeStreamingPairsForEncodingSuspend(): List<Pair<CborDataItem, CborDataItem>>? {
+            val flow = streamingFlowOrNull() ?: return internalEntryPairs()
+            val pairs = ArrayList<Pair<CborDataItem, CborDataItem>>()
+            val map = promoteToMutableMap()
+            flow.collect { pair ->
+                pairs.add(pair)
+                map[pair.first] = pair.second
             }
             flowCollected = true
             if (pairs.size != map.size) {

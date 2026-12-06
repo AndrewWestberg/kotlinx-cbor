@@ -1773,7 +1773,15 @@ class UnifiedParserAndStreamConstraintsTest {
             assertEquals(1, arrays.size)
             assertFalse(arrays.single() === keepAllWire)
             assertEquals(keepAllWire.size - 1, arrays.single().size)
-            assertEquals("a2420102656669727374420102667365636f6e64", Cbor.encodeToByteArray(detachedMap).toHexString())
+            assertFailsWith<CborException> { Cbor.encodeToByteArray(detachedMap) }
+            assertEquals(
+                "a2420102656669727374420102667365636f6e64",
+                Cbor.encodeToByteArray(detachedMap, CborEncoderConfig(allowDuplicateMapKeys = true)).toHexString(),
+            )
+            assertEquals(
+                "a2420102656669727374420102667365636f6e64",
+                Cbor.encodeToByteArray(Cbor.lockRawSlice(detachedMap)).toHexString(),
+            )
         }
 
         // Malformed subtree throws CborException at identical stream offset as readCurrentDataItemBlocking

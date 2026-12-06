@@ -454,6 +454,10 @@ internal class LazySliceMutableList(
     internal val isMaterialized: Boolean
         get() = materialized != null
 
+    @get:JvmSynthetic
+    internal val mayContainDuplicatePairs: Boolean
+        get() = !isMaterialized && config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.KEEP_ALL && knownCount != 0
+
     @JvmSynthetic
     internal fun rebaseHeapSlice(
         newWire: ByteArray,
