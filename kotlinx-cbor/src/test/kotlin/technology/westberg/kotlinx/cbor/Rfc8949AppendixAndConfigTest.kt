@@ -854,21 +854,21 @@ class Rfc8949AppendixAndConfigTest {
         assertEquals(expectedScalars, Cbor.DEFAULT.decodeSequence(directLbb))
         assertEquals((prefix.size + adjacentBytes.size).toLong(), directLbb.position())
 
-        // 3. maxDocumentBytes bounds total sequence byte length and rolls back LongByteBuffer cursor on failure
-        val exactBudgetCfg =
+        // 3. maxDocumentBytes bounds each root item in the sequence (max item is 9-byte float64) and rolls back LongByteBuffer cursor on failure
+        val exactItemBudgetCfg =
             CborDecoderConfig(
-                streamConstraints = CborStreamConstraints(maxDocumentBytes = adjacentBytes.size.toLong()),
+                streamConstraints = CborStreamConstraints(maxDocumentBytes = 9L),
             )
-        assertEquals(expectedScalars, Cbor.decodeSequence(adjacentBytes, exactBudgetCfg))
+        assertEquals(expectedScalars, Cbor.decodeSequence(adjacentBytes, exactItemBudgetCfg))
         val exactLbb =
             LongByteBuffer.wrap(framed.copyOf()).apply {
                 position(prefix.size.toLong())
                 limit((prefix.size + adjacentBytes.size).toLong())
             }
-        assertEquals(expectedScalars, Cbor.decodeSequence(exactLbb, exactBudgetCfg))
+        assertEquals(expectedScalars, Cbor.decodeSequence(exactLbb, exactItemBudgetCfg))
         assertEquals((prefix.size + adjacentBytes.size).toLong(), exactLbb.position())
 
-        for (tightLimit in listOf(1L, 10L, adjacentBytes.size.toLong() - 1L)) {
+        for (tightLimit in listOf(1L, 4L, 8L)) {
             val tightCfg = CborDecoderConfig(streamConstraints = CborStreamConstraints(maxDocumentBytes = tightLimit))
             assertFailsWith<CborException>("Expected maxDocumentBytes=$tightLimit failure on ByteArray") {
                 Cbor.decodeSequence(adjacentBytes, tightCfg)

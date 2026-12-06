@@ -600,6 +600,22 @@ public class CborBytePipe
             }
 
         @JvmSynthetic
+        internal fun tryPeekBytes(
+            expectedReadEpoch: Long,
+            offsetFromUnreadStart: Long,
+            dst: ByteArray,
+            dstOffset: Int,
+            length: Int,
+        ): Boolean =
+            synchronized(lock) {
+                if (readEpoch != expectedReadEpoch) {
+                    false
+                } else {
+                    ring.peekBytes(offsetFromUnreadStart, dst, dstOffset, length)
+                }
+            }
+
+        @JvmSynthetic
         internal fun consumeUnread(count: Long): Long {
             if (count == 0L) return readEpoch
             var wakeSingle: CancellableContinuation<Unit>? = null
