@@ -2807,6 +2807,413 @@ class UnifiedParserAndStreamConstraintsTest {
         }
     }
 
+    @Test
+    fun `open container materialization enforces FULL and BOUNDED map validation updates CborReadContext and guards boundaries`() {
+        val configs =
+            listOf(
+                CborDecoderConfig(
+                    duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
+                    mapKeyTracking = MapKeyTracking.FULL,
+                ),
+                CborDecoderConfig(
+                    duplicateMapKeyPolicy = DuplicateMapKeyPolicy.REJECT,
+                    mapKeyTracking = MapKeyTracking.BOUNDED,
+                    maxTrackedMapKeys = 64,
+                ),
+            )
+
+        // 1. Duplicate keys inside open definite and indefinite maps must throw CborException across slice, pipe, and CborChannel.parser()
+        val duplicateMapVectors =
+            listOf(
+                // Definite map with duplicate fast-path uint keys: {1: 10, 1: 20}
+                "a2010a0114".hexToByteArray(),
+                // Indefinite map with duplicate nint keys: {_ -5: 1, -5: 2}
+                "bf24012402ff".hexToByteArray(),
+                // Definite map with duplicate float 0.0 and -0.0 keys: {0.0_half: 1, -0.0_half: 2}
+                "a2f9000001f9800002".hexToByteArray(),
+                // Definite map with duplicate single-tagged scalar keys: {1(100): 1, 1(100): 2}
+                "a2c1186401c1186402".hexToByteArray(),
+                // Definite map with duplicate text keys and fast-path scalar values: {"k": 1, "k": 2}
+                "a2616b01616b02".hexToByteArray(),
+                // Definite map with duplicate container keys and fast-path scalar values: {[1, 2]: 10, [1, 2]: 20}
+                "a28201020a82010214".hexToByteArray(),
+            )
+
+        for (cfg in configs) {
+            for (wire in duplicateMapVectors) {
+                // Slice (blocking)
+                CborParser.fromBytes(wire, cfg).use { parser ->
+                    assertEquals(CborTokenType.START_MAP, parser.nextTokenBlocking())
+                    assertNotNull(parser.readDataItemBlocking()) // key 0
+                    assertNotNull(parser.readDataItemBlocking()) // val 0
+                    assertNotNull(parser.readDataItemOrNullBlocking()) // key 1
+                    val dupEx = assertFailsWith<CborException> { parser.readDataItemBlocking() } // val 1
+                    assertTrue(dupEx.message!!.contains("Duplicate map key"), "Unexpected message: ${dupEx.message}")
+                    assertEquals(1, parser.nestingDepth)
+                    assertEquals(CborTokenType.END_MAP, parser.nextTokenBlocking())
+                    assertNull(parser.readDataItemOrNullBlocking())
+                }
+
+                // Pipe (single-window fast path & small chunked) + CborChannel.parser()
+                runBlocking {
+                    for (pipeCap in listOf(256L, 16L)) {
+                        val pipe = CborBytePipe(pipeCap)
+                        val writer =
+                            launch {
+                                var off = 0
+                                val step = if (pipeCap == 256L) wire.size else 3
+                                while (off < wire.size) {
+                                    val len = minOf(step, wire.size - off)
+                                    pipe.write(wire, off, len)
+                                    off += len
+                                }
+                                pipe.close()
+                            }
+                        CborParser(pipe, cfg).use { parser ->
+                            assertEquals(CborTokenType.START_MAP, parser.nextToken())
+                            assertNotNull(parser.readDataItem())
+                            assertNotNull(parser.readDataItem())
+                            assertNotNull(parser.readDataItemOrNull())
+                            val dupEx = assertFailsWith<CborException> { parser.readDataItem() }
+                            assertTrue(dupEx.message!!.contains("Duplicate map key"), "Unexpected message: ${dupEx.message}")
+                            assertEquals(1, parser.nestingDepth)
+                            assertEquals(CborTokenType.END_MAP, parser.nextToken())
+                            assertNull(parser.readDataItemOrNull())
+                        }
+                        writer.join()
+                    }
+
+                    val ch = CborChannel(256L, decoderConfig = cfg)
+                    ch.write(LongByteBuffer.wrap(wire))
+                    ch.close()
+                    val chParser = ch.parser()
+                    assertEquals(CborTokenType.START_MAP, chParser.nextToken())
+                    assertNotNull(chParser.readDataItem())
+                    assertNotNull(chParser.readDataItem())
+                    assertNotNull(chParser.readDataItem())
+                    val chEx = assertFailsWith<CborException> { chParser.readDataItemOrNull() }
+                    assertTrue(chEx.message!!.contains("Duplicate map key"), "Unexpected message: ${chEx.message}")
+                    assertEquals(CborTokenType.END_MAP, chParser.nextToken())
+                    assertNull(chParser.readDataItemOrNull())
+                }
+            }
+        }
+
+        // 2. Distinct map mixing text/complex keys, container values, and fast-path scalar keys clears curKeyKind cleanly
+        // {"alpha": [1, 2], 42: [3, 4], -7: {"inner": 9}, 1(100): [5], [8, 9]: 11}
+        val distinctMixedWire =
+            CborGenerator.toByteArray {
+                writeStartMapBlocking(5)
+                writeTextStringBlocking("alpha")
+                writeStartArrayBlocking(2)
+                writeIntBlocking(1)
+                writeIntBlocking(2)
+                writeEndArrayBlocking()
+
+                writeIntBlocking(42)
+                writeStartArrayBlocking(2)
+                writeIntBlocking(3)
+                writeIntBlocking(4)
+                writeEndArrayBlocking()
+
+                writeIntBlocking(-7)
+                writeStartMapBlocking(1)
+                writeTextStringBlocking("inner")
+                writeIntBlocking(9)
+                writeEndMapBlocking()
+
+                writeTagBlocking(1L)
+                writeIntBlocking(100)
+                writeStartArrayBlocking(1)
+                writeIntBlocking(5)
+                writeEndArrayBlocking()
+
+                writeStartArrayBlocking(2)
+                writeIntBlocking(8)
+                writeIntBlocking(9)
+                writeEndArrayBlocking()
+                writeIntBlocking(11)
+                writeEndMapBlocking()
+            }
+
+        suspend fun verifyDistinctAndContextOnParser(
+            nextTok: suspend () -> CborTokenType?,
+            readItem: suspend () -> CborDataItem,
+            readItemOrNull: suspend () -> CborDataItem?,
+            parser: CborParser,
+        ) {
+            assertEquals(CborTokenType.START_MAP, nextTok())
+            assertEquals(5L, parser.readContext.expectedLength)
+            assertTrue(parser.readContext.expectingFieldName)
+
+            // Entry 0: "alpha" -> [1, 2]
+            assertEquals(CborTextString("alpha"), readItem())
+            assertTrue(parser.readContext.expectingValue)
+            assertFalse(parser.readContext.hasCurrentFieldId)
+            assertNull(parser.readContext.currentFieldId)
+            assertEquals("alpha", parser.readContext.currentName)
+            assertEquals("alpha", parser.currentName)
+            assertEquals("$.alpha", parser.containerPath())
+            assertEquals(CborArray(mutableListOf(CborInteger(1), CborInteger(2))), readItem())
+
+            // Entry 1: 42 -> [3, 4] (scalar key after text key + container value must clear curKeyKind and set fieldId)
+            assertEquals(CborInteger(42), readItem())
+            assertTrue(parser.readContext.expectingValue)
+            assertTrue(parser.readContext.hasCurrentFieldId)
+            assertEquals(42L, parser.readContext.currentFieldId)
+            assertEquals("42", parser.readContext.currentName)
+            assertEquals("42", parser.currentName)
+            assertEquals("$[42]", parser.containerPath())
+            assertEquals(CborArray(mutableListOf(CborInteger(3), CborInteger(4))), readItem())
+
+            // Entry 2: -7 -> {"inner": 9}
+            assertEquals(CborInteger(-7), readItem())
+            assertTrue(parser.readContext.hasCurrentFieldId)
+            assertEquals(-7L, parser.readContext.currentFieldId)
+            assertEquals("-7", parser.readContext.currentName)
+            assertEquals("$[-7]", parser.containerPath())
+            val innerMap = readItem() as CborMap
+            assertEquals(CborInteger(9), innerMap[CborTextString("inner")])
+
+            // Entry 3: 1(100) -> [5]
+            assertEquals(CborInteger(100L, CborTag(1uL)), readItem())
+            assertFalse(parser.readContext.hasCurrentFieldId)
+            assertEquals("1(100)", parser.readContext.currentName)
+            assertEquals("$[1(100)]", parser.containerPath())
+            assertEquals(CborArray(mutableListOf(CborInteger(5))), readItem())
+
+            // Entry 4: [8, 9] -> 11
+            assertEquals(CborArray(mutableListOf(CborInteger(8), CborInteger(9))), readItem())
+            assertFalse(parser.readContext.hasCurrentFieldId)
+            assertEquals("[8, 9]", parser.readContext.currentName)
+            assertEquals("$[[8, 9]]", parser.containerPath())
+            assertEquals(CborInteger(11), readItem())
+
+            // Definite map is now exhausted (remaining == 0): readDataItem / readDataItemOrNull must throw without popping
+            assertEquals(0L, parser.readContext.remainingExpectedLength)
+            assertFailsWith<CborException> { readItem() }
+            assertFailsWith<CborException> { readItemOrNull() }
+            assertEquals(1, parser.nestingDepth)
+
+            assertEquals(CborTokenType.END_MAP, nextTok())
+            assertEquals(0, parser.nestingDepth)
+            assertNull(readItemOrNull())
+            assertFailsWith<CborException> { readItem() }
+        }
+
+        for (cfg in configs) {
+            runBlocking {
+                CborParser.fromBytes(distinctMixedWire, cfg).use { p ->
+                    verifyDistinctAndContextOnParser(
+                        nextTok = { p.nextTokenBlocking() },
+                        readItem = { p.readDataItemBlocking() },
+                        readItemOrNull = { p.readDataItemOrNullBlocking() },
+                        parser = p,
+                    )
+                }
+                for (pipeCap in listOf(256L, 16L)) {
+                    val pipe = CborBytePipe(pipeCap)
+                    val writer =
+                        launch {
+                            var off = 0
+                            val step = if (pipeCap == 256L) distinctMixedWire.size else 5
+                            while (off < distinctMixedWire.size) {
+                                val len = minOf(step, distinctMixedWire.size - off)
+                                pipe.write(distinctMixedWire, off, len)
+                                off += len
+                            }
+                            pipe.close()
+                        }
+                    CborParser(pipe, cfg).use { p ->
+                        verifyDistinctAndContextOnParser(
+                            nextTok = { p.nextToken() },
+                            readItem = { p.readDataItem() },
+                            readItemOrNull = { p.readDataItemOrNull() },
+                            parser = p,
+                        )
+                    }
+                    writer.join()
+                }
+
+                val ch = CborChannel(256L, decoderConfig = cfg)
+                ch.write(LongByteBuffer.wrap(distinctMixedWire))
+                ch.close()
+                val cp = ch.parser()
+                verifyDistinctAndContextOnParser(
+                    nextTok = { cp.nextToken() },
+                    readItem = { cp.readDataItemBlocking() },
+                    readItemOrNull = { cp.readDataItemOrNullBlocking() },
+                    parser = cp,
+                )
+            }
+        }
+
+        // 3a. Nested open maps under FULL and BOUNDED: outer scalar keys tracked in parent FrameState while inner
+        // materialized subtrees use TreeFrame duplicate checks (with suppressMapKeyStateForTreeBuild = true).
+        val nestedDupWire =
+            (
+                "a3" +
+                    "01" + "a261610a616214" + // 1: {"a": 10, "b": 20} (valid inner map)
+                    "01" + "a16163181e" + // 1: {"c": 30} (duplicate outer scalar key 1!)
+                    "02" + "a2617801617802" // 2: {"x": 1, "x": 2} (duplicate inner key "x" via TreeFrame!)
+            ).hexToByteArray()
+
+        suspend fun verifyNestedDup(
+            nextTok: suspend () -> CborTokenType?,
+            readItem: suspend () -> CborDataItem,
+            readItemOrNull: suspend () -> CborDataItem?,
+            parser: CborParser,
+        ) {
+            assertEquals(CborTokenType.START_MAP, nextTok())
+            assertEquals(CborInteger(1), readItem())
+            assertEquals(1L, parser.readContext.currentFieldId)
+            assertEquals(2, (readItem() as CborMap).size)
+
+            // Second outer entry has duplicate scalar key 1; rejected when its inner map value completes!
+            assertEquals(CborInteger(1), readItem())
+            val outerDupEx = assertFailsWith<CborException> { readItem() }
+            assertTrue(outerDupEx.message!!.contains("Duplicate map key"), "Unexpected: ${outerDupEx.message}")
+            assertEquals(1, parser.nestingDepth)
+
+            // Third outer entry has distinct outer key 2, but inner map {"x": 1, "x": 2} fails TreeFrame check!
+            assertEquals(CborInteger(2), readItem())
+            assertEquals(2L, parser.readContext.currentFieldId)
+            val innerDupEx = assertFailsWith<CborException> { readItem() }
+            assertTrue(innerDupEx.message!!.contains("Duplicate map key"), "Unexpected: ${innerDupEx.message}")
+            assertEquals(1, parser.nestingDepth)
+
+            assertEquals(CborTokenType.END_MAP, nextTok())
+            assertNull(readItemOrNull())
+        }
+
+        for (cfg in configs) {
+            runBlocking {
+                CborParser.fromBytes(nestedDupWire, cfg).use { p ->
+                    verifyNestedDup(
+                        nextTok = { p.nextTokenBlocking() },
+                        readItem = { p.readDataItemBlocking() },
+                        readItemOrNull = { p.readDataItemOrNullBlocking() },
+                        parser = p,
+                    )
+                }
+                val pipe = CborBytePipe(256L)
+                pipe.write(nestedDupWire)
+                pipe.close()
+                CborParser(pipe, cfg).use { p ->
+                    verifyNestedDup(
+                        nextTok = { p.nextToken() },
+                        readItem = { p.readDataItem() },
+                        readItemOrNull = { p.readDataItemOrNull() },
+                        parser = p,
+                    )
+                }
+                val ch = CborChannel(256L, decoderConfig = cfg)
+                ch.write(LongByteBuffer.wrap(nestedDupWire))
+                ch.close()
+                val cp = ch.parser()
+                verifyNestedDup(
+                    nextTok = { cp.nextToken() },
+                    readItem = { cp.readDataItemBlocking() },
+                    readItemOrNull = { cp.readDataItemOrNullBlocking() },
+                    parser = cp,
+                )
+            }
+        }
+
+        // 3b. Nested open maps under CORE_DETERMINISTIC and LENGTH_FIRST_CANONICAL validate canonical ordering across
+        // both outer fast-path scalar keys and inner materialized maps.
+        val nestedOrderWire =
+            (
+                "a3" +
+                    "01" + "a261610a616214" + // 1: {"a": 10, "b": 20}
+                    "03" + "a16163181e" + // 3: {"c": 30}
+                    "02" + "00" // 2: 0 (outer non-canonical key order: 2 < 3)
+            ).hexToByteArray()
+        for (cfg in listOf(CborDecoderConfig.CORE_DETERMINISTIC, CborDecoderConfig.LENGTH_FIRST_CANONICAL)) {
+            runBlocking {
+                val ch = CborChannel(256L, decoderConfig = cfg)
+                ch.write(LongByteBuffer.wrap(nestedOrderWire))
+                ch.close()
+                val p = ch.parser()
+                assertEquals(CborTokenType.START_MAP, p.nextToken())
+
+                assertEquals(CborInteger(1), p.readDataItem())
+                assertEquals(1L, p.readContext.currentFieldId)
+                assertEquals(2, (p.readDataItem() as CborMap).size)
+
+                assertEquals(CborInteger(3), p.readDataItem())
+                assertEquals(3L, p.readContext.currentFieldId)
+                assertEquals(1, (p.readDataItem() as CborMap).size)
+
+                val outerOrderEx = assertFailsWith<CborException> { p.readDataItem() }
+                assertTrue(outerOrderEx.message!!.contains("Non-canonical map key order"), "Unexpected: ${outerOrderEx.message}")
+                assertEquals(CborInteger(0), p.readDataItem())
+                assertEquals(CborTokenType.END_MAP, p.nextToken())
+                assertNull(p.readDataItemOrNull())
+            }
+        }
+
+        // 4. Definite sibling boundary & indefinite 0xff break preservation + clean subsequent readCurrentDataItem()
+        // Stream: [[99], 42] followed by [_ 7 ] followed by {_ "k": 8 } followed by [1, 2]
+        val boundaryWire = ("82811863182a" + "9f07ff" + "bf616b08ff" + "820102").hexToByteArray()
+        for (useChannel in listOf(false, true)) {
+            runBlocking {
+                val parser =
+                    if (useChannel) {
+                        CborChannel(256L).also {
+                            it.write(LongByteBuffer.wrap(boundaryWire))
+                            it.close()
+                        }.parser()
+                    } else {
+                        CborParser.fromBytes(boundaryWire)
+                    }
+                parser.use { p ->
+                    // Definite [[99], 42]
+                    assertEquals(CborTokenType.START_ARRAY, p.nextToken())
+                    assertEquals(CborTokenType.START_ARRAY, p.nextToken())
+                    assertEquals(CborInteger(99), p.readDataItem())
+                    // Inner definite array exhausted: must NOT pop or consume outer sibling 42!
+                    assertFailsWith<CborException> { p.readDataItem() }
+                    assertFailsWith<CborException> { p.readDataItemOrNull() }
+                    assertEquals(2, p.nestingDepth)
+                    assertEquals(CborTokenType.END_ARRAY, p.nextToken())
+                    assertEquals(1, p.nestingDepth)
+                    assertEquals(CborInteger(42), p.readDataItem())
+                    assertFailsWith<CborException> { p.readDataItemOrNull() }
+                    assertEquals(1, p.nestingDepth)
+                    assertEquals(CborTokenType.END_ARRAY, p.nextToken())
+                    assertEquals(0, p.nestingDepth)
+
+                    // Indefinite [_ 7 ]
+                    assertEquals(CborTokenType.START_ARRAY, p.nextToken())
+                    assertEquals(CborInteger(7), p.readDataItem())
+                    val indefArrEx = assertFailsWith<CborException> { p.readDataItemOrNull() }
+                    assertEquals(0xff, indefArrEx.offendingByte)
+                    assertEquals(1, p.nestingDepth)
+                    assertFailsWith<CborException> { p.readDataItem() }
+                    assertEquals(1, p.nestingDepth)
+                    assertEquals(CborTokenType.END_ARRAY, p.nextToken())
+                    assertEquals(0, p.nestingDepth)
+
+                    // Indefinite {_ "k": 8 }
+                    assertEquals(CborTokenType.START_MAP, p.nextToken())
+                    assertEquals(CborTextString("k"), p.readDataItem())
+                    assertEquals(CborInteger(8), p.readDataItem())
+                    val indefMapEx = assertFailsWith<CborException> { p.readDataItem() }
+                    assertEquals(0xff, indefMapEx.offendingByte)
+                    assertEquals(1, p.nestingDepth)
+                    assertEquals(CborTokenType.END_MAP, p.nextToken())
+                    assertEquals(0, p.nestingDepth)
+
+                    // Subsequent readCurrentDataItem() on [1, 2] verifies treeFramePool was never corrupted
+                    assertEquals(CborTokenType.START_ARRAY, p.nextToken())
+                    assertEquals(CborArray(mutableListOf(CborInteger(1), CborInteger(2))), p.readCurrentDataItem())
+                    assertNull(p.readDataItemOrNull())
+                }
+            }
+        }
+    }
+
     private fun assertBoundedSpoolBuffers(
         parser: CborParser,
         maxBytesPerSpool: Int,

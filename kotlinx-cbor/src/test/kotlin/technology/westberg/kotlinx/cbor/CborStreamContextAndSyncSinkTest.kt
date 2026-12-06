@@ -1612,7 +1612,7 @@ class CborStreamContextAndSyncSinkTest {
                 assertNull(p.nextToken())
             }
 
-            // Mixed nextToken() + readDataItem() + readDataItemOrNull() at clean EOF (single & nested definite scopes)
+            // Mixed nextToken() + readDataItem() + readDataItemOrNull() preserves definite scope boundaries until END tokens
             val nestedDefinite = Cbor.DEFAULT.encodeToByteArray(cborArray { add(cborMap { put("x", cborArray { add(99) }) }) })
             CborParser.fromBytes(nestedDefinite).use { p ->
                 assertEquals(CborTokenType.START_ARRAY, p.nextToken())
@@ -1620,13 +1620,33 @@ class CborStreamContextAndSyncSinkTest {
                 assertEquals("x", p.nextFieldName())
                 assertEquals(CborTokenType.START_ARRAY, p.nextToken())
                 assertEquals(CborInteger(99L), p.readDataItem())
-                // All three definite frames (inner array, map, outer array) now have remaining == 0 at EOF!
+
+                // Exhausted open definite frames reject readDataItem / readDataItemOrNull without popping depth
+                assertFailsWith<CborException> { p.readDataItem() }
+                assertFailsWith<CborException> { p.readDataItemOrNull() }
+                assertEquals(3, p.nestingDepth)
+                assertEquals(CborTokenType.END_ARRAY, p.nextToken())
+                assertEquals(2, p.nestingDepth)
+
+                assertFailsWith<CborException> { p.readDataItem() }
+                assertFailsWith<CborException> { p.readDataItemOrNull() }
+                assertEquals(2, p.nestingDepth)
+                assertEquals(CborTokenType.END_MAP, p.nextToken())
+                assertEquals(1, p.nestingDepth)
+
+                assertFailsWith<CborException> { p.readDataItem() }
+                assertFailsWith<CborException> { p.readDataItemOrNull() }
+                assertEquals(1, p.nestingDepth)
+                assertEquals(CborTokenType.END_ARRAY, p.nextToken())
+                assertEquals(0, p.nestingDepth)
+
                 assertNull(p.readDataItemOrNull())
+                assertFailsWith<CborException> { p.readDataItem() }
                 assertEquals(0, p.nestingDepth)
                 assertTrue(p.readContext.inRoot)
             }
 
-            // Same mixed EOF test on pipe-backed CborParser
+            // Same mixed definite boundary + root EOF test on pipe-backed CborParser
             val pipe = CborBytePipe(64L)
             pipe.write(nestedDefinite)
             pipe.close()
@@ -1636,7 +1656,20 @@ class CborStreamContextAndSyncSinkTest {
                 assertEquals("x", p.nextFieldName())
                 assertEquals(CborTokenType.START_ARRAY, p.nextToken())
                 assertEquals(CborInteger(99L), p.readDataItem())
+
+                assertFailsWith<CborException> { p.readDataItem() }
+                assertFailsWith<CborException> { p.readDataItemOrNull() }
+                assertEquals(3, p.nestingDepth)
+                assertEquals(CborTokenType.END_ARRAY, p.nextToken())
+                assertFailsWith<CborException> { p.readDataItemOrNull() }
+                assertEquals(2, p.nestingDepth)
+                assertEquals(CborTokenType.END_MAP, p.nextToken())
+                assertFailsWith<CborException> { p.readDataItemOrNull() }
+                assertEquals(1, p.nestingDepth)
+                assertEquals(CborTokenType.END_ARRAY, p.nextToken())
+
                 assertNull(p.readDataItemOrNull())
+                assertFailsWith<CborException> { p.readDataItem() }
                 assertEquals(0, p.nestingDepth)
             }
         }
