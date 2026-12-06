@@ -3,6 +3,7 @@ package technology.westberg.kotlinx.cbor.model
 import technology.westberg.kotlinx.cbor.CborException
 import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer
 import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer.Companion.asLongByteBuffer
+import technology.westberg.kotlinx.cbor.canonical.CanonicalMap
 import technology.westberg.kotlinx.cbor.ktx.readByte
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.runBlocking
@@ -46,6 +47,7 @@ public class CborByteString
         bufferEscaped: Boolean = false,
         skipRegisterCachedSubtree: Boolean = false,
         preserveChunkedFraming: Boolean = false,
+        normalizeBuffer: Boolean = true,
     ) : CborDataItem(CborMajorType.BYTE_STRING, tag, rawSlice) {
         /**
          * Creates a definite-length or chunked indefinite-length [CborByteString].
@@ -259,7 +261,8 @@ public class CborByteString
                 }
             }
 
-        // Either null, LongByteBuffer (definite cached buffer), or ByteStringChunkState (chunked/flow/chunks).
+        // Either null, LongByteBuffer (definite cached buffer), CborDataItem/CanonicalMap (single parent when cachedBuffer == null),
+        // or ByteStringChunkState (chunked/flow/chunks/peers/multiple parents/buffer+parent).
         private var payloadState: Any? = null
         private var cachedHashCode: Int = 0
 
@@ -317,34 +320,52 @@ public class CborByteString
             }
 
         private fun setCachedBuffer(buf: LongByteBuffer) {
-            val s = payloadState
-            if (s is ByteStringChunkState) {
-                s.cachedBuffer = buf
-            } else {
-                payloadState = buf
+            when (val s = payloadState) {
+                is ByteStringChunkState -> s.cachedBuffer = buf
+                is CborDataItem, is CanonicalMap -> {
+                    payloadState = ByteStringChunkState(buf, null, null).also { it.cachedParents = s }
+                }
+                else -> payloadState = buf
             }
         }
 
         @JvmSynthetic
-        override fun parentStateOrNull(): Any? = payloadState as? ContainerAux
+        override fun parentStateOrNull(): Any? =
+            when (val s = payloadState) {
+                is ContainerAux, is CborDataItem, is CanonicalMap -> s
+                else -> null
+            }
 
         @JvmSynthetic
         override fun setParentState(state: Any?) {
-            val s = payloadState
-            if (s is ByteStringChunkState) {
-                s.cachedParents = state
-            } else if (state != null) {
-                (ensureContainerAux() as ByteStringChunkState).cachedParents = state
+            when (val s = payloadState) {
+                is ByteStringChunkState -> s.cachedParents = state
+                is LongByteBuffer -> {
+                    if (state != null) {
+                        payloadState = ByteStringChunkState(s, null, null).also { it.cachedParents = state }
+                    }
+                }
+                else -> payloadState = state
             }
         }
 
         @JvmSynthetic
-        override fun ensureContainerAux(): ContainerAux {
-            val s = payloadState
-            if (s is ByteStringChunkState) return s
-            val created = ByteStringChunkState(s as? LongByteBuffer, null, null)
-            payloadState = created
-            return created
+        override fun ensureContainerAux(): ContainerAux =
+            when (val s = payloadState) {
+                is ByteStringChunkState -> s
+                is LongByteBuffer -> ByteStringChunkState(s, null, null).also { payloadState = it }
+                is CborDataItem, is CanonicalMap ->
+                    ByteStringChunkState(null, null, null).also {
+                        it.cachedParents = s
+                        payloadState = it
+                    }
+                else -> ByteStringChunkState(null, null, null).also { payloadState = it }
+            }
+
+        @JvmSynthetic
+        internal fun markBufferEscapedFromPeer() {
+            bufferEscaped = true
+            clearCachedHash()
         }
 
         @Throws(CborException::class)
@@ -384,6 +405,7 @@ public class CborByteString
                 bufferEscaped = true
                 if (!buf.isReadOnly) {
                     clearCachedHash()
+                    invalidateCachedHashesAndCanonicalKeys()
                 }
                 return buf
             }
@@ -415,7 +437,7 @@ public class CborByteString
             if (chunked) f = f or FLAG_CHUNKED
             if (preserveChunkedFraming) f = f or FLAG_SUBCLASS_EXTRA
             flags = f
-            val normalizedBuf = buffer?.normalizedSliceOrSelf()
+            val normalizedBuf = if (normalizeBuffer) buffer?.normalizedSliceOrSelf() else buffer
             if (chunked || chunkWriterFlow != null || rawChunks != null) {
                 payloadState = ByteStringChunkState(normalizedBuf, chunkWriterFlow, rawChunks)
             } else {
@@ -961,8 +983,9 @@ public class CborByteString
         internal fun copyWithTag(newTag: CborTag?): CborByteString {
             val slice = rawWire
             val chunkState = payloadState as? ByteStringChunkState
+            val copiedBuffer = cachedBufferOrNull()?.contentSlice()?.asLongByteBuffer()
             return CborByteString(
-                buffer = cachedBufferOrNull(),
+                buffer = copiedBuffer,
                 tag = newTag,
                 rawSlice = slice,
                 rawWireOffset = wireOffset,
@@ -971,15 +994,16 @@ public class CborByteString
                 chunkWriterFlow = chunkState?.chunkWriterFlow,
                 rawChunks = chunkState?.rawChunks,
                 trustedSlice = slice != null,
-                bufferEscaped = bufferEscaped || chunked || chunkState != null,
+                bufferEscaped = bufferEscaped || chunked,
                 preserveChunkedFraming = preserveChunkedFraming,
+                normalizeBuffer = false,
             ).also { copy ->
                 copy.parsedDepth = parsedDepth
                 if (chunkState != null) {
                     (copy.payloadState as? ByteStringChunkState)?.collectedChunks = chunkState.collectedChunks
-                    if (chunkState.rawChunks != null) {
-                        registerSharedSlicePeer(copy)
-                    }
+                }
+                if (!chunked || chunkState?.rawChunks != null) {
+                    registerSharedSlicePeer(copy)
                 }
             }
         }
@@ -1060,6 +1084,8 @@ public class CborByteString
                 }
                 if (chunk.bufferEscaped && chunk.cachedBufferOrNull()?.isReadOnly != true) {
                     canCacheChunks = false
+                } else if (canCacheChunks) {
+                    chunk.addCachedParent(this)
                 }
                 result = chunk.hashDefinitePayload(result)
             }

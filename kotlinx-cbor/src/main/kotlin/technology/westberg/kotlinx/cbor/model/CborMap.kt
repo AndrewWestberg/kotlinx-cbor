@@ -18,9 +18,14 @@ internal const val PLAIN_KEYS_NORMALIZED: Int = 2
 private val DEFAULT_ITEMS_SENTINEL: MutableMap<CborDataItem, CborDataItem> =
     java.util.Collections.emptyMap()
 
+private class SharedEntryPairs(
+    var pairs: MutableList<Pair<CborDataItem, CborDataItem>>?,
+)
+
 private class MapAux(
     cachedParents: Any? = null,
     var rawEntryPairs: MutableList<Pair<CborDataItem, CborDataItem>>? = null,
+    var sharedEntryPairs: SharedEntryPairs? = null,
     var chunkWriterFlow: Flow<Pair<CborDataItem, CborDataItem>>? = null,
     var cachedHash: Int = 0,
 ) : ContainerAux(cachedParents = cachedParents)
@@ -201,6 +206,13 @@ public class CborMap
             }
         }
 
+        @JvmSynthetic
+        internal fun hasAnyPlainKeyCache(): Boolean = plainKeyCacheState != 0
+
+        @JvmSynthetic
+        internal fun canCacheHashStorage(): Boolean =
+            exclusiveRawItems || isUnmodifiable || rawStorage is CanonicalMap
+
         private var updatingRawPairs: Boolean
             get() = (flags and FLAG_UPDATING_RAW_PAIRS) != 0
             set(value) {
@@ -339,12 +351,19 @@ public class CborMap
         private fun chunkWriterFlowOrNull(): Flow<Pair<CborDataItem, CborDataItem>>? =
             (parentState as? MapAux)?.chunkWriterFlow
 
-        private fun rawEntryPairsOrNull(): MutableList<Pair<CborDataItem, CborDataItem>>? =
-            (parentState as? MapAux)?.rawEntryPairs
+        private fun rawEntryPairsOrNull(): MutableList<Pair<CborDataItem, CborDataItem>>? {
+            val aux = parentState as? MapAux ?: return null
+            val shared = aux.sharedEntryPairs
+            return if (shared != null) shared.pairs else aux.rawEntryPairs
+        }
 
         private fun setRawEntryPairs(pairs: MutableList<Pair<CborDataItem, CborDataItem>>?) {
-            if (pairs == null) {
-                (parentState as? MapAux)?.rawEntryPairs = null
+            val existing = parentState as? MapAux
+            val shared = existing?.sharedEntryPairs
+            if (shared != null) {
+                shared.pairs = pairs
+            } else if (pairs == null) {
+                existing?.rawEntryPairs = null
             } else {
                 ensureMapAux().rawEntryPairs = pairs
             }
@@ -431,6 +450,50 @@ public class CborMap
             }
             (rawStorage as? CanonicalMap)?.onWrapperMutated()
             invalidateCbor()
+        }
+
+        @JvmSynthetic
+        internal fun onEntryValueReplaced(
+            key: CborDataItem,
+            newValue: CborDataItem,
+        ) {
+            updatingRawPairs = true
+            try {
+                val pairs = rawEntryPairsOrNull()
+                if (pairs != null) {
+                    for (i in pairs.lastIndex downTo 0) {
+                        if (pairs[i].first == key) {
+                            pairs[i] = key to newValue
+                            break
+                        }
+                    }
+                }
+                onMapMutate()
+            } finally {
+                updatingRawPairs = false
+            }
+        }
+
+        @JvmSynthetic
+        internal fun onViewMutated() {
+            updatingRawPairs = true
+            try {
+                val pairs = rawEntryPairsOrNull()
+                if (pairs != null) {
+                    val map = mapStorageOrNull()
+                    if (map == null || map.isEmpty()) {
+                        setRawEntryPairs(null)
+                    } else {
+                        pairs.removeAll { !map.containsKey(it.first) }
+                        if (pairs.size <= map.size) {
+                            setRawEntryPairs(null)
+                        }
+                    }
+                }
+                onMapMutate()
+            } finally {
+                updatingRawPairs = false
+            }
         }
 
         /**
@@ -523,10 +586,16 @@ public class CborMap
                     registerSharedSlicePeer(copy)
                 }
             }
-            // Share the same MutableMap so structural mutations on either copy stay in sync.
-            flags = flags and FLAG_EXCLUSIVE_RAW_ITEMS.inv()
+            // Share the same MutableMap and SharedEntryPairs holder so structural and duplicate-pair mutations stay in sync.
+            val wasExclusive = exclusiveRawItems
             clearPlainKeyCache()
             val sharedMap = promoteToMutableMap()
+            val myAux = ensureMapAux()
+            val sharedHolder =
+                myAux.sharedEntryPairs ?: SharedEntryPairs(myAux.rawEntryPairs).also {
+                    myAux.sharedEntryPairs = it
+                    myAux.rawEntryPairs = null
+                }
             return CborMap(
                 rawStorage = sharedMap,
                 tag = newTag,
@@ -536,12 +605,14 @@ public class CborMap
                 chunked = chunked,
                 chunkWriterFlow = flow,
                 trustedSlice = slice != null,
-                rawEntryPairs = pairs?.toMutableList(),
+                rawEntryPairs = null,
                 preserveEntryOrder = preserveEntryOrder,
                 allowDuplicateKeys = allowDuplicateKeys,
+                exclusiveRawItems = wasExclusive,
             ).also { copy ->
                 copy.flowCollected = flowCollected
                 copy.headerWidthIndicator = headerWidthIndicator
+                copy.ensureMapAux().sharedEntryPairs = sharedHolder
                 registerSharedSlicePeer(copy)
             }
         }
@@ -778,7 +849,7 @@ public class CborMap
                     @Suppress("UNCHECKED_CAST")
                     return java.util.Collections.unmodifiableSet(map.keys) as MutableSet<CborDataItem>
                 }
-                return InvalidatingMutableSet(map.keys, ::onMapMutate)
+                return InvalidatingMutableSet(map.keys, ::onViewMutated)
             }
 
         /**
@@ -794,7 +865,7 @@ public class CborMap
                     @Suppress("UNCHECKED_CAST")
                     return java.util.Collections.unmodifiableCollection(map.values) as MutableCollection<CborDataItem>
                 }
-                return InvalidatingMutableCollection(map.values, ::onMapMutate)
+                return InvalidatingMutableCollection(map.values, ::onViewMutated)
             }
 
         /**
@@ -811,7 +882,7 @@ public class CborMap
                     return java.util.Collections.unmodifiableSet(map.entries)
                         as MutableSet<MutableMap.MutableEntry<CborDataItem, CborDataItem>>
                 }
-                return InvalidatingEntrySet(map.entries, ::onMapMutate)
+                return InvalidatingEntrySet(map.entries, ::onViewMutated, ::onEntryValueReplaced)
             }
 
         @JvmSynthetic
@@ -6190,10 +6261,36 @@ private class FlatMapEntry(
             prev = cur[keyIdx + 1]
             cur[keyIdx + 1] = newValue
             currentValue = newValue
-            owner.onMapMutate()
+            owner.onEntryValueReplaced(key, newValue)
+        } else if (cur != null) {
+            var found = -1
+            var i = 0
+            while (i < cur.size) {
+                if (cur[i] == key) {
+                    found = i
+                    break
+                }
+                i += 2
+            }
+            if (found >= 0) {
+                prev = cur[found + 1]
+                cur[found + 1] = newValue
+                currentValue = newValue
+                owner.onEntryValueReplaced(key, newValue)
+            } else {
+                prev = owner.put(key, newValue) ?: currentValue
+                currentValue = newValue
+            }
         } else {
-            prev = owner.put(key, newValue) ?: currentValue
-            currentValue = newValue
+            val map = owner.mapStorageOrNull()
+            if (map != null && map.containsKey(key)) {
+                prev = map.put(key, newValue) ?: currentValue
+                currentValue = newValue
+                owner.onEntryValueReplaced(key, newValue)
+            } else {
+                prev = owner.put(key, newValue) ?: currentValue
+                currentValue = newValue
+            }
         }
         return prev
     }
