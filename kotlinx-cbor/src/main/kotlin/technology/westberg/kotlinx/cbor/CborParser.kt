@@ -6839,14 +6839,10 @@ public class CborParser private constructor(
     }
 
     private fun tryEnsureWindowReadable(): Boolean {
+        val pipe = pipeOrNull ?: return windowPos < windowLen
         syncWindowWithPipe()
         if (windowPos < windowLen) return true
         releaseCurrentWindow()
-        val pipe = pipeOrNull
-        if (pipe == null) {
-            window = EMPTY_SEGMENT
-            return false
-        }
         val nextSeg = pipe.tryPeekWindow(windowMeta)
         windowReadEpoch = windowMeta[0]
         windowBaseOffset = windowMeta[1]
@@ -7911,6 +7907,7 @@ public class CborParser private constructor(
         keyDepth: Int,
     ) {
         closed = false
+        initialSliceSegment = seg
         initialSliceCapacity = seg.byteSize()
         initialDepth = keyDepth
         documentStartOffset = 0L
@@ -8867,6 +8864,7 @@ public class CborParser private constructor(
 
         fun finalizeStringKey(suppressError: Boolean) {
             if (suppressError) {
+                curStrInSlice = false
                 if (curStrInArena) {
                     mapArena?.truncate(curStrArenaStart)
                     curStrInArena = false
@@ -9887,12 +9885,18 @@ public class CborParser private constructor(
                 else -> "key@$keyStartOffset(${keyTotalBytes}B)"
             }
 
+        private fun hasReadableSliceKeySpan(
+            window: MemorySegment,
+            total: Long,
+        ): Boolean = curStrInSlice && curStrOffset >= 0L && window.byteSize() - curStrOffset >= total
+
         private fun hasCompleteOrPreviewableStringBytes(window: MemorySegment): Boolean {
-            if (curStrTotalBytes == 0L) return true
-            if (curStrInSlice && window.byteSize() >= curStrOffset + curStrTotalBytes) return true
+            val total = curStrTotalBytes
+            if (total == 0L) return true
+            if (hasReadableSliceKeySpan(window, total)) return true
             if (curStrInArena && mapArena != null) return true
             if (lazyPayloadSeg != null) return true
-            return keyPreviewPrefix != null && curStrTotalBytes == keyPreviewPrefixLen.toLong()
+            return keyPreviewPrefix != null && total == keyPreviewPrefixLen.toLong()
         }
 
         private fun extractExactStringBytesOrNull(window: MemorySegment): ByteArray? {
@@ -9900,7 +9904,7 @@ public class CborParser private constructor(
             if (total == 0L) return EMPTY_BYTES
             if (total > MAX_ARRAY_SIZE.toLong()) return null
             val intLen = total.toInt()
-            if (curStrInSlice) {
+            if (hasReadableSliceKeySpan(window, total)) {
                 val out = ByteArray(intLen)
                 MemorySegment.copy(window, ValueLayout.JAVA_BYTE, curStrOffset, out, 0, intLen)
                 return out
@@ -9943,7 +9947,7 @@ public class CborParser private constructor(
             val seg: MemorySegment
             val base: Long
             when {
-                curStrInSlice -> {
+                hasReadableSliceKeySpan(window, total) -> {
                     seg = window
                     base = curStrOffset
                 }
@@ -10019,7 +10023,7 @@ public class CborParser private constructor(
             val base: Long
             val availBytes: Long
             when {
-                curStrInSlice -> {
+                hasReadableSliceKeySpan(window, total) -> {
                     seg = window
                     base = curStrOffset
                     availBytes = total
@@ -10096,7 +10100,7 @@ public class CborParser private constructor(
             val base: Long
             val availBytes: Long
             when {
-                curStrInSlice -> {
+                hasReadableSliceKeySpan(window, total) -> {
                     seg = window
                     base = curStrOffset
                     availBytes = total

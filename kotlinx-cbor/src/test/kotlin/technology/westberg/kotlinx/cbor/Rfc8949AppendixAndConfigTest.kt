@@ -215,6 +215,8 @@ class Rfc8949AppendixAndConfigTest {
                 val lbb = LongByteBuffer.wrap(padded).apply { position(2L) }
                 assertFailsWith<CborException> { Cbor.decodeFirst(lbb) }
                 assertEquals(2L, lbb.position())
+                assertFailsWith<CborException> { Cbor.decodeLazyFull(lbb) }
+                assertEquals(2L, lbb.position())
                 if (raw.isNotEmpty()) {
                     assertFailsWith<CborException> { Cbor.decodeSequence(lbb) }
                     assertEquals(2L, lbb.position())
@@ -222,6 +224,17 @@ class Rfc8949AppendixAndConfigTest {
                 val roBb = ByteBuffer.wrap(padded, 2, raw.size).asReadOnlyBuffer()
                 assertFailsWith<CborException> { Cbor.decodeFirst(roBb) }
                 assertEquals(2, roBb.position())
+                assertFailsWith<CborException> { Cbor.decodeLazyFull(roBb) }
+                assertEquals(2, roBb.position())
+
+                val directTruncBb =
+                    ByteBuffer.allocateDirect(padded.size).apply {
+                        put(padded)
+                        flip()
+                        position(2)
+                    }
+                assertFailsWith<CborException> { Cbor.decodeLazyFull(directTruncBb) }
+                assertEquals(2, directTruncBb.position())
             }
 
             for (hex in Rfc8949TestVectors.APPENDIX_F3_MALFORMED) {
@@ -231,6 +244,8 @@ class Rfc8949AppendixAndConfigTest {
                 val padded = pad + raw
                 val lbb = LongByteBuffer.wrap(padded).apply { position(2L) }
                 assertFailsWith<CborException> { Cbor.decodeFirst(lbb) }
+                assertEquals(2L, lbb.position())
+                assertFailsWith<CborException> { Cbor.decodeLazyFull(lbb) }
                 assertEquals(2L, lbb.position())
                 assertFailsWith<CborException> { Cbor.decodeSequence(lbb) }
                 assertEquals(2L, lbb.position())
@@ -242,6 +257,8 @@ class Rfc8949AppendixAndConfigTest {
                         position(2)
                     }
                 assertFailsWith<CborException> { Cbor.decodeFull(directBb) }
+                assertEquals(2, directBb.position())
+                assertFailsWith<CborException> { Cbor.decodeLazyFull(directBb) }
                 assertEquals(2, directBb.position())
                 assertFailsWith<CborException> { Cbor.decodeFirst(directBb) }
                 assertEquals(2, directBb.position())
