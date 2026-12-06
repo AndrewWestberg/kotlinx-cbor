@@ -3,6 +3,7 @@ package technology.westberg.kotlinx.cbor.dsl
 import org.junit.jupiter.api.Test
 import technology.westberg.kotlinx.cbor.CanonicalSortOrder
 import technology.westberg.kotlinx.cbor.Cbor
+import technology.westberg.kotlinx.cbor.CborDecoderConfig
 import technology.westberg.kotlinx.cbor.CborEncoderConfig
 import technology.westberg.kotlinx.cbor.CborException
 import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer
@@ -21,6 +22,7 @@ import technology.westberg.kotlinx.cbor.model.CborSimpleValue
 import technology.westberg.kotlinx.cbor.model.CborTag
 import technology.westberg.kotlinx.cbor.model.CborTextString
 import technology.westberg.kotlinx.cbor.model.CborUri
+import technology.westberg.kotlinx.cbor.model.lockRawSlice
 import java.math.BigInteger
 import java.net.URI
 import java.time.Instant
@@ -392,7 +394,6 @@ class CborDslTest {
                 undefinedValue()
             }
         }
-        buf.flip()
         val decodedBuf = assertIs<CborArray>(Cbor.DEFAULT.decodeFull(buf.toByteArray()))
         assertTrue(decodedBuf.chunked)
         assertEquals(3, decodedBuf.size)
@@ -416,5 +417,429 @@ class CborDslTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun `CborStreamMapWriter mixes String Int Long UInt ULong and CborDataItem keys in any order`() {
+        val byteKey1 = CborByteString(byteArrayOf(0x01))
+        val byteKey2 = CborByteString(byteArrayOf(0x02, 0x03))
+
+        fun CborStreamMapWriter.emitMixedEntries() {
+            "alpha" to 1
+            10u to "uint-after-string"
+            -7 to true
+            ULong.MAX_VALUE to "ulong-max"
+            byteKey1 to CborInteger(99L)
+            entry("blockText") { int(2) }
+            entry(42L) { text("blockLong") }
+            entry(byteKey2) { bool(false) }
+            20uL to 30uL
+        }
+
+        val sizedWire = cborBytes(CborEncoderConfig.CORE_DETERMINISTIC) { map(9) { emitMixedEntries() } }
+        val unsizedWire = cborBytes(CborEncoderConfig.CORE_DETERMINISTIC) { map { emitMixedEntries() } }
+        assertContentEquals(sizedWire, unsizedWire)
+
+        val decoded = assertIs<CborMap>(Cbor.CORE_DETERMINISTIC.decodeFull(unsizedWire))
+        assertEquals(9, decoded.size)
+        assertEquals(1, decoded.getInt("alpha"))
+        assertEquals("uint-after-string", decoded.getString(10))
+        assertEquals(true, decoded.getBoolean(-7))
+        assertEquals(CborTextString("ulong-max"), decoded[CborInteger(ULong.MAX_VALUE)])
+        assertEquals(CborInteger(99L), decoded[byteKey1])
+        assertEquals(2, decoded.getInt("blockText"))
+        assertEquals("blockLong", decoded.getString(42L))
+        assertEquals(CborSimpleValue.FALSE, decoded[byteKey2])
+        assertEquals(CborInteger(30uL), decoded[CborInteger(20uL)])
+
+        val chunkedWire = cborBytes { map(chunked = true) { emitMixedEntries() } }
+        val chunkedDecoded = assertIs<CborMap>(Cbor.DEFAULT.decodeFull(chunkedWire))
+        assertTrue(chunkedDecoded.chunked)
+        assertEquals(9, chunkedDecoded.size)
+    }
+
+    @Test
+    fun `CborStreamWriter float preserves binary32 signaling NaN payloads during narrowing`() {
+        // Signaling binary32 NaN with payload bit 0 set (cannot narrow to binary16)
+        val snan32Only = Float.fromBits(0x7f800001)
+        val expectedSnan32Wire = byteArrayOf(0xfa.toByte(), 0x7f, 0x80.toByte(), 0x00, 0x01)
+
+        assertContentEquals(
+            expectedSnan32Wire,
+            cborBytes(CborEncoderConfig(narrowFloats = true)) { float(snan32Only) },
+        )
+        assertContentEquals(
+            expectedSnan32Wire,
+            cborBytes(CborEncoderConfig(narrowFloats = false)) { float(snan32Only) },
+        )
+        assertContentEquals(
+            byteArrayOf(0x81.toByte()) + expectedSnan32Wire,
+            cborBytes(CborEncoderConfig(narrowFloats = true)) {
+                array {
+                    float(snan32Only)
+                }
+            },
+        )
+        assertContentEquals(
+            byteArrayOf(0xa1.toByte(), 0x61, 'k'.code.toByte()) + expectedSnan32Wire,
+            cborBytes(CborEncoderConfig(narrowFloats = true)) {
+                map {
+                    "k" to snan32Only
+                }
+            },
+        )
+
+        // Signaling binary32 NaN whose top 10 significand bits are 0x001 and low 13 bits are 0 (narrows to binary16 sNaN 0x7c01)
+        val snanNarrowable = Float.fromBits(0x7f802000)
+        assertContentEquals(
+            byteArrayOf(0xf9.toByte(), 0x7c, 0x01),
+            cborBytes(CborEncoderConfig(narrowFloats = true)) { float(snanNarrowable) },
+        )
+        assertContentEquals(
+            byteArrayOf(0xfa.toByte(), 0x7f, 0x80.toByte(), 0x20, 0x00),
+            cborBytes(CborEncoderConfig(narrowFloats = false)) { float(snanNarrowable) },
+        )
+
+        // Finite binary32 narrowing still works as expected
+        assertContentEquals(
+            byteArrayOf(0xf9.toByte(), 0x3e, 0x00),
+            cborBytes(CborEncoderConfig(narrowFloats = true)) { float(1.5f) },
+        )
+    }
+
+    @Test
+    fun `unsized streaming containers preserve locked slices enforce definiteLengthsOnly and support deep nesting`() {
+        // Overlong integer `1` (0x18 0x01) and indefinite array `[1, 2]` (0x9f 0x01 0x02 0xff) locked verbatim
+        val lockedOverlongOne = Cbor.DEFAULT.decodeFull(byteArrayOf(0x18, 0x01)).lockRawSlice()
+        val lockedIndefiniteArr =
+            Cbor.DEFAULT.decodeFull(byteArrayOf(0x9f.toByte(), 0x01, 0x02, 0xff.toByte())).lockRawSlice()
+
+        val lockedStreamed =
+            cborBytes(CborEncoderConfig.CORE_DETERMINISTIC) {
+                map {
+                    "b" to
+                        array {
+                            item(lockedOverlongOne)
+                            map {
+                                "inner" to lockedIndefiniteArr
+                            }
+                        }
+                    "a" to lockedOverlongOne
+                }
+            }
+        val expectedLocked =
+            byteArrayOf(
+                0xa2.toByte(),
+                // "a": 0x18 0x01
+                0x61,
+                'a'.code.toByte(),
+                0x18,
+                0x01,
+                // "b": [0x18 0x01, {"inner": [1, 2]_}]
+                0x61,
+                'b'.code.toByte(),
+                0x82.toByte(),
+                0x18,
+                0x01,
+                0xa1.toByte(),
+                0x65,
+                'i'.code.toByte(),
+                'n'.code.toByte(),
+                'n'.code.toByte(),
+                'e'.code.toByte(),
+                'r'.code.toByte(),
+                0x9f.toByte(),
+                0x01,
+                0x02,
+                0xff.toByte(),
+            )
+        assertContentEquals(expectedLocked, lockedStreamed)
+
+        // definiteLengthsOnly must reject nested chunked containers inside unsized array and map
+        assertFailsWith<CborException> {
+            cborBytes(CborEncoderConfig.CORE_DETERMINISTIC) {
+                array {
+                    array(chunked = true) {
+                        int(1)
+                    }
+                }
+            }
+        }
+        assertFailsWith<CborException> {
+            cborBytes(CborEncoderConfig.CORE_DETERMINISTIC) {
+                map {
+                    "k" to
+                        map(chunked = true) {
+                            "x" to 1
+                        }
+                }
+            }
+        }
+        assertFailsWith<CborException> {
+            cborBytes(CborEncoderConfig.CORE_DETERMINISTIC) {
+                array {
+                    map(chunked = true) {}
+                }
+            }
+        }
+
+        // >1000 nesting depth in both streaming unsized containers and staged AST items
+        val targetDepth = 1100
+
+        fun CborStreamWriter.emitDeepUnsizedArrays(remaining: Int) {
+            if (remaining == 0) {
+                int(42)
+            } else {
+                array {
+                    emitDeepUnsizedArrays(remaining - 1)
+                }
+            }
+        }
+
+        val deepStreamBytes = cborBytes { emitDeepUnsizedArrays(targetDepth) }
+        val deepDecoded = Cbor.decodeFull(deepStreamBytes, CborDecoderConfig(maxNestingDepth = targetDepth + 50))
+        var cursor: CborDataItem = deepDecoded
+        repeat(targetDepth) {
+            cursor = assertIs<CborArray>(cursor).single()
+        }
+        assertEquals(CborInteger(42), cursor)
+
+        var deepAst: CborDataItem = CborInteger(7)
+        repeat(targetDepth) {
+            deepAst = CborArray(mutableListOf(deepAst))
+        }
+        val wrappedDeepAstBytes =
+            cborBytes {
+                map {
+                    "deep" to deepAst
+                }
+            }
+        val decodedMap =
+            assertIs<CborMap>(
+                Cbor.decodeFull(wrappedDeepAstBytes, CborDecoderConfig(maxNestingDepth = targetDepth + 50)),
+            )
+        var astCursor: CborDataItem = decodedMap.getValue(CborTextString("deep"))
+        repeat(targetDepth) {
+            astCursor = assertIs<CborArray>(astCursor).single()
+        }
+        assertEquals(CborInteger(7), astCursor)
+    }
+
+    @Test
+    fun `unsized streaming tape copies ByteArray slices immediately and rolls back failed nested writes`() {
+        val scratch = byteArrayOf(0x10, 0x20, 0x30, 0x40)
+        val wire =
+            cborBytes {
+                array {
+                    bytes(scratch, 1, 2)
+                    scratch.fill(0x7f)
+
+                    assertFailsWith<CborException> {
+                        array(size = 2) {
+                            int(1)
+                        }
+                    }
+                    assertFailsWith<CborException> {
+                        tag(1uL) {
+                            // missing enclosed value
+                        }
+                    }
+                    assertFailsWith<IllegalStateException> {
+                        array {
+                            int(999)
+                            throw IllegalStateException("abort nested unsized array")
+                        }
+                    }
+                    map {
+                        val mapScratch = byteArrayOf(0xaa.toByte(), 0xbb.toByte())
+                        "bytes" to mapScratch
+                        mapScratch.fill(0)
+                        assertFailsWith<CborException> {
+                            entry("badEntry") {
+                                int(1)
+                                int(2)
+                            }
+                        }
+                        assertFailsWith<CborException> {
+                            "badNested" to
+                                map(size = 1) {
+                                    // missing map entry
+                                }
+                        }
+                        "ok" to 7
+                    }
+                }
+            }
+
+        val outer = assertIs<CborArray>(Cbor.DEFAULT.decodeFull(wire))
+        assertEquals(2, outer.size)
+        assertContentEquals(byteArrayOf(0x20, 0x30), assertIs<CborByteString>(outer[0]).toByteArray())
+        val innerMap = assertIs<CborMap>(outer[1])
+        assertEquals(2, innerMap.size)
+        assertContentEquals(byteArrayOf(0xaa.toByte(), 0xbb.toByte()), innerMap.getBytes("bytes"))
+        assertEquals(7, innerMap.getInt("ok"))
+    }
+
+    @Test
+    fun `LongByteBuffer writeCbor flips buffer on success and restores position and mark on failure`() {
+        val buf = LongByteBuffer.allocate(64L)
+        val returned =
+            buf.writeCbor(CborEncoderConfig.CORE_DETERMINISTIC) {
+                map {
+                    "status" to 200
+                }
+            }
+        assertTrue(returned === buf)
+        assertEquals(0L, buf.position)
+        assertEquals(-1L, buf.mark)
+        assertTrue(buf.limit > 0L)
+        val decoded = assertIs<CborMap>(Cbor.CORE_DETERMINISTIC.decodeFull(buf))
+        assertEquals(200, decoded.getInt("status"))
+
+        // Non-zero initial position with mark: flip() sets limit to end of written bytes and resets position/mark
+        val prefixed = LongByteBuffer.allocate(64L)
+        prefixed.put(byteArrayOf(0x01, 0x02, 0x03, 0x04))
+        prefixed.mark()
+        assertEquals(4L, prefixed.position)
+        assertEquals(4L, prefixed.mark)
+        prefixed.writeCbor {
+            int(42)
+        }
+        assertEquals(0L, prefixed.position)
+        assertEquals(6L, prefixed.limit)
+        assertEquals(-1L, prefixed.mark)
+        prefixed.position(4L)
+        assertEquals(CborInteger(42), Cbor.DEFAULT.decodeFull(prefixed))
+
+        // Overflow restores position and mark
+        val small = LongByteBuffer.allocate(16L)
+        small.position(6L)
+        small.mark()
+        small.position(10L)
+        assertFailsWith<CborException> {
+            small.writeCbor {
+                bytes(ByteArray(32) { 0x55 })
+            }
+        }
+        assertEquals(10L, small.position)
+        assertEquals(6L, small.mark)
+        assertEquals(16L, small.limit)
+
+        // Mid-stream failure after flushing chunks restores position and mark
+        val large = LongByteBuffer.allocate(16_384L)
+        large.position(12L)
+        large.mark()
+        large.position(24L)
+        assertFailsWith<CborException> {
+            large.writeCbor {
+                array(size = 3) {
+                    bytes(ByteArray(8_192) { 0x11 })
+                    // emit only 1 of 3 declared elements
+                }
+            }
+        }
+        assertEquals(24L, large.position)
+        assertEquals(12L, large.mark)
+        assertEquals(16_384L, large.limit)
+    }
+
+    @Test
+    fun `CborMapBuilder prunes nested deferred to pairs in CborMap fromEntries and CborArray subtrees`() {
+        val dupMap =
+            cborMap(canonical = false) {
+                "dupNested" to
+                    CborMap.fromEntries(
+                        listOf(
+                            "x" to 1,
+                            "x" to 2,
+                            "y" to 3,
+                        ),
+                        preserveEntryOrder = true,
+                        allowDuplicateKeys = true,
+                    )
+                "arrNested" to
+                    CborArray(
+                        mutableListOf(
+                            CborMap.fromEntries(
+                                listOf("insideArray" to "keptInInnerOnly"),
+                            ),
+                        ),
+                    )
+                CborMap.fromEntries(listOf("insideKey" to 9)) to "mapAsKey"
+            }
+
+        assertEquals(3, dupMap.size)
+        assertFalse(dupMap.containsKey(CborTextString("x")))
+        assertFalse(dupMap.containsKey(CborTextString("y")))
+        assertFalse(dupMap.containsKey(CborTextString("insideArray")))
+        assertFalse(dupMap.containsKey(CborTextString("insideKey")))
+
+        val nestedDup = assertIs<CborMap>(dupMap[CborTextString("dupNested")])
+        assertEquals(
+            listOf(
+                CborTextString("x") to CborInteger(1),
+                CborTextString("x") to CborInteger(2),
+                CborTextString("y") to CborInteger(3),
+            ),
+            nestedDup.entryPairs,
+        )
+
+        val canonicalPruned =
+            cborMap {
+                "nested" to CborMap.fromEntries(listOf("x" to 1, "y" to 2))
+                "arrNested" to
+                    CborArray(
+                        mutableListOf(
+                            CborMap.fromEntries(listOf("insideArray" to "keptInInnerOnly")),
+                        ),
+                    )
+                CborMap.fromEntries(listOf("insideKey" to 9)) to "mapAsKey"
+            }
+        assertEquals(3, canonicalPruned.size)
+        assertFalse(canonicalPruned.containsKey(CborTextString("x")))
+        assertFalse(canonicalPruned.containsKey(CborTextString("y")))
+        assertFalse(canonicalPruned.containsKey(CborTextString("insideArray")))
+        assertFalse(canonicalPruned.containsKey(CborTextString("insideKey")))
+
+        // Verify put, add, and putAll also prune nested subtrees without losing prior deferred entries
+        val mixedStaged =
+            cborMap(canonical = false) {
+                "before" to 0
+                put("viaPut", CborMap.fromEntries(listOf("p" to 1)))
+                "middle" to 10
+                add(Pair(CborTextString("viaAdd"), CborMap.fromEntries(listOf("q" to 2))))
+                "beforePutAll" to 20
+                putAll(listOf("viaPutAll" to CborMap.fromEntries(listOf("r" to 3))))
+                "beforeMapPutAll" to 30
+                putAll(mapOf(CborTextString("viaMap") to CborMap.fromEntries(listOf("s" to 4))))
+            }
+        assertEquals(
+            listOf(
+                CborTextString("before"),
+                CborTextString("viaPut"),
+                CborTextString("middle"),
+                CborTextString("viaAdd"),
+                CborTextString("beforePutAll"),
+                CborTextString("viaPutAll"),
+                CborTextString("beforeMapPutAll"),
+                CborTextString("viaMap"),
+            ),
+            mixedStaged.keys.toList(),
+        )
+
+        // Single-match rule: identical key/value instances used in both outer map and nested map must preserve outer entry
+        val sharedKey = CborTextString("shared")
+        val sharedVal = CborInteger(42)
+        val singleMatchMap =
+            cborMap(canonical = false) {
+                sharedKey to sharedVal
+                val sub = CborMap.fromEntries(listOf(sharedKey to sharedVal))
+                "sub1" to sub
+                "sub2" to sub
+            }
+        assertEquals(3, singleMatchMap.size)
+        assertEquals(sharedVal, singleMatchMap[sharedKey])
+        assertEquals(sharedVal, assertIs<CborMap>(singleMatchMap[CborTextString("sub1")])[sharedKey])
+        assertEquals(sharedVal, assertIs<CborMap>(singleMatchMap[CborTextString("sub2")])[sharedKey])
     }
 }
