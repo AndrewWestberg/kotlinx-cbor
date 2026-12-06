@@ -52,6 +52,11 @@ public class CborBytePipe
         internal var clearEpoch = 0L
             private set
 
+        @Volatile
+        @get:JvmSynthetic
+        @set:JvmSynthetic
+        internal var beforeAwaitReadable: (suspend () -> Unit)? = null
+
         // Lightweight continuation slots under `lock` (zero StateFlow/AbortFlowException overhead)
         private var singleWaiter: CancellableContinuation<Unit>? = null
         private var extraWaiters: ArrayList<CancellableContinuation<Unit>>? = null
@@ -554,6 +559,22 @@ public class CborBytePipe
                     }
                 if (status == 1) return true
                 if (status == -1) return false
+
+                val hook = beforeAwaitReadable
+                if (hook != null) {
+                    hook.invoke()
+                    val recheck =
+                        synchronized(lock) {
+                            when {
+                                ring.currentSize > 0L -> 1
+                                includeEmptyChunks && pendingEmptyChunks > 0 -> 1
+                                closed -> -1
+                                else -> 0
+                            }
+                        }
+                    if (recheck == 1) return true
+                    if (recheck == -1) return false
+                }
 
                 suspendCancellableCoroutine { cont ->
                     var readyNow = false
