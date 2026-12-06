@@ -888,7 +888,7 @@ class DirectSegmentEncodingTest {
                 RollbackCase("escaped-duplicate-map-key", CborEncoderConfig.DEFAULT, CborException::class) {
                     buildEscapedDuplicateByteStringMap()
                 },
-                RollbackCase("tagged-subchunk-in-chunked-bstr", CborEncoderConfig.DEFAULT, IllegalArgumentException::class) {
+                RollbackCase("tagged-subchunk-in-chunked-bstr", CborEncoderConfig.DEFAULT, CborException::class) {
                     CborByteString(
                         chunked = true,
                         chunks =

@@ -332,7 +332,12 @@ public class CborTextString
                 runBlocking { s.chunkWriterFlow.collect { s.chunks.add(it) } }
                 flowCollected = true
             }
-            s.chunks.forEach { require(!it.chunked && it.tag == null) { "Text string chunks must be untagged and definite" } }
+            for (i in 0 until s.chunks.size) {
+                val chunk = s.chunks[i]
+                if (chunk.chunked || chunk.tag != null) {
+                    throw CborException("Text string chunks must be untagged and definite")
+                }
+            }
             return s.chunks
         }
 
@@ -341,8 +346,8 @@ public class CborTextString
          *
          * For definite-length items and parsed chunked items, the decoded string is cached after first access.
          *
-         * @throws CborException If UTF-8 decoding fails, a header is malformed, or the payload exceeds [Int.MAX_VALUE] bytes.
-         * @throws IllegalArgumentException If [chunked] is `true` and a chunk is tagged or chunked, or if a definite-length item lacks content.
+         * @throws CborException If UTF-8 decoding fails, a header is malformed, a chunk is tagged or chunked, or the payload exceeds [Int.MAX_VALUE] bytes.
+         * @throws IllegalArgumentException If a definite-length item lacks content.
          */
         @get:Throws(CborException::class)
         public val value: String
@@ -439,8 +444,8 @@ public class CborTextString
          * Materializes a chunked indefinite-length text string into a single definite-length [CborTextString] preserving [tag].
          *
          * @return A definite-length [CborTextString] containing the concatenated UTF-8 text and the same [tag].
-         * @throws IllegalArgumentException If [chunked] is `false`, or if any chunk is tagged or chunked.
-         * @throws CborException If UTF-8 decoding of any chunk fails.
+         * @throws IllegalArgumentException If [chunked] is `false`.
+         * @throws CborException If any chunk is tagged or chunked, or if UTF-8 decoding of any chunk fails.
          */
         @Throws(CborException::class)
         public fun unchunked(): CborTextString {

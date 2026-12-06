@@ -1795,7 +1795,9 @@ internal object CborDirectEncoder {
             var total = 2L
             for (i in 0 until chunks.size) {
                 val chunk = chunks[i]
-                require(!chunk.chunked && chunk.tag == null) { "Byte string chunks must be untagged and definite" }
+                if (chunk.chunked || chunk.tag != null) {
+                    throw CborException("Byte string chunks must be untagged and definite")
+                }
                 val chunkSlice = if (retainSlices) chunk.cbor else null
                 val chunkWireLen =
                     if (chunkSlice != null) {
@@ -1811,7 +1813,9 @@ internal object CborDirectEncoder {
         var totalPayload = 0L
         for (i in 0 until chunks.size) {
             val chunk = chunks[i]
-            require(!chunk.chunked && chunk.tag == null) { "Byte string chunks must be untagged and definite" }
+            if (chunk.chunked || chunk.tag != null) {
+                throw CborException("Byte string chunks must be untagged and definite")
+            }
             totalPayload = addExactSize(totalPayload, definitePayloadLengthByteString(chunk))
         }
         ctx.writeTape(totalPayload)
@@ -1851,7 +1855,9 @@ internal object CborDirectEncoder {
             var total = 2L
             for (i in 0 until chunks.size) {
                 val chunk = chunks[i]
-                require(!chunk.chunked && chunk.tag == null) { "Text string chunks must be untagged and definite" }
+                if (chunk.chunked || chunk.tag != null) {
+                    throw CborException("Text string chunks must be untagged and definite")
+                }
                 val chunkSlice = if (retainSlices) chunk.cbor else null
                 val chunkWireLen =
                     if (chunkSlice != null) {
@@ -1867,7 +1873,9 @@ internal object CborDirectEncoder {
         var totalPayload = 0L
         for (i in 0 until chunks.size) {
             val chunk = chunks[i]
-            require(!chunk.chunked && chunk.tag == null) { "Text string chunks must be untagged and definite" }
+            if (chunk.chunked || chunk.tag != null) {
+                throw CborException("Text string chunks must be untagged and definite")
+            }
             val chunkLen = chunkTextPayloadLenOrNegativeOnSurrogate(chunk)
             if (chunkLen < 0L) {
                 val merged = cur.value
@@ -1969,7 +1977,9 @@ internal object CborDirectEncoder {
         var smallAcc = 0uL
         for (i in 0 until chunks.size) {
             val chunk = chunks[i]
-            require(!chunk.chunked && chunk.tag == null) { "Byte string chunks must be untagged and definite" }
+            if (chunk.chunked || chunk.tag != null) {
+                throw CborException("Byte string chunks must be untagged and definite")
+            }
             val cached = chunk.cachedBufferOrNull()
             val rawArr = if (cached == null) chunk.rawPayloadByteArrayOrNull() else null
             if (rawArr != null) {
@@ -4684,7 +4694,9 @@ internal object CborDirectEncoder {
             scratch.buf[scratch.reserveBytes(1)] = 0x5f.toByte()
             for (i in 0 until chunks.size) {
                 val chunk = chunks[i]
-                require(!chunk.chunked && chunk.tag == null) { "Byte string chunks must be untagged and definite" }
+                if (chunk.chunked || chunk.tag != null) {
+                    throw CborException("Byte string chunks must be untagged and definite")
+                }
                 val chunkSlice = if (retainSlices) chunk.cbor else null
                 if (chunkSlice != null) {
                     val cLen = chunkSlice.byteSize()
@@ -4704,7 +4716,9 @@ internal object CborDirectEncoder {
         var totalPayload = 0L
         for (i in 0 until chunks.size) {
             val chunk = chunks[i]
-            require(!chunk.chunked && chunk.tag == null) { "Byte string chunks must be untagged and definite" }
+            if (chunk.chunked || chunk.tag != null) {
+                throw CborException("Byte string chunks must be untagged and definite")
+            }
             totalPayload = addExactSize(totalPayload, definitePayloadLengthByteString(chunk))
         }
         if (totalPayload > Int.MAX_VALUE - 9L) throw CborException("Canonical map key length exceeds JVM ByteArray limit")
@@ -4731,7 +4745,9 @@ internal object CborDirectEncoder {
             scratch.buf[scratch.reserveBytes(1)] = 0x7f.toByte()
             for (i in 0 until chunks.size) {
                 val chunk = chunks[i]
-                require(!chunk.chunked && chunk.tag == null) { "Text string chunks must be untagged and definite" }
+                if (chunk.chunked || chunk.tag != null) {
+                    throw CborException("Text string chunks must be untagged and definite")
+                }
                 val chunkSlice = if (retainSlices) chunk.cbor else null
                 if (chunkSlice != null) {
                     val cLen = chunkSlice.byteSize()
@@ -4748,7 +4764,9 @@ internal object CborDirectEncoder {
         var totalPayload = 0L
         for (i in 0 until chunks.size) {
             val chunk = chunks[i]
-            require(!chunk.chunked && chunk.tag == null) { "Text string chunks must be untagged and definite" }
+            if (chunk.chunked || chunk.tag != null) {
+                throw CborException("Text string chunks must be untagged and definite")
+            }
             val chunkLen = chunkTextPayloadLenOrNegativeOnSurrogate(chunk)
             if (chunkLen < 0L) {
                 val merged = cur.value
@@ -6224,7 +6242,9 @@ internal object CborDirectEncoder {
             dst.set(ValueLayout.JAVA_BYTE, p++, 0x5f.toByte())
             for (i in 0 until chunks.size) {
                 val chunk = chunks[i]
-                require(!chunk.chunked && chunk.tag == null) { "Byte string chunks must be untagged and definite" }
+                if (chunk.chunked || chunk.tag != null) {
+                    throw CborException("Byte string chunks must be untagged and definite")
+                }
                 val chunkSlice = if (retainSlices) chunk.cbor else null
                 p =
                     if (chunkSlice != null) {
@@ -6243,7 +6263,9 @@ internal object CborDirectEncoder {
         var totalPayload = 0L
         for (i in 0 until chunks.size) {
             val chunk = chunks[i]
-            require(!chunk.chunked && chunk.tag == null) { "Byte string chunks must be untagged and definite" }
+            if (chunk.chunked || chunk.tag != null) {
+                throw CborException("Byte string chunks must be untagged and definite")
+            }
             totalPayload = addExactSize(totalPayload, definitePayloadLengthByteString(chunk))
         }
         var p = writeHeaderSegmentChecked(dst, pos, limitPos, 2, totalPayload.toULong())
@@ -6777,7 +6799,9 @@ internal object CborDirectEncoder {
             dst.set(ValueLayout.JAVA_BYTE, p++, 0x7f.toByte())
             for (i in 0 until chunks.size) {
                 val chunk = chunks[i]
-                require(!chunk.chunked && chunk.tag == null) { "Text string chunks must be untagged and definite" }
+                if (chunk.chunked || chunk.tag != null) {
+                    throw CborException("Text string chunks must be untagged and definite")
+                }
                 val chunkSlice = if (retainSlices) chunk.cbor else null
                 p =
                     if (chunkSlice != null) {
@@ -6796,7 +6820,9 @@ internal object CborDirectEncoder {
         var totalPayload = 0L
         for (i in 0 until chunks.size) {
             val chunk = chunks[i]
-            require(!chunk.chunked && chunk.tag == null) { "Text string chunks must be untagged and definite" }
+            if (chunk.chunked || chunk.tag != null) {
+                throw CborException("Text string chunks must be untagged and definite")
+            }
             val chunkLen = chunkTextPayloadLenOrNegativeOnSurrogate(chunk)
             if (chunkLen < 0L) {
                 val merged = cur.value
