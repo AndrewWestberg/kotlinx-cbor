@@ -122,7 +122,6 @@ fun main() {
             "ok" to true
         }
     }
-    buffer.flip()
 
     val first = Cbor.CORE_DETERMINISTIC.decodeFull(streamedBytes) as CborMap
     val second = Cbor.CORE_DETERMINISTIC.decodeFull(buffer) as CborMap
