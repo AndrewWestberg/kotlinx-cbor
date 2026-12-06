@@ -4172,7 +4172,12 @@ public class CborParser private constructor(
         child: CborDataItem,
     ) {
         when (frame.major) {
-            2 -> frame.byteChunks!!.add(child as CborByteString)
+            2 -> {
+                frame.byteChunks!!.add(child as CborByteString)
+                if (child.canPropagateInvalidation()) {
+                    pushMutableChild(child)
+                }
+            }
             3 -> frame.textChunks!!.add(child as CborTextString)
             4 -> {
                 val buf = frame.arrayBuf
@@ -6298,6 +6303,9 @@ public class CborParser private constructor(
                 val chunks = frame.byteChunks!!
                 if (chunks.size.toLong() >= maxChunks) return false
                 chunks.add(child as CborByteString)
+                if (child.canPropagateInvalidation()) {
+                    pushMutableChild(child)
+                }
                 return true
             }
             3 -> {

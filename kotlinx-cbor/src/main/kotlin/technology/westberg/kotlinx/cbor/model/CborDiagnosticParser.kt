@@ -1822,12 +1822,12 @@ private class CborDiagnosticParser(
         offset: Int,
     ): CborArray {
         if (chunked || widthIndicator < 0) {
-            return CborArray(items = items, tag = tag, chunked = chunked)
+            return CborArray.owned(items = items, tag = tag, chunked = chunked)
         }
         val count = items.size.toULong()
         validateWidthFitsArgument(count, widthIndicator, "CBOR array length ${items.size}", offset)
         validatePreferredWidthIfNeeded(count, widthIndicator, "CBOR array length ${items.size}", offset)
-        return CborArray(items = items, tag = tag, chunked = false).also {
+        return CborArray.owned(items = items, tag = tag, chunked = false).also {
             it.headerWidthIndicator = widthIndicator.toByte()
             it.registerCachedSubtree()
         }
