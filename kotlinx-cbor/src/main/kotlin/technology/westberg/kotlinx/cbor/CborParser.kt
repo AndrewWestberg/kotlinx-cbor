@@ -577,6 +577,54 @@ public class CborParser private constructor(
     @JvmSynthetic
     internal fun hasCachedBytes(): Boolean = cachedBytes != null
 
+    @JvmSynthetic
+    internal fun hasCachedMaterializedText(): Boolean = cachedMaterializedString is CborTextString
+
+    @JvmSynthetic
+    internal fun hasCachedMaterializedBytes(): Boolean = cachedMaterializedString is CborByteString
+
+    @JvmSynthetic
+    internal fun payloadBytesRead(): Long = payloadBytesReadSoFar
+
+    @JvmSynthetic
+    internal fun hasCompletedStringInWindow(): Boolean =
+        !pendingStringCompletion &&
+            remainingPayloadBytes == 0L &&
+            payloadBytesReadSoFar == currentLength &&
+            (currentLength == 0L || (currentItemWindowStart >= 0L && windowPos >= currentLength))
+
+    @JvmSynthetic
+    internal fun ensureUnreadDefinitePayload(kind: String) {
+        if (!pendingStringCompletion || payloadBytesReadSoFar != 0L) {
+            throw CborException(
+                "Cannot read or copy full $kind at offset $currentOffset after readPayloadBytes consumed $payloadBytesReadSoFar of $currentLength bytes",
+                offset = currentOffset,
+                containerPath = containerPath(),
+            )
+        }
+    }
+
+    @JvmSynthetic
+    internal fun ensureInMemorySlicePayloadAvailable() {
+        if (isInMemorySlice && windowLen - windowPos < remainingPayloadBytes) {
+            val avail = windowLen - windowPos
+            if (avail > 0L && activeKeyCaptures > 0) {
+                appendWindowRangeToActiveKeys(windowPos, windowLen)
+            }
+            val unreadSoFar = payloadBytesReadSoFar + avail
+            windowPos = windowLen
+            consumeWindowUpTo(windowLen)
+            remainingPayloadBytes = 0L
+            utf8Needed = 0
+            utf8CheckSecond = false
+            pendingStringSuppressValidation = false
+            pendingStringCompletion = false
+            currentItemWindowStart = -1L
+            onItemCompleted(suppressValidationError = true)
+            failIncompleteOrTruncated(currentOffset, unreadCount = unreadSoFar)
+        }
+    }
+
     /**
      * Emits all remaining tokens from this parser as a cold [Flow].
      *
@@ -2259,23 +2307,18 @@ public class CborParser private constructor(
     }
 
     private fun readBytesDefiniteInWindowOrNull(): ByteArray? {
-        if (!pendingStringCompletion &&
-            remainingPayloadBytes == 0L &&
-            currentItemWindowStart >= 0L &&
-            payloadBytesReadSoFar == currentLength
-        ) {
+        if (hasCompletedStringInWindow()) {
             val completedLen = checkArrayStringCapacity(currentLength, "Byte string")
             if (completedLen == 0) {
                 cachedBytes = EMPTY_BYTES
                 return EMPTY_BYTES
             }
-            if (windowPos >= completedLen) {
-                val out = ByteArray(completedLen)
-                MemorySegment.copy(window, ValueLayout.JAVA_BYTE, windowPos - completedLen, out, 0, completedLen)
-                cachedBytes = out
-                return out
-            }
+            val out = ByteArray(completedLen)
+            MemorySegment.copy(window, ValueLayout.JAVA_BYTE, windowPos - completedLen, out, 0, completedLen)
+            cachedBytes = out
+            return out
         }
+        ensureUnreadDefinitePayload("byte string")
         val total = checkArrayStringCapacity(remainingPayloadBytes, "Byte string")
         if (total == 0) {
             completeDefiniteStringPayload()
@@ -2386,11 +2429,7 @@ public class CborParser private constructor(
             } else {
                 null
             }
-        if (!pendingStringCompletion &&
-            remainingPayloadBytes == 0L &&
-            currentItemWindowStart >= 0L &&
-            payloadBytesReadSoFar == currentLength
-        ) {
+        if (hasCompletedStringInWindow()) {
             val completedLen = checkArrayStringCapacity(currentLength, "Text string")
             if (completedLen == 0) {
                 if (mapKeyFrame != null) {
@@ -2399,17 +2438,16 @@ public class CborParser private constructor(
                 cachedText = ""
                 return ""
             }
-            if (windowPos >= completedLen) {
-                val bytes = ByteArray(completedLen)
-                MemorySegment.copy(window, ValueLayout.JAVA_BYTE, windowPos - completedLen, bytes, 0, completedLen)
-                val decoded = bytes.decodeToString()
-                if (mapKeyFrame != null) {
-                    mapKeyFrame.cachedCurrentName = decoded
-                }
-                cachedText = decoded
-                return decoded
+            val bytes = ByteArray(completedLen)
+            MemorySegment.copy(window, ValueLayout.JAVA_BYTE, windowPos - completedLen, bytes, 0, completedLen)
+            val decoded = bytes.decodeToString()
+            if (mapKeyFrame != null) {
+                mapKeyFrame.cachedCurrentName = decoded
             }
+            cachedText = decoded
+            return decoded
         }
+        ensureUnreadDefinitePayload("text string")
         val total = checkArrayStringCapacity(remainingPayloadBytes, "Text string")
         if (total == 0) {
             completeDefiniteStringPayload()
@@ -2463,6 +2501,56 @@ public class CborParser private constructor(
             return decoded
         }
         return null
+    }
+
+    @JvmSynthetic
+    internal fun prevalidateDefiniteTextInWindowOrNull(): Boolean {
+        val rem = remainingPayloadBytes
+        if (windowLen - windowPos < rem) return false
+        if (rem > 0L) {
+            val startPos = windowPos
+            val endPos = startPos + rem
+            utf8Needed = 0
+            utf8CheckSecond = false
+            try {
+                validateUtf8Chunk(window, startPos, endPos, isFinalChunk = true)
+            } catch (e: CborException) {
+                if (activeKeyCaptures > 0) {
+                    appendWindowRangeToActiveKeys(startPos, endPos)
+                }
+                consumeWindowUpTo(endPos)
+                payloadBytesReadSoFar += rem
+                remainingPayloadBytes = 0L
+                utf8Needed = 0
+                utf8CheckSecond = false
+                pendingStringSuppressValidation = false
+                pendingStringCompletion = false
+                currentItemWindowStart = -1L
+                onItemCompleted(suppressValidationError = true)
+                throw e
+            }
+        }
+        return true
+    }
+
+    @JvmSynthetic
+    internal suspend fun readValidatedDefiniteTextBytes(): ByteArray {
+        ensureUnreadDefinitePayload("text string")
+        ensureInMemorySlicePayloadAvailable()
+        val total = checkArrayStringCapacity(remainingPayloadBytes, "Text string")
+        val out = readDefinitePayloadIncremental(total)
+        completeDefiniteStringPayload()
+        return out
+    }
+
+    @JvmSynthetic
+    internal fun readValidatedDefiniteTextBytesBlocking(): ByteArray {
+        ensureUnreadDefinitePayload("text string")
+        ensureInMemorySlicePayloadAvailable()
+        val total = checkArrayStringCapacity(remainingPayloadBytes, "Text string")
+        val out = readDefinitePayloadIncrementalBlocking(total)
+        completeDefiniteStringPayload()
+        return out
     }
 
     /**

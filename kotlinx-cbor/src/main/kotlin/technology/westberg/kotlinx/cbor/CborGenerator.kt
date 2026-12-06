@@ -1114,7 +1114,7 @@ public class CborGenerator private constructor(
                     writeStartIndefiniteByteString()
                 }
             }
-            CborTokenType.END_INDEFINITE_BYTE_STRING -> writeEndIndefiniteByteString()
+            CborTokenType.END_INDEFINITE_BYTE_STRING -> copyEndIndefiniteByteStringEventSuspend(parser)
             CborTokenType.TEXT_STRING -> copyTextStringEventSuspend(parser)
             CborTokenType.START_INDEFINITE_TEXT_STRING -> {
                 if (config.definiteLengthsOnly) {
@@ -1123,7 +1123,7 @@ public class CborGenerator private constructor(
                     writeStartIndefiniteTextString()
                 }
             }
-            CborTokenType.END_INDEFINITE_TEXT_STRING -> writeEndIndefiniteTextString()
+            CborTokenType.END_INDEFINITE_TEXT_STRING -> copyEndIndefiniteTextStringEventSuspend(parser)
             CborTokenType.START_ARRAY -> copyStartArrayEventSuspend(parser)
             CborTokenType.END_ARRAY -> writeEndArray()
             CborTokenType.START_MAP -> copyStartMapEventSuspend(parser)
@@ -2232,7 +2232,7 @@ public class CborGenerator private constructor(
                     writeStartIndefiniteByteStringBlocking()
                 }
             }
-            CborTokenType.END_INDEFINITE_BYTE_STRING -> writeEndIndefiniteByteStringBlocking()
+            CborTokenType.END_INDEFINITE_BYTE_STRING -> copyEndIndefiniteByteStringEventSync(parser)
             CborTokenType.TEXT_STRING -> copyTextStringEventSync(parser)
             CborTokenType.START_INDEFINITE_TEXT_STRING -> {
                 if (config.definiteLengthsOnly) {
@@ -2241,7 +2241,7 @@ public class CborGenerator private constructor(
                     writeStartIndefiniteTextStringBlocking()
                 }
             }
-            CborTokenType.END_INDEFINITE_TEXT_STRING -> writeEndIndefiniteTextStringBlocking()
+            CborTokenType.END_INDEFINITE_TEXT_STRING -> copyEndIndefiniteTextStringEventSync(parser)
             CborTokenType.START_ARRAY -> copyStartArrayEventSync(parser)
             CborTokenType.END_ARRAY -> writeEndArrayBlocking()
             CborTokenType.START_MAP -> copyStartMapEventSync(parser)
@@ -2252,14 +2252,99 @@ public class CborGenerator private constructor(
         }
     }
 
+    private fun isUntaggedMapKeyPosition(): Boolean =
+        pendingTagCount == 0 &&
+            deferredBignumTag == 0 &&
+            depth > 0 &&
+            framePool!![depth - 1].expectingFieldName
+
+    private fun copyEndIndefiniteByteStringEventSync(parser: CborParser) {
+        if (!writeContext.inIndefiniteByteString && parser.hasCachedBytes()) {
+            val bytes = parser.readBytesBlocking()
+            if (config.definiteLengthsOnly || deferredBignumTag != 0) {
+                writeByteStringBlocking(bytes)
+            } else {
+                writeStartIndefiniteByteStringBlocking()
+                if (bytes.isNotEmpty()) {
+                    writeByteStringBlocking(bytes)
+                }
+                writeEndIndefiniteByteStringBlocking()
+            }
+            return
+        }
+        writeEndIndefiniteByteStringBlocking()
+    }
+
+    private suspend fun copyEndIndefiniteByteStringEventSuspend(parser: CborParser) {
+        if (!writeContext.inIndefiniteByteString && parser.hasCachedBytes()) {
+            val bytes = parser.readBytes()
+            if (config.definiteLengthsOnly || deferredBignumTag != 0) {
+                writeByteString(bytes)
+            } else {
+                writeStartIndefiniteByteString()
+                if (bytes.isNotEmpty()) {
+                    writeByteString(bytes)
+                }
+                writeEndIndefiniteByteString()
+            }
+            return
+        }
+        writeEndIndefiniteByteString()
+    }
+
+    private fun copyEndIndefiniteTextStringEventSync(parser: CborParser) {
+        if (!writeContext.inIndefiniteTextString && parser.hasCachedText()) {
+            val text = parser.readTextBlocking()
+            if (config.definiteLengthsOnly) {
+                writeTextStringBlocking(text)
+            } else {
+                val mapFrame = if (isUntaggedMapKeyPosition()) currentFrameOrNull() else null
+                writeStartIndefiniteTextStringBlocking()
+                if (text.isNotEmpty()) {
+                    writeTextStringBlocking(text)
+                }
+                writeEndIndefiniteTextStringBlocking()
+                mapFrame?.setStringKeyMetadataOnly(text)
+            }
+            return
+        }
+        writeEndIndefiniteTextStringBlocking()
+    }
+
+    private suspend fun copyEndIndefiniteTextStringEventSuspend(parser: CborParser) {
+        if (!writeContext.inIndefiniteTextString && parser.hasCachedText()) {
+            val text = parser.readText()
+            if (config.definiteLengthsOnly) {
+                writeTextString(text)
+            } else {
+                val mapFrame = if (isUntaggedMapKeyPosition()) currentFrameOrNull() else null
+                writeStartIndefiniteTextString()
+                if (text.isNotEmpty()) {
+                    writeTextString(text)
+                }
+                writeEndIndefiniteTextString()
+                mapFrame?.setStringKeyMetadataOnly(text)
+            }
+            return
+        }
+        writeEndIndefiniteTextString()
+    }
+
     private fun copyByteStringEventSync(parser: CborParser) {
-        val len = parser.remainingPayloadBytes
-        if (len == 0L && parser.hasCachedBytes()) {
+        checkNotClosed()
+        if (parser.hasCachedBytes() || parser.hasCachedMaterializedBytes() || parser.hasCompletedStringInWindow()) {
             writeByteStringBlocking(parser.readBytesBlocking())
             return
         }
+        parser.ensureUnreadDefinitePayload("byte string")
+        parser.ensureInMemorySlicePayloadAvailable()
+        val len = parser.currentLength
         writeByteStringHeaderBlocking(len)
-        val scratch = ByteArray(minOf(len, maxChunkSize.toLong()).toInt().coerceAtLeast(1))
+        if (len == 0L) {
+            parser.readPayloadBytesBlocking(EMPTY_BYTES)
+            return
+        }
+        val scratch = ByteArray(minOf(len, maxChunkSize.toLong()).toInt())
         while (parser.remainingPayloadBytes > 0L) {
             val n = parser.readPayloadBytesBlocking(scratch)
             if (n <= 0) break
@@ -2268,13 +2353,20 @@ public class CborGenerator private constructor(
     }
 
     private suspend fun copyByteStringEventSuspend(parser: CborParser) {
-        val len = parser.remainingPayloadBytes
-        if (len == 0L && parser.hasCachedBytes()) {
+        checkNotClosed()
+        if (parser.hasCachedBytes() || parser.hasCachedMaterializedBytes() || parser.hasCompletedStringInWindow()) {
             writeByteString(parser.readBytes())
             return
         }
+        parser.ensureUnreadDefinitePayload("byte string")
+        parser.ensureInMemorySlicePayloadAvailable()
+        val len = parser.currentLength
         writeByteStringHeader(len)
-        val scratch = ByteArray(minOf(len, maxChunkSize.toLong()).toInt().coerceAtLeast(1))
+        if (len == 0L) {
+            parser.readPayloadBytes(EMPTY_BYTES)
+            return
+        }
+        val scratch = ByteArray(minOf(len, maxChunkSize.toLong()).toInt())
         while (parser.remainingPayloadBytes > 0L) {
             val n = parser.readPayloadBytes(scratch)
             if (n <= 0) break
@@ -2283,38 +2375,68 @@ public class CborGenerator private constructor(
     }
 
     private fun copyTextStringEventSync(parser: CborParser) {
-        if (parser.hasCachedText() || parser.remainingPayloadBytes <= maxChunkSize) {
+        checkNotClosed()
+        if (parser.hasCachedText() || parser.hasCachedMaterializedText() || parser.hasCompletedStringInWindow()) {
             writeTextStringBlocking(parser.readTextBlocking())
             return
         }
-        val len = parser.remainingPayloadBytes
+        parser.ensureUnreadDefinitePayload("text string")
+        val len = parser.currentLength
+        if (len <= maxChunkSize || isUntaggedMapKeyPosition()) {
+            writeTextStringBlocking(parser.readTextBlocking())
+            return
+        }
+        if (parser.prevalidateDefiniteTextInWindowOrNull()) {
+            prepareSimpleValueWrite(3, indefinite = false)
+            ensureHeaderSpaceSync()
+            putHeaderBits(3, len)
+            val scratch = ByteArray(maxChunkSize)
+            while (parser.remainingPayloadBytes > 0L) {
+                val n = parser.readPayloadBytesBlocking(scratch)
+                if (n <= 0) break
+                writeRawBytesSync(scratch, 0, n)
+            }
+            completeValueWriteSync()
+            return
+        }
+        val validated = parser.readValidatedDefiniteTextBytesBlocking()
         prepareSimpleValueWrite(3, indefinite = false)
         ensureHeaderSpaceSync()
-        putHeaderBits(3, len)
-        val scratch = ByteArray(maxChunkSize)
-        while (parser.remainingPayloadBytes > 0L) {
-            val n = parser.readPayloadBytesBlocking(scratch)
-            if (n <= 0) break
-            writeRawBytesSync(scratch, 0, n)
-        }
+        putHeaderBits(3, validated.size.toLong())
+        writeRawBytesSync(validated, 0, validated.size)
         completeValueWriteSync()
     }
 
     private suspend fun copyTextStringEventSuspend(parser: CborParser) {
-        if (parser.hasCachedText() || parser.remainingPayloadBytes <= maxChunkSize) {
+        checkNotClosed()
+        if (parser.hasCachedText() || parser.hasCachedMaterializedText() || parser.hasCompletedStringInWindow()) {
             writeTextString(parser.readText())
             return
         }
-        val len = parser.remainingPayloadBytes
+        parser.ensureUnreadDefinitePayload("text string")
+        val len = parser.currentLength
+        if (len <= maxChunkSize || isUntaggedMapKeyPosition()) {
+            writeTextString(parser.readText())
+            return
+        }
+        if (parser.prevalidateDefiniteTextInWindowOrNull()) {
+            prepareSimpleValueWrite(3, indefinite = false)
+            if (bufferLimit - pos < 9) flushBufferSuspend()
+            putHeaderBits(3, len)
+            val scratch = ByteArray(maxChunkSize)
+            while (parser.remainingPayloadBytes > 0L) {
+                val n = parser.readPayloadBytes(scratch)
+                if (n <= 0) break
+                writeRawBytesSuspend(scratch, 0, n)
+            }
+            completeValueWriteSuspend()
+            return
+        }
+        val validated = parser.readValidatedDefiniteTextBytes()
         prepareSimpleValueWrite(3, indefinite = false)
         if (bufferLimit - pos < 9) flushBufferSuspend()
-        putHeaderBits(3, len)
-        val scratch = ByteArray(maxChunkSize)
-        while (parser.remainingPayloadBytes > 0L) {
-            val n = parser.readPayloadBytes(scratch)
-            if (n <= 0) break
-            writeRawBytesSuspend(scratch, 0, n)
-        }
+        putHeaderBits(3, validated.size.toLong())
+        writeRawBytesSuspend(validated, 0, validated.size)
         completeValueWriteSuspend()
     }
 
@@ -7998,19 +8120,21 @@ public class CborGenerator private constructor(
                 if (parent.explicitFieldMode) {
                     throw CborException("Expected writeFieldName or writeFieldId before writing map value in ${parent.pathAsString()}")
                 }
-                if (config.canonicalMode == CanonicalMode.NONE && !config.allowDuplicateMapKeys && !parent.capturingComplexKey) {
-                    when (keyKind) {
-                        KEY_UNTAGGED_STRING -> parent.recordStringKey(rawKeyString!!)
-                        KEY_UNTAGGED_INT -> parent.recordIntKey(major, rawKeyUBits.toULong())
-                        KEY_DATA_ITEM -> parent.recordDataItemKey(rawKeyItem!!)
-                        else -> beginComplexKeyCapture(parent)
-                    }
-                } else if (config.canonicalMode == CanonicalMode.NONE && config.allowDuplicateMapKeys) {
-                    when (keyKind) {
-                        KEY_UNTAGGED_STRING -> parent.setStringKeyMetadataOnly(rawKeyString!!)
-                        KEY_UNTAGGED_INT -> parent.setIntKeyMetadataOnly(major, rawKeyUBits.toULong())
-                        KEY_DATA_ITEM -> parent.setDataItemKeyMetadataOnly(rawKeyItem!!)
-                        else -> {}
+                if (!parent.capturingComplexKey) {
+                    if (config.canonicalMode == CanonicalMode.NONE && !config.allowDuplicateMapKeys) {
+                        when (keyKind) {
+                            KEY_UNTAGGED_STRING -> parent.recordStringKey(rawKeyString!!)
+                            KEY_UNTAGGED_INT -> parent.recordIntKey(major, rawKeyUBits.toULong())
+                            KEY_DATA_ITEM -> parent.recordDataItemKey(rawKeyItem!!)
+                            else -> beginComplexKeyCapture(parent)
+                        }
+                    } else {
+                        when (keyKind) {
+                            KEY_UNTAGGED_STRING -> parent.setStringKeyMetadataOnly(rawKeyString!!)
+                            KEY_UNTAGGED_INT -> parent.setIntKeyMetadataOnly(major, rawKeyUBits.toULong())
+                            KEY_DATA_ITEM -> parent.setDataItemKeyMetadataOnly(rawKeyItem!!)
+                            else -> {}
+                        }
                     }
                 }
             }

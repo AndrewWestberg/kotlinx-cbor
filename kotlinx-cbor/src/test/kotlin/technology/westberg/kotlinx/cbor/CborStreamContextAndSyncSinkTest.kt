@@ -16,6 +16,9 @@ import technology.westberg.kotlinx.cbor.model.CborTags
 import technology.westberg.kotlinx.cbor.model.CborTextString
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
@@ -493,6 +496,755 @@ class CborStreamContextAndSyncSinkTest {
                 }
             val decodedDouble = Cbor.decodeFull(copiedDoubleTagged, CborDecoderConfig.CORE_DETERMINISTIC)
             assertEquals(listOf(55799L, 258L), CborTags.allTags(decodedDouble))
+        }
+
+    @Test
+    fun `event copying rejects partial and uncached drained readPayloadBytes and mid-scalar UTF-8 splits`(): Unit =
+        runBlocking {
+            // 1. Partial readPayloadBytes on definite BYTE_STRING and TEXT_STRING (including mid-scalar UTF-8 split)
+            val bytePayload = ByteArray(24) { (it + 1).toByte() }
+            val encodedBytes = Cbor.DEFAULT.encodeToByteArray(CborByteString(bytePayload))
+            // "a😀b" -> 66 61 f0 9f 98 80 62; reading 3 bytes stops mid 4-byte emoji with utf8Needed == 2
+            val emojiText = "a\uD83D\uDE00b"
+            val encodedEmoji = Cbor.DEFAULT.encodeToByteArray(CborTextString(emojiText))
+
+            CborParser.fromBytes(encodedBytes).use { parser ->
+                assertEquals(CborTokenType.BYTE_STRING, parser.nextTokenBlocking())
+                assertEquals(5, parser.readPayloadBytesBlocking(ByteArray(5)))
+                assertFailsWith<CborException> { parser.readBytesBlocking() }
+                assertFailsWith<CborException> { parser.readBytes() }
+                CborGenerator.forByteArray(chunkSize = 16).use { gen ->
+                    assertFailsWith<CborException> { gen.copyCurrentEventBlocking(parser) }
+                    assertFailsWith<CborException> { gen.copyCurrentEvent(parser) }
+                    assertFailsWith<CborException> { gen.copyCurrentStructureBlocking(parser) }
+                    assertFailsWith<CborException> { gen.copyCurrentStructure(parser) }
+                    assertEquals(0L, gen.bytesWritten)
+                    assertEquals(0, gen.bufferedBytes)
+                }
+            }
+
+            CborParser.fromBytes(encodedEmoji).use { parser ->
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextTokenBlocking())
+                val prefix = ByteArray(3)
+                assertEquals(3, parser.readPayloadBytesBlocking(prefix))
+                assertFailsWith<CborException> { parser.readTextBlocking() }
+                assertFailsWith<CborException> { parser.readText() }
+
+                val outStream = ByteArrayOutputStream()
+                CborGenerator.toOutputStream(outStream, chunkSize = 16).use { gen ->
+                    assertFailsWith<CborException> { gen.copyCurrentEventBlocking(parser) }
+                    assertFailsWith<CborException> { gen.copyCurrentStructureBlocking(parser) }
+                }
+                assertEquals(0, outStream.size())
+
+                val targetBuf = LongByteBuffer.allocate(64L)
+                CborGenerator.toBuffer(targetBuf, chunkSize = 16).use { gen ->
+                    assertFailsWith<CborException> { gen.copyCurrentEvent(parser) }
+                    assertFailsWith<CborException> { gen.copyCurrentStructure(parser) }
+                }
+                assertEquals(0L, targetBuf.position)
+
+                val outPipe = CborBytePipe(64L)
+                CborGenerator(outPipe, chunkSize = 16).use { gen ->
+                    assertFailsWith<CborException> { gen.copyCurrentEvent(parser) }
+                }
+                assertEquals(0L, outPipe.unreadBytes)
+
+                val channel = CborChannel(64L)
+                channel.parser()
+                channel.generator(chunkSize = 16).use { gen ->
+                    assertFailsWith<CborException> { gen.copyCurrentEvent(parser) }
+                }
+                assertEquals(0L, channel.writePos)
+            }
+
+            // 2. Uncached drained readPayloadBytes across pipe refills must fail rather than emitting empty 0x40 / 0x60
+            val longText = "x".repeat(72)
+            val wirePair =
+                Cbor.DEFAULT.encodeToByteArray(CborByteString(ByteArray(72) { it.toByte() })) +
+                    Cbor.DEFAULT.encodeToByteArray(CborTextString(longText))
+            val inPipe = CborBytePipe(32L)
+            coroutineScope {
+                val writer =
+                    launch {
+                        var off = 0
+                        while (off < wirePair.size) {
+                            val step = minOf(17, wirePair.size - off)
+                            inPipe.write(wirePair, off, step)
+                            off += step
+                        }
+                        inPipe.close()
+                    }
+                CborParser(inPipe).use { parser ->
+                    val scratch = ByteArray(16)
+                    assertEquals(CborTokenType.BYTE_STRING, parser.nextToken())
+                    while (parser.readPayloadBytes(scratch) >= 0) {
+                        // drain across pipe chunks without caching
+                    }
+                    assertFailsWith<CborException> { parser.readBytes() }
+                    assertFailsWith<CborException> { parser.readBytesBlocking() }
+                    CborGenerator.forByteArray(chunkSize = 16).use { gen ->
+                        assertFailsWith<CborException> { gen.copyCurrentEvent(parser) }
+                        assertFailsWith<CborException> { gen.copyCurrentEventBlocking(parser) }
+                    }
+
+                    assertEquals(CborTokenType.TEXT_STRING, parser.nextToken())
+                    while (parser.readPayloadBytes(scratch) >= 0) {
+                        // drain across pipe chunks without caching
+                    }
+                    assertFailsWith<CborException> { parser.readText() }
+                    assertFailsWith<CborException> { parser.readTextBlocking() }
+                    CborGenerator.forByteArray(chunkSize = 16).use { gen ->
+                        assertFailsWith<CborException> { gen.copyCurrentEvent(parser) }
+                        assertFailsWith<CborException> { gen.copyCurrentEventBlocking(parser) }
+                    }
+                    assertNull(parser.nextToken())
+                }
+                writer.join()
+            }
+        }
+
+    @Test
+    fun `event copying prevalidates UTF-8 before flushing any target and streams multi-byte scalars across chunks`(): Unit =
+        runBlocking {
+            // 48-byte text payload (> chunkSize 16) with invalid 0xff on the final byte, followed by valid sibling 99
+            val badTextPayload = ByteArray(48) { if (it == 47) 0xff.toByte() else 'a'.code.toByte() }
+            val badDoc = byteArrayOf(0x82.toByte(), 0x78, 48) + badTextPayload + byteArrayOf(0x18, 99)
+            val standaloneBadText = byteArrayOf(0x78, 48) + badTextPayload
+            val taggedBadText = byteArrayOf(0xc0.toByte(), 0x78, 48) + badTextPayload
+
+            // 1. Contiguous slice across ByteArray, OutputStream, LongByteBuffer, CborBytePipe, and CborChannel
+            for (useStructure in listOf(false, true)) {
+                for (useBlocking in listOf(true, false)) {
+                    val src = if (useStructure) taggedBadText else standaloneBadText
+
+                    // ByteArray target
+                    CborParser.fromBytes(src).use { parser ->
+                        parser.nextTokenBlocking()
+                        val gen = CborGenerator.forByteArray(chunkSize = 16)
+                        assertFailsWith<CborException> {
+                            if (useStructure) {
+                                if (useBlocking) gen.copyCurrentStructureBlocking(parser) else gen.copyCurrentStructure(parser)
+                            } else {
+                                if (useBlocking) gen.copyCurrentEventBlocking(parser) else gen.copyCurrentEvent(parser)
+                            }
+                        }
+                        if (!useStructure) {
+                            assertEquals(0L, gen.bytesWritten)
+                            assertEquals(0, gen.bufferedBytes)
+                        }
+                    }
+
+                    // OutputStream target
+                    val baos = ByteArrayOutputStream()
+                    CborParser.fromBytes(src).use { parser ->
+                        parser.nextTokenBlocking()
+                        val gen = CborGenerator.toOutputStream(baos, chunkSize = 16)
+                        assertFailsWith<CborException> {
+                            if (useStructure) {
+                                if (useBlocking) gen.copyCurrentStructureBlocking(parser) else gen.copyCurrentStructure(parser)
+                            } else {
+                                if (useBlocking) gen.copyCurrentEventBlocking(parser) else gen.copyCurrentEvent(parser)
+                            }
+                        }
+                    }
+                    assertEquals(0, baos.size())
+
+                    // LongByteBuffer target
+                    val dstBuf = LongByteBuffer.allocate(128L)
+                    CborParser.fromBytes(src).use { parser ->
+                        parser.nextTokenBlocking()
+                        val gen = CborGenerator.toBuffer(dstBuf, chunkSize = 16)
+                        assertFailsWith<CborException> {
+                            if (useStructure) {
+                                if (useBlocking) gen.copyCurrentStructureBlocking(parser) else gen.copyCurrentStructure(parser)
+                            } else {
+                                if (useBlocking) gen.copyCurrentEventBlocking(parser) else gen.copyCurrentEvent(parser)
+                            }
+                        }
+                    }
+                    assertEquals(0L, dstBuf.position)
+
+                    // CborBytePipe target
+                    val dstPipe = CborBytePipe(128L)
+                    CborParser.fromBytes(src).use { parser ->
+                        parser.nextTokenBlocking()
+                        val gen = CborGenerator(dstPipe, chunkSize = 16)
+                        assertFailsWith<CborException> {
+                            if (useStructure) {
+                                if (useBlocking) gen.copyCurrentStructureBlocking(parser) else gen.copyCurrentStructure(parser)
+                            } else {
+                                if (useBlocking) gen.copyCurrentEventBlocking(parser) else gen.copyCurrentEvent(parser)
+                            }
+                        }
+                    }
+                    assertEquals(0L, dstPipe.unreadBytes)
+
+                    // CborChannel target (with active byte subscriber)
+                    val dstChannel = CborChannel(128L)
+                    dstChannel.parser()
+                    val collectedChunks =
+                        async {
+                            dstChannel.asByteBufferFlow().toList()
+                        }
+                    CborParser.fromBytes(src).use { parser ->
+                        parser.nextTokenBlocking()
+                        val gen = dstChannel.generator(chunkSize = 16)
+                        assertFailsWith<CborException> {
+                            if (useStructure) {
+                                if (useBlocking) gen.copyCurrentStructureBlocking(parser) else gen.copyCurrentStructure(parser)
+                            } else {
+                                if (useBlocking) gen.copyCurrentEventBlocking(parser) else gen.copyCurrentEvent(parser)
+                            }
+                        }
+                    }
+                    dstChannel.close()
+                    assertTrue(collectedChunks.await().all { it.remaining() == 0L })
+                    assertEquals(0L, dstChannel.writePos)
+                }
+            }
+
+            // 2. Sibling recovery after failed copyCurrentEvent on invalid UTF-8
+            CborParser.fromBytes(badDoc).use { parser ->
+                assertEquals(CborTokenType.START_ARRAY, parser.nextTokenBlocking())
+                assertEquals(CborTokenType.TEXT_STRING, parser.nextTokenBlocking())
+                val baos = ByteArrayOutputStream()
+                CborGenerator.toOutputStream(baos, chunkSize = 16).use { gen ->
+                    assertFailsWith<CborException> { gen.copyCurrentEventBlocking(parser) }
+                }
+                assertEquals(0, baos.size())
+                assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextTokenBlocking())
+                assertEquals(99L, parser.longValue)
+                assertEquals(CborTokenType.END_ARRAY, parser.nextTokenBlocking())
+            }
+
+            // 3. Multi-chunk pipe source with late invalid UTF-8 flushes zero bytes to all targets
+            for (targetKind in 0..4) {
+                val pipeIn = CborBytePipe(24L)
+                coroutineScope {
+                    val writer =
+                        launch {
+                            var off = 0
+                            while (off < standaloneBadText.size) {
+                                val step = minOf(11, standaloneBadText.size - off)
+                                pipeIn.write(standaloneBadText, off, step)
+                                off += step
+                            }
+                            pipeIn.close()
+                        }
+                    CborParser(pipeIn).use { parser ->
+                        assertEquals(CborTokenType.TEXT_STRING, parser.nextToken())
+                        when (targetKind) {
+                            0 -> {
+                                val gen = CborGenerator.forByteArray(chunkSize = 16)
+                                assertFailsWith<CborException> { gen.copyCurrentEvent(parser) }
+                                assertEquals(0L, gen.bytesWritten)
+                                assertEquals(0, gen.bufferedBytes)
+                            }
+                            1 -> {
+                                val baos = ByteArrayOutputStream()
+                                val gen = CborGenerator.toOutputStream(baos, chunkSize = 16)
+                                assertFailsWith<CborException> { gen.copyCurrentEventBlocking(parser) }
+                                assertEquals(0, baos.size())
+                            }
+                            2 -> {
+                                val buf = LongByteBuffer.allocate(128L)
+                                val gen = CborGenerator.toBuffer(buf, chunkSize = 16)
+                                assertFailsWith<CborException> { gen.copyCurrentEvent(parser) }
+                                assertEquals(0L, buf.position)
+                            }
+                            3 -> {
+                                val outPipe = CborBytePipe(128L)
+                                val gen = CborGenerator(outPipe, chunkSize = 16)
+                                assertFailsWith<CborException> { gen.copyCurrentEvent(parser) }
+                                assertEquals(0L, outPipe.unreadBytes)
+                            }
+                            else -> {
+                                val outChannel = CborChannel(128L)
+                                outChannel.parser()
+                                val gen = outChannel.generator(chunkSize = 16)
+                                assertFailsWith<CborException> { gen.copyCurrentEvent(parser) }
+                                assertEquals(0L, outChannel.writePos)
+                            }
+                        }
+                    }
+                    writer.join()
+                }
+            }
+
+            // 4. Valid multi-byte UTF-8 scalars straddling chunkSize = 16 copy cleanly across all 5 targets
+            // 15 ASCII bytes + 4-byte emoji (straddles 16) + 11 ASCII + 3-byte snowman (straddles 32) + 2-byte é
+            val straddlingText = "abcdefghijklmno\uD83D\uDE8001234567890\u2603\u00e9"
+            val straddlingBytes = ByteArray(45) { (it * 13 + 5).toByte() }
+            val validDoc =
+                Cbor.DEFAULT.encodeToByteArray(
+                    CborArray(
+                        mutableListOf(
+                            CborTextString(straddlingText),
+                            CborByteString(straddlingBytes),
+                        ),
+                    ),
+                )
+
+            suspend fun assertCopiedMatchesAllTargets(useBlocking: Boolean, useStructure: Boolean) {
+                suspend fun runCopy(gen: CborGenerator) {
+                    if (useBlocking) {
+                        CborParser.fromBytes(validDoc).use { p ->
+                            if (useStructure) {
+                                p.nextTokenBlocking()
+                                gen.copyCurrentStructureBlocking(p)
+                            } else {
+                                while (p.nextTokenBlocking() != null) {
+                                    gen.copyCurrentEventBlocking(p)
+                                }
+                            }
+                            gen.flushBlocking()
+                        }
+                    } else {
+                        val pipeIn = CborBytePipe(24L)
+                        coroutineScope {
+                            val writer =
+                                launch {
+                                    var off = 0
+                                    while (off < validDoc.size) {
+                                        val step = minOf(13, validDoc.size - off)
+                                        pipeIn.write(validDoc, off, step)
+                                        off += step
+                                    }
+                                    pipeIn.close()
+                                }
+                            CborParser(pipeIn).use { p ->
+                                if (useStructure) {
+                                    p.nextToken()
+                                    gen.copyCurrentStructure(p)
+                                } else {
+                                    while (p.nextToken() != null) {
+                                        gen.copyCurrentEvent(p)
+                                    }
+                                }
+                                gen.flush()
+                            }
+                            writer.join()
+                        }
+                    }
+                }
+
+                // Target 1: ByteArray
+                val byteGen = CborGenerator.forByteArray(chunkSize = 16)
+                byteGen.use { runCopy(it) }
+                assertContentEquals(validDoc, byteGen.toByteArray())
+
+                // Target 2: OutputStream
+                val baos = ByteArrayOutputStream()
+                CborGenerator.toOutputStream(baos, chunkSize = 16).use { runCopy(it) }
+                assertContentEquals(validDoc, baos.toByteArray())
+
+                // Target 3: LongByteBuffer
+                val backing = ByteArray(validDoc.size + 32)
+                val lbb = LongByteBuffer.wrap(backing)
+                CborGenerator.toBuffer(lbb, chunkSize = 16).use { runCopy(it) }
+                assertContentEquals(validDoc, backing.copyOf(lbb.position.toInt()))
+
+                // Target 4: CborBytePipe
+                val outPipe = CborBytePipe(256L)
+                CborGenerator(outPipe, chunkSize = 16, closePipeOnClose = true).use { runCopy(it) }
+                val pipeBytes = ByteArray(outPipe.unreadBytes.toInt())
+                outPipe.readAvailable(pipeBytes)
+                assertContentEquals(validDoc, pipeBytes)
+
+                // Target 5: CborChannel
+                val channel = CborChannel(256L)
+                channel.parser()
+                channel.generator(chunkSize = 16).use { runCopy(it) }
+                channel.close()
+                val decoded = channel.readFull() as CborArray
+                assertEquals(straddlingText, decoded.getString(0))
+                assertContentEquals(straddlingBytes, decoded.getBytes(1))
+            }
+
+            assertCopiedMatchesAllTargets(useBlocking = true, useStructure = false)
+            assertCopiedMatchesAllTargets(useBlocking = true, useStructure = true)
+            assertCopiedMatchesAllTargets(useBlocking = false, useStructure = false)
+            assertCopiedMatchesAllTargets(useBlocking = false, useStructure = true)
+        }
+
+    @Test
+    fun `event copying handles completed window strings materialized pipe strings and cached indefinite strings`(): Unit =
+        runBlocking {
+            val longBytes = ByteArray(40) { (it + 10).toByte() }
+            val longText = "window-completed-text-payload-0123456789"
+            val definitePair =
+                Cbor.DEFAULT.encodeToByteArray(
+                    CborArray(
+                        mutableListOf(
+                            CborByteString(longBytes),
+                            CborTextString(longText),
+                            CborByteString(longBytes),
+                            CborTextString(longText),
+                        ),
+                    ),
+                )
+
+            // 1. Definite strings completed in-window via skipChildren* and readCurrentDataItem*
+            val copiedFromWindow =
+                CborGenerator.toByteArray(chunkSize = 16) {
+                    CborParser.fromBytes(definitePair).use { parser ->
+                        assertEquals(CborTokenType.START_ARRAY, parser.nextTokenBlocking())
+                        copyCurrentEventBlocking(parser)
+
+                        assertEquals(CborTokenType.BYTE_STRING, parser.nextTokenBlocking())
+                        parser.skipChildrenBlocking()
+                        copyCurrentEventBlocking(parser)
+
+                        assertEquals(CborTokenType.TEXT_STRING, parser.nextTokenBlocking())
+                        parser.skipChildrenBlocking()
+                        copyCurrentStructureBlocking(parser)
+
+                        assertEquals(CborTokenType.BYTE_STRING, parser.nextTokenBlocking())
+                        parser.readCurrentDataItemBlocking()
+                        copyCurrentStructureBlocking(parser)
+
+                        assertEquals(CborTokenType.TEXT_STRING, parser.nextTokenBlocking())
+                        parser.readCurrentDataItemBlocking()
+                        copyCurrentEventBlocking(parser)
+
+                        assertEquals(CborTokenType.END_ARRAY, parser.nextTokenBlocking())
+                        copyCurrentEventBlocking(parser)
+                    }
+                }
+            assertContentEquals(definitePair, copiedFromWindow)
+
+            // Pipe-backed readCurrentDataItem (cachedMaterializedString) followed by copyCurrentEvent
+            val pipeIn = CborBytePipe(32L)
+            val pipeOut = CborBytePipe(256L)
+            coroutineScope {
+                val writer =
+                    launch {
+                        var off = 0
+                        while (off < definitePair.size) {
+                            val step = minOf(15, definitePair.size - off)
+                            pipeIn.write(definitePair, off, step)
+                            off += step
+                        }
+                        pipeIn.close()
+                    }
+                CborGenerator(pipeOut, chunkSize = 16, closePipeOnClose = true).use { gen ->
+                    CborParser(pipeIn).use { parser ->
+                        assertEquals(CborTokenType.START_ARRAY, parser.nextToken())
+                        gen.copyCurrentEvent(parser)
+                        repeat(4) {
+                            parser.nextToken()
+                            parser.readCurrentDataItem()
+                            gen.copyCurrentEvent(parser)
+                        }
+                        assertEquals(CborTokenType.END_ARRAY, parser.nextToken())
+                        gen.copyCurrentEvent(parser)
+                        gen.flush()
+                    }
+                }
+                writer.join()
+            }
+            val pipeCopied = ByteArray(pipeOut.unreadBytes.toInt())
+            pipeOut.readAvailable(pipeCopied)
+            assertContentEquals(definitePair, pipeCopied)
+
+            // 2. Cached indefinite strings: non-empty, empty (5fff / 7fff without empty chunk), definiteLengthsOnly, and bignum tags
+            // Array of: (_ h'0102', h'03'), (_ ), (_ "he", "llo"), (_ ), 2((_ h'00', h'05')), 3((_ h'0000', h'05')), 2((_ ))
+            val indefFixtureHex =
+                "87" +
+                    "5f4201024103ff" +
+                    "5fff" +
+                    "7f626865636c6c6fff" +
+                    "7fff" +
+                    "c25f41004105ff" +
+                    "c35f4200004105ff" +
+                    "c25fff"
+            val indefFixture = indefFixtureHex.hexToByteArray()
+
+            // 2a. definiteLengthsOnly = false, normalizeBignums = false -> preserves indefinite framing & exact 5fff / 7fff
+            val copiedIndefSync =
+                CborGenerator.toByteArray(CborEncoderConfig.DEFAULT, chunkSize = 16) {
+                    CborParser.fromBytes(indefFixture).use { parser ->
+                        assertEquals(CborTokenType.START_ARRAY, parser.nextTokenBlocking())
+                        copyCurrentEventBlocking(parser)
+
+                        assertEquals(CborTokenType.START_INDEFINITE_BYTE_STRING, parser.nextTokenBlocking())
+                        assertContentEquals(byteArrayOf(1, 2, 3), parser.readBytesBlocking())
+                        assertEquals(CborTokenType.END_INDEFINITE_BYTE_STRING, parser.currentToken)
+                        copyCurrentEventBlocking(parser)
+
+                        assertEquals(CborTokenType.START_INDEFINITE_BYTE_STRING, parser.nextTokenBlocking())
+                        assertContentEquals(byteArrayOf(), parser.readBytesBlocking())
+                        assertEquals(CborTokenType.END_INDEFINITE_BYTE_STRING, parser.currentToken)
+                        copyCurrentStructureBlocking(parser)
+
+                        assertEquals(CborTokenType.START_INDEFINITE_TEXT_STRING, parser.nextTokenBlocking())
+                        assertEquals("hello", parser.readTextBlocking())
+                        assertEquals(CborTokenType.END_INDEFINITE_TEXT_STRING, parser.currentToken)
+                        copyCurrentEventBlocking(parser)
+
+                        assertEquals(CborTokenType.START_INDEFINITE_TEXT_STRING, parser.nextTokenBlocking())
+                        assertEquals("", parser.readTextBlocking())
+                        assertEquals(CborTokenType.END_INDEFINITE_TEXT_STRING, parser.currentToken)
+                        copyCurrentStructureBlocking(parser)
+
+                        repeat(3) {
+                            assertEquals(CborTokenType.TAG, parser.nextTokenBlocking())
+                            copyCurrentEventBlocking(parser)
+                            assertEquals(CborTokenType.START_INDEFINITE_BYTE_STRING, parser.nextTokenBlocking())
+                            parser.readBytesBlocking()
+                            copyCurrentEventBlocking(parser)
+                        }
+
+                        assertEquals(CborTokenType.END_ARRAY, parser.nextTokenBlocking())
+                        copyCurrentEventBlocking(parser)
+                    }
+                }
+            assertEquals(
+                "87" +
+                    "5f43010203ff" +
+                    "5fff" +
+                    "7f6568656c6c6fff" +
+                    "7fff" +
+                    "c25f420005ff" +
+                    "c35f43000005ff" +
+                    "c25fff",
+                copiedIndefSync.toHexString(),
+            )
+
+            // 2b. normalizeBignums = true with definiteLengthsOnly = false (suspend path over CborChannel)
+            val normIndefConfig = CborEncoderConfig(normalizeBignums = true, definiteLengthsOnly = false)
+            val normChannel = CborChannel(256L, encoderConfig = normIndefConfig)
+            normChannel.generator(chunkSize = 16).use { gen ->
+                val pIn = CborBytePipe(64L)
+                pIn.write(indefFixture)
+                pIn.close()
+                CborParser(pIn).use { parser ->
+                    assertEquals(CborTokenType.START_ARRAY, parser.nextToken())
+                    gen.copyCurrentEvent(parser)
+
+                    assertEquals(CborTokenType.START_INDEFINITE_BYTE_STRING, parser.nextToken())
+                    parser.readBytes()
+                    gen.copyCurrentEvent(parser)
+
+                    assertEquals(CborTokenType.START_INDEFINITE_BYTE_STRING, parser.nextToken())
+                    parser.readBytes()
+                    gen.copyCurrentStructure(parser)
+
+                    assertEquals(CborTokenType.START_INDEFINITE_TEXT_STRING, parser.nextToken())
+                    parser.readText()
+                    gen.copyCurrentEvent(parser)
+
+                    assertEquals(CborTokenType.START_INDEFINITE_TEXT_STRING, parser.nextToken())
+                    parser.readText()
+                    gen.copyCurrentStructure(parser)
+
+                    repeat(3) {
+                        assertEquals(CborTokenType.TAG, parser.nextToken())
+                        gen.copyCurrentEvent(parser)
+                        assertEquals(CborTokenType.START_INDEFINITE_BYTE_STRING, parser.nextToken())
+                        parser.readBytes()
+                        gen.copyCurrentEvent(parser)
+                    }
+
+                    assertEquals(CborTokenType.END_ARRAY, parser.nextToken())
+                    gen.copyCurrentEvent(parser)
+                    gen.flush()
+                }
+            }
+            normChannel.close()
+            val normDecoded = normChannel.readFull() as CborArray
+            assertEquals(CborInteger(5L), normDecoded[4])
+            assertEquals(CborInteger(-6L), normDecoded[5])
+            assertEquals(CborInteger(0L), normDecoded[6])
+
+            // 2c. definiteLengthsOnly = true + normalizeBignums = true (CORE_DETERMINISTIC)
+            val copiedDet =
+                CborGenerator.toByteArray(CborEncoderConfig.CORE_DETERMINISTIC, chunkSize = 16) {
+                    CborParser.fromBytes(indefFixture).use { parser ->
+                        assertEquals(CborTokenType.START_ARRAY, parser.nextTokenBlocking())
+                        copyCurrentEventBlocking(parser)
+
+                        assertEquals(CborTokenType.START_INDEFINITE_BYTE_STRING, parser.nextTokenBlocking())
+                        parser.readBytesBlocking()
+                        copyCurrentEventBlocking(parser)
+
+                        assertEquals(CborTokenType.START_INDEFINITE_BYTE_STRING, parser.nextTokenBlocking())
+                        parser.readBytesBlocking()
+                        copyCurrentEventBlocking(parser)
+
+                        assertEquals(CborTokenType.START_INDEFINITE_TEXT_STRING, parser.nextTokenBlocking())
+                        parser.readTextBlocking()
+                        copyCurrentEventBlocking(parser)
+
+                        assertEquals(CborTokenType.START_INDEFINITE_TEXT_STRING, parser.nextTokenBlocking())
+                        parser.readTextBlocking()
+                        copyCurrentEventBlocking(parser)
+
+                        repeat(3) {
+                            assertEquals(CborTokenType.TAG, parser.nextTokenBlocking())
+                            copyCurrentEventBlocking(parser)
+                            assertEquals(CborTokenType.START_INDEFINITE_BYTE_STRING, parser.nextTokenBlocking())
+                            parser.readBytesBlocking()
+                            copyCurrentEventBlocking(parser)
+                        }
+
+                        assertEquals(CborTokenType.END_ARRAY, parser.nextTokenBlocking())
+                        copyCurrentEventBlocking(parser)
+                    }
+                }
+            assertEquals("8743010203406568656c6c6f60052500", copiedDet.toHexString())
+
+            // 2d. Unmatched END_INDEFINITE_*_STRING without cached payload still throws CborException
+            CborParser.fromBytes("5fff7fff".hexToByteArray()).use { parser ->
+                assertEquals(CborTokenType.START_INDEFINITE_BYTE_STRING, parser.nextTokenBlocking())
+                assertEquals(CborTokenType.END_INDEFINITE_BYTE_STRING, parser.nextTokenBlocking())
+                CborGenerator.forByteArray().use { gen ->
+                    assertFailsWith<CborException> { gen.copyCurrentEventBlocking(parser) }
+                    assertFailsWith<CborException> { gen.copyCurrentEvent(parser) }
+                }
+                assertEquals(CborTokenType.START_INDEFINITE_TEXT_STRING, parser.nextTokenBlocking())
+                assertEquals(CborTokenType.END_INDEFINITE_TEXT_STRING, parser.nextTokenBlocking())
+                CborGenerator.forByteArray().use { gen ->
+                    assertFailsWith<CborException> { gen.copyCurrentEventBlocking(parser) }
+                    assertFailsWith<CborException> { gen.copyCurrentEvent(parser) }
+                }
+            }
+        }
+
+    @Test
+    fun `generator preserves map key metadata for long copied text keys cached indefinite keys and canonical modes`(): Unit =
+        runBlocking {
+            val longKey = "copied_map_key_24_chars_" // 24 bytes > chunkSize 16 and <= 32 simple-identifier path limit
+            val indefKeyHex = "7f63696e64645f6b6579ff" // (_ "ind", "_key") -> "ind_key"
+            // Map of 3 entries: { longKey: 1, (_ "ind", "_key"): 2, 42: 3 }
+            val sourceMapBytes =
+                byteArrayOf(0xa3.toByte()) +
+                    Cbor.DEFAULT.encodeToByteArray(CborTextString(longKey)) +
+                    byteArrayOf(0x01) +
+                    indefKeyHex.hexToByteArray() +
+                    byteArrayOf(0x02, 0x18, 42, 0x03)
+
+            val configs =
+                listOf(
+                    CborEncoderConfig.DEFAULT,
+                    CborEncoderConfig(allowDuplicateMapKeys = true),
+                    CborEncoderConfig.CORE_DETERMINISTIC,
+                    CborEncoderConfig.LENGTH_FIRST_CANONICAL,
+                    CborEncoderConfig(canonicalMode = CanonicalMode.CORE_DETERMINISTIC, definiteLengthsOnly = false),
+                )
+
+            for (cfg in configs) {
+                for (useBlocking in listOf(true, false)) {
+                    val out = ByteArrayOutputStream()
+                    CborGenerator.toOutputStream(out, cfg, chunkSize = 16).use { gen ->
+                        CborParser.fromBytes(sourceMapBytes).use { parser ->
+                            if (useBlocking) {
+                                assertEquals(CborTokenType.START_MAP, parser.nextTokenBlocking())
+                                gen.copyCurrentEventBlocking(parser)
+
+                                // Entry 1: uninspected definite text key > chunkSize (16)
+                                assertEquals(CborTokenType.TEXT_STRING, parser.nextTokenBlocking())
+                                gen.copyCurrentEventBlocking(parser)
+                                assertEquals(longKey, gen.currentName)
+                                assertEquals(longKey, gen.writeContext.currentName)
+                                assertTrue(gen.writeContext.hasCurrentName)
+                                assertEquals("$.$longKey", gen.writeContext.pathAsString())
+                                assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextTokenBlocking())
+                                gen.copyCurrentEventBlocking(parser)
+
+                                // Entry 2: cached indefinite text key read via nextFieldNameBlocking()
+                                assertEquals("ind_key", parser.nextFieldNameBlocking())
+                                assertEquals(CborTokenType.END_INDEFINITE_TEXT_STRING, parser.currentToken)
+                                gen.copyCurrentEventBlocking(parser)
+                                assertEquals("ind_key", gen.currentName)
+                                assertEquals("ind_key", gen.writeContext.currentName)
+                                assertTrue(gen.writeContext.hasCurrentName)
+                                assertEquals("$.ind_key", gen.writeContext.pathAsString())
+                                assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextTokenBlocking())
+                                gen.copyCurrentEventBlocking(parser)
+
+                                // Entry 3: integer key in canonical / allowDuplicateMapKeys / default modes
+                                assertEquals("42", parser.nextFieldNameBlocking())
+                                gen.copyCurrentEventBlocking(parser)
+                                assertEquals("42", gen.currentName)
+                                assertEquals(42L, gen.writeContext.currentFieldId)
+                                assertTrue(gen.writeContext.hasCurrentFieldId)
+                                assertTrue(gen.writeContext.hasCurrentName)
+                                assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextTokenBlocking())
+                                gen.copyCurrentEventBlocking(parser)
+
+                                assertEquals(CborTokenType.END_MAP, parser.nextTokenBlocking())
+                                gen.copyCurrentEventBlocking(parser)
+                            } else {
+                                assertEquals(CborTokenType.START_MAP, parser.nextToken())
+                                gen.copyCurrentEvent(parser)
+
+                                assertEquals(CborTokenType.TEXT_STRING, parser.nextToken())
+                                gen.copyCurrentEvent(parser)
+                                assertEquals(longKey, gen.currentName)
+                                assertEquals(longKey, gen.writeContext.currentName)
+                                assertTrue(gen.writeContext.hasCurrentName)
+                                assertEquals("$.$longKey", gen.writeContext.pathAsString())
+                                assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextToken())
+                                gen.copyCurrentEvent(parser)
+
+                                assertEquals("ind_key", parser.nextFieldName())
+                                assertEquals(CborTokenType.END_INDEFINITE_TEXT_STRING, parser.currentToken)
+                                gen.copyCurrentEvent(parser)
+                                assertEquals("ind_key", gen.currentName)
+                                assertEquals("ind_key", gen.writeContext.currentName)
+                                assertTrue(gen.writeContext.hasCurrentName)
+                                assertEquals("$.ind_key", gen.writeContext.pathAsString())
+                                assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextToken())
+                                gen.copyCurrentEvent(parser)
+
+                                assertEquals("42", parser.nextFieldName())
+                                gen.copyCurrentEvent(parser)
+                                assertEquals("42", gen.currentName)
+                                assertEquals(42L, gen.writeContext.currentFieldId)
+                                assertTrue(gen.writeContext.hasCurrentFieldId)
+                                assertTrue(gen.writeContext.hasCurrentName)
+                                assertEquals(CborTokenType.UNSIGNED_INTEGER, parser.nextToken())
+                                gen.copyCurrentEvent(parser)
+
+                                assertEquals(CborTokenType.END_MAP, parser.nextToken())
+                                gen.copyCurrentEvent(parser)
+                                gen.flush()
+                            }
+                        }
+                    }
+                    val decoded = Cbor.decodeFull(out.toByteArray()) as CborMap
+                    assertEquals(1, decoded.getInt(longKey))
+                    assertEquals(2, decoded.getInt("ind_key"))
+                    assertEquals(3, decoded.getInt(42L))
+                }
+
+                // Direct writeTextString / writeLong / writeDataItem key metadata in canonical and duplicate-allowed modes
+                val directBytes =
+                    CborGenerator.toByteArray(cfg, chunkSize = 16) {
+                        writeStartMapBlocking(3)
+                        writeTextStringBlocking("alpha")
+                        assertEquals("alpha", currentName)
+                        assertEquals("$.alpha", writeContext.pathAsString())
+                        writeLongBlocking(10L)
+
+                        writeLongBlocking(-7L)
+                        assertEquals("-7", currentName)
+                        assertEquals(-7L, writeContext.currentFieldId)
+                        writeLongBlocking(20L)
+
+                        writeDataItemBlocking(CborTextString("omega"))
+                        assertEquals("omega", currentName)
+                        assertEquals("$.omega", writeContext.pathAsString())
+                        writeLongBlocking(30L)
+                        writeEndMapBlocking()
+                    }
+                val directDecoded = Cbor.decodeFull(directBytes) as CborMap
+                assertEquals(10, directDecoded.getInt("alpha"))
+                assertEquals(20, directDecoded.getInt(-7L))
+                assertEquals(30, directDecoded.getInt("omega"))
+            }
         }
 
     @Test
