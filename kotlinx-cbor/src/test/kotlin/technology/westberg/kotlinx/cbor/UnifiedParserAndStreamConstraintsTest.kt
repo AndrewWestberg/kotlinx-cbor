@@ -3222,6 +3222,458 @@ class UnifiedParserAndStreamConstraintsTest {
         }
     }
 
+    @Test
+    fun `pipe FULL tracking rejects duplicate multi-tagged and tagged-container keys across refills`(): Unit =
+        runBlocking {
+            val fullConfig = CborDecoderConfig(mapKeyTracking = MapKeyTracking.FULL)
+            val padShort = CborByteString(ByteArray(40) { (it and 0xff).toByte() })
+            val padLong = CborByteString(ByteArray(320) { ((it * 7) and 0xff).toByte() })
+
+            val multiTaggedScalar = CborInteger(1, CborTag(200uL, CborTag(100uL)))
+            val taggedArray =
+                CborArray(
+                    mutableListOf(CborInteger(1), CborInteger(2)),
+                    CborTag(100uL),
+                )
+            val taggedMap =
+                CborMap(
+                    linkedMapOf(CborInteger(1) to CborInteger(2)),
+                    CborTag(100uL),
+                )
+            val longMultiTaggedContainer =
+                CborArray(
+                    mutableListOf(CborByteString(ByteArray(300) { ((it * 3) and 0xff).toByte() })),
+                    CborTag(200uL, CborTag(100uL)),
+                )
+
+            fun encodeDupMap(
+                key: CborDataItem,
+                firstVal: CborDataItem,
+                secondVal: CborDataItem,
+            ): ByteArray {
+                val out = ByteArrayOutputStream()
+                out.write(0xa2) // map(2)
+                out.write(Cbor.encodeToByteArray(key))
+                out.write(Cbor.encodeToByteArray(firstVal))
+                out.write(Cbor.encodeToByteArray(key))
+                out.write(Cbor.encodeToByteArray(secondVal))
+                return out.toByteArray()
+            }
+
+            val cases =
+                listOf(
+                    "multi-tagged scalar (short refill)" to encodeDupMap(multiTaggedScalar, padShort, CborInteger(2)),
+                    "multi-tagged scalar (long refill)" to encodeDupMap(multiTaggedScalar, padLong, CborInteger(2)),
+                    "tagged array (short refill)" to encodeDupMap(taggedArray, padShort, CborInteger(2)),
+                    "tagged array (long refill)" to encodeDupMap(taggedArray, padLong, CborInteger(2)),
+                    "tagged map (long refill)" to encodeDupMap(taggedMap, padLong, CborInteger(2)),
+                    "long >256B multi-tagged container" to encodeDupMap(longMultiTaggedContainer, padLong, CborInteger(2)),
+                )
+
+            for ((label, wire) in cases) {
+                for (pipeCap in listOf(32L, 64L, 128L)) {
+                    for (chunkSize in listOf(13, 29, 64)) {
+                        // 1. nextToken loop
+                        assertFailsWith<CborException>("Expected nextToken rejection for $label (cap=$pipeCap, chunk=$chunkSize)") {
+                            coroutineScope {
+                                val pipe = CborBytePipe(capacity = pipeCap)
+                                val writer =
+                                    launch {
+                                        try {
+                                            var off = 0
+                                            while (off < wire.size) {
+                                                val step = minOf(chunkSize, wire.size - off)
+                                                pipe.write(wire, off, step)
+                                                off += step
+                                            }
+                                            pipe.close()
+                                        } catch (_: Throwable) {
+                                            pipe.close()
+                                        }
+                                    }
+                                try {
+                                    CborParser(pipe, fullConfig).use { parser ->
+                                        while (parser.nextToken() != null) {
+                                            // drain
+                                        }
+                                    }
+                                } finally {
+                                    pipe.close()
+                                    writer.cancel()
+                                    writer.join()
+                                }
+                            }
+                        }
+
+                        // 2. skipChildren inside open map
+                        assertFailsWith<CborException>("Expected skipChildren rejection for $label (cap=$pipeCap, chunk=$chunkSize)") {
+                            coroutineScope {
+                                val pipe = CborBytePipe(capacity = pipeCap)
+                                val writer =
+                                    launch {
+                                        try {
+                                            var off = 0
+                                            while (off < wire.size) {
+                                                val step = minOf(chunkSize, wire.size - off)
+                                                pipe.write(wire, off, step)
+                                                off += step
+                                            }
+                                            pipe.close()
+                                        } catch (_: Throwable) {
+                                            pipe.close()
+                                        }
+                                    }
+                                try {
+                                    CborParser(pipe, fullConfig).use { parser ->
+                                        assertEquals(CborTokenType.START_MAP, parser.nextToken())
+                                        parser.skipChildren()
+                                    }
+                                } finally {
+                                    pipe.close()
+                                    writer.cancel()
+                                    writer.join()
+                                }
+                            }
+                        }
+
+                        // 3. readDataItem inside open map
+                        assertFailsWith<CborException>("Expected open-map readDataItem rejection for $label (cap=$pipeCap, chunk=$chunkSize)") {
+                            coroutineScope {
+                                val pipe = CborBytePipe(capacity = pipeCap)
+                                val writer =
+                                    launch {
+                                        try {
+                                            var off = 0
+                                            while (off < wire.size) {
+                                                val step = minOf(chunkSize, wire.size - off)
+                                                pipe.write(wire, off, step)
+                                                off += step
+                                            }
+                                            pipe.close()
+                                        } catch (_: Throwable) {
+                                            pipe.close()
+                                        }
+                                    }
+                                try {
+                                    CborParser(pipe, fullConfig).use { parser ->
+                                        assertEquals(CborTokenType.START_MAP, parser.nextToken())
+                                        parser.readDataItem() // k1
+                                        parser.readDataItem() // v1
+                                        parser.readDataItem() // k2 (duplicate)
+                                        parser.readDataItem() // v2
+                                    }
+                                } finally {
+                                    pipe.close()
+                                    writer.cancel()
+                                    writer.join()
+                                }
+                            }
+                        }
+
+                        // 4. CborChannel.readFull
+                        assertFailsWith<CborException>("Expected CborChannel.readFull rejection for $label (cap=$pipeCap, chunk=$chunkSize)") {
+                            coroutineScope {
+                                val channel = CborChannel(pipeCap, decoderConfig = fullConfig)
+                                val writer =
+                                    launch {
+                                        try {
+                                            var off = 0
+                                            while (off < wire.size) {
+                                                val step = minOf(chunkSize, wire.size - off)
+                                                channel.write(LongByteBuffer.wrap(wire.copyOfRange(off, off + step)))
+                                                off += step
+                                            }
+                                            channel.close()
+                                        } catch (_: Throwable) {
+                                            channel.close()
+                                        }
+                                    }
+                                try {
+                                    channel.readFull()
+                                } finally {
+                                    channel.close()
+                                    writer.cancel()
+                                    writer.join()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Nested map inside a tagged key (activeComplexSpoolCaptures > 0) across pipe refills
+            val nestedDupMapKeyWire =
+                ByteArrayOutputStream().apply {
+                    write(0xa1) // outer map(1)
+                    write(Cbor.encodeToByteArray(CborInteger(100)).let { byteArrayOf(0xd8.toByte(), 100.toByte()) }) // tag(100)
+                    write(0xa2) // inner map(2)
+                    write(Cbor.encodeToByteArray(multiTaggedScalar))
+                    write(Cbor.encodeToByteArray(padLong))
+                    write(Cbor.encodeToByteArray(multiTaggedScalar))
+                    write(0x01)
+                    write(0x00) // outer value
+                }.toByteArray()
+            assertFailsWith<CborException>("Expected nested map inside tagged key duplicate rejection across pipe refills") {
+                coroutineScope {
+                    val pipe = CborBytePipe(capacity = 64L)
+                    val writer =
+                        launch {
+                            try {
+                                var off = 0
+                                while (off < nestedDupMapKeyWire.size) {
+                                    val step = minOf(23, nestedDupMapKeyWire.size - off)
+                                    pipe.write(nestedDupMapKeyWire, off, step)
+                                    off += step
+                                }
+                                pipe.close()
+                            } catch (_: Throwable) {
+                                pipe.close()
+                            }
+                        }
+                    try {
+                        CborParser(pipe, fullConfig).use { parser ->
+                            while (parser.nextToken() != null) {
+                                // drain
+                            }
+                        }
+                    } finally {
+                        pipe.close()
+                        writer.cancel()
+                        writer.join()
+                    }
+                }
+            }
+        }
+
+    @Test
+    fun `open-map readDataItem and CborChannel read reject duplicate multi-tagged scalar keys`(): Unit =
+        runBlocking {
+            val fullConfig = CborDecoderConfig(mapKeyTracking = MapKeyTracking.FULL)
+            val k1 = CborInteger(1, CborTag(20uL, CborTag(10uL)))
+            val k2 = CborInteger(2, CborTag(20uL, CborTag(10uL)))
+            val v1 = CborInteger(7, CborTag(40uL, CborTag(30uL)))
+            val v2 = CborInteger(8, CborTag(40uL, CborTag(30uL)))
+
+            val validWire =
+                ByteArrayOutputStream().apply {
+                    write(0xa2)
+                    write(Cbor.encodeToByteArray(k1))
+                    write(Cbor.encodeToByteArray(v1))
+                    write(Cbor.encodeToByteArray(k2))
+                    write(Cbor.encodeToByteArray(v2))
+                }.toByteArray()
+
+            val dupWire =
+                ByteArrayOutputStream().apply {
+                    write(0xa2)
+                    write(Cbor.encodeToByteArray(k1))
+                    write(Cbor.encodeToByteArray(v1))
+                    write(Cbor.encodeToByteArray(k1))
+                    write(Cbor.encodeToByteArray(v2))
+                }.toByteArray()
+
+            // Valid open-map reads succeed via slice, pipe, and CborChannel
+            CborParser.fromBytes(validWire, fullConfig).use { p ->
+                assertEquals(CborTokenType.START_MAP, p.nextTokenBlocking())
+                assertEquals(k1, p.readDataItemBlocking())
+                assertEquals(v1, p.readDataItemBlocking())
+                assertEquals(k2, p.readDataItemBlocking())
+                assertEquals(v2, p.readDataItemBlocking())
+                assertEquals(CborTokenType.END_MAP, p.nextTokenBlocking())
+            }
+            val validChan = CborChannel(256L, decoderConfig = fullConfig)
+            validChan.write(LongByteBuffer.wrap(validWire))
+            validChan.close()
+            assertEquals(CborTokenType.START_MAP, validChan.parser().nextToken())
+            assertEquals(k1, validChan.read())
+            assertEquals(v1, validChan.read())
+            assertEquals(k2, validChan.read())
+            assertEquals(v2, validChan.read())
+            assertEquals(CborTokenType.END_MAP, validChan.parser().nextToken())
+
+            // Duplicate multi-tagged scalar keys rejected on open-map slice, pipe, and CborChannel.read
+            assertFailsWith<CborException> {
+                CborParser.fromBytes(dupWire, fullConfig).use { p ->
+                    assertEquals(CborTokenType.START_MAP, p.nextTokenBlocking())
+                    assertEquals(k1, p.readDataItemBlocking())
+                    assertEquals(v1, p.readDataItemBlocking())
+                    assertEquals(k1, p.readDataItemBlocking())
+                    p.readDataItemBlocking()
+                }
+            }
+            assertFailsWith<CborException> {
+                val pipe = CborBytePipe(256L)
+                pipe.write(dupWire)
+                pipe.close()
+                CborParser(pipe, fullConfig).use { p ->
+                    assertEquals(CborTokenType.START_MAP, p.nextToken())
+                    assertEquals(k1, p.readDataItem())
+                    assertEquals(v1, p.readDataItem())
+                    assertEquals(k1, p.readDataItem())
+                    p.readDataItem()
+                }
+            }
+            assertFailsWith<CborException> {
+                val dupChan = CborChannel(256L, decoderConfig = fullConfig)
+                dupChan.write(LongByteBuffer.wrap(dupWire))
+                dupChan.close()
+                assertEquals(CborTokenType.START_MAP, dupChan.parser().nextToken())
+                assertEquals(k1, dupChan.read())
+                assertEquals(v1, dupChan.read())
+                assertEquals(k1, dupChan.read())
+                dupChan.read()
+            }
+        }
+
+    @Test
+    fun `tagged keys preserve outer preferred tags during lazy canonicalization for CORE_DETERMINISTIC and LENGTH_FIRST`(): Unit =
+        runBlocking {
+            val coreCfg = CborDecoderConfig(mapOrderValidation = CanonicalSortOrder.CORE_DETERMINISTIC)
+            val lenFirstCfg = CborDecoderConfig(mapOrderValidation = CanonicalSortOrder.LENGTH_FIRST)
+
+            fun map2(
+                k1Hex: String,
+                k2Hex: String,
+            ): ByteArray = ("a2" + k1Hex + "01" + k2Hex + "02").hexToByteArray()
+
+            // 1. Wire-canonical tagged bignum: 55799(2(h'010000000000000000')) -> d9d9f7 c2 49 010000000000000000 (14 bytes)
+            val tag55798Zero = "d9d9f600" // 4 bytes
+            val tag55799Bignum = "d9d9f7c249010000000000000000" // 14 bytes
+            val tag55800Zero = "d9d9f800" // 4 bytes
+            val tag55800Bytes9 = "d9d9f849010203040506070809" // 13 bytes
+
+            decodeAcrossBufferAndStreaming(map2(tag55798Zero, tag55799Bignum), coreCfg)
+            assertRejectedAcrossBufferAndStreaming(map2(tag55799Bignum, tag55798Zero), coreCfg, label = "core reversed bignum < 55798")
+            decodeAcrossBufferAndStreaming(map2(tag55799Bignum, tag55800Zero), coreCfg)
+            assertRejectedAcrossBufferAndStreaming(map2(tag55800Zero, tag55799Bignum), coreCfg, label = "core reversed 55800 < 55799 bignum")
+
+            decodeAcrossBufferAndStreaming(map2(tag55800Bytes9, tag55799Bignum), lenFirstCfg)
+            assertRejectedAcrossBufferAndStreaming(
+                map2(tag55799Bignum, tag55800Bytes9),
+                lenFirstCfg,
+                label = "length-first reversed 14B < 13B bignum",
+            )
+
+            // 2. Outer preferred tag over -0.0: 100(-0.0) -> canonical d864 f90000 (5 bytes)
+            val tag99Zero = "d86300" // 3 bytes
+            val tag100NegZero = "d864f98000" // canonical d864f90000 (5 bytes)
+            val tag101Zero = "d86500" // 3 bytes
+            val tag101Bytes2 = "d865420102" // 5 bytes
+
+            decodeAcrossBufferAndStreaming(map2(tag99Zero, tag100NegZero), coreCfg)
+            assertRejectedAcrossBufferAndStreaming(map2(tag100NegZero, tag99Zero), coreCfg, label = "core reversed 100(-0.0) < 99(0)")
+            decodeAcrossBufferAndStreaming(map2(tag100NegZero, tag101Zero), coreCfg)
+            assertRejectedAcrossBufferAndStreaming(map2(tag101Zero, tag100NegZero), coreCfg, label = "core reversed 101(0) < 100(-0.0)")
+            decodeAcrossBufferAndStreaming(map2(tag100NegZero, tag101Bytes2), lenFirstCfg)
+            assertRejectedAcrossBufferAndStreaming(
+                map2(tag101Bytes2, tag100NegZero),
+                lenFirstCfg,
+                label = "length-first reversed 101(h'0102') < 100(-0.0)",
+            )
+
+            // 3. Outer preferred tag over non-canonical float32 NaN: 100(NaN32) -> canonical d864 f97e00 (5 bytes)
+            val coreNonCanonNanCfg = coreCfg.copy(requireCanonicalNaN = false)
+            val lenFirstNonCanonNanCfg = lenFirstCfg.copy(requireCanonicalNaN = false)
+            val tag100Nan32 = "d864fa7fc00000"
+            decodeAcrossBufferAndStreaming(map2(tag99Zero, tag100Nan32), coreNonCanonNanCfg)
+            assertRejectedAcrossBufferAndStreaming(
+                map2(tag100Nan32, tag99Zero),
+                coreNonCanonNanCfg,
+                label = "core reversed 100(NaN32) < 99(0)",
+            )
+            decodeAcrossBufferAndStreaming(map2(tag100Nan32, tag101Bytes2), lenFirstNonCanonNanCfg)
+            assertRejectedAcrossBufferAndStreaming(
+                map2(tag101Bytes2, tag100Nan32),
+                lenFirstNonCanonNanCfg,
+                label = "length-first reversed 101(h'0102') < 100(NaN32)",
+            )
+
+            // 4. Outer preferred tag over non-preferred int: 100(uint16(1)) -> canonical d864 01 (3 bytes)
+            val tag100NonPrefInt = "d864190001"
+            decodeAcrossBufferAndStreaming(map2(tag99Zero, tag100NonPrefInt), coreCfg)
+            assertRejectedAcrossBufferAndStreaming(map2(tag100NonPrefInt, tag99Zero), coreCfg, label = "core reversed 100(int) < 99(0)")
+            decodeAcrossBufferAndStreaming(map2(tag100NonPrefInt, tag101Zero), lenFirstCfg)
+            assertRejectedAcrossBufferAndStreaming(
+                map2(tag101Zero, tag100NonPrefInt),
+                lenFirstCfg,
+                label = "length-first reversed 101(0) < 100(int)",
+            )
+
+            // 5. Outer preferred tag over indefinite array 100([_ 1]) -> canonical d864 8101 (4 bytes)
+            //    and indefinite text string 100((_ "a")) -> canonical d864 6161 (4 bytes)
+            val tag100IndefArr = "d8649f01ff"
+            val tag100IndefText = "d8647f6161ff"
+            val tag101Bytes1 = "d8654101" // 4 bytes
+            decodeAcrossBufferAndStreaming(map2(tag99Zero, tag100IndefArr), coreCfg)
+            assertRejectedAcrossBufferAndStreaming(map2(tag100IndefArr, tag99Zero), coreCfg, label = "core reversed 100([_ 1]) < 99(0)")
+            decodeAcrossBufferAndStreaming(map2(tag100IndefArr, tag101Bytes1), lenFirstCfg)
+            assertRejectedAcrossBufferAndStreaming(
+                map2(tag101Bytes1, tag100IndefArr),
+                lenFirstCfg,
+                label = "length-first reversed 101(h'01') < 100([_ 1])",
+            )
+            decodeAcrossBufferAndStreaming(map2(tag99Zero, tag100IndefText), coreCfg)
+            assertRejectedAcrossBufferAndStreaming(
+                map2(tag100IndefText, tag99Zero),
+                coreCfg,
+                label = "core reversed 100((_ \"a\")) < 99(0)",
+            )
+            decodeAcrossBufferAndStreaming(map2(tag100IndefText, tag101Bytes1), lenFirstCfg)
+            assertRejectedAcrossBufferAndStreaming(
+                map2(tag101Bytes1, tag100IndefText),
+                lenFirstCfg,
+                label = "length-first reversed 101(h'01') < 100((_ \"a\"))",
+            )
+
+            // 6. Synthetic outer tag (>= 2^32) via readRootWithPendingTag inside an open map on slice
+            // Key 1: 100("a") (d864 6161, 4 bytes); Key 2: synthetic tag(5_000_000_000) over "a" (db 000000012a05f200 6161, 11 bytes)
+            val openMapSynthWire = ("a2" + "d8646161" + "01" + "6161" + "02").hexToByteArray()
+            for (cfg in listOf(coreCfg, lenFirstCfg)) {
+                CborParser.fromBytes(openMapSynthWire, cfg).use { p ->
+                    assertEquals(CborTokenType.START_MAP, p.nextTokenBlocking())
+                    assertEquals(CborTextString("a", CborTag(100uL)), p.readDataItemBlocking())
+                    assertEquals(CborInteger(1), p.readDataItemBlocking())
+                    val k2 = p.readRootWithPendingTag(CborTag(5_000_000_000uL))
+                    assertEquals(CborTextString("a", CborTag(5_000_000_000uL)), k2)
+                    assertEquals(CborInteger(2), p.readDataItemBlocking())
+                    assertEquals(CborTokenType.END_MAP, p.nextTokenBlocking())
+                }
+            }
+            // Reversed: Key 1 = tag(5_000_000_001)("a"), Key 2 = synthetic tag(5_000_000_000)("a") -> MUST reject!
+            val openMapSynthBadWire = ("a2" + "db000000012a05f2016161" + "01" + "6161" + "02").hexToByteArray()
+            for (cfg in listOf(coreCfg, lenFirstCfg)) {
+                assertFailsWith<CborException> {
+                    CborParser.fromBytes(openMapSynthBadWire, cfg).use { p ->
+                        assertEquals(CborTokenType.START_MAP, p.nextTokenBlocking())
+                        p.readDataItemBlocking()
+                        p.readDataItemBlocking()
+                        p.readRootWithPendingTag(CborTag(5_000_000_000uL))
+                    }
+                }
+            }
+
+            // 7. Wire-canonical tagged keys on slices stay zero-copy without allocating complex or canonical spools
+            val canonicalTaggedWire = map2("d8646161", "d9d9f76162") // { 100("a"): 1, 55799("b"): 2 }
+            val sliceFullCore =
+                CborDecoderConfig(
+                    mapKeyTracking = MapKeyTracking.FULL,
+                    mapOrderValidation = CanonicalSortOrder.CORE_DETERMINISTIC,
+                )
+            CborParser.fromBytes(canonicalTaggedWire, sliceFullCore).use { p ->
+                while (p.nextTokenBlocking() != null) {
+                    // drain
+                }
+                for (fieldName in listOf("sharedComplexKeyPool", "sharedCanonicalKeySpool")) {
+                    val field = CborParser::class.java.getDeclaredField(fieldName)
+                    field.isAccessible = true
+                    assertNull(
+                        field.get(p),
+                        "Expected $fieldName to remain null for wire-canonical tagged keys on slice",
+                    )
+                }
+            }
+        }
+
     private fun assertBoundedSpoolBuffers(
         parser: CborParser,
         maxBytesPerSpool: Int,

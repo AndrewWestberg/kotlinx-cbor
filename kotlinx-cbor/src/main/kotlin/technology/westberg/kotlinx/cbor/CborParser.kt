@@ -3245,7 +3245,10 @@ public class CborParser private constructor(
         for (i in 0 until count) {
             val uTag = tags[i].toULong()
             if (activeKeyCanonicalizers > 0) {
-                notifyCanonicalTag(27, uTag)
+                if (!parserKeyCanonicalizer.isMaterialized) {
+                    materializeCanonicalizerFromCleanWindow(windowPos)
+                }
+                parserKeyCanonicalizer.onTag(uTag)
             }
             pushPendingTag(uTag)
             if (activeSemanticHashers > 0) {
@@ -5788,7 +5791,9 @@ public class CborParser private constructor(
                         parent.beginLazyWindowKey(window, windowPos)
                     } else {
                         parent.beginPendingSingleTagKey()
-                        parent.beginLazyWindowKey(window, windowPos)
+                        if (isInMemorySlice || tracking != MapKeyTracking.FULL) {
+                            parent.beginLazyWindowKey(window, windowPos)
+                        }
                     }
                 }
                 else -> {
@@ -5824,6 +5829,7 @@ public class CborParser private constructor(
             parent.capturingSemanticKey = true
             activeSemanticHashers++
             if (!isInMemorySlice) {
+                parent.clearLazyWindowKey()
                 val pool = ensureSharedComplexKeyPool()
                 if (activeComplexSpoolCaptures > 0) {
                     val start =
@@ -5926,7 +5932,7 @@ public class CborParser private constructor(
             if (isPreferredHeaderWidth(info, uTag) && uTag != 2uL && uTag != 3uL) {
                 return
             }
-            materializeCanonicalizerFromCleanWindow(currentItemWindowStart)
+            materializeCanonicalizerFromCleanWindow(windowPos - currentHeaderLen)
         }
         parserKeyCanonicalizer.onTag(uTag)
     }
@@ -5938,7 +5944,7 @@ public class CborParser private constructor(
     ) {
         if (!parserKeyCanonicalizer.isMaterialized) {
             if (isPreferredHeaderWidth(info, uArg)) return
-            materializeCanonicalizerFromCleanWindow(currentItemWindowStart)
+            materializeCanonicalizerFromCleanWindow(windowPos - currentHeaderLen)
         }
         parserKeyCanonicalizer.onInteger(major, uArg)
     }
@@ -5954,7 +5960,7 @@ public class CborParser private constructor(
     ) {
         if (!parserKeyCanonicalizer.isMaterialized) {
             if (halfBits != 0x8000 && (!v.isNaN() || halfBits == 0x7e00)) return
-            materializeCanonicalizerFromCleanWindow(currentItemWindowStart)
+            materializeCanonicalizerFromCleanWindow(windowPos - currentHeaderLen)
         }
         parserKeyCanonicalizer.onFloat(v)
     }
@@ -5967,7 +5973,7 @@ public class CborParser private constructor(
             if (!v.isNaN() && v.toRawBits() != Long.MIN_VALUE && shortestFloatByteWidth(v) == widthBytes) {
                 return
             }
-            materializeCanonicalizerFromCleanWindow(currentItemWindowStart)
+            materializeCanonicalizerFromCleanWindow(windowPos - currentHeaderLen)
         }
         parserKeyCanonicalizer.onFloat(v)
     }
@@ -5979,14 +5985,14 @@ public class CborParser private constructor(
     ) {
         if (!parserKeyCanonicalizer.isMaterialized) {
             if (isPreferredHeaderWidth(info, declaredLen.toULong())) return
-            materializeCanonicalizerFromCleanWindow(currentItemWindowStart)
+            materializeCanonicalizerFromCleanWindow(windowPos - currentHeaderLen)
         }
         parserKeyCanonicalizer.onStartDefiniteString(major, declaredLen)
     }
 
     private fun notifyCanonicalStartIndefiniteString(major: Int): Int {
         if (!parserKeyCanonicalizer.isMaterialized) {
-            materializeCanonicalizerFromCleanWindow(currentItemWindowStart)
+            materializeCanonicalizerFromCleanWindow(windowPos - currentHeaderLen)
         }
         val mark = parserKeyCanonicalizer.currentStackDepth()
         parserKeyCanonicalizer.onStartIndefiniteString(major)
@@ -6022,7 +6028,7 @@ public class CborParser private constructor(
             if (info != 31 && isPreferredHeaderWidth(info, declaredLen.toULong())) {
                 return 0
             }
-            materializeCanonicalizerFromCleanWindow(currentItemWindowStart)
+            materializeCanonicalizerFromCleanWindow(windowPos - currentHeaderLen)
         }
         val mark = parserKeyCanonicalizer.currentStackDepth()
         parserKeyCanonicalizer.onStartContainer(major, indefinite = info == 31, declaredLen = declaredLen)
@@ -8507,6 +8513,10 @@ public class CborParser private constructor(
             requireMapState().beginLazyWindowKey(seg, pos)
         }
 
+        fun clearLazyWindowKey() {
+            mapState?.clearLazyWindowKey()
+        }
+
         fun beginSharedComplexSpool(spoolStart: Long) {
             requireMapState().beginSharedComplexSpool(spoolStart)
         }
@@ -9169,6 +9179,12 @@ public class CborParser private constructor(
             }
         }
 
+        fun clearLazyWindowKey() {
+            lazyKeySeg = null
+            lazyKeyStart = -1L
+            lazyKeyEnd = -1L
+        }
+
         fun beginSharedComplexSpool(spoolStart: Long) {
             hasComplexSpool = true
             curComplexSpoolStart = spoolStart
@@ -9524,7 +9540,7 @@ public class CborParser private constructor(
             val rawOff: Long
             val len: Long
             val lSeg = lazyKeySeg
-            if (lSeg === window && lazyKeyStart >= 0L && lazyKeyEnd >= lazyKeyStart) {
+            if (owner.isInMemorySlice && lSeg === window && lazyKeyStart >= 0L && lazyKeyEnd >= lazyKeyStart) {
                 isSlab = false
                 rawOff = lazyKeyStart
                 len = lazyKeyEnd - lazyKeyStart
@@ -9718,7 +9734,8 @@ public class CborParser private constructor(
             if (decodedArr != null) {
                 decodedArr[slot]?.let { return it }
             }
-            val keyDepth = owner.initialDepth + frame.frameIndex + 1
+            val frameDepth = frame.frameIndex + 1
+            val keyDepth = owner.initialDepth + frameDepth + owner.enclosingTagDepthUpTo(frameDepth)
             val decoded =
                 try {
                     if (!isSlab) {
