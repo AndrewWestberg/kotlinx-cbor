@@ -45,17 +45,17 @@ class CardanoDslTest {
             plutusData {
                 constr(0L) {
                     int(42)
-                    +int(-99L)
+                    int(-99L)
                     int(bigInt)
                     bytes(longPayload)
                     bytes("hello-plutus")
                     hexBytes("deadbeef")
-                    +sharedLeaf
-                    +sharedLeaf
+                    add(sharedLeaf)
+                    add(sharedLeaf)
                     constr(9L) {
-                        +"utf8-via-unary-plus"
-                        +byteArrayOf(1, 2, 3)
-                        +BigInteger.valueOf(12345L)
+                        bytes("utf8-via-bytes")
+                        bytes(byteArrayOf(1, 2, 3))
+                        int(BigInteger.valueOf(12345L))
                     }
                     constr(200uL) {
                         int(1)
@@ -68,9 +68,9 @@ class CardanoDslTest {
                         int(20)
                     }
                     map {
-                        bytes("dup") to int(1)
-                        bytes("dup") to int(2)
-                        constr(1L) { int(5) } to list { hexBytes("cafe") }
+                        put(PlutusData.Bytes("dup".encodeToByteArray()), PlutusData.Int(1L))
+                        entry({ bytes("dup") }, { int(2) })
+                        entry({ constr(1L) { int(5) } }, { list { hexBytes("cafe") } })
                     }
                 }
             }
@@ -123,8 +123,8 @@ class CardanoDslTest {
         val orderedDatum =
             plutusData {
                 map {
-                    bytes("zzzz") to int(1)
-                    bytes("a") to int(2)
+                    entry({ bytes("zzzz") }, { int(1) })
+                    entry({ bytes("a") }, { int(2) })
                 }
             }
         val canonicalBytes = orderedDatum.encodeToByteArray(canonical = true)
@@ -141,7 +141,7 @@ class CardanoDslTest {
                 allOf {
                     sig(sampleKeyHashHex)
                     anyOf {
-                        +preBuiltLeaf
+                        add(preBuiltLeaf)
                         nOfK(1) {
                             sig(ByteArray(28) { 0x33 })
                             invalidBefore(100_000uL)
@@ -271,16 +271,13 @@ class CardanoDslTest {
                 cborArray {
                     add(
                         cborMap(canonical = false) {
-                            0L to
-                                cborArray(tag = CborTag(258L)) {
-                                    add(
-                                        cborArray {
-                                            add(ByteArray(32) { 0x44 })
-                                            add(0)
-                                        },
-                                    )
+                            putArray(0L, tag = CborTag(258L)) {
+                                array {
+                                    bytes(ByteArray(32) { 0x44 })
+                                    int(0)
                                 }
-                            1L to cborArray {}
+                            }
+                            putArray(1L) {}
                         },
                     )
                     add(cborMap(canonical = false) {})
@@ -520,5 +517,35 @@ class CardanoDslTest {
         assertEquals(ULong.MAX_VALUE, root.ulongAlternative)
         val child = assertIs<PlutusData.Constr>(root.fields.single())
         assertEquals(BigInteger.valueOf(128L), child.bigIntegerAlternative)
+    }
+
+    @Test
+    fun `standalone plutusData and nativeScript value blocks inside builders never mutate enclosing builders`() {
+        val plutusList =
+            plutusData {
+                list {
+                    val localNode = plutusData { int(999) }
+                    val localMap =
+                        plutusData {
+                            map {
+                                entry({ bytes("local") }, { int(1) })
+                            }
+                        }
+                    assertEquals(PlutusData.Int(999L), localNode)
+                    assertEquals(1, (localMap as PlutusData.Map).entries.size)
+                    int(42)
+                }
+            }
+        assertEquals(listOf(PlutusData.Int(42L)), assertIs<PlutusData.List>(plutusList).items)
+
+        val script =
+            nativeScript {
+                allOf {
+                    val localScript = nativeScript { sig(sampleKeyHashHex) }
+                    assertIs<CardanoNativeScript.PubKey>(localScript)
+                    sig(sampleKeyHashHex)
+                }
+            }
+        assertEquals(1, assertIs<CardanoNativeScript.All>(script).scripts.size)
     }
 }

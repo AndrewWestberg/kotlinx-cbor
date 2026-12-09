@@ -14,6 +14,7 @@ import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoTxInput
 import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoTxOutput
 import technology.westberg.kotlinx.cbor.cardano.ledger.DatumOption
 import technology.westberg.kotlinx.cbor.cardano.ledger.DijkstraSubTransaction
+import technology.westberg.kotlinx.cbor.dsl.CborDsl
 import technology.westberg.kotlinx.cbor.dsl.cborMap
 import technology.westberg.kotlinx.cbor.model.CborByteString
 import technology.westberg.kotlinx.cbor.model.CborDataItem
@@ -22,7 +23,7 @@ import technology.westberg.kotlinx.cbor.model.CborMap
 import java.math.BigInteger
 
 /**
- * Builds an era-aware [CardanoTxBody] using a `@CardanoCborDsl`-scoped [CardanoTxBodyBuilder] block.
+ * Builds an era-aware [CardanoTxBody] using a `@CborDsl`-scoped [CardanoTxBodyBuilder] block.
  *
  * @param era Target Cardano ledger era (defaults to [CardanoEra.CONWAY]).
  * @param block Scoped builder lambda populating inputs, outputs, fee, and optional era fields.
@@ -41,9 +42,9 @@ public fun cardanoTxBody(
 }
 
 /**
- * `@CardanoCborDsl`-scoped builder for a [CborSet] of [CardanoTxInput] entries (`inputs`, `collateralInputs`, `referenceInputs`).
+ * `@CborDsl`-scoped builder for a [CborSet] of [CardanoTxInput] entries (`inputs`, `collateralInputs`, `referenceInputs`).
  */
-@CardanoCborDsl
+@CborDsl
 public class CardanoTxInputSetBuilder internal constructor() {
     private val entries: MutableList<CardanoTxInput> = mutableListOf()
 
@@ -140,11 +141,6 @@ public class CardanoTxInputSetBuilder internal constructor() {
         entries.add(CardanoTxInput(txIdHex.hexToByteArray(), index))
     }
 
-    /** Appends this [CardanoTxInput] to the enclosing input set. */
-    public operator fun CardanoTxInput.unaryPlus() {
-        entries.add(this)
-    }
-
     internal fun build(
         era: CardanoEra,
         nonEmpty: Boolean,
@@ -159,9 +155,9 @@ public class CardanoTxInputSetBuilder internal constructor() {
 }
 
 /**
- * `@CardanoCborDsl`-scoped builder for a single policy's asset map inside [CardanoMultiAssetBuilder.policy].
+ * `@CborDsl`-scoped builder for a single policy's asset map inside [CardanoMultiAssetBuilder.policy].
  */
-@CardanoCborDsl
+@CborDsl
 public class CardanoPolicyAssetsBuilder internal constructor() {
     private val assets: LinkedHashMap<ByteArrayKey, BigInteger> = LinkedHashMap()
 
@@ -272,8 +268,9 @@ public class CardanoPolicyAssetsBuilder internal constructor() {
         if (assets.isEmpty()) {
             throw CborException("Cardano multi-asset policy map must contain at least one asset")
         }
+        val stagedAssets = assets
         return cborMap {
-            for ((nameKey, qty) in assets) {
+            for ((nameKey, qty) in stagedAssets) {
                 put(CborByteString(LongByteBuffer.wrap(nameKey.bytes)), CborInteger.fromBigInteger(qty))
             }
         }
@@ -281,9 +278,9 @@ public class CardanoPolicyAssetsBuilder internal constructor() {
 }
 
 /**
- * `@CardanoCborDsl`-scoped builder for a Cardano `multiasset` CBOR map (`{ policy_id => { asset_name => coin } }`).
+ * `@CborDsl`-scoped builder for a Cardano `multiasset` CBOR map (`{ policy_id => { asset_name => coin } }`).
  */
-@CardanoCborDsl
+@CborDsl
 public class CardanoMultiAssetBuilder internal constructor() {
     private val policies: LinkedHashMap<ByteArrayKey, CborMap> = LinkedHashMap()
 
@@ -326,8 +323,9 @@ public class CardanoMultiAssetBuilder internal constructor() {
         if (policies.isEmpty()) {
             throw CborException("Cardano multi-asset map must contain at least one policy")
         }
+        val stagedPolicies = policies
         return cborMap {
-            for ((policyKey, assetMap) in policies) {
+            for ((policyKey, assetMap) in stagedPolicies) {
                 put(CborByteString(LongByteBuffer.wrap(policyKey.bytes)), assetMap)
             }
         }
@@ -342,9 +340,20 @@ private class ByteArrayKey(val bytes: ByteArray) {
 }
 
 /**
- * `@CardanoCborDsl`-scoped builder for a [CardanoTxOutput] inside [CardanoTxBodyBuilder.output].
+ * Dedicated `@CborDsl` scope for [CardanoTxOutputBuilder.scriptRef] lambdas, preventing nested reference-script
+ * blocks from implicitly invoking mutators on enclosing [CardanoTxOutputBuilder] or [CardanoTxBodyBuilder] scopes.
  */
-@CardanoCborDsl
+@CborDsl
+public class CardanoScriptRefScope internal constructor() {
+    internal companion object {
+        internal val INSTANCE: CardanoScriptRefScope = CardanoScriptRefScope()
+    }
+}
+
+/**
+ * `@CborDsl`-scoped builder for a [CardanoTxOutput] inside [CardanoTxBodyBuilder.output].
+ */
+@CborDsl
 public class CardanoTxOutputBuilder internal constructor(
     private val era: CardanoEra,
     private val addressBytes: ByteArray,
@@ -413,14 +422,15 @@ public class CardanoTxOutputBuilder internal constructor(
     }
 
     /**
-     * Attaches a Tag `24` reference script produced by [block], wrapped in [KeepRaw].
+     * Attaches a Tag `24` reference script produced by [block] inside a dedicated `@CborDsl` [CardanoScriptRefScope],
+     * wrapped in [KeepRaw].
      *
-     * @param block Lambda returning the CBOR representation of the reference script.
+     * @param block Scoped lambda returning the CBOR representation of the reference script.
      * @throws CborException If encoding the script item under the builder's era fails.
      */
     @Throws(CborException::class)
-    public fun scriptRef(block: () -> CborDataItem) {
-        scriptRef(block())
+    public fun scriptRef(block: CardanoScriptRefScope.() -> CborDataItem) {
+        scriptRef(CardanoScriptRefScope.INSTANCE.block())
     }
 
     /**
@@ -488,9 +498,9 @@ public class CardanoTxOutputBuilder internal constructor(
 }
 
 /**
- * `@CardanoCborDsl`-scoped builder for `required_signers` (`set<addr_keyhash>`, key `14`).
+ * `@CborDsl`-scoped builder for `required_signers` (`set<addr_keyhash>`, key `14`).
  */
-@CardanoCborDsl
+@CborDsl
 public class CardanoRequiredSignersBuilder internal constructor() {
     private val signers: MutableList<String> = mutableListOf()
 
@@ -533,9 +543,9 @@ public class CardanoRequiredSignersBuilder internal constructor() {
 }
 
 /**
- * `@CardanoCborDsl`-scoped builder for Dijkstra `guards` (`nonempty_oset<credential>`, key `14`).
+ * `@CborDsl`-scoped builder for Dijkstra `guards` (`nonempty_oset<credential>`, key `14`).
  */
-@CardanoCborDsl
+@CborDsl
 public class CardanoGuardsBuilder internal constructor() {
     private val credentials: MutableList<CardanoCredential> = mutableListOf()
 
@@ -575,9 +585,9 @@ public class CardanoGuardsBuilder internal constructor() {
 }
 
 /**
- * `@CardanoCborDsl`-scoped builder for Dijkstra `sub_transactions` (key `23`).
+ * `@CborDsl`-scoped builder for Dijkstra `sub_transactions` (key `23`).
  */
-@CardanoCborDsl
+@CborDsl
 public class DijkstraSubTransactionsBuilder internal constructor() {
     private val items: MutableList<KeepRaw<DijkstraSubTransaction>> = mutableListOf()
 
@@ -597,9 +607,9 @@ public class DijkstraSubTransactionsBuilder internal constructor() {
 }
 
 /**
- * `@CardanoCborDsl`-scoped builder for Dijkstra `required_top_level_guards` (`{+ credential => plutus_data / nil}`, key `24`).
+ * `@CborDsl`-scoped builder for Dijkstra `required_top_level_guards` (`{+ credential => plutus_data / nil}`, key `24`).
  */
-@CardanoCborDsl
+@CborDsl
 public class RequiredTopLevelGuardsBuilder internal constructor() {
     private val entries: LinkedHashMap<CardanoCredential, PlutusData?> = LinkedHashMap()
 
@@ -662,9 +672,9 @@ public class RequiredTopLevelGuardsBuilder internal constructor() {
 }
 
 /**
- * `@CardanoCborDsl`-scoped builder for Dijkstra `direct_deposits` (`{+ reward_account => coin}`, key `25`).
+ * `@CborDsl`-scoped builder for Dijkstra `direct_deposits` (`{+ reward_account => coin}`, key `25`).
  */
-@CardanoCborDsl
+@CborDsl
 public class DirectDepositsBuilder internal constructor() {
     private val entries: LinkedHashMap<String, BigInteger> = LinkedHashMap()
 
@@ -728,10 +738,10 @@ public class DirectDepositsBuilder internal constructor() {
 }
 
 /**
- * `@CardanoCborDsl`-scoped builder for Dijkstra `account_balance_intervals` (key `26`) and
+ * `@CborDsl`-scoped builder for Dijkstra `account_balance_intervals` (key `26`) and
  * `starting_account_balance_intervals` (key `27`).
  */
-@CardanoCborDsl
+@CborDsl
 public class AccountBalanceIntervalsBuilder internal constructor() {
     private val entries: LinkedHashMap<String, AccountBalanceInterval> = LinkedHashMap()
 
@@ -795,12 +805,12 @@ public class AccountBalanceIntervalsBuilder internal constructor() {
 }
 
 /**
- * `@CardanoCborDsl`-scoped builder for constructing an era-aware [CardanoTxBody] across Byron, Shelley,
+ * `@CborDsl`-scoped builder for constructing an era-aware [CardanoTxBody] across Byron, Shelley,
  * Allegra, Mary, Alonzo, Babbage, Conway, and Dijkstra eras.
  *
  * @property era Target Cardano ledger era for this transaction body.
  */
-@CardanoCborDsl
+@CborDsl
 public class CardanoTxBodyBuilder internal constructor(
     public val era: CardanoEra,
 ) {

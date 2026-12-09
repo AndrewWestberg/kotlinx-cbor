@@ -48,10 +48,10 @@ fun main() {
         }
     val txBytes =
         cborArray {
-            +txBody.toDataItem()
-            +map {}
-            +true
-            +nullValue
+            item(txBody.toDataItem())
+            map {}
+            bool(true)
+            nullValue()
         }.let(Cbor.DEFAULT::encodeToByteArray)
 
     val decodedTx = CardanoTransactionReader.decode(txBytes, CardanoEra.CONWAY)

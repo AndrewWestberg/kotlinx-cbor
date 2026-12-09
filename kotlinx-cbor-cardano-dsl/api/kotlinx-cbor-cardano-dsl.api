@@ -63,6 +63,9 @@ public final class technology/westberg/kotlinx/cbor/cardano/dsl/CardanoRequiredS
 	public final fun signer ([B)V
 }
 
+public final class technology/westberg/kotlinx/cbor/cardano/dsl/CardanoScriptRefScope {
+}
+
 public final class technology/westberg/kotlinx/cbor/cardano/dsl/CardanoTxBodyBuilder {
 	public final fun accountBalanceIntervals (Lkotlin/jvm/functions/Function1;)V
 	public final fun collateralInputs (Lkotlin/jvm/functions/Function1;)V
@@ -139,7 +142,6 @@ public final class technology/westberg/kotlinx/cbor/cardano/dsl/CardanoTxInputSe
 	public final synthetic fun input-2TYgG_w (Ljava/lang/String;J)V
 	public final synthetic fun input-2TYgG_w ([BJ)V
 	public final synthetic fun input-Qn1smSk (Ljava/lang/String;I)V
-	public final fun unaryPlus (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoTxInput;)V
 }
 
 public final class technology/westberg/kotlinx/cbor/cardano/dsl/CardanoTxOutputBuilder {
@@ -150,8 +152,13 @@ public final class technology/westberg/kotlinx/cbor/cardano/dsl/CardanoTxOutputB
 	public final fun multiAsset (Lkotlin/jvm/functions/Function1;)V
 	public final fun multiAsset (Ltechnology/westberg/kotlinx/cbor/model/CborMap;)V
 	public final fun rawField (JLtechnology/westberg/kotlinx/cbor/model/CborDataItem;)V
-	public final fun scriptRef (Lkotlin/jvm/functions/Function0;)V
+	public final fun scriptRef (Lkotlin/jvm/functions/Function1;)V
 	public final fun scriptRef (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)V
+}
+
+public final class technology/westberg/kotlinx/cbor/cardano/dsl/CborSetBuilder {
+	public final fun add (Ljava/lang/Object;)V
+	public final fun addAll (Ljava/lang/Iterable;)V
 }
 
 public final class technology/westberg/kotlinx/cbor/cardano/dsl/DijkstraSubTransactionsBuilder {
@@ -170,42 +177,42 @@ public final class technology/westberg/kotlinx/cbor/cardano/dsl/NativeScriptDslK
 	public static final fun nativeScript (Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
 }
 
-public final class technology/westberg/kotlinx/cbor/cardano/dsl/NativeScriptListBuilder : technology/westberg/kotlinx/cbor/cardano/dsl/NativeScriptScope {
+public final class technology/westberg/kotlinx/cbor/cardano/dsl/NativeScriptListBuilder {
 	public final fun add (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;)V
-	public fun allOf (Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$All;
-	public fun anyOf (Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$AnyScript;
-	public fun invalidBefore (J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidBefore;
-	public fun invalidBefore (Ljava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidBefore;
-	public synthetic fun invalidBefore-VKZWuLQ (J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidBefore;
-	public fun invalidHereafter (J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidHereafter;
-	public fun invalidHereafter (Ljava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidHereafter;
-	public synthetic fun invalidHereafter-VKZWuLQ (J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidHereafter;
-	public fun nOfK (ILkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$NOfK;
-	public fun nOfK (JLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$NOfK;
-	public fun requireGuard (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoCredential;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$RequireGuard;
-	public fun requireKeyGuard (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$RequireGuard;
-	public fun requireScriptGuard (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$RequireGuard;
-	public fun sig (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$PubKey;
-	public fun sig ([B)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$PubKey;
-	public final fun unaryPlus (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript;
+	public final fun addAll (Ljava/lang/Iterable;)V
+	public final fun allOf (Lkotlin/jvm/functions/Function1;)V
+	public final fun anyOf (Lkotlin/jvm/functions/Function1;)V
+	public final fun invalidBefore (J)V
+	public final fun invalidBefore (Ljava/math/BigInteger;)V
+	public final synthetic fun invalidBefore-VKZWuLQ (J)V
+	public final fun invalidHereafter (J)V
+	public final fun invalidHereafter (Ljava/math/BigInteger;)V
+	public final synthetic fun invalidHereafter-VKZWuLQ (J)V
+	public final fun nOfK (ILkotlin/jvm/functions/Function1;)V
+	public final fun nOfK (JLkotlin/jvm/functions/Function1;)V
+	public final fun requireGuard (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoCredential;)V
+	public final fun requireKeyGuard (Ljava/lang/String;)V
+	public final fun requireScriptGuard (Ljava/lang/String;)V
+	public final fun sig (Ljava/lang/String;)V
+	public final fun sig ([B)V
 }
 
-public class technology/westberg/kotlinx/cbor/cardano/dsl/NativeScriptScope {
-	public fun allOf (Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$All;
-	public fun anyOf (Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$AnyScript;
-	public fun invalidBefore (J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidBefore;
-	public fun invalidBefore (Ljava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidBefore;
-	public synthetic fun invalidBefore-VKZWuLQ (J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidBefore;
-	public fun invalidHereafter (J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidHereafter;
-	public fun invalidHereafter (Ljava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidHereafter;
-	public synthetic fun invalidHereafter-VKZWuLQ (J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidHereafter;
-	public fun nOfK (ILkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$NOfK;
-	public fun nOfK (JLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$NOfK;
-	public fun requireGuard (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoCredential;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$RequireGuard;
-	public fun requireKeyGuard (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$RequireGuard;
-	public fun requireScriptGuard (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$RequireGuard;
-	public fun sig (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$PubKey;
-	public fun sig ([B)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$PubKey;
+public final class technology/westberg/kotlinx/cbor/cardano/dsl/NativeScriptScope {
+	public final fun allOf (Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$All;
+	public final fun anyOf (Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$AnyScript;
+	public final fun invalidBefore (J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidBefore;
+	public final fun invalidBefore (Ljava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidBefore;
+	public final synthetic fun invalidBefore-VKZWuLQ (J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidBefore;
+	public final fun invalidHereafter (J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidHereafter;
+	public final fun invalidHereafter (Ljava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidHereafter;
+	public final synthetic fun invalidHereafter-VKZWuLQ (J)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$InvalidHereafter;
+	public final fun nOfK (ILkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$NOfK;
+	public final fun nOfK (JLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$NOfK;
+	public final fun requireGuard (Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoCredential;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$RequireGuard;
+	public final fun requireKeyGuard (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$RequireGuard;
+	public final fun requireScriptGuard (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$RequireGuard;
+	public final fun sig (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$PubKey;
+	public final fun sig ([B)Ltechnology/westberg/kotlinx/cbor/cardano/ledger/CardanoNativeScript$PubKey;
 }
 
 public final class technology/westberg/kotlinx/cbor/cardano/dsl/PlutusDataDslKt {
@@ -214,51 +221,53 @@ public final class technology/westberg/kotlinx/cbor/cardano/dsl/PlutusDataDslKt 
 	public static final fun plutusData (Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData;
 }
 
-public class technology/westberg/kotlinx/cbor/cardano/dsl/PlutusDataScope {
-	public fun bytes (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Bytes;
-	public fun bytes ([B)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Bytes;
+public final class technology/westberg/kotlinx/cbor/cardano/dsl/PlutusDataScope {
+	public final fun bytes (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Bytes;
+	public final fun bytes ([B)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Bytes;
 	public final fun constr (J)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
-	public fun constr (JLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
+	public final fun constr (JLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
 	public final fun constr (Ljava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
-	public fun constr (Ljava/math/BigInteger;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
+	public final fun constr (Ljava/math/BigInteger;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
 	public static synthetic fun constr$default (Ltechnology/westberg/kotlinx/cbor/cardano/dsl/PlutusDataScope;JLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
 	public static synthetic fun constr$default (Ltechnology/westberg/kotlinx/cbor/cardano/dsl/PlutusDataScope;Ljava/math/BigInteger;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
-	public synthetic fun constr-4PLdz1A (JLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
+	public final synthetic fun constr-4PLdz1A (JLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
 	public static synthetic fun constr-4PLdz1A$default (Ltechnology/westberg/kotlinx/cbor/cardano/dsl/PlutusDataScope;JLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
-	public fun hexBytes (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Bytes;
-	public fun int (I)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Int;
-	public fun int (J)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Int;
-	public fun int (Ljava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Int;
-	public fun list (Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$List;
-	public fun map (Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Map;
+	public final fun hexBytes (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Bytes;
+	public final fun int (I)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Int;
+	public final fun int (J)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Int;
+	public final fun int (Ljava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Int;
+	public final fun list (Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$List;
+	public final fun map (Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Map;
 }
 
-public final class technology/westberg/kotlinx/cbor/cardano/dsl/PlutusListBuilder : technology/westberg/kotlinx/cbor/cardano/dsl/PlutusDataScope {
-	public final fun add (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData;
+public final class technology/westberg/kotlinx/cbor/cardano/dsl/PlutusListBuilder {
+	public final fun add (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData;)V
 	public final fun addAll (Ljava/lang/Iterable;)V
-	public fun bytes (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Bytes;
-	public fun bytes ([B)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Bytes;
-	public fun constr (JLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
-	public fun constr (Ljava/math/BigInteger;Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
-	public synthetic fun constr-4PLdz1A (JLkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Constr;
-	public fun hexBytes (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Bytes;
-	public fun int (I)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Int;
-	public fun int (J)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Int;
-	public fun int (Ljava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Int;
-	public fun list (Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$List;
-	public fun map (Lkotlin/jvm/functions/Function1;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Map;
-	public final fun unaryPlus (I)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Int;
-	public final fun unaryPlus (J)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Int;
-	public final fun unaryPlus (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Bytes;
-	public final fun unaryPlus (Ljava/math/BigInteger;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Int;
-	public final fun unaryPlus (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData;)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData;
-	public final fun unaryPlus ([B)Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData$Bytes;
+	public final fun bytes (Ljava/lang/String;)V
+	public final fun bytes ([B)V
+	public final fun constr (J)V
+	public final fun constr (JLkotlin/jvm/functions/Function1;)V
+	public final fun constr (Ljava/math/BigInteger;)V
+	public final fun constr (Ljava/math/BigInteger;Lkotlin/jvm/functions/Function1;)V
+	public static synthetic fun constr$default (Ltechnology/westberg/kotlinx/cbor/cardano/dsl/PlutusListBuilder;JLkotlin/jvm/functions/Function1;ILjava/lang/Object;)V
+	public static synthetic fun constr$default (Ltechnology/westberg/kotlinx/cbor/cardano/dsl/PlutusListBuilder;Ljava/math/BigInteger;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)V
+	public final synthetic fun constr-4PLdz1A (JLkotlin/jvm/functions/Function1;)V
+	public static synthetic fun constr-4PLdz1A$default (Ltechnology/westberg/kotlinx/cbor/cardano/dsl/PlutusListBuilder;JLkotlin/jvm/functions/Function1;ILjava/lang/Object;)V
+	public final fun hexBytes (Ljava/lang/String;)V
+	public final fun int (I)V
+	public final fun int (J)V
+	public final fun int (Ljava/math/BigInteger;)V
+	public final fun list (Lkotlin/jvm/functions/Function1;)V
+	public final fun map (Lkotlin/jvm/functions/Function1;)V
 }
 
-public final class technology/westberg/kotlinx/cbor/cardano/dsl/PlutusMapBuilder : technology/westberg/kotlinx/cbor/cardano/dsl/PlutusDataScope {
+public final class technology/westberg/kotlinx/cbor/cardano/dsl/PlutusMapBuilder {
+	public final fun entry (Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)V
+	public final fun entry (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData;Lkotlin/jvm/functions/Function1;)V
+	public final fun entry (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData;Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData;)V
 	public final fun put (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData;Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData;)V
 	public final fun putAll (Ljava/lang/Iterable;)V
-	public final fun to (Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData;Ltechnology/westberg/kotlinx/cbor/cardano/PlutusData;)V
+	public final synthetic fun to (Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Void;
 }
 
 public final class technology/westberg/kotlinx/cbor/cardano/dsl/RequiredTopLevelGuardsBuilder {

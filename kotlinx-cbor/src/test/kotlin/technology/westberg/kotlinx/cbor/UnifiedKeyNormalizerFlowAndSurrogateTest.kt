@@ -493,4 +493,60 @@ class UnifiedKeyNormalizerFlowAndSurrogateTest {
                 assertFailsWith<CborException> { encodeSuspendWithGenerator(flowBadSuspend, cfg) }
             }
         }
+
+    @Test
+    fun `CanonicalMapBuilder reuse across build and put preserves immutable prior snapshots and accurate hash lookups`() {
+        for (order in listOf(CanonicalSortOrder.CORE_DETERMINISTIC, CanonicalSortOrder.LENGTH_FIRST)) {
+            val builder = CanonicalMapBuilder(order)
+            // Insert 6 unsorted entries to trigger the hash-table path (threshold >= 5)
+            builder.put(CborTextString("f"), CborInteger(6L))
+            builder.put(CborTextString("b"), CborInteger(2L))
+            builder.put(CborTextString("e"), CborInteger(5L))
+            builder.put(CborTextString("a"), CborInteger(1L))
+            builder.put(CborTextString("d"), CborInteger(4L))
+            builder.put(CborTextString("c"), CborInteger(3L))
+
+            val snapshot1 = builder.build()
+            assertEquals(6, snapshot1.size)
+            assertEquals(
+                listOf("a", "b", "c", "d", "e", "f").map(::CborTextString),
+                snapshot1.keys.toList(),
+            )
+            assertEquals(CborInteger(1L), snapshot1[CborTextString("a")])
+            assertEquals(CborInteger(6L), snapshot1[CborTextString("f")])
+
+            // Mutate builder after first build(): overwrite an existing key and add unsorted new keys
+            builder.put(CborTextString("a"), CborInteger(100L))
+            builder.put(CborTextString("z"), CborInteger(26L))
+            builder.put(CborTextString("aa"), CborInteger(99L))
+            builder.put(CborTextString("c"), CborInteger(300L))
+
+            val snapshot2 = builder.build()
+
+            // Prior snapshot must remain completely immutable and unaffected
+            assertEquals(6, snapshot1.size)
+            assertEquals(CborInteger(1L), snapshot1[CborTextString("a")])
+            assertEquals(CborInteger(3L), snapshot1[CborTextString("c")])
+            assertEquals(null, snapshot1[CborTextString("z")])
+            assertEquals(null, snapshot1[CborTextString("aa")])
+
+            // Second snapshot must reflect updates and remain accurately searchable
+            assertEquals(8, snapshot2.size)
+            assertEquals(CborInteger(100L), snapshot2[CborTextString("a")])
+            assertEquals(CborInteger(2L), snapshot2[CborTextString("b")])
+            assertEquals(CborInteger(300L), snapshot2[CborTextString("c")])
+            assertEquals(CborInteger(26L), snapshot2[CborTextString("z")])
+            assertEquals(CborInteger(99L), snapshot2[CborTextString("aa")])
+
+            // Third build() without intervening writes returns another independent equal snapshot
+            val snapshot3 = builder.build()
+            assertEquals(snapshot2, snapshot3)
+            builder.put(CborTextString("m"), CborInteger(13L))
+            val snapshot4 = builder.build()
+            assertEquals(8, snapshot3.size)
+            assertEquals(null, snapshot3[CborTextString("m")])
+            assertEquals(9, snapshot4.size)
+            assertEquals(CborInteger(13L), snapshot4[CborTextString("m")])
+        }
+    }
 }

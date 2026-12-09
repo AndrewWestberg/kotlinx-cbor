@@ -246,15 +246,15 @@ class DslPublishingAndConsumerTest {
 
             fun main() {
                 val built = cborMap {
-                    "name" to "kotlinx-cbor-dsl"
-                    "items" to array {
-                        +"one"
-                        +2u
-                        +hex("cafe")
+                    put("name", "kotlinx-cbor-dsl")
+                    putArray("items") {
+                        text("one")
+                        uint(2u)
+                        item(hex("cafe"))
                     }
-                    "meta" to map {
-                        "ok" to true
-                        "empty" to null
+                    putMap("meta") {
+                        put("ok", true)
+                        putNull("empty")
                     }
                 }
                 val bytes = built.encodeToByteArray()
@@ -263,7 +263,7 @@ class DslPublishingAndConsumerTest {
 
                 val streamed = cborBytes {
                     map {
-                        "name" to "kotlinx-cbor-dsl"
+                        put("name", "kotlinx-cbor-dsl")
                     }
                 }
                 check((Cbor.DEFAULT.decodeFull(streamed) as CborMap).getString("name") == "kotlinx-cbor-dsl")
@@ -301,38 +301,68 @@ class DslPublishingAndConsumerTest {
             )
         assertEquals(0, ktRunExit, "DslKotlinConsumerKt execution failed:\n$ktRunOut")
 
-        // Verify @CborDsl prevents outer CborMapBuilder leak inside nested array { ... }
-        val leakSource = tempDir.resolve("DslScopeLeak.kt")
-        Files.writeString(
-            leakSource,
-            """
-            import technology.westberg.kotlinx.cbor.dsl.cborMap
+        // Negative compile checks (without -Werror) verifying receiver isolation and compile-time rejection of removed traps
+        val invalidSnippets =
+            listOf(
+                "DslScopeLeak.kt" to
+                    """
+                    import technology.westberg.kotlinx.cbor.dsl.cborMap
 
-            fun invalidLeak() = cborMap {
-                putArray("items") {
-                    put("outerMapMutationInsideArray", 1)
-                }
-            }
-            """.trimIndent(),
-        )
-        val leakClasses = tempDir.resolve("leak-classes").also { Files.createDirectories(it) }
-        val (leakExit, _) =
-            runProcess(
-                listOf(
-                    javaExecutable("java"),
-                    "-cp",
-                    kotlinCompilerClasspath,
-                    "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
-                    "-jvm-target",
-                    "21",
-                    "-no-stdlib",
-                    "-cp",
-                    compileClasspath,
-                    "-d",
-                    leakClasses.toString(),
-                    leakSource.toString(),
-                ),
+                    fun invalidLeak() = cborMap {
+                        putArray("items") {
+                            put("outerMapMutationInsideArray", 1)
+                        }
+                    }
+                    """.trimIndent(),
+                "CborMapStrayTo.kt" to
+                    """
+                    import technology.westberg.kotlinx.cbor.dsl.cborMap
+
+                    fun invalidMapTo() = cborMap {
+                        "a" to 1
+                    }
+                    """.trimIndent(),
+                "StreamMapStrayTo.kt" to
+                    """
+                    import technology.westberg.kotlinx.cbor.dsl.cborBytes
+
+                    fun invalidStreamMapTo() = cborBytes {
+                        map {
+                            "a" to 1
+                        }
+                    }
+                    """.trimIndent(),
+                "CborArrayUnaryPlus.kt" to
+                    """
+                    import technology.westberg.kotlinx.cbor.dsl.cborArray
+
+                    fun invalidUnaryPlus() = cborArray {
+                        +"one"
+                    }
+                    """.trimIndent(),
             )
-        assertNotEquals(0, leakExit, "Expected @CborDsl receiver leak to fail compilation")
+        for ((fileName, code) in invalidSnippets) {
+            val badSource = tempDir.resolve(fileName)
+            Files.writeString(badSource, code)
+            val badClasses = tempDir.resolve("bad-$fileName").also { Files.createDirectories(it) }
+            val (badExit, _) =
+                runProcess(
+                    listOf(
+                        javaExecutable("java"),
+                        "-cp",
+                        kotlinCompilerClasspath,
+                        "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
+                        "-jvm-target",
+                        "21",
+                        "-no-stdlib",
+                        "-cp",
+                        compileClasspath,
+                        "-d",
+                        badClasses.toString(),
+                        badSource.toString(),
+                    ),
+                )
+            assertNotEquals(0, badExit, "Expected $fileName to fail compilation without -Werror")
+        }
     }
 }

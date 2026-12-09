@@ -4,4 +4,4 @@ Idiomatic Kotlin DSLs for constructing and serializing Cardano CBOR models—inc
 
 # Package technology.westberg.kotlinx.cbor.cardano.dsl
 
-Scoped `@CardanoCborDsl` builders (`plutusData`, `nativeScript`, `cardanoTxBody`) and era-aware wrapper helpers (`keepRaw`, `cborSet`, `unitInterval`, `nonNegativeInterval`, `positiveInterval`, and `encodeToByteArray`).
+Scoped `@CborDsl` builders (`plutusData`, `nativeScript`, `cardanoTxBody`) and era-aware wrapper helpers (`keepRaw`, `cborSet`, `unitInterval`, `nonNegativeInterval`, `positiveInterval`, and `encodeToByteArray`).

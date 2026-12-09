@@ -10,7 +10,7 @@ A high-performance, RFC 8949-compliant CBOR streaming and buffer codec for Kotli
 - **Zero-Copy & Streaming**: Bounded pull parser (`CborParser`), streaming encoder (`CborGenerator`), bounded byte pipe (`CborBytePipe`), coroutine-native `CborChannel`, selective subtree materialization, and wire-lossless slice retention (`Cbor.rawBytesOrNull`, `KeepRaw<T>`).
 - **Two-Way Diagnostic Notation (EDN)**: Human-readable inspection, debugging, and fixture authoring via `CborDiagnosticNotation` (`cbor -> diag` and `diag -> cbor`).
 - **First-Class Java 21 API**: Strict Kotlin Explicit API mode, ABI compatibility tracking, checked `CborException` (`IOException`), `@JvmStatic` / `@JvmOverloads` factories, and automated `javac --release 21` consumer verification without requiring `--enable-preview`.
-- **Opt-In Cardano Modules**: Era presets (`BYRON` through `DIJKSTRA`), `PlutusData` (with 64-byte chunking and detailed Plutus JSON), `KeepRaw<T>`, `CborSet` (Tag 258), `CborOrderedMap`, rational intervals (Tag 30), multi-era/Dijkstra ledger models, and `@CardanoCborDsl` builders.
+- **Opt-In Cardano Modules**: Era presets (`BYRON` through `DIJKSTRA`), `PlutusData` (with 64-byte chunking and detailed Plutus JSON), `KeepRaw<T>`, `CborSet` (Tag 258), `CborOrderedMap`, rational intervals (Tag 30), multi-era/Dijkstra ledger models, and `@CborDsl` Cardano builders.
 
 ## Modules
 
@@ -100,7 +100,11 @@ import technology.westberg.kotlinx.cbor.Cbor
 import technology.westberg.kotlinx.cbor.dsl.cborEmbedded
 import technology.westberg.kotlinx.cbor.dsl.cborMap
 import technology.westberg.kotlinx.cbor.dsl.cborTagged
+import technology.westberg.kotlinx.cbor.dsl.dateTime
 import technology.westberg.kotlinx.cbor.dsl.encodeToByteArray
+import technology.westberg.kotlinx.cbor.dsl.hex
+import technology.westberg.kotlinx.cbor.dsl.rational
+import technology.westberg.kotlinx.cbor.dsl.uri
 import technology.westberg.kotlinx.cbor.model.CborMap
 import technology.westberg.kotlinx.cbor.model.CborTag
 import technology.westberg.kotlinx.cbor.model.CborTags
@@ -109,17 +113,16 @@ import java.time.Instant
 fun main() {
     val item =
         cborMap {
-            "name" to "kotlinx-cbor"
-            "version" to 2
-            "created" to dateTime(Instant.parse("2026-01-01T00:00:00Z"))
-            "homepage" to uri("https://github.com/AndrewWestberg/kotlinx-cbor")
-            "ratio" to rational(1L, 3L)
-            "payload" to hex("deadbeef")
-            "tags" to
-                array {
-                    +"rfc8949"
-                    +"streaming"
-                }
+            put("name", "kotlinx-cbor")
+            put("version", 2)
+            put("created", dateTime(Instant.parse("2026-01-01T00:00:00Z")))
+            put("homepage", uri("https://github.com/AndrewWestberg/kotlinx-cbor"))
+            put("ratio", rational(1L, 3L))
+            put("payload", hex("deadbeef"))
+            putArray("tags") {
+                text("rfc8949")
+                text("streaming")
+            }
         }
 
     val selfDescribed =

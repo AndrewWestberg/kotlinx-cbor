@@ -304,39 +304,95 @@ class CardanoDslPublishingAndConsumerTest {
             )
         assertEquals(0, ktRunExit, "CardanoDslKotlinConsumerKt execution failed:\n$ktRunOut")
 
-        // Verify @CardanoCborDsl prevents outer CardanoTxBodyBuilder leak inside output { ... }
-        val leakSource = tempDir.resolve("CardanoDslScopeLeak.kt")
-        Files.writeString(
-            leakSource,
-            """
-            import technology.westberg.kotlinx.cbor.cardano.dsl.cardanoTxBody
+        // Negative compile checks (without -Werror) verifying unified @CborDsl receiver isolation and stray-to rejection
+        val invalidSnippets =
+            listOf(
+                "CardanoDslScopeLeak.kt" to
+                    """
+                    import technology.westberg.kotlinx.cbor.cardano.dsl.cardanoTxBody
 
-            fun invalidLeak() = cardanoTxBody {
-                inputs { input("11".repeat(32), 0u) }
-                output("00" + "aa".repeat(56), 2_000_000uL) {
-                    fee(999_999uL)
-                }
-            }
-            """.trimIndent(),
-        )
-        val leakClasses = tempDir.resolve("leak-classes").also { Files.createDirectories(it) }
-        val (leakExit, _) =
-            runProcess(
-                listOf(
-                    javaExecutable("java"),
-                    "-cp",
-                    kotlinCompilerClasspath,
-                    "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
-                    "-jvm-target",
-                    "21",
-                    "-no-stdlib",
-                    "-cp",
-                    fullCompileClasspath,
-                    "-d",
-                    leakClasses.toString(),
-                    leakSource.toString(),
-                ),
+                    fun invalidLeak() = cardanoTxBody {
+                        inputs { input("11".repeat(32), 0u) }
+                        output("00" + "aa".repeat(56), 2_000_000uL) {
+                            fee(999_999uL)
+                        }
+                    }
+                    """.trimIndent(),
+                "CrossDslCborMapInsideTxBody.kt" to
+                    """
+                    import technology.westberg.kotlinx.cbor.cardano.dsl.cardanoTxBody
+                    import technology.westberg.kotlinx.cbor.dsl.cborMap
+
+                    fun invalidCrossLeak() = cardanoTxBody {
+                        inputs { input("11".repeat(32), 0u) }
+                        rawField(
+                            15L,
+                            cborMap {
+                                fee(999_999uL)
+                            },
+                        )
+                    }
+                    """.trimIndent(),
+                "CborSetInsideTxBodyLeak.kt" to
+                    """
+                    import technology.westberg.kotlinx.cbor.cardano.dsl.cardanoTxBody
+                    import technology.westberg.kotlinx.cbor.cardano.dsl.cborSet
+
+                    fun invalidSetLeak() = cardanoTxBody {
+                        inputs { input("11".repeat(32), 0u) }
+                        cborSet<Int> {
+                            fee(999_999uL)
+                        }
+                    }
+                    """.trimIndent(),
+                "ScriptRefInsideOutputLeak.kt" to
+                    """
+                    import technology.westberg.kotlinx.cbor.cardano.dsl.cardanoTxBody
+                    import technology.westberg.kotlinx.cbor.model.CborInteger
+
+                    fun invalidScriptRefLeak() = cardanoTxBody {
+                        inputs { input("11".repeat(32), 0u) }
+                        output("00" + "aa".repeat(56), 2_000_000uL) {
+                            scriptRef {
+                                datumHash("dd".repeat(32))
+                                CborInteger(0L)
+                            }
+                        }
+                    }
+                    """.trimIndent(),
+                "PlutusMapStrayTo.kt" to
+                    """
+                    import technology.westberg.kotlinx.cbor.cardano.dsl.plutusData
+
+                    fun invalidPlutusMapTo() = plutusData {
+                        map {
+                            "k" to 1
+                        }
+                    }
+                    """.trimIndent(),
             )
-        assertNotEquals(0, leakExit, "Expected @CardanoCborDsl receiver leak to fail compilation")
+        for ((fileName, code) in invalidSnippets) {
+            val badSource = tempDir.resolve(fileName)
+            Files.writeString(badSource, code)
+            val badClasses = tempDir.resolve("bad-$fileName").also { Files.createDirectories(it) }
+            val (badExit, _) =
+                runProcess(
+                    listOf(
+                        javaExecutable("java"),
+                        "-cp",
+                        kotlinCompilerClasspath,
+                        "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
+                        "-jvm-target",
+                        "21",
+                        "-no-stdlib",
+                        "-cp",
+                        fullCompileClasspath,
+                        "-d",
+                        badClasses.toString(),
+                        badSource.toString(),
+                    ),
+                )
+            assertNotEquals(0, badExit, "Expected $fileName to fail compilation without -Werror")
+        }
     }
 }

@@ -358,7 +358,7 @@ class CanonicalMapNormalizationAndZeroKeyTest {
         }
         assertFailsWith<CborException> {
             cborMap {
-                putAll(listOf(basicOne to CborInteger(1), bignumOne to CborInteger(2)))
+                putAll(listOf(Pair(basicOne, CborInteger(1)), Pair(bignumOne, CborInteger(2))))
             }
         }
 
