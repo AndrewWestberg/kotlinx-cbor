@@ -1,6 +1,6 @@
 # `:kotlinx-cbor-cardano-dsl`
 
-Idiomatic `@CardanoCborDsl` builders for `PlutusData`, multi-era and Dijkstra native scripts, transaction bodies (`cardanoTxBody`), and Cardano wrapper types, built on [`:kotlinx-cbor-cardano`](../kotlinx-cbor-cardano/README.md) and [`:kotlinx-cbor-dsl`](../kotlinx-cbor-dsl/README.md).
+Idiomatic `@CborDsl` builders for `PlutusData`, multi-era and Dijkstra native scripts, transaction bodies (`cardanoTxBody`), and Cardano wrapper types, built on [`:kotlinx-cbor-cardano`](../kotlinx-cbor-cardano/README.md) and [`:kotlinx-cbor-dsl`](../kotlinx-cbor-dsl/README.md).
 
 `:kotlinx-cbor-cardano-dsl` re-exports both `:kotlinx-cbor-cardano` and `:kotlinx-cbor-dsl` (and therefore `:kotlinx-cbor`) as `api` dependencies.
 
@@ -43,7 +43,7 @@ dependencies {
 
 | Package | Summary |
 | --- | --- |
-| `technology.westberg.kotlinx.cbor.cardano.dsl` | `@CardanoCborDsl`-scoped builders (`plutusData`, `nativeScript`, `cardanoTxBody`), wrapper helpers (`keepRaw`, `cborSet`, `unitInterval`, `nonNegativeInterval`, `positiveInterval`), and `PlutusData` / `CardanoTxBody` conversion and encoding extensions. |
+| `technology.westberg.kotlinx.cbor.cardano.dsl` | `@CborDsl`-scoped builders (`plutusData`, `nativeScript`, `cardanoTxBody`), wrapper helpers (`keepRaw`, `cborSet`, `unitInterval`, `nonNegativeInterval`, `positiveInterval`), and `PlutusData` / `CardanoTxBody` conversion and encoding extensions. |
 
 ## Usage Examples
 
@@ -99,10 +99,10 @@ fun main() {
         }
     val txBytes =
         cborArray {
-            +txBody.toDataItem()
-            +map {}
-            +true
-            +nullValue
+            item(txBody.toDataItem())
+            map {}
+            bool(true)
+            nullValue()
         }.let(Cbor.DEFAULT::encodeToByteArray)
 
     val decodedTx = CardanoTransactionReader.decode(txBytes, CardanoEra.CONWAY)

@@ -3,25 +3,27 @@ package technology.westberg.kotlinx.cbor.cardano.dsl
 import technology.westberg.kotlinx.cbor.CborException
 import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoCredential
 import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoNativeScript
+import technology.westberg.kotlinx.cbor.dsl.CborDsl
 import java.math.BigInteger
 
 /**
- * Builds a [CardanoNativeScript] AST inside a scoped [NativeScriptScope] block.
+ * Builds a [CardanoNativeScript] AST inside a pure `@CborDsl`-scoped [NativeScriptScope] block.
  *
  * Supports Allegra through Conway native script variants (`0..5`) as well as Dijkstra's
  * `script_require_guard` (`(6, credential)`).
  *
- * @param block Scoped builder lambda returning the root [CardanoNativeScript].
+ * @param block Pure value factory lambda returning the root [CardanoNativeScript].
  * @return Constructed [CardanoNativeScript].
  */
 public fun nativeScript(block: NativeScriptScope.() -> CardanoNativeScript): CardanoNativeScript =
     NativeScriptScope.INSTANCE.block()
 
 /**
- * `@CardanoCborDsl` scope providing factory functions for all [CardanoNativeScript] variants.
+ * Pure `@CborDsl` value factory scope for constructing standalone [CardanoNativeScript] variants
+ * without mutating any enclosing script list builder.
  */
-@CardanoCborDsl
-public open class NativeScriptScope internal constructor() {
+@CborDsl
+public class NativeScriptScope internal constructor() {
     /**
      * Creates a `script_pubkey = (0, addr_keyhash)` native script from a 28-byte verification key hash.
      *
@@ -30,7 +32,7 @@ public open class NativeScriptScope internal constructor() {
      * @throws CborException If `keyHash.size != 28`.
      */
     @Throws(CborException::class)
-    public open fun sig(keyHash: ByteArray): CardanoNativeScript.PubKey = CardanoNativeScript.PubKey(keyHash)
+    public fun sig(keyHash: ByteArray): CardanoNativeScript.PubKey = CardanoNativeScript.PubKey(keyHash)
 
     /**
      * Creates a `script_pubkey = (0, addr_keyhash)` native script from a 56-character hexadecimal key hash.
@@ -42,7 +44,7 @@ public open class NativeScriptScope internal constructor() {
      */
     @OptIn(ExperimentalStdlibApi::class)
     @Throws(CborException::class)
-    public open fun sig(keyHashHex: String): CardanoNativeScript.PubKey =
+    public fun sig(keyHashHex: String): CardanoNativeScript.PubKey =
         CardanoNativeScript.PubKey(keyHashHex.hexToByteArray())
 
     /**
@@ -51,7 +53,7 @@ public open class NativeScriptScope internal constructor() {
      * @param block Scoped list builder lambda populating child scripts.
      * @return [CardanoNativeScript.All] requiring all child scripts to succeed.
      */
-    public open fun allOf(block: NativeScriptListBuilder.() -> Unit): CardanoNativeScript.All {
+    public fun allOf(block: NativeScriptListBuilder.() -> Unit): CardanoNativeScript.All {
         val builder = NativeScriptListBuilder()
         builder.block()
         return CardanoNativeScript.All(builder.build())
@@ -63,7 +65,7 @@ public open class NativeScriptScope internal constructor() {
      * @param block Scoped list builder lambda populating child scripts.
      * @return [CardanoNativeScript.AnyScript] requiring at least one child script to succeed.
      */
-    public open fun anyOf(block: NativeScriptListBuilder.() -> Unit): CardanoNativeScript.AnyScript {
+    public fun anyOf(block: NativeScriptListBuilder.() -> Unit): CardanoNativeScript.AnyScript {
         val builder = NativeScriptListBuilder()
         builder.block()
         return CardanoNativeScript.AnyScript(builder.build())
@@ -76,7 +78,7 @@ public open class NativeScriptScope internal constructor() {
      * @param block Scoped list builder lambda populating candidate child scripts.
      * @return [CardanoNativeScript.NOfK] threshold script.
      */
-    public open fun nOfK(
+    public fun nOfK(
         required: Int,
         block: NativeScriptListBuilder.() -> Unit,
     ): CardanoNativeScript.NOfK = nOfK(required.toLong(), block)
@@ -88,7 +90,7 @@ public open class NativeScriptScope internal constructor() {
      * @param block Scoped list builder lambda populating candidate child scripts.
      * @return [CardanoNativeScript.NOfK] threshold script.
      */
-    public open fun nOfK(
+    public fun nOfK(
         required: Long,
         block: NativeScriptListBuilder.() -> Unit,
     ): CardanoNativeScript.NOfK {
@@ -105,7 +107,7 @@ public open class NativeScriptScope internal constructor() {
      * @throws CborException If [slot] is negative or exceeds `2^64 - 1`.
      */
     @Throws(CborException::class)
-    public open fun invalidBefore(slot: BigInteger): CardanoNativeScript.InvalidBefore = CardanoNativeScript.InvalidBefore(slot)
+    public fun invalidBefore(slot: BigInteger): CardanoNativeScript.InvalidBefore = CardanoNativeScript.InvalidBefore(slot)
 
     /**
      * Creates a `script_invalid_before = (4, slot)` timelock lower bound from an unsigned 64-bit [slot].
@@ -114,7 +116,7 @@ public open class NativeScriptScope internal constructor() {
      * @return [CardanoNativeScript.InvalidBefore] timelock script.
      */
     @JvmSynthetic
-    public open fun invalidBefore(slot: ULong): CardanoNativeScript.InvalidBefore = CardanoNativeScript.InvalidBefore(slot)
+    public fun invalidBefore(slot: ULong): CardanoNativeScript.InvalidBefore = CardanoNativeScript.InvalidBefore(slot)
 
     /**
      * Creates a `script_invalid_before = (4, slot)` timelock lower bound from raw 64-bit [slot] bits.
@@ -122,7 +124,7 @@ public open class NativeScriptScope internal constructor() {
      * @param slot Non-negative (or raw unsigned 64-bit) lower slot bound.
      * @return [CardanoNativeScript.InvalidBefore] timelock script.
      */
-    public open fun invalidBefore(slot: Long): CardanoNativeScript.InvalidBefore = CardanoNativeScript.InvalidBefore(slot)
+    public fun invalidBefore(slot: Long): CardanoNativeScript.InvalidBefore = CardanoNativeScript.InvalidBefore(slot)
 
     /**
      * Creates a `script_invalid_hereafter = (5, slot)` timelock upper bound from a validated unsigned 64-bit [slot] (`0..2^64 - 1`).
@@ -132,7 +134,7 @@ public open class NativeScriptScope internal constructor() {
      * @throws CborException If [slot] is negative or exceeds `2^64 - 1`.
      */
     @Throws(CborException::class)
-    public open fun invalidHereafter(slot: BigInteger): CardanoNativeScript.InvalidHereafter =
+    public fun invalidHereafter(slot: BigInteger): CardanoNativeScript.InvalidHereafter =
         CardanoNativeScript.InvalidHereafter(slot)
 
     /**
@@ -142,7 +144,7 @@ public open class NativeScriptScope internal constructor() {
      * @return [CardanoNativeScript.InvalidHereafter] timelock script.
      */
     @JvmSynthetic
-    public open fun invalidHereafter(slot: ULong): CardanoNativeScript.InvalidHereafter =
+    public fun invalidHereafter(slot: ULong): CardanoNativeScript.InvalidHereafter =
         CardanoNativeScript.InvalidHereafter(slot)
 
     /**
@@ -151,7 +153,7 @@ public open class NativeScriptScope internal constructor() {
      * @param slot Non-negative (or raw unsigned 64-bit) upper slot bound.
      * @return [CardanoNativeScript.InvalidHereafter] timelock script.
      */
-    public open fun invalidHereafter(slot: Long): CardanoNativeScript.InvalidHereafter =
+    public fun invalidHereafter(slot: Long): CardanoNativeScript.InvalidHereafter =
         CardanoNativeScript.InvalidHereafter(slot)
 
     /**
@@ -160,7 +162,7 @@ public open class NativeScriptScope internal constructor() {
      * @param credential Required guard [CardanoCredential] (`KeyHash` or `ScriptHash`).
      * @return [CardanoNativeScript.RequireGuard] script node.
      */
-    public open fun requireGuard(credential: CardanoCredential): CardanoNativeScript.RequireGuard =
+    public fun requireGuard(credential: CardanoCredential): CardanoNativeScript.RequireGuard =
         CardanoNativeScript.RequireGuard(credential)
 
     /**
@@ -173,7 +175,7 @@ public open class NativeScriptScope internal constructor() {
      */
     @OptIn(ExperimentalStdlibApi::class)
     @Throws(CborException::class)
-    public open fun requireKeyGuard(keyHashHex: String): CardanoNativeScript.RequireGuard =
+    public fun requireKeyGuard(keyHashHex: String): CardanoNativeScript.RequireGuard =
         requireGuard(CardanoCredential.KeyHash(keyHashHex.hexToByteArray()))
 
     /**
@@ -186,7 +188,7 @@ public open class NativeScriptScope internal constructor() {
      */
     @OptIn(ExperimentalStdlibApi::class)
     @Throws(CborException::class)
-    public open fun requireScriptGuard(scriptHashHex: String): CardanoNativeScript.RequireGuard =
+    public fun requireScriptGuard(scriptHashHex: String): CardanoNativeScript.RequireGuard =
         requireGuard(CardanoCredential.ScriptHash(scriptHashHex.hexToByteArray()))
 
     internal companion object {
@@ -195,22 +197,15 @@ public open class NativeScriptScope internal constructor() {
 }
 
 /**
- * `@CardanoCborDsl` child-list builder for [NativeScriptScope.allOf], [NativeScriptScope.anyOf], and [NativeScriptScope.nOfK].
+ * Imperative `@CborDsl` child-list builder for [NativeScriptScope.allOf], [NativeScriptScope.anyOf], and [NativeScriptScope.nOfK].
  *
- * Calling [sig], [allOf], [anyOf], [nOfK], [invalidBefore], [invalidHereafter], or [requireGuard] inside this scope
- * automatically appends the created [CardanoNativeScript] to the enclosing script list and returns it. Pre-built
- * [CardanoNativeScript] instances can also be appended via [add] or unary `+`.
+ * Every method returns [Unit] and appends directly to this script list (`sig`, `allOf`, `anyOf`, `nOfK`,
+ * `invalidBefore`, `invalidHereafter`, `requireGuard`, `requireKeyGuard`, `requireScriptGuard`, `add`, `addAll`).
+ * To construct reusable standalone scripts without mutating this list, use top-level [nativeScript].
  */
-@CardanoCborDsl
-public class NativeScriptListBuilder internal constructor() : NativeScriptScope() {
+@CborDsl
+public class NativeScriptListBuilder internal constructor() {
     private val scripts: ArrayList<CardanoNativeScript> = ArrayList()
-    private var lastConstructed: CardanoNativeScript? = null
-
-    private fun <T : CardanoNativeScript> record(script: T): T {
-        scripts.add(script)
-        lastConstructed = script
-        return script
-    }
 
     /**
      * Appends an existing [script] to this native script list.
@@ -218,64 +213,106 @@ public class NativeScriptListBuilder internal constructor() : NativeScriptScope(
      * @param script Child [CardanoNativeScript] to append.
      */
     public fun add(script: CardanoNativeScript) {
-        lastConstructed = null
         scripts.add(script)
     }
 
     /**
-     * Appends this [CardanoNativeScript] to the enclosing [NativeScriptListBuilder] (avoiding duplicate insertion if invoked on a node just constructed by a builder function in this scope).
+     * Appends all [scripts] to this native script list.
      *
-     * @return This [CardanoNativeScript].
+     * @param scripts Sequence of child [CardanoNativeScript] instances to append.
      */
-    public operator fun CardanoNativeScript.unaryPlus(): CardanoNativeScript {
-        if (this === lastConstructed) {
-            lastConstructed = null
-        } else {
-            scripts.add(this)
-        }
-        return this
+    public fun addAll(scripts: Iterable<CardanoNativeScript>) {
+        this.scripts.addAll(scripts)
     }
 
-    override fun sig(keyHash: ByteArray): CardanoNativeScript.PubKey = record(super.sig(keyHash))
+    /** Appends a `script_pubkey` native script for 28-byte [keyHash]. */
+    @Throws(CborException::class)
+    public fun sig(keyHash: ByteArray) {
+        scripts.add(NativeScriptScope.INSTANCE.sig(keyHash))
+    }
 
-    override fun sig(keyHashHex: String): CardanoNativeScript.PubKey = record(super.sig(keyHashHex))
+    /** Appends a `script_pubkey` native script for 56-character hex [keyHashHex]. */
+    @Throws(CborException::class)
+    public fun sig(keyHashHex: String) {
+        scripts.add(NativeScriptScope.INSTANCE.sig(keyHashHex))
+    }
 
-    override fun allOf(block: NativeScriptListBuilder.() -> Unit): CardanoNativeScript.All = record(super.allOf(block))
+    /** Appends a nested `script_all` conjunction script populated by [block]. */
+    public fun allOf(block: NativeScriptListBuilder.() -> Unit) {
+        scripts.add(NativeScriptScope.INSTANCE.allOf(block))
+    }
 
-    override fun anyOf(block: NativeScriptListBuilder.() -> Unit): CardanoNativeScript.AnyScript = record(super.anyOf(block))
+    /** Appends a nested `script_any` disjunction script populated by [block]. */
+    public fun anyOf(block: NativeScriptListBuilder.() -> Unit) {
+        scripts.add(NativeScriptScope.INSTANCE.anyOf(block))
+    }
 
-    override fun nOfK(
+    /** Appends a nested `script_n_of_k` threshold script requiring at least [required] child scripts. */
+    public fun nOfK(
         required: Int,
         block: NativeScriptListBuilder.() -> Unit,
-    ): CardanoNativeScript.NOfK = record(super.nOfK(required, block))
+    ) {
+        scripts.add(NativeScriptScope.INSTANCE.nOfK(required, block))
+    }
 
-    override fun nOfK(
+    /** Appends a nested `script_n_of_k` threshold script requiring at least [required] child scripts. */
+    public fun nOfK(
         required: Long,
         block: NativeScriptListBuilder.() -> Unit,
-    ): CardanoNativeScript.NOfK = record(super.nOfK(required, block))
+    ) {
+        scripts.add(NativeScriptScope.INSTANCE.nOfK(required, block))
+    }
 
-    override fun invalidBefore(slot: BigInteger): CardanoNativeScript.InvalidBefore = record(super.invalidBefore(slot))
+    /** Appends a `script_invalid_before` timelock lower bound for unsigned 64-bit [slot]. */
+    @Throws(CborException::class)
+    public fun invalidBefore(slot: BigInteger) {
+        scripts.add(NativeScriptScope.INSTANCE.invalidBefore(slot))
+    }
 
+    /** Appends a `script_invalid_before` timelock lower bound for unsigned 64-bit [slot]. */
     @JvmSynthetic
-    override fun invalidBefore(slot: ULong): CardanoNativeScript.InvalidBefore = record(super.invalidBefore(slot))
+    public fun invalidBefore(slot: ULong) {
+        scripts.add(NativeScriptScope.INSTANCE.invalidBefore(slot))
+    }
 
-    override fun invalidBefore(slot: Long): CardanoNativeScript.InvalidBefore = record(super.invalidBefore(slot))
+    /** Appends a `script_invalid_before` timelock lower bound for raw 64-bit [slot] bits. */
+    public fun invalidBefore(slot: Long) {
+        scripts.add(NativeScriptScope.INSTANCE.invalidBefore(slot))
+    }
 
-    override fun invalidHereafter(slot: BigInteger): CardanoNativeScript.InvalidHereafter = record(super.invalidHereafter(slot))
+    /** Appends a `script_invalid_hereafter` timelock upper bound for unsigned 64-bit [slot]. */
+    @Throws(CborException::class)
+    public fun invalidHereafter(slot: BigInteger) {
+        scripts.add(NativeScriptScope.INSTANCE.invalidHereafter(slot))
+    }
 
+    /** Appends a `script_invalid_hereafter` timelock upper bound for unsigned 64-bit [slot]. */
     @JvmSynthetic
-    override fun invalidHereafter(slot: ULong): CardanoNativeScript.InvalidHereafter = record(super.invalidHereafter(slot))
+    public fun invalidHereafter(slot: ULong) {
+        scripts.add(NativeScriptScope.INSTANCE.invalidHereafter(slot))
+    }
 
-    override fun invalidHereafter(slot: Long): CardanoNativeScript.InvalidHereafter = record(super.invalidHereafter(slot))
+    /** Appends a `script_invalid_hereafter` timelock upper bound for raw 64-bit [slot] bits. */
+    public fun invalidHereafter(slot: Long) {
+        scripts.add(NativeScriptScope.INSTANCE.invalidHereafter(slot))
+    }
 
-    override fun requireGuard(credential: CardanoCredential): CardanoNativeScript.RequireGuard =
-        record(super.requireGuard(credential))
+    /** Appends a Dijkstra `script_require_guard` native script requiring [credential]. */
+    public fun requireGuard(credential: CardanoCredential) {
+        scripts.add(NativeScriptScope.INSTANCE.requireGuard(credential))
+    }
 
-    override fun requireKeyGuard(keyHashHex: String): CardanoNativeScript.RequireGuard =
-        record(super.requireKeyGuard(keyHashHex))
+    /** Appends a Dijkstra `script_require_guard` native script requiring key-hash [keyHashHex]. */
+    @Throws(CborException::class)
+    public fun requireKeyGuard(keyHashHex: String) {
+        scripts.add(NativeScriptScope.INSTANCE.requireKeyGuard(keyHashHex))
+    }
 
-    override fun requireScriptGuard(scriptHashHex: String): CardanoNativeScript.RequireGuard =
-        record(super.requireScriptGuard(scriptHashHex))
+    /** Appends a Dijkstra `script_require_guard` native script requiring script-hash [scriptHashHex]. */
+    @Throws(CborException::class)
+    public fun requireScriptGuard(scriptHashHex: String) {
+        scripts.add(NativeScriptScope.INSTANCE.requireScriptGuard(scriptHashHex))
+    }
 
     @JvmSynthetic
     internal fun build(): List<CardanoNativeScript> = scripts

@@ -341,59 +341,49 @@ class CanonicalStructuralComparatorAndBatchTest {
     }
 
     @Test
-    fun `staged CborMapBuilder preserves single put overwrite return values rejects putAll collisions and builds balanced CanonicalMap`() {
-        var firstInsertPrev: CborDataItem? = CborInteger(-1)
-        var negZeroOverwritePrev: CborDataItem? = null
-        var bignumOverwritePrev: CborDataItem? = null
-        var postFailedPutAllPrev: CborDataItem? = null
-
+    fun `staged CborMapBuilder overwrites keys rejects putAll collisions and builds balanced CanonicalMap`() {
         val built =
             cborMap {
-                firstInsertPrev = put(CborFloat(-0.0), "first-zero")
-                negZeroOverwritePrev = put(CborFloat(+0.0), "second-zero")
+                put(CborFloat(-0.0), "first-zero")
+                put(CborFloat(+0.0), "second-zero")
 
-                assertNull(put(CborByteString(byteArrayOf(0, 1), tag = CborTag(2)), 10))
-                bignumOverwritePrev = put(1L, 20)
+                put(CborByteString(byteArrayOf(0, 1), tag = CborTag(2)), 10)
+                put(1L, 20)
 
                 // Scale past small-map threshold so hash table indexing exercises overwrites too
                 for (i in 2..40) {
-                    assertNull(put("key-$i", i))
+                    put("key-$i", i)
                 }
-                assertEquals(CborInteger(25), put("key-25", 250))
+                put("key-25", 250)
 
                 // Colliding batch in putAll(Iterable) is rejected atomically without corrupting staged state
                 assertFailsWith<CborException> {
                     putAll(
                         listOf(
-                            CborTextString("staged-a") to CborInteger(1),
-                            CborFloat(-0.0) to CborInteger(2),
-                            CborFloat(+0.0) to CborInteger(3),
+                            Pair(CborTextString("staged-a"), CborInteger(1)),
+                            Pair(CborFloat(-0.0), CborInteger(2)),
+                            Pair(CborFloat(+0.0), CborInteger(3)),
                         ),
                     )
                 }
                 assertFailsWith<CborException> {
                     putAll(
                         linkedMapOf<CborDataItem, CborDataItem>(
-                            CborInteger(99) to CborInteger(1),
-                            CborByteString(byteArrayOf(99), tag = CborTag(2)) to CborInteger(2),
+                            Pair(CborInteger(99), CborInteger(1)),
+                            Pair(CborByteString(byteArrayOf(99), tag = CborTag(2)), CborInteger(2)),
                         ),
                     )
                 }
 
                 // Earlier staged entry "key-25" == 250 is untouched and non-colliding putAll overwrites cleanly
-                postFailedPutAllPrev = put("key-25", 2500)
+                put("key-25", 2500)
                 putAll(
                     listOf(
-                        CborTextString("key-10") to CborInteger(1000),
-                        CborTextString("batch-only") to CborInteger(777),
+                        Pair(CborTextString("key-10"), CborInteger(1000)),
+                        Pair(CborTextString("batch-only"), CborInteger(777)),
                     ),
                 )
             }
-
-        assertNull(firstInsertPrev)
-        assertEquals(CborTextString("first-zero"), negZeroOverwritePrev)
-        assertEquals(CborInteger(10), bignumOverwritePrev)
-        assertEquals(CborInteger(250), postFailedPutAllPrev)
 
         val backing = built.rawItems as CanonicalMap
         assertEquals(CborTextString("second-zero"), backing[CborFloat(-0.0)])

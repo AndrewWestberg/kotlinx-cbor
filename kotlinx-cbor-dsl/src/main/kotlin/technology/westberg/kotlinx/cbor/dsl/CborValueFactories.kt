@@ -114,6 +114,18 @@ public fun tag(vararg tagNumbers: Long): CborTag {
 }
 
 /**
+ * Evaluates [block] inside a pure `@CborDsl` [CborValueScope] and returns the constructed [CborDataItem].
+ *
+ * Ideal for constructing standalone or reusable CBOR values without mutating any enclosing container builder.
+ *
+ * @param T Concrete [CborDataItem] subtype returned by [block].
+ * @param block Pure value factory lambda returning a [CborDataItem].
+ * @return Constructed [CborDataItem].
+ */
+public fun <T : CborDataItem> cborValue(block: CborValueScope.() -> T): T =
+    CborTaggedBuilder.INSTANCE.block()
+
+/**
  * Evaluates [block] inside a [CborTaggedBuilder] scope and wraps the resulting [CborDataItem] in an outer CBOR tag [tagNumber].
  *
  * Existing inner tags on the item returned by [block] are preserved inside [tagNumber].
@@ -329,28 +341,28 @@ public fun CborDataItem.toDiagnostic(interpretBignums: Boolean = true): String =
     Cbor.formatDiagnostic(this, interpretBignums = interpretBignums)
 
 /**
- * Shared `@CborDsl` value factory scope inherited by [CborMapBuilder], [CborArrayBuilder], and [CborTaggedBuilder].
+ * Pure `@CborDsl` value factory scope used by standalone [cborValue], [cborTagged], and [cborEmbedded] blocks.
  *
- * Exposes nested container builders ([array], [map], [tagged], [embedded]) and scalar/domain value helpers
+ * Exposes nested container factories ([array], [map], [tagged], [embedded]) and scalar/domain value helpers
  * ([nullValue], [undefinedValue], [hex], [base64], [dateTime], [uri], [bignum], [rational], [float16], [float32])
- * directly inside builder lambdas without requiring separate top-level imports.
+ * without mutating any enclosing container builder.
  */
 @CborDsl
 public abstract class CborValueScope internal constructor() {
     /**
-     * CBOR `null` simple value ([CborSimpleValue.NULL]) usable inside builder expressions such as `"key" to nullValue`.
+     * CBOR `null` simple value ([CborSimpleValue.NULL]) usable inside pure value expressions.
      */
     public val nullValue: CborSimpleValue
         get() = CborSimpleValue.NULL
 
     /**
-     * CBOR `undefined` simple value ([CborSimpleValue.UNDEFINED]) usable inside builder expressions such as `"key" to undefinedValue`.
+     * CBOR `undefined` simple value ([CborSimpleValue.UNDEFINED]) usable inside pure value expressions.
      */
     public val undefinedValue: CborSimpleValue
         get() = CborSimpleValue.UNDEFINED
 
     /**
-     * Builds a nested [CborArray] without mutating the receiver container directly (ideal on the right-hand side of `to` or inside [tagged]).
+     * Builds a nested [CborArray] value without mutating any enclosing container.
      *
      * @param tag Optional enclosing [CborTag] chain applied to the nested array.
      * @param chunked Whether to encode the nested array using indefinite-length CBOR framing.

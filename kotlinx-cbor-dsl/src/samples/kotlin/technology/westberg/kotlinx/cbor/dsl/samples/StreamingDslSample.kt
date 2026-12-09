@@ -11,20 +11,19 @@ fun main() {
     val streamedBytes =
         cborBytes(CborEncoderConfig.CORE_DETERMINISTIC) {
             map(2) {
-                "service" to "indexer"
-                "slots" to
-                    array(3) {
-                        int(100L)
-                        int(101L)
-                        int(102L)
-                    }
+                put("service", "indexer")
+                putArray("slots", 3) {
+                    int(100L)
+                    int(101L)
+                    int(102L)
+                }
             }
         }
 
     val buffer = LongByteBuffer.allocate(64L)
     buffer.writeCbor(CborEncoderConfig.CORE_DETERMINISTIC) {
         map(1) {
-            "ok" to true
+            put("ok", true)
         }
     }
 

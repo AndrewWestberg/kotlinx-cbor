@@ -348,7 +348,7 @@ class SealedHierarchyAndTypedBuildersTest {
                         }
                     }
                     putMap("meta") {
-                        add(CborTextString("pairKey") to CborInteger(123))
+                        add(Pair(CborTextString("pairKey"), CborInteger(123)))
                     }
                 }
 

@@ -2,12 +2,13 @@ package technology.westberg.kotlinx.cbor.cardano.dsl
 
 import technology.westberg.kotlinx.cbor.CborException
 import technology.westberg.kotlinx.cbor.cardano.PlutusData
+import technology.westberg.kotlinx.cbor.dsl.CborDsl
 import java.math.BigInteger
 
 /**
- * Builds a [PlutusData] value using a `@CardanoCborDsl`-scoped [PlutusDataScope] block.
+ * Builds a [PlutusData] value using a pure `@CborDsl`-scoped [PlutusDataScope] block.
  *
- * @param block Scoped builder lambda returning the root [PlutusData] node.
+ * @param block Pure value factory lambda returning the root [PlutusData] node.
  * @return Constructed [PlutusData] instance.
  */
 public fun plutusData(block: PlutusDataScope.() -> PlutusData): PlutusData =
@@ -35,10 +36,11 @@ public fun PlutusData.encodeToByteArray(canonical: Boolean = true): ByteArray =
     }
 
 /**
- * `@CardanoCborDsl` factory scope for constructing [PlutusData] nodes (`constr`, `list`, `map`, `int`, `bytes`, `hexBytes`).
+ * Pure `@CborDsl` value factory scope for constructing standalone [PlutusData] nodes
+ * (`constr`, `list`, `map`, `int`, `bytes`, `hexBytes`) without mutating any enclosing builder.
  */
-@CardanoCborDsl
-public open class PlutusDataScope internal constructor() {
+@CborDsl
+public class PlutusDataScope internal constructor() {
     /**
      * Builds a [PlutusData.Constr] node with non-negative 64-bit constructor [alternative] and optional fields populated by [block].
      *
@@ -48,7 +50,7 @@ public open class PlutusDataScope internal constructor() {
      * @throws IllegalArgumentException If [alternative] is negative.
      */
     @JvmOverloads
-    public open fun constr(
+    public fun constr(
         alternative: Long,
         block: PlutusListBuilder.() -> Unit = {},
     ): PlutusData.Constr {
@@ -66,7 +68,7 @@ public open class PlutusDataScope internal constructor() {
      * @return Constructed [PlutusData.Constr].
      */
     @JvmSynthetic
-    public open fun constr(
+    public fun constr(
         alternative: ULong,
         block: PlutusListBuilder.() -> Unit = {},
     ): PlutusData.Constr {
@@ -90,7 +92,7 @@ public open class PlutusDataScope internal constructor() {
      * @throws IllegalArgumentException If [alternative] is negative or exceeds `2^64 - 1`.
      */
     @JvmOverloads
-    public open fun constr(
+    public fun constr(
         alternative: BigInteger,
         block: PlutusListBuilder.() -> Unit = {},
     ): PlutusData.Constr {
@@ -105,7 +107,7 @@ public open class PlutusDataScope internal constructor() {
      * @param block List builder lambda appending [PlutusData] elements.
      * @return Constructed [PlutusData.List].
      */
-    public open fun list(block: PlutusListBuilder.() -> Unit): PlutusData.List {
+    public fun list(block: PlutusListBuilder.() -> Unit): PlutusData.List {
         val builder = PlutusListBuilder()
         builder.block()
         return PlutusData.List(builder.buildElements())
@@ -119,7 +121,7 @@ public open class PlutusDataScope internal constructor() {
      * @param block Map builder lambda appending key-value pairs.
      * @return Constructed [PlutusData.Map].
      */
-    public open fun map(block: PlutusMapBuilder.() -> Unit): PlutusData.Map {
+    public fun map(block: PlutusMapBuilder.() -> Unit): PlutusData.Map {
         val builder = PlutusMapBuilder()
         builder.block()
         return PlutusData.Map(builder.buildEntries())
@@ -131,7 +133,7 @@ public open class PlutusDataScope internal constructor() {
      * @param value Signed 64-bit integer value.
      * @return Constructed [PlutusData.Int].
      */
-    public open fun int(value: Long): PlutusData.Int = PlutusData.Int(value)
+    public fun int(value: Long): PlutusData.Int = PlutusData.Int(value)
 
     /**
      * Creates a [PlutusData.Int] from signed 32-bit [value].
@@ -139,7 +141,7 @@ public open class PlutusDataScope internal constructor() {
      * @param value Signed 32-bit integer value.
      * @return Constructed [PlutusData.Int].
      */
-    public open fun int(value: Int): PlutusData.Int = PlutusData.Int(value.toLong())
+    public fun int(value: Int): PlutusData.Int = PlutusData.Int(value.toLong())
 
     /**
      * Creates an arbitrary-precision [PlutusData.Int] from [value].
@@ -147,7 +149,7 @@ public open class PlutusDataScope internal constructor() {
      * @param value Arbitrary-precision integer value.
      * @return Constructed [PlutusData.Int].
      */
-    public open fun int(value: BigInteger): PlutusData.Int = PlutusData.Int(value)
+    public fun int(value: BigInteger): PlutusData.Int = PlutusData.Int(value)
 
     /**
      * Creates a [PlutusData.Bytes] wrapping [value] (automatically chunked into `<= 64`-byte segments when encoded on the wire).
@@ -155,7 +157,7 @@ public open class PlutusDataScope internal constructor() {
      * @param value Raw byte array payload.
      * @return Constructed [PlutusData.Bytes].
      */
-    public open fun bytes(value: ByteArray): PlutusData.Bytes = PlutusData.Bytes(value)
+    public fun bytes(value: ByteArray): PlutusData.Bytes = PlutusData.Bytes(value)
 
     /**
      * Encodes [utf8] as UTF-8 bytes into a [PlutusData.Bytes] node.
@@ -163,7 +165,7 @@ public open class PlutusDataScope internal constructor() {
      * @param utf8 UTF-8 string to encode.
      * @return Constructed [PlutusData.Bytes].
      */
-    public open fun bytes(utf8: String): PlutusData.Bytes = PlutusData.Bytes(utf8.encodeToByteArray())
+    public fun bytes(utf8: String): PlutusData.Bytes = PlutusData.Bytes(utf8.encodeToByteArray())
 
     /**
      * Decodes even-length hexadecimal string [hex] into a [PlutusData.Bytes] node.
@@ -173,7 +175,7 @@ public open class PlutusDataScope internal constructor() {
      * @throws IllegalArgumentException If [hex] has odd length or contains non-hexadecimal characters.
      */
     @OptIn(ExperimentalStdlibApi::class)
-    public open fun hexBytes(hex: String): PlutusData.Bytes = PlutusData.Bytes(hex.hexToByteArray())
+    public fun hexBytes(hex: String): PlutusData.Bytes = PlutusData.Bytes(hex.hexToByteArray())
 
     internal companion object {
         internal val INSTANCE: PlutusDataScope = PlutusDataScope()
@@ -181,34 +183,23 @@ public open class PlutusDataScope internal constructor() {
 }
 
 /**
- * `@CardanoCborDsl` list builder used inside [PlutusDataScope.constr] and [PlutusDataScope.list].
+ * Imperative `@CborDsl` list builder used inside [PlutusDataScope.constr] and [PlutusDataScope.list].
  *
- * Factory methods ([constr], [list], [map], [int], [bytes], [hexBytes]) append the newly created node
- * to this list AND return it. Applying unary `+` to a node just created by one of this builder's own
- * factory methods (`+int(42)`) is deduplicated by reference identity so both `int(42)` and `+int(42)`
- * insert exactly once, while `+existingNode` on a pre-existing [PlutusData] reference appends it on every call.
+ * Every method returns [Unit] and appends directly to this list (`int(42)`, `bytes("abc")`, `hexBytes("deadbeef")`,
+ * `constr(0L) { ... }`, `list { ... }`, `map { ... }`, `add(node)`, `addAll(nodes)`). To construct reusable
+ * standalone nodes without mutating this list, use top-level [plutusData].
  */
-@CardanoCborDsl
-public class PlutusListBuilder internal constructor() : PlutusDataScope() {
+@CborDsl
+public class PlutusListBuilder internal constructor() {
     private val elements: MutableList<PlutusData> = mutableListOf()
-    private var lastAutoAdded: PlutusData? = null
-
-    private fun <T : PlutusData> recordAutoAdded(node: T): T {
-        elements.add(node)
-        lastAutoAdded = node
-        return node
-    }
 
     /**
      * Appends [node] to this Plutus list.
      *
      * @param node [PlutusData] element to append.
-     * @return [node] for chaining or inspection.
      */
-    public fun add(node: PlutusData): PlutusData {
-        lastAutoAdded = null
+    public fun add(node: PlutusData) {
         elements.add(node)
-        return node
     }
 
     /**
@@ -217,121 +208,113 @@ public class PlutusListBuilder internal constructor() : PlutusDataScope() {
      * @param nodes Sequence of [PlutusData] elements to append.
      */
     public fun addAll(nodes: Iterable<PlutusData>) {
-        lastAutoAdded = null
         elements.addAll(nodes)
     }
 
     /**
-     * Appends this [PlutusData] node to the enclosing list (deduplicating `+int(...)` when the receiver was just auto-added).
+     * Builds a [PlutusData.Constr] with non-negative 64-bit [alternative] and appends it to this list.
      *
-     * @return This [PlutusData] node.
+     * @param alternative Non-negative constructor alternative index (`0` through `Long.MAX_VALUE`).
+     * @param block Optional list builder lambda appending constructor fields.
+     * @throws IllegalArgumentException If [alternative] is negative.
      */
-    public operator fun PlutusData.unaryPlus(): PlutusData {
-        if (this === lastAutoAdded) {
-            lastAutoAdded = null
-            return this
-        }
-        lastAutoAdded = null
-        elements.add(this)
-        return this
-    }
-
-    /**
-     * Appends this signed 64-bit integer as a [PlutusData.Int] element.
-     *
-     * Note: Kotlin's built-in member `Long.unaryPlus()` shadows prefix `+42L` syntax; prefer `int(42L)` or `+int(42L)`.
-     */
-    @Suppress("EXTENSION_SHADOWED_BY_MEMBER")
-    public operator fun Long.unaryPlus(): PlutusData.Int {
-        lastAutoAdded = null
-        return PlutusData.Int(this).also { elements.add(it) }
-    }
-
-    /**
-     * Appends this signed 32-bit integer as a [PlutusData.Int] element.
-     *
-     * Note: Kotlin's built-in member `Int.unaryPlus()` shadows prefix `+42` syntax; prefer `int(42)` or `+int(42)`.
-     */
-    @Suppress("EXTENSION_SHADOWED_BY_MEMBER")
-    public operator fun Int.unaryPlus(): PlutusData.Int {
-        lastAutoAdded = null
-        return PlutusData.Int(this.toLong()).also { elements.add(it) }
-    }
-
-    /** Appends this arbitrary-precision integer as a [PlutusData.Int] element. */
-    public operator fun BigInteger.unaryPlus(): PlutusData.Int {
-        lastAutoAdded = null
-        return PlutusData.Int(this).also { elements.add(it) }
-    }
-
-    /** Appends this byte array as a [PlutusData.Bytes] element. */
-    public operator fun ByteArray.unaryPlus(): PlutusData.Bytes {
-        lastAutoAdded = null
-        return PlutusData.Bytes(this).also { elements.add(it) }
-    }
-
-    /** Appends this UTF-8 string encoded as a [PlutusData.Bytes] element. */
-    public operator fun String.unaryPlus(): PlutusData.Bytes {
-        lastAutoAdded = null
-        return PlutusData.Bytes(this.encodeToByteArray()).also { elements.add(it) }
-    }
-
-    /** Builds a [PlutusData.Constr], appends it to this list, and returns it. */
-    override fun constr(
+    @JvmOverloads
+    public fun constr(
         alternative: Long,
-        block: PlutusListBuilder.() -> Unit,
-    ): PlutusData.Constr = recordAutoAdded(super.constr(alternative, block))
+        block: PlutusListBuilder.() -> Unit = {},
+    ) {
+        elements.add(PlutusDataScope.INSTANCE.constr(alternative, block))
+    }
 
-    /** Builds a [PlutusData.Constr] with unsigned 64-bit [alternative], appends it to this list, and returns it. */
+    /**
+     * Builds a [PlutusData.Constr] with unsigned 64-bit [alternative] and appends it to this list.
+     *
+     * @param alternative Unsigned 64-bit constructor alternative index.
+     * @param block Optional list builder lambda appending constructor fields.
+     */
     @JvmSynthetic
-    override fun constr(
+    public fun constr(
         alternative: ULong,
-        block: PlutusListBuilder.() -> Unit,
-    ): PlutusData.Constr = recordAutoAdded(super.constr(alternative, block))
+        block: PlutusListBuilder.() -> Unit = {},
+    ) {
+        elements.add(PlutusDataScope.INSTANCE.constr(alternative, block))
+    }
 
-    /** Builds a [PlutusData.Constr] with unsigned 64-bit [BigInteger] [alternative], appends it to this list, and returns it. */
-    override fun constr(
+    /**
+     * Builds a [PlutusData.Constr] with unsigned 64-bit [BigInteger] [alternative] and appends it to this list.
+     *
+     * @param alternative Unsigned 64-bit constructor alternative index (`0` through `2^64 - 1`).
+     * @param block Optional list builder lambda appending constructor fields.
+     * @throws IllegalArgumentException If [alternative] is negative or exceeds `2^64 - 1`.
+     */
+    @JvmOverloads
+    public fun constr(
         alternative: BigInteger,
-        block: PlutusListBuilder.() -> Unit,
-    ): PlutusData.Constr = recordAutoAdded(super.constr(alternative, block))
+        block: PlutusListBuilder.() -> Unit = {},
+    ) {
+        elements.add(PlutusDataScope.INSTANCE.constr(alternative, block))
+    }
 
-    /** Builds a nested [PlutusData.List], appends it to this list, and returns it. */
-    override fun list(block: PlutusListBuilder.() -> Unit): PlutusData.List =
-        recordAutoAdded(super.list(block))
+    /**
+     * Builds a nested [PlutusData.List] and appends it to this list.
+     *
+     * @param block List builder lambda appending nested [PlutusData] elements.
+     */
+    public fun list(block: PlutusListBuilder.() -> Unit) {
+        elements.add(PlutusDataScope.INSTANCE.list(block))
+    }
 
-    /** Builds a nested [PlutusData.Map], appends it to this list, and returns it. */
-    override fun map(block: PlutusMapBuilder.() -> Unit): PlutusData.Map =
-        recordAutoAdded(super.map(block))
+    /**
+     * Builds a nested [PlutusData.Map] and appends it to this list.
+     *
+     * @param block Map builder lambda appending nested key-value entries.
+     */
+    public fun map(block: PlutusMapBuilder.() -> Unit) {
+        elements.add(PlutusDataScope.INSTANCE.map(block))
+    }
 
-    /** Creates a [PlutusData.Int] from [value], appends it to this list, and returns it. */
-    override fun int(value: Long): PlutusData.Int = recordAutoAdded(super.int(value))
+    /** Appends signed 64-bit [value] as a [PlutusData.Int]. */
+    public fun int(value: Long) {
+        elements.add(PlutusData.Int(value))
+    }
 
-    /** Creates a [PlutusData.Int] from [value], appends it to this list, and returns it. */
-    override fun int(value: Int): PlutusData.Int = recordAutoAdded(super.int(value))
+    /** Appends signed 32-bit [value] as a [PlutusData.Int]. */
+    public fun int(value: Int) {
+        elements.add(PlutusData.Int(value.toLong()))
+    }
 
-    /** Creates a [PlutusData.Int] from [value], appends it to this list, and returns it. */
-    override fun int(value: BigInteger): PlutusData.Int = recordAutoAdded(super.int(value))
+    /** Appends arbitrary-precision [value] as a [PlutusData.Int]. */
+    public fun int(value: BigInteger) {
+        elements.add(PlutusData.Int(value))
+    }
 
-    /** Creates a [PlutusData.Bytes] from [value], appends it to this list, and returns it. */
-    override fun bytes(value: ByteArray): PlutusData.Bytes = recordAutoAdded(super.bytes(value))
+    /** Appends raw byte array [value] as a [PlutusData.Bytes]. */
+    public fun bytes(value: ByteArray) {
+        elements.add(PlutusData.Bytes(value))
+    }
 
-    /** Creates a UTF-8 [PlutusData.Bytes] from [utf8], appends it to this list, and returns it. */
-    override fun bytes(utf8: String): PlutusData.Bytes = recordAutoAdded(super.bytes(utf8))
+    /** Appends UTF-8 string [utf8] as a [PlutusData.Bytes]. */
+    public fun bytes(utf8: String) {
+        elements.add(PlutusData.Bytes(utf8.encodeToByteArray()))
+    }
 
-    /** Decodes [hex] into a [PlutusData.Bytes], appends it to this list, and returns it. */
-    override fun hexBytes(hex: String): PlutusData.Bytes = recordAutoAdded(super.hexBytes(hex))
+    /** Decodes even-length hexadecimal string [hex] and appends it as a [PlutusData.Bytes]. */
+    @OptIn(ExperimentalStdlibApi::class)
+    public fun hexBytes(hex: String) {
+        elements.add(PlutusData.Bytes(hex.hexToByteArray()))
+    }
 
     internal fun buildElements(): List<PlutusData> = elements.toList()
 }
 
 /**
- * `@CardanoCborDsl` map builder used inside [PlutusDataScope.map].
+ * Imperative `@CborDsl` map builder used inside [PlutusDataScope.map] and [PlutusListBuilder.map].
  *
- * Inherits [PlutusDataScope] so keys and values can be constructed inline (`bytes("token") to int(100)`)
- * while preserving exact insertion order and duplicate keys per [PlutusData.Map].
+ * Preserves exact insertion order and duplicate keys per [PlutusData.Map]. Every mutator returns [Unit];
+ * use `put(key, value)` with standalone [plutusData] values or `entry({ ... }, { ... })` with scoped value blocks.
  */
-@CardanoCborDsl
-public class PlutusMapBuilder internal constructor() : PlutusDataScope() {
+@CborDsl
+public class PlutusMapBuilder internal constructor() {
     private val entries: MutableList<Pair<PlutusData, PlutusData>> = mutableListOf()
 
     /**
@@ -357,13 +340,60 @@ public class PlutusMapBuilder internal constructor() : PlutusDataScope() {
     }
 
     /**
-     * Associates this [PlutusData] key with [value], appending the pair in insertion order (preserving duplicate keys).
+     * Appends `(key, value)` to this Plutus map, preserving insertion order and duplicate keys.
      *
+     * @param key [PlutusData] entry key.
      * @param value [PlutusData] entry value.
      */
-    public infix fun PlutusData.to(value: PlutusData) {
-        entries.add(Pair(this@to, value))
+    public fun entry(
+        key: PlutusData,
+        value: PlutusData,
+    ) {
+        entries.add(Pair(key, value))
     }
+
+    /**
+     * Appends an entry whose key is [key] and whose value is constructed inside a pure [PlutusDataScope].
+     *
+     * @param key [PlutusData] entry key.
+     * @param valueBlock Pure [PlutusDataScope] lambda producing the entry value.
+     */
+    public fun entry(
+        key: PlutusData,
+        valueBlock: PlutusDataScope.() -> PlutusData,
+    ) {
+        entries.add(Pair(key, PlutusDataScope.INSTANCE.valueBlock()))
+    }
+
+    /**
+     * Appends an entry whose key and value are constructed inside pure [PlutusDataScope] blocks.
+     *
+     * @param keyBlock Pure [PlutusDataScope] lambda producing the entry key.
+     * @param valueBlock Pure [PlutusDataScope] lambda producing the entry value.
+     */
+    public fun entry(
+        keyBlock: PlutusDataScope.() -> PlutusData,
+        valueBlock: PlutusDataScope.() -> PlutusData,
+    ) {
+        entries.add(Pair(PlutusDataScope.INSTANCE.keyBlock(), PlutusDataScope.INSTANCE.valueBlock()))
+    }
+
+    /**
+     * Disallows infix `to` inside [PlutusMapBuilder] so stray `key to value` statements fail compilation
+     * instead of silently creating and discarding `kotlin.Pair` instances.
+     *
+     * @param K Key type.
+     * @param V Value type.
+     * @param value Unused right-hand value.
+     * @return Never returns.
+     */
+    @Deprecated(
+        message = "Infix 'to' is not supported inside PlutusMapBuilder; use put(key, value) or entry({ ... }, { ... }) instead.",
+        level = DeprecationLevel.ERROR,
+    )
+    @JvmSynthetic
+    public infix fun <K, V> K.to(value: V): Nothing =
+        throw UnsupportedOperationException("Use put(key, value) or entry({ ... }, { ... }) instead of infix 'to'")
 
     internal fun buildEntries(): List<Pair<PlutusData, PlutusData>> = entries.toList()
 }

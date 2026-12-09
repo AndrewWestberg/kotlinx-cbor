@@ -5,7 +5,13 @@ import technology.westberg.kotlinx.cbor.CborException
 import technology.westberg.kotlinx.cbor.CborGenerator
 import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer
 import technology.westberg.kotlinx.cbor.model.CborDataItem
+import technology.westberg.kotlinx.cbor.model.CborDateTime
+import technology.westberg.kotlinx.cbor.model.CborRational
+import technology.westberg.kotlinx.cbor.model.CborTag
+import technology.westberg.kotlinx.cbor.model.CborUri
 import java.math.BigInteger
+import java.net.URI
+import java.time.Instant
 
 private const val OP_START_ARRAY: Byte = 1
 private const val OP_START_INDEFINITE_ARRAY: Byte = 2
@@ -200,14 +206,6 @@ public fun LongByteBuffer.writeCbor(
         throw t
     }
 }
-
-/**
- * Deferred nested container token returned by [CborStreamMapWriter.array] and [CborStreamMapWriter.map]
- * so `key to array { ... }` and `key to map { ... }` emit the map key before streaming the nested container.
- */
-public class CborStreamNestedValue internal constructor(
-    internal val emit: (CborStreamWriter) -> Unit,
-)
 
 /**
  * `@CborDsl`-scoped streaming CBOR writer backed by a synchronous [CborGenerator].
@@ -785,8 +783,9 @@ public class CborStreamWriter internal constructor(
 }
 
 /**
- * `@CborDsl`-scoped streaming CBOR map writer supporting `key to value`, `key to array { ... }`,
- * `key to map { ... }`, and `entry(key, ...)` calls without AST allocation.
+ * Imperative `@CborDsl`-scoped streaming CBOR map writer supporting `put`, `entry`, `putNull`,
+ * `putUndefined`, `putArray`, `putMap`, and `putTag` across `String`, `Int`, `Long`, `UInt`, `ULong`,
+ * and [CborDataItem] keys without intermediate [CborDataItem] allocations on scalar paths.
  */
 @CborDsl
 public class CborStreamMapWriter internal constructor(
@@ -796,84 +795,6 @@ public class CborStreamMapWriter internal constructor(
 ) {
     private val valueWriter: CborStreamWriter =
         CborStreamWriter(generator = generator, tape = tape, onValueWritten = null)
-
-    /**
-     * Creates a deferred nested array value for use on the right-hand side of `to` or inside [entry]
-     * (e.g., `"items" to array { int(1); int(2) }`).
-     *
-     * @param chunked Whether to emit an indefinite-length CBOR array (`0x9f ... 0xff`).
-     * @param block Streaming DSL lambda emitting array elements.
-     * @return Deferred [CborStreamNestedValue] emitted immediately after its map key.
-     */
-    @JvmOverloads
-    public fun array(
-        chunked: Boolean = false,
-        block: CborStreamWriter.() -> Unit,
-    ): CborStreamNestedValue = CborStreamNestedValue { writer -> writer.array(chunked = chunked, block = block) }
-
-    /**
-     * Creates a definite-length deferred nested array of [size] elements for use with `to` or [entry].
-     *
-     * @param size Exact number of elements that [block] will emit (`>= 0`).
-     * @param block Streaming DSL lambda emitting [size] elements.
-     * @return Deferred [CborStreamNestedValue] emitted immediately after its map key.
-     */
-    public fun array(
-        size: Int,
-        block: CborStreamWriter.() -> Unit,
-    ): CborStreamNestedValue = CborStreamNestedValue { writer -> writer.array(size = size, block = block) }
-
-    /**
-     * Creates a deferred nested map value for use on the right-hand side of `to` or inside [entry]
-     * (e.g., `"nested" to map { "ok" to true }`).
-     *
-     * @param chunked Whether to emit an indefinite-length CBOR map (`0xbf ... 0xff`).
-     * @param block Streaming map DSL lambda emitting nested map entries.
-     * @return Deferred [CborStreamNestedValue] emitted immediately after its map key.
-     */
-    @JvmOverloads
-    public fun map(
-        chunked: Boolean = false,
-        block: CborStreamMapWriter.() -> Unit,
-    ): CborStreamNestedValue = CborStreamNestedValue { writer -> writer.map(chunked = chunked, block = block) }
-
-    /**
-     * Creates a definite-length deferred nested map of [size] entries for use with `to` or [entry].
-     *
-     * @param size Exact number of key-value pairs that [block] will emit (`>= 0`).
-     * @param block Streaming map DSL lambda emitting [size] key-value pairs.
-     * @return Deferred [CborStreamNestedValue] emitted immediately after its map key.
-     */
-    public fun map(
-        size: Int,
-        block: CborStreamMapWriter.() -> Unit,
-    ): CborStreamNestedValue = CborStreamNestedValue { writer -> writer.map(size = size, block = block) }
-
-    /**
-     * Creates a deferred tagged value for use on the right-hand side of `to` or inside [entry]
-     * (e.g., `"created" to tag(0uL) { text("2026-01-01T00:00:00Z") }`).
-     *
-     * @param tagNumber Unsigned 64-bit CBOR semantic tag number.
-     * @param block Streaming DSL lambda emitting the single tagged value.
-     * @return Deferred [CborStreamNestedValue] emitted immediately after its map key.
-     */
-    @JvmSynthetic
-    public fun tag(
-        tagNumber: ULong,
-        block: CborStreamWriter.() -> Unit,
-    ): CborStreamNestedValue = CborStreamNestedValue { writer -> writer.tag(tagNumber = tagNumber, block = block) }
-
-    /**
-     * Creates a deferred tagged value for use on the right-hand side of `to` or inside [entry].
-     *
-     * @param tagNumber Non-negative 64-bit CBOR semantic tag number.
-     * @param block Streaming DSL lambda emitting the single tagged value.
-     * @return Deferred [CborStreamNestedValue] emitted immediately after its map key.
-     */
-    public fun tag(
-        tagNumber: Long,
-        block: CborStreamWriter.() -> Unit,
-    ): CborStreamNestedValue = CborStreamNestedValue { writer -> writer.tag(tagNumber = tagNumber, block = block) }
 
     private inline fun writeEntryWithRollback(writePair: () -> Unit) {
         val currentTape = tape
@@ -899,6 +820,16 @@ public class CborStreamMapWriter internal constructor(
     ) {
         writeEntryWithRollback {
             valueWriter.text(key)
+            writeValue()
+        }
+    }
+
+    private inline fun writeEntryWithIntKey(
+        key: Int,
+        writeValue: () -> Unit,
+    ) {
+        writeEntryWithRollback {
+            valueWriter.int(key)
             writeValue()
         }
     }
@@ -933,25 +864,32 @@ public class CborStreamMapWriter internal constructor(
         }
     }
 
-    // --- Explicit `entry(...)` overloads ---
+    private fun writeSingleValueBlock(
+        keyDescription: String,
+        valueBlock: CborStreamWriter.() -> Unit,
+    ) {
+        var count = 0
+        CborStreamWriter(generator = generator, tape = tape) { count++ }.valueBlock()
+        if (count != 1) {
+            throw CborException("CBOR map entry($keyDescription) valueBlock must emit exactly 1 value, but emitted $count")
+        }
+    }
 
-    /** Writes a map entry with text [key] and a single value emitted by [valueBlock]. */
+    // =========================================================================
+    // String keys: entry / put / putNull / putUndefined / putArray / putMap / putTag
+    // =========================================================================
+
+    /** Writes a map entry with text key [key] and a single value emitted by [valueBlock]. */
     @Throws(CborException::class)
     public fun entry(
         key: String,
         valueBlock: CborStreamWriter.() -> Unit,
-    ) {
-        writeEntryWithRollback {
-            valueWriter.text(key)
-            var count = 0
-            CborStreamWriter(generator = generator, tape = tape) { count++ }.valueBlock()
-            if (count != 1) {
-                throw CborException("CBOR map entry('$key') valueBlock must emit exactly 1 value, but emitted $count")
-            }
+    ): Unit =
+        writeEntryWithStringKey(key) {
+            writeSingleValueBlock("'$key'", valueBlock)
         }
-    }
 
-    /** Writes a map entry with text [key] and [value] (mapping `null` to CBOR `null`). */
+    /** Writes a map entry with text key [key] and [value] (mapping `null` to CBOR `null`). */
     @Throws(CborException::class)
     public fun entry(
         key: String,
@@ -961,72 +899,717 @@ public class CborStreamMapWriter internal constructor(
             if (value == null) valueWriter.nullValue() else valueWriter.item(value)
         }
 
-    /** Writes a map entry with text [key] and UTF-8 text [value]. */
+    /** Writes a map entry with text key [key] and [value] (mapping `null` to CBOR `null`). */
     @Throws(CborException::class)
-    public fun entry(
+    public fun put(
         key: String,
-        value: String,
-    ): Unit = writeEntryWithStringKey(key) { valueWriter.text(value) }
+        value: CborDataItem?,
+    ): Unit = entry(key, value)
 
-    /** Writes a map entry with text [key] and signed 32-bit integer [value]. */
-    @Throws(CborException::class)
-    public fun entry(
-        key: String,
-        value: Int,
-    ): Unit = writeEntryWithStringKey(key) { valueWriter.int(value) }
-
-    /** Writes a map entry with text [key] and signed 64-bit integer [value]. */
-    @Throws(CborException::class)
-    public fun entry(
-        key: String,
-        value: Long,
-    ): Unit = writeEntryWithStringKey(key) { valueWriter.int(value) }
-
-    /** Writes a map entry with text [key] and boolean [value]. */
+    /** Writes a map entry with text key [key] and boolean value [value]. */
     @Throws(CborException::class)
     public fun entry(
         key: String,
         value: Boolean,
     ): Unit = writeEntryWithStringKey(key) { valueWriter.bool(value) }
 
-    /** Writes a map entry with text [key] and byte string [value]. */
+    /** Writes a map entry with text key [key] and boolean value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: String,
+        value: Boolean,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with text key [key] and signed 8-bit integer value [value]. */
     @Throws(CborException::class)
     public fun entry(
         key: String,
-        value: ByteArray,
-    ): Unit = writeEntryWithStringKey(key) { valueWriter.bytes(value) }
+        value: Byte,
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.int(value) }
 
-    /** Writes a map entry with text [key] and floating-point [value]. */
+    /** Writes a map entry with text key [key] and signed 8-bit integer value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: String,
+        value: Byte,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with text key [key] and signed 16-bit integer value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: String,
+        value: Short,
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.int(value) }
+
+    /** Writes a map entry with text key [key] and signed 16-bit integer value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: String,
+        value: Short,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with text key [key] and signed 32-bit integer value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: String,
+        value: Int,
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.int(value) }
+
+    /** Writes a map entry with text key [key] and signed 32-bit integer value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: String,
+        value: Int,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with text key [key] and signed 64-bit integer value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: String,
+        value: Long,
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.int(value) }
+
+    /** Writes a map entry with text key [key] and signed 64-bit integer value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: String,
+        value: Long,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with text key [key] and unsigned 8-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: String,
+        value: UByte,
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.uint(value) }
+
+    /** Writes a map entry with text key [key] and unsigned 8-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: String,
+        value: UByte,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with text key [key] and unsigned 16-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: String,
+        value: UShort,
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.uint(value) }
+
+    /** Writes a map entry with text key [key] and unsigned 16-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: String,
+        value: UShort,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with text key [key] and unsigned 32-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: String,
+        value: UInt,
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.uint(value) }
+
+    /** Writes a map entry with text key [key] and unsigned 32-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: String,
+        value: UInt,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with text key [key] and unsigned 64-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: String,
+        value: ULong,
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.uint(value) }
+
+    /** Writes a map entry with text key [key] and unsigned 64-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: String,
+        value: ULong,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with text key [key] and 32-bit floating-point value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: String,
+        value: Float,
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.float(value) }
+
+    /** Writes a map entry with text key [key] and 32-bit floating-point value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: String,
+        value: Float,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with text key [key] and 64-bit floating-point value [value]. */
     @Throws(CborException::class)
     public fun entry(
         key: String,
         value: Double,
     ): Unit = writeEntryWithStringKey(key) { valueWriter.float(value) }
 
-    /** Writes a map entry with text [key] and deferred nested container/tag [nested]. */
+    /** Writes a map entry with text key [key] and 64-bit floating-point value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: String,
+        value: Double,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with text key [key] and arbitrary-precision integer value [value]. */
     @Throws(CborException::class)
     public fun entry(
         key: String,
-        nested: CborStreamNestedValue,
-    ): Unit = writeEntryWithStringKey(key) { nested.emit(valueWriter) }
+        value: BigInteger,
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.int(value) }
 
-    /** Writes a map entry with signed 64-bit integer [key] and a single value emitted by [valueBlock]. */
+    /** Writes a map entry with text key [key] and arbitrary-precision integer value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: String,
+        value: BigInteger,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with text key [key] and UTF-8 text value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: String,
+        value: String,
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.text(value) }
+
+    /** Writes a map entry with text key [key] and UTF-8 text value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: String,
+        value: String,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with text key [key] and byte string value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: String,
+        value: ByteArray,
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.bytes(value) }
+
+    /** Writes a map entry with text key [key] and byte string value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: String,
+        value: ByteArray,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with text key [key] and Tag `0` RFC 3339 timestamp value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: String,
+        value: Instant,
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.item(CborDateTime.encodeStandardDateTime(value)) }
+
+    /** Writes a map entry with text key [key] and Tag `0` RFC 3339 timestamp value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: String,
+        value: Instant,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with text key [key] and Tag `32` URI value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: String,
+        value: URI,
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.item(CborUri.encode(value)) }
+
+    /** Writes a map entry with text key [key] and Tag `32` URI value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: String,
+        value: URI,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with text key [key] and Tag `30` rational value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: String,
+        value: CborRational,
+    ): Unit =
+        writeEntryWithStringKey(key) {
+            valueWriter.tag(CborTag.RATIONAL) {
+                array(2) {
+                    int(value.numerator)
+                    int(value.denominator)
+                }
+            }
+        }
+
+    /** Writes a map entry with text key [key] and Tag `30` rational value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: String,
+        value: CborRational,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with text key [key] and CBOR `null`. */
+    @Throws(CborException::class)
+    public fun putNull(key: String): Unit = writeEntryWithStringKey(key) { valueWriter.nullValue() }
+
+    /** Writes a map entry with text key [key] and CBOR `undefined`. */
+    @Throws(CborException::class)
+    public fun putUndefined(key: String): Unit = writeEntryWithStringKey(key) { valueWriter.undefinedValue() }
+
+    /** Writes a map entry with text key [key] and a streamed CBOR array built by [block]. */
+    @JvmOverloads
+    @Throws(CborException::class)
+    public fun putArray(
+        key: String,
+        chunked: Boolean = false,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.array(chunked = chunked, block = block) }
+
+    /** Writes a map entry with text key [key] and a definite-length streamed CBOR array of [size] elements. */
+    @Throws(CborException::class)
+    public fun putArray(
+        key: String,
+        size: Int,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.array(size = size, block = block) }
+
+    /** Writes a map entry with text key [key] and a definite-length streamed CBOR array of [size] elements. */
+    @Throws(CborException::class)
+    public fun putArray(
+        key: String,
+        size: Long,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.array(size = size, block = block) }
+
+    /** Writes a map entry with text key [key] and a streamed CBOR map built by [block]. */
+    @JvmOverloads
+    @Throws(CborException::class)
+    public fun putMap(
+        key: String,
+        chunked: Boolean = false,
+        block: CborStreamMapWriter.() -> Unit,
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.map(chunked = chunked, block = block) }
+
+    /** Writes a map entry with text key [key] and a definite-length streamed CBOR map of [size] entries. */
+    @Throws(CborException::class)
+    public fun putMap(
+        key: String,
+        size: Int,
+        block: CborStreamMapWriter.() -> Unit,
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.map(size = size, block = block) }
+
+    /** Writes a map entry with text key [key] and a definite-length streamed CBOR map of [size] entries. */
+    @Throws(CborException::class)
+    public fun putMap(
+        key: String,
+        size: Long,
+        block: CborStreamMapWriter.() -> Unit,
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.map(size = size, block = block) }
+
+    /** Writes a map entry with text key [key] and a streamed tagged CBOR value under non-negative [tagNumber]. */
+    @Throws(CborException::class)
+    public fun putTag(
+        key: String,
+        tagNumber: Long,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.tag(tagNumber = tagNumber, block = block) }
+
+    /** Writes a map entry with text key [key] and a streamed tagged CBOR value under unsigned 64-bit [tagNumber]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun putTag(
+        key: String,
+        tagNumber: ULong,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithStringKey(key) { valueWriter.tag(tagNumber = tagNumber, block = block) }
+
+    // =========================================================================
+    // Int keys: entry / put / putNull / putUndefined / putArray / putMap / putTag
+    // =========================================================================
+
+    /** Writes a map entry with signed 32-bit integer key [key] and a single value emitted by [valueBlock]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: Int,
+        valueBlock: CborStreamWriter.() -> Unit,
+    ): Unit =
+        writeEntryWithIntKey(key) {
+            writeSingleValueBlock("$key", valueBlock)
+        }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and [value] (mapping `null` to CBOR `null`). */
+    @Throws(CborException::class)
+    public fun entry(
+        key: Int,
+        value: CborDataItem?,
+    ): Unit =
+        writeEntryWithIntKey(key) {
+            if (value == null) valueWriter.nullValue() else valueWriter.item(value)
+        }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and [value] (mapping `null` to CBOR `null`). */
+    @Throws(CborException::class)
+    public fun put(
+        key: Int,
+        value: CborDataItem?,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 32-bit integer key [key] and boolean value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: Int,
+        value: Boolean,
+    ): Unit = writeEntryWithIntKey(key) { valueWriter.bool(value) }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and boolean value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: Int,
+        value: Boolean,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 32-bit integer key [key] and signed 8-bit integer value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: Int,
+        value: Byte,
+    ): Unit = writeEntryWithIntKey(key) { valueWriter.int(value) }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and signed 8-bit integer value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: Int,
+        value: Byte,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 32-bit integer key [key] and signed 16-bit integer value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: Int,
+        value: Short,
+    ): Unit = writeEntryWithIntKey(key) { valueWriter.int(value) }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and signed 16-bit integer value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: Int,
+        value: Short,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 32-bit integer key [key] and signed 32-bit integer value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: Int,
+        value: Int,
+    ): Unit = writeEntryWithIntKey(key) { valueWriter.int(value) }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and signed 32-bit integer value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: Int,
+        value: Int,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 32-bit integer key [key] and signed 64-bit integer value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: Int,
+        value: Long,
+    ): Unit = writeEntryWithIntKey(key) { valueWriter.int(value) }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and signed 64-bit integer value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: Int,
+        value: Long,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 32-bit integer key [key] and unsigned 8-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: Int,
+        value: UByte,
+    ): Unit = writeEntryWithIntKey(key) { valueWriter.uint(value) }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and unsigned 8-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: Int,
+        value: UByte,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 32-bit integer key [key] and unsigned 16-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: Int,
+        value: UShort,
+    ): Unit = writeEntryWithIntKey(key) { valueWriter.uint(value) }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and unsigned 16-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: Int,
+        value: UShort,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 32-bit integer key [key] and unsigned 32-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: Int,
+        value: UInt,
+    ): Unit = writeEntryWithIntKey(key) { valueWriter.uint(value) }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and unsigned 32-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: Int,
+        value: UInt,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 32-bit integer key [key] and unsigned 64-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: Int,
+        value: ULong,
+    ): Unit = writeEntryWithIntKey(key) { valueWriter.uint(value) }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and unsigned 64-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: Int,
+        value: ULong,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 32-bit integer key [key] and 32-bit floating-point value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: Int,
+        value: Float,
+    ): Unit = writeEntryWithIntKey(key) { valueWriter.float(value) }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and 32-bit floating-point value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: Int,
+        value: Float,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 32-bit integer key [key] and 64-bit floating-point value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: Int,
+        value: Double,
+    ): Unit = writeEntryWithIntKey(key) { valueWriter.float(value) }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and 64-bit floating-point value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: Int,
+        value: Double,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 32-bit integer key [key] and arbitrary-precision integer value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: Int,
+        value: BigInteger,
+    ): Unit = writeEntryWithIntKey(key) { valueWriter.int(value) }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and arbitrary-precision integer value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: Int,
+        value: BigInteger,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 32-bit integer key [key] and UTF-8 text value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: Int,
+        value: String,
+    ): Unit = writeEntryWithIntKey(key) { valueWriter.text(value) }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and UTF-8 text value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: Int,
+        value: String,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 32-bit integer key [key] and byte string value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: Int,
+        value: ByteArray,
+    ): Unit = writeEntryWithIntKey(key) { valueWriter.bytes(value) }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and byte string value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: Int,
+        value: ByteArray,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 32-bit integer key [key] and Tag `0` RFC 3339 timestamp value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: Int,
+        value: Instant,
+    ): Unit = writeEntryWithIntKey(key) { valueWriter.item(CborDateTime.encodeStandardDateTime(value)) }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and Tag `0` RFC 3339 timestamp value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: Int,
+        value: Instant,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 32-bit integer key [key] and Tag `32` URI value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: Int,
+        value: URI,
+    ): Unit = writeEntryWithIntKey(key) { valueWriter.item(CborUri.encode(value)) }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and Tag `32` URI value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: Int,
+        value: URI,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 32-bit integer key [key] and Tag `30` rational value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: Int,
+        value: CborRational,
+    ): Unit =
+        writeEntryWithIntKey(key) {
+            valueWriter.tag(CborTag.RATIONAL) {
+                array(2) {
+                    int(value.numerator)
+                    int(value.denominator)
+                }
+            }
+        }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and Tag `30` rational value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: Int,
+        value: CborRational,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 32-bit integer key [key] and CBOR `null`. */
+    @Throws(CborException::class)
+    public fun putNull(key: Int): Unit = writeEntryWithIntKey(key) { valueWriter.nullValue() }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and CBOR `undefined`. */
+    @Throws(CborException::class)
+    public fun putUndefined(key: Int): Unit = writeEntryWithIntKey(key) { valueWriter.undefinedValue() }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and a streamed CBOR array built by [block]. */
+    @JvmOverloads
+    @Throws(CborException::class)
+    public fun putArray(
+        key: Int,
+        chunked: Boolean = false,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithIntKey(key) { valueWriter.array(chunked = chunked, block = block) }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and a definite-length streamed CBOR array of [size] elements. */
+    @Throws(CborException::class)
+    public fun putArray(
+        key: Int,
+        size: Int,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithIntKey(key) { valueWriter.array(size = size, block = block) }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and a definite-length streamed CBOR array of [size] elements. */
+    @Throws(CborException::class)
+    public fun putArray(
+        key: Int,
+        size: Long,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithIntKey(key) { valueWriter.array(size = size, block = block) }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and a streamed CBOR map built by [block]. */
+    @JvmOverloads
+    @Throws(CborException::class)
+    public fun putMap(
+        key: Int,
+        chunked: Boolean = false,
+        block: CborStreamMapWriter.() -> Unit,
+    ): Unit = writeEntryWithIntKey(key) { valueWriter.map(chunked = chunked, block = block) }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and a definite-length streamed CBOR map of [size] entries. */
+    @Throws(CborException::class)
+    public fun putMap(
+        key: Int,
+        size: Int,
+        block: CborStreamMapWriter.() -> Unit,
+    ): Unit = writeEntryWithIntKey(key) { valueWriter.map(size = size, block = block) }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and a definite-length streamed CBOR map of [size] entries. */
+    @Throws(CborException::class)
+    public fun putMap(
+        key: Int,
+        size: Long,
+        block: CborStreamMapWriter.() -> Unit,
+    ): Unit = writeEntryWithIntKey(key) { valueWriter.map(size = size, block = block) }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and a streamed tagged CBOR value under non-negative [tagNumber]. */
+    @Throws(CborException::class)
+    public fun putTag(
+        key: Int,
+        tagNumber: Long,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithIntKey(key) { valueWriter.tag(tagNumber = tagNumber, block = block) }
+
+    /** Writes a map entry with signed 32-bit integer key [key] and a streamed tagged CBOR value under unsigned 64-bit [tagNumber]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun putTag(
+        key: Int,
+        tagNumber: ULong,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithIntKey(key) { valueWriter.tag(tagNumber = tagNumber, block = block) }
+
+    // =========================================================================
+    // Long keys: entry / put / putNull / putUndefined / putArray / putMap / putTag
+    // =========================================================================
+
+    /** Writes a map entry with signed 64-bit integer key [key] and a single value emitted by [valueBlock]. */
     @Throws(CborException::class)
     public fun entry(
         key: Long,
         valueBlock: CborStreamWriter.() -> Unit,
-    ) {
-        writeEntryWithRollback {
-            valueWriter.int(key)
-            var count = 0
-            CborStreamWriter(generator = generator, tape = tape) { count++ }.valueBlock()
-            if (count != 1) {
-                throw CborException("CBOR map entry($key) valueBlock must emit exactly 1 value, but emitted $count")
-            }
+    ): Unit =
+        writeEntryWithLongKey(key) {
+            writeSingleValueBlock("$key", valueBlock)
         }
-    }
 
-    /** Writes a map entry with signed 64-bit integer [key] and [value] (mapping `null` to CBOR `null`). */
+    /** Writes a map entry with signed 64-bit integer key [key] and [value] (mapping `null` to CBOR `null`). */
     @Throws(CborException::class)
     public fun entry(
         key: Long,
@@ -1036,58 +1619,1149 @@ public class CborStreamMapWriter internal constructor(
             if (value == null) valueWriter.nullValue() else valueWriter.item(value)
         }
 
-    /** Writes a map entry with signed 64-bit integer [key] and UTF-8 text [value]. */
+    /** Writes a map entry with signed 64-bit integer key [key] and [value] (mapping `null` to CBOR `null`). */
     @Throws(CborException::class)
-    public fun entry(
+    public fun put(
         key: Long,
-        value: String,
-    ): Unit = writeEntryWithLongKey(key) { valueWriter.text(value) }
+        value: CborDataItem?,
+    ): Unit = entry(key, value)
 
-    /** Writes a map entry with signed 64-bit integer [key] and signed 64-bit integer [value]. */
-    @Throws(CborException::class)
-    public fun entry(
-        key: Long,
-        value: Long,
-    ): Unit = writeEntryWithLongKey(key) { valueWriter.int(value) }
-
-    /** Writes a map entry with signed 64-bit integer [key] and boolean [value]. */
+    /** Writes a map entry with signed 64-bit integer key [key] and boolean value [value]. */
     @Throws(CborException::class)
     public fun entry(
         key: Long,
         value: Boolean,
     ): Unit = writeEntryWithLongKey(key) { valueWriter.bool(value) }
 
-    /** Writes a map entry with signed 64-bit integer [key] and byte string [value]. */
+    /** Writes a map entry with signed 64-bit integer key [key] and boolean value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: Long,
+        value: Boolean,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 64-bit integer key [key] and signed 8-bit integer value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: Long,
+        value: Byte,
+    ): Unit = writeEntryWithLongKey(key) { valueWriter.int(value) }
+
+    /** Writes a map entry with signed 64-bit integer key [key] and signed 8-bit integer value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: Long,
+        value: Byte,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 64-bit integer key [key] and signed 16-bit integer value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: Long,
+        value: Short,
+    ): Unit = writeEntryWithLongKey(key) { valueWriter.int(value) }
+
+    /** Writes a map entry with signed 64-bit integer key [key] and signed 16-bit integer value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: Long,
+        value: Short,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 64-bit integer key [key] and signed 32-bit integer value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: Long,
+        value: Int,
+    ): Unit = writeEntryWithLongKey(key) { valueWriter.int(value) }
+
+    /** Writes a map entry with signed 64-bit integer key [key] and signed 32-bit integer value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: Long,
+        value: Int,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 64-bit integer key [key] and signed 64-bit integer value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: Long,
+        value: Long,
+    ): Unit = writeEntryWithLongKey(key) { valueWriter.int(value) }
+
+    /** Writes a map entry with signed 64-bit integer key [key] and signed 64-bit integer value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: Long,
+        value: Long,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 64-bit integer key [key] and unsigned 8-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: Long,
+        value: UByte,
+    ): Unit = writeEntryWithLongKey(key) { valueWriter.uint(value) }
+
+    /** Writes a map entry with signed 64-bit integer key [key] and unsigned 8-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: Long,
+        value: UByte,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 64-bit integer key [key] and unsigned 16-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: Long,
+        value: UShort,
+    ): Unit = writeEntryWithLongKey(key) { valueWriter.uint(value) }
+
+    /** Writes a map entry with signed 64-bit integer key [key] and unsigned 16-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: Long,
+        value: UShort,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 64-bit integer key [key] and unsigned 32-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: Long,
+        value: UInt,
+    ): Unit = writeEntryWithLongKey(key) { valueWriter.uint(value) }
+
+    /** Writes a map entry with signed 64-bit integer key [key] and unsigned 32-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: Long,
+        value: UInt,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 64-bit integer key [key] and unsigned 64-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: Long,
+        value: ULong,
+    ): Unit = writeEntryWithLongKey(key) { valueWriter.uint(value) }
+
+    /** Writes a map entry with signed 64-bit integer key [key] and unsigned 64-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: Long,
+        value: ULong,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 64-bit integer key [key] and 32-bit floating-point value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: Long,
+        value: Float,
+    ): Unit = writeEntryWithLongKey(key) { valueWriter.float(value) }
+
+    /** Writes a map entry with signed 64-bit integer key [key] and 32-bit floating-point value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: Long,
+        value: Float,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 64-bit integer key [key] and 64-bit floating-point value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: Long,
+        value: Double,
+    ): Unit = writeEntryWithLongKey(key) { valueWriter.float(value) }
+
+    /** Writes a map entry with signed 64-bit integer key [key] and 64-bit floating-point value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: Long,
+        value: Double,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 64-bit integer key [key] and arbitrary-precision integer value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: Long,
+        value: BigInteger,
+    ): Unit = writeEntryWithLongKey(key) { valueWriter.int(value) }
+
+    /** Writes a map entry with signed 64-bit integer key [key] and arbitrary-precision integer value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: Long,
+        value: BigInteger,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 64-bit integer key [key] and UTF-8 text value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: Long,
+        value: String,
+    ): Unit = writeEntryWithLongKey(key) { valueWriter.text(value) }
+
+    /** Writes a map entry with signed 64-bit integer key [key] and UTF-8 text value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: Long,
+        value: String,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 64-bit integer key [key] and byte string value [value]. */
     @Throws(CborException::class)
     public fun entry(
         key: Long,
         value: ByteArray,
     ): Unit = writeEntryWithLongKey(key) { valueWriter.bytes(value) }
 
-    /** Writes a map entry with signed 64-bit integer [key] and deferred nested container/tag [nested]. */
+    /** Writes a map entry with signed 64-bit integer key [key] and byte string value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: Long,
+        value: ByteArray,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 64-bit integer key [key] and Tag `0` RFC 3339 timestamp value [value]. */
     @Throws(CborException::class)
     public fun entry(
         key: Long,
-        nested: CborStreamNestedValue,
-    ): Unit = writeEntryWithLongKey(key) { nested.emit(valueWriter) }
+        value: Instant,
+    ): Unit = writeEntryWithLongKey(key) { valueWriter.item(CborDateTime.encodeStandardDateTime(value)) }
 
-    /** Writes a map entry with [CborDataItem] [key] and a single value emitted by [valueBlock]. */
+    /** Writes a map entry with signed 64-bit integer key [key] and Tag `0` RFC 3339 timestamp value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: Long,
+        value: Instant,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 64-bit integer key [key] and Tag `32` URI value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: Long,
+        value: URI,
+    ): Unit = writeEntryWithLongKey(key) { valueWriter.item(CborUri.encode(value)) }
+
+    /** Writes a map entry with signed 64-bit integer key [key] and Tag `32` URI value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: Long,
+        value: URI,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 64-bit integer key [key] and Tag `30` rational value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: Long,
+        value: CborRational,
+    ): Unit =
+        writeEntryWithLongKey(key) {
+            valueWriter.tag(CborTag.RATIONAL) {
+                array(2) {
+                    int(value.numerator)
+                    int(value.denominator)
+                }
+            }
+        }
+
+    /** Writes a map entry with signed 64-bit integer key [key] and Tag `30` rational value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: Long,
+        value: CborRational,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with signed 64-bit integer key [key] and CBOR `null`. */
+    @Throws(CborException::class)
+    public fun putNull(key: Long): Unit = writeEntryWithLongKey(key) { valueWriter.nullValue() }
+
+    /** Writes a map entry with signed 64-bit integer key [key] and CBOR `undefined`. */
+    @Throws(CborException::class)
+    public fun putUndefined(key: Long): Unit = writeEntryWithLongKey(key) { valueWriter.undefinedValue() }
+
+    /** Writes a map entry with signed 64-bit integer key [key] and a streamed CBOR array built by [block]. */
+    @JvmOverloads
+    @Throws(CborException::class)
+    public fun putArray(
+        key: Long,
+        chunked: Boolean = false,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithLongKey(key) { valueWriter.array(chunked = chunked, block = block) }
+
+    /** Writes a map entry with signed 64-bit integer key [key] and a definite-length streamed CBOR array of [size] elements. */
+    @Throws(CborException::class)
+    public fun putArray(
+        key: Long,
+        size: Int,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithLongKey(key) { valueWriter.array(size = size, block = block) }
+
+    /** Writes a map entry with signed 64-bit integer key [key] and a definite-length streamed CBOR array of [size] elements. */
+    @Throws(CborException::class)
+    public fun putArray(
+        key: Long,
+        size: Long,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithLongKey(key) { valueWriter.array(size = size, block = block) }
+
+    /** Writes a map entry with signed 64-bit integer key [key] and a streamed CBOR map built by [block]. */
+    @JvmOverloads
+    @Throws(CborException::class)
+    public fun putMap(
+        key: Long,
+        chunked: Boolean = false,
+        block: CborStreamMapWriter.() -> Unit,
+    ): Unit = writeEntryWithLongKey(key) { valueWriter.map(chunked = chunked, block = block) }
+
+    /** Writes a map entry with signed 64-bit integer key [key] and a definite-length streamed CBOR map of [size] entries. */
+    @Throws(CborException::class)
+    public fun putMap(
+        key: Long,
+        size: Int,
+        block: CborStreamMapWriter.() -> Unit,
+    ): Unit = writeEntryWithLongKey(key) { valueWriter.map(size = size, block = block) }
+
+    /** Writes a map entry with signed 64-bit integer key [key] and a definite-length streamed CBOR map of [size] entries. */
+    @Throws(CborException::class)
+    public fun putMap(
+        key: Long,
+        size: Long,
+        block: CborStreamMapWriter.() -> Unit,
+    ): Unit = writeEntryWithLongKey(key) { valueWriter.map(size = size, block = block) }
+
+    /** Writes a map entry with signed 64-bit integer key [key] and a streamed tagged CBOR value under non-negative [tagNumber]. */
+    @Throws(CborException::class)
+    public fun putTag(
+        key: Long,
+        tagNumber: Long,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithLongKey(key) { valueWriter.tag(tagNumber = tagNumber, block = block) }
+
+    /** Writes a map entry with signed 64-bit integer key [key] and a streamed tagged CBOR value under unsigned 64-bit [tagNumber]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun putTag(
+        key: Long,
+        tagNumber: ULong,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithLongKey(key) { valueWriter.tag(tagNumber = tagNumber, block = block) }
+
+    // =========================================================================
+    // UInt keys: entry / put / putNull / putUndefined / putArray / putMap / putTag
+    // =========================================================================
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and a single value emitted by [valueBlock]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: UInt,
+        valueBlock: CborStreamWriter.() -> Unit,
+    ): Unit =
+        writeEntryWithUnsignedKey(key.toULong()) {
+            writeSingleValueBlock("$key", valueBlock)
+        }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and [value] (mapping `null` to CBOR `null`). */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: UInt,
+        value: CborDataItem?,
+    ): Unit =
+        writeEntryWithUnsignedKey(key.toULong()) {
+            if (value == null) valueWriter.nullValue() else valueWriter.item(value)
+        }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and [value] (mapping `null` to CBOR `null`). */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: UInt,
+        value: CborDataItem?,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and boolean value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: UInt,
+        value: Boolean,
+    ): Unit = writeEntryWithUnsignedKey(key.toULong()) { valueWriter.bool(value) }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and boolean value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: UInt,
+        value: Boolean,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and signed 8-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: UInt,
+        value: Byte,
+    ): Unit = writeEntryWithUnsignedKey(key.toULong()) { valueWriter.int(value) }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and signed 8-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: UInt,
+        value: Byte,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and signed 16-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: UInt,
+        value: Short,
+    ): Unit = writeEntryWithUnsignedKey(key.toULong()) { valueWriter.int(value) }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and signed 16-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: UInt,
+        value: Short,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and signed 32-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: UInt,
+        value: Int,
+    ): Unit = writeEntryWithUnsignedKey(key.toULong()) { valueWriter.int(value) }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and signed 32-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: UInt,
+        value: Int,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and signed 64-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: UInt,
+        value: Long,
+    ): Unit = writeEntryWithUnsignedKey(key.toULong()) { valueWriter.int(value) }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and signed 64-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: UInt,
+        value: Long,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and unsigned 8-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: UInt,
+        value: UByte,
+    ): Unit = writeEntryWithUnsignedKey(key.toULong()) { valueWriter.uint(value) }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and unsigned 8-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: UInt,
+        value: UByte,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and unsigned 16-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: UInt,
+        value: UShort,
+    ): Unit = writeEntryWithUnsignedKey(key.toULong()) { valueWriter.uint(value) }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and unsigned 16-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: UInt,
+        value: UShort,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and unsigned 32-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: UInt,
+        value: UInt,
+    ): Unit = writeEntryWithUnsignedKey(key.toULong()) { valueWriter.uint(value) }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and unsigned 32-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: UInt,
+        value: UInt,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and unsigned 64-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: UInt,
+        value: ULong,
+    ): Unit = writeEntryWithUnsignedKey(key.toULong()) { valueWriter.uint(value) }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and unsigned 64-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: UInt,
+        value: ULong,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and 32-bit floating-point value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: UInt,
+        value: Float,
+    ): Unit = writeEntryWithUnsignedKey(key.toULong()) { valueWriter.float(value) }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and 32-bit floating-point value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: UInt,
+        value: Float,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and 64-bit floating-point value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: UInt,
+        value: Double,
+    ): Unit = writeEntryWithUnsignedKey(key.toULong()) { valueWriter.float(value) }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and 64-bit floating-point value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: UInt,
+        value: Double,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and arbitrary-precision integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: UInt,
+        value: BigInteger,
+    ): Unit = writeEntryWithUnsignedKey(key.toULong()) { valueWriter.int(value) }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and arbitrary-precision integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: UInt,
+        value: BigInteger,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and UTF-8 text value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: UInt,
+        value: String,
+    ): Unit = writeEntryWithUnsignedKey(key.toULong()) { valueWriter.text(value) }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and UTF-8 text value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: UInt,
+        value: String,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and byte string value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: UInt,
+        value: ByteArray,
+    ): Unit = writeEntryWithUnsignedKey(key.toULong()) { valueWriter.bytes(value) }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and byte string value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: UInt,
+        value: ByteArray,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and Tag `0` RFC 3339 timestamp value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: UInt,
+        value: Instant,
+    ): Unit = writeEntryWithUnsignedKey(key.toULong()) { valueWriter.item(CborDateTime.encodeStandardDateTime(value)) }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and Tag `0` RFC 3339 timestamp value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: UInt,
+        value: Instant,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and Tag `32` URI value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: UInt,
+        value: URI,
+    ): Unit = writeEntryWithUnsignedKey(key.toULong()) { valueWriter.item(CborUri.encode(value)) }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and Tag `32` URI value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: UInt,
+        value: URI,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and Tag `30` rational value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: UInt,
+        value: CborRational,
+    ): Unit =
+        writeEntryWithUnsignedKey(key.toULong()) {
+            valueWriter.tag(CborTag.RATIONAL) {
+                array(2) {
+                    int(value.numerator)
+                    int(value.denominator)
+                }
+            }
+        }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and Tag `30` rational value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: UInt,
+        value: CborRational,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and CBOR `null`. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun putNull(key: UInt): Unit = writeEntryWithUnsignedKey(key.toULong()) { valueWriter.nullValue() }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and CBOR `undefined`. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun putUndefined(key: UInt): Unit = writeEntryWithUnsignedKey(key.toULong()) { valueWriter.undefinedValue() }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and a streamed CBOR array built by [block]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun putArray(
+        key: UInt,
+        chunked: Boolean = false,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithUnsignedKey(key.toULong()) { valueWriter.array(chunked = chunked, block = block) }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and a definite-length streamed CBOR array of [size] elements. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun putArray(
+        key: UInt,
+        size: Int,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithUnsignedKey(key.toULong()) { valueWriter.array(size = size, block = block) }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and a definite-length streamed CBOR array of [size] elements. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun putArray(
+        key: UInt,
+        size: Long,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithUnsignedKey(key.toULong()) { valueWriter.array(size = size, block = block) }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and a streamed CBOR map built by [block]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun putMap(
+        key: UInt,
+        chunked: Boolean = false,
+        block: CborStreamMapWriter.() -> Unit,
+    ): Unit = writeEntryWithUnsignedKey(key.toULong()) { valueWriter.map(chunked = chunked, block = block) }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and a definite-length streamed CBOR map of [size] entries. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun putMap(
+        key: UInt,
+        size: Int,
+        block: CborStreamMapWriter.() -> Unit,
+    ): Unit = writeEntryWithUnsignedKey(key.toULong()) { valueWriter.map(size = size, block = block) }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and a definite-length streamed CBOR map of [size] entries. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun putMap(
+        key: UInt,
+        size: Long,
+        block: CborStreamMapWriter.() -> Unit,
+    ): Unit = writeEntryWithUnsignedKey(key.toULong()) { valueWriter.map(size = size, block = block) }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and a streamed tagged CBOR value under non-negative [tagNumber]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun putTag(
+        key: UInt,
+        tagNumber: Long,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithUnsignedKey(key.toULong()) { valueWriter.tag(tagNumber = tagNumber, block = block) }
+
+    /** Writes a map entry with unsigned 32-bit integer key [key] and a streamed tagged CBOR value under unsigned 64-bit [tagNumber]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun putTag(
+        key: UInt,
+        tagNumber: ULong,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithUnsignedKey(key.toULong()) { valueWriter.tag(tagNumber = tagNumber, block = block) }
+
+    // =========================================================================
+    // ULong keys: entry / put / putNull / putUndefined / putArray / putMap / putTag
+    // =========================================================================
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and a single value emitted by [valueBlock]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: ULong,
+        valueBlock: CborStreamWriter.() -> Unit,
+    ): Unit =
+        writeEntryWithUnsignedKey(key) {
+            writeSingleValueBlock("$key", valueBlock)
+        }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and [value] (mapping `null` to CBOR `null`). */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: ULong,
+        value: CborDataItem?,
+    ): Unit =
+        writeEntryWithUnsignedKey(key) {
+            if (value == null) valueWriter.nullValue() else valueWriter.item(value)
+        }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and [value] (mapping `null` to CBOR `null`). */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: ULong,
+        value: CborDataItem?,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and boolean value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: ULong,
+        value: Boolean,
+    ): Unit = writeEntryWithUnsignedKey(key) { valueWriter.bool(value) }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and boolean value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: ULong,
+        value: Boolean,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and signed 8-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: ULong,
+        value: Byte,
+    ): Unit = writeEntryWithUnsignedKey(key) { valueWriter.int(value) }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and signed 8-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: ULong,
+        value: Byte,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and signed 16-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: ULong,
+        value: Short,
+    ): Unit = writeEntryWithUnsignedKey(key) { valueWriter.int(value) }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and signed 16-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: ULong,
+        value: Short,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and signed 32-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: ULong,
+        value: Int,
+    ): Unit = writeEntryWithUnsignedKey(key) { valueWriter.int(value) }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and signed 32-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: ULong,
+        value: Int,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and signed 64-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: ULong,
+        value: Long,
+    ): Unit = writeEntryWithUnsignedKey(key) { valueWriter.int(value) }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and signed 64-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: ULong,
+        value: Long,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and unsigned 8-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: ULong,
+        value: UByte,
+    ): Unit = writeEntryWithUnsignedKey(key) { valueWriter.uint(value) }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and unsigned 8-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: ULong,
+        value: UByte,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and unsigned 16-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: ULong,
+        value: UShort,
+    ): Unit = writeEntryWithUnsignedKey(key) { valueWriter.uint(value) }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and unsigned 16-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: ULong,
+        value: UShort,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and unsigned 32-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: ULong,
+        value: UInt,
+    ): Unit = writeEntryWithUnsignedKey(key) { valueWriter.uint(value) }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and unsigned 32-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: ULong,
+        value: UInt,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and unsigned 64-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: ULong,
+        value: ULong,
+    ): Unit = writeEntryWithUnsignedKey(key) { valueWriter.uint(value) }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and unsigned 64-bit integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: ULong,
+        value: ULong,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and 32-bit floating-point value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: ULong,
+        value: Float,
+    ): Unit = writeEntryWithUnsignedKey(key) { valueWriter.float(value) }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and 32-bit floating-point value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: ULong,
+        value: Float,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and 64-bit floating-point value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: ULong,
+        value: Double,
+    ): Unit = writeEntryWithUnsignedKey(key) { valueWriter.float(value) }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and 64-bit floating-point value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: ULong,
+        value: Double,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and arbitrary-precision integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: ULong,
+        value: BigInteger,
+    ): Unit = writeEntryWithUnsignedKey(key) { valueWriter.int(value) }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and arbitrary-precision integer value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: ULong,
+        value: BigInteger,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and UTF-8 text value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: ULong,
+        value: String,
+    ): Unit = writeEntryWithUnsignedKey(key) { valueWriter.text(value) }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and UTF-8 text value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: ULong,
+        value: String,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and byte string value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: ULong,
+        value: ByteArray,
+    ): Unit = writeEntryWithUnsignedKey(key) { valueWriter.bytes(value) }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and byte string value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: ULong,
+        value: ByteArray,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and Tag `0` RFC 3339 timestamp value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: ULong,
+        value: Instant,
+    ): Unit = writeEntryWithUnsignedKey(key) { valueWriter.item(CborDateTime.encodeStandardDateTime(value)) }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and Tag `0` RFC 3339 timestamp value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: ULong,
+        value: Instant,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and Tag `32` URI value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: ULong,
+        value: URI,
+    ): Unit = writeEntryWithUnsignedKey(key) { valueWriter.item(CborUri.encode(value)) }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and Tag `32` URI value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: ULong,
+        value: URI,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and Tag `30` rational value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun entry(
+        key: ULong,
+        value: CborRational,
+    ): Unit =
+        writeEntryWithUnsignedKey(key) {
+            valueWriter.tag(CborTag.RATIONAL) {
+                array(2) {
+                    int(value.numerator)
+                    int(value.denominator)
+                }
+            }
+        }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and Tag `30` rational value [value]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun put(
+        key: ULong,
+        value: CborRational,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and CBOR `null`. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun putNull(key: ULong): Unit = writeEntryWithUnsignedKey(key) { valueWriter.nullValue() }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and CBOR `undefined`. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun putUndefined(key: ULong): Unit = writeEntryWithUnsignedKey(key) { valueWriter.undefinedValue() }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and a streamed CBOR array built by [block]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun putArray(
+        key: ULong,
+        chunked: Boolean = false,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithUnsignedKey(key) { valueWriter.array(chunked = chunked, block = block) }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and a definite-length streamed CBOR array of [size] elements. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun putArray(
+        key: ULong,
+        size: Int,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithUnsignedKey(key) { valueWriter.array(size = size, block = block) }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and a definite-length streamed CBOR array of [size] elements. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun putArray(
+        key: ULong,
+        size: Long,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithUnsignedKey(key) { valueWriter.array(size = size, block = block) }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and a streamed CBOR map built by [block]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun putMap(
+        key: ULong,
+        chunked: Boolean = false,
+        block: CborStreamMapWriter.() -> Unit,
+    ): Unit = writeEntryWithUnsignedKey(key) { valueWriter.map(chunked = chunked, block = block) }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and a definite-length streamed CBOR map of [size] entries. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun putMap(
+        key: ULong,
+        size: Int,
+        block: CborStreamMapWriter.() -> Unit,
+    ): Unit = writeEntryWithUnsignedKey(key) { valueWriter.map(size = size, block = block) }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and a definite-length streamed CBOR map of [size] entries. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun putMap(
+        key: ULong,
+        size: Long,
+        block: CborStreamMapWriter.() -> Unit,
+    ): Unit = writeEntryWithUnsignedKey(key) { valueWriter.map(size = size, block = block) }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and a streamed tagged CBOR value under non-negative [tagNumber]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun putTag(
+        key: ULong,
+        tagNumber: Long,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithUnsignedKey(key) { valueWriter.tag(tagNumber = tagNumber, block = block) }
+
+    /** Writes a map entry with unsigned 64-bit integer key [key] and a streamed tagged CBOR value under unsigned 64-bit [tagNumber]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun putTag(
+        key: ULong,
+        tagNumber: ULong,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithUnsignedKey(key) { valueWriter.tag(tagNumber = tagNumber, block = block) }
+
+    // =========================================================================
+    // CborDataItem keys: entry / put / putNull / putUndefined / putArray / putMap / putTag
+    // =========================================================================
+
+    /** Writes a map entry with [CborDataItem] key [key] and a single value emitted by [valueBlock]. */
     @Throws(CborException::class)
     public fun entry(
         key: CborDataItem,
         valueBlock: CborStreamWriter.() -> Unit,
-    ) {
-        writeEntryWithRollback {
-            valueWriter.item(key)
-            var count = 0
-            CborStreamWriter(generator = generator, tape = tape) { count++ }.valueBlock()
-            if (count != 1) {
-                throw CborException("CBOR map entry($key) valueBlock must emit exactly 1 value, but emitted $count")
-            }
+    ): Unit =
+        writeEntryWithItemKey(key) {
+            writeSingleValueBlock("$key", valueBlock)
         }
-    }
 
-    /** Writes a map entry with [CborDataItem] [key] and [value] (mapping `null` to CBOR `null`). */
+    /** Writes a map entry with [CborDataItem] key [key] and [value] (mapping `null` to CBOR `null`). */
     @Throws(CborException::class)
     public fun entry(
         key: CborDataItem,
@@ -1097,170 +2771,356 @@ public class CborStreamMapWriter internal constructor(
             if (value == null) valueWriter.nullValue() else valueWriter.item(value)
         }
 
-    // --- `String.to(...)` infix operators ---
-
-    /** Streams a map entry with this text key and [value] (mapping `null` to CBOR `null`). */
+    /** Writes a map entry with [CborDataItem] key [key] and [value] (mapping `null` to CBOR `null`). */
     @Throws(CborException::class)
-    public infix fun String.to(value: CborDataItem?): Unit = entry(this, value)
+    public fun put(
+        key: CborDataItem,
+        value: CborDataItem?,
+    ): Unit = entry(key, value)
 
-    /** Streams a map entry with this text key and deferred nested [nested] container/tag. */
+    /** Writes a map entry with [CborDataItem] key [key] and boolean value [value]. */
     @Throws(CborException::class)
-    public infix fun String.to(nested: CborStreamNestedValue): Unit = entry(this, nested)
+    public fun entry(
+        key: CborDataItem,
+        value: Boolean,
+    ): Unit = writeEntryWithItemKey(key) { valueWriter.bool(value) }
 
-    /** Streams a map entry with this text key and UTF-8 text [value]. */
+    /** Writes a map entry with [CborDataItem] key [key] and boolean value [value]. */
     @Throws(CborException::class)
-    public infix fun String.to(value: String): Unit = entry(this, value)
+    public fun put(
+        key: CborDataItem,
+        value: Boolean,
+    ): Unit = entry(key, value)
 
-    /** Streams a map entry with this text key and boolean [value]. */
+    /** Writes a map entry with [CborDataItem] key [key] and signed 8-bit integer value [value]. */
     @Throws(CborException::class)
-    public infix fun String.to(value: Boolean): Unit = entry(this, value)
+    public fun entry(
+        key: CborDataItem,
+        value: Byte,
+    ): Unit = writeEntryWithItemKey(key) { valueWriter.int(value) }
 
-    /** Streams a map entry with this text key and signed 8-bit integer [value]. */
+    /** Writes a map entry with [CborDataItem] key [key] and signed 8-bit integer value [value]. */
     @Throws(CborException::class)
-    public infix fun String.to(value: Byte): Unit = entry(this, value.toInt())
+    public fun put(
+        key: CborDataItem,
+        value: Byte,
+    ): Unit = entry(key, value)
 
-    /** Streams a map entry with this text key and signed 16-bit integer [value]. */
+    /** Writes a map entry with [CborDataItem] key [key] and signed 16-bit integer value [value]. */
     @Throws(CborException::class)
-    public infix fun String.to(value: Short): Unit = entry(this, value.toInt())
+    public fun entry(
+        key: CborDataItem,
+        value: Short,
+    ): Unit = writeEntryWithItemKey(key) { valueWriter.int(value) }
 
-    /** Streams a map entry with this text key and signed 32-bit integer [value]. */
+    /** Writes a map entry with [CborDataItem] key [key] and signed 16-bit integer value [value]. */
     @Throws(CborException::class)
-    public infix fun String.to(value: Int): Unit = entry(this, value)
+    public fun put(
+        key: CborDataItem,
+        value: Short,
+    ): Unit = entry(key, value)
 
-    /** Streams a map entry with this text key and signed 64-bit integer [value]. */
+    /** Writes a map entry with [CborDataItem] key [key] and signed 32-bit integer value [value]. */
     @Throws(CborException::class)
-    public infix fun String.to(value: Long): Unit = entry(this, value)
+    public fun entry(
+        key: CborDataItem,
+        value: Int,
+    ): Unit = writeEntryWithItemKey(key) { valueWriter.int(value) }
 
-    /** Streams a map entry with this text key and unsigned 32-bit integer [value]. */
+    /** Writes a map entry with [CborDataItem] key [key] and signed 32-bit integer value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: CborDataItem,
+        value: Int,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with [CborDataItem] key [key] and signed 64-bit integer value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: CborDataItem,
+        value: Long,
+    ): Unit = writeEntryWithItemKey(key) { valueWriter.int(value) }
+
+    /** Writes a map entry with [CborDataItem] key [key] and signed 64-bit integer value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: CborDataItem,
+        value: Long,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with [CborDataItem] key [key] and unsigned 8-bit integer value [value]. */
     @JvmSynthetic
     @Throws(CborException::class)
-    public infix fun String.to(value: UInt): Unit =
-        writeEntryWithStringKey(this) { valueWriter.uint(value) }
+    public fun entry(
+        key: CborDataItem,
+        value: UByte,
+    ): Unit = writeEntryWithItemKey(key) { valueWriter.uint(value) }
 
-    /** Streams a map entry with this text key and unsigned 64-bit integer [value]. */
+    /** Writes a map entry with [CborDataItem] key [key] and unsigned 8-bit integer value [value]. */
     @JvmSynthetic
     @Throws(CborException::class)
-    public infix fun String.to(value: ULong): Unit =
-        writeEntryWithStringKey(this) { valueWriter.uint(value) }
+    public fun put(
+        key: CborDataItem,
+        value: UByte,
+    ): Unit = entry(key, value)
 
-    /** Streams a map entry with this text key and arbitrary-precision integer [value]. */
-    @Throws(CborException::class)
-    public infix fun String.to(value: BigInteger): Unit =
-        writeEntryWithStringKey(this) { valueWriter.int(value) }
-
-    /** Streams a map entry with this text key and 32-bit floating-point [value]. */
-    @Throws(CborException::class)
-    public infix fun String.to(value: Float): Unit =
-        writeEntryWithStringKey(this) { valueWriter.float(value) }
-
-    /** Streams a map entry with this text key and 64-bit floating-point [value]. */
-    @Throws(CborException::class)
-    public infix fun String.to(value: Double): Unit = entry(this, value)
-
-    /** Streams a map entry with this text key and byte string [value]. */
-    @Throws(CborException::class)
-    public infix fun String.to(value: ByteArray): Unit = entry(this, value)
-
-    // --- `Int.to(...)` & `Long.to(...)` & `UInt.to(...)` & `ULong.to(...)` & `CborDataItem.to(...)` ---
-
-    /** Streams a map entry with this signed 32-bit integer key and [value] (mapping `null` to CBOR `null`). */
-    @Throws(CborException::class)
-    public infix fun Int.to(value: CborDataItem?): Unit = entry(this.toLong(), value)
-
-    /** Streams a map entry with this signed 32-bit integer key and deferred nested [nested] container/tag. */
-    @Throws(CborException::class)
-    public infix fun Int.to(nested: CborStreamNestedValue): Unit = entry(this.toLong(), nested)
-
-    /** Streams a map entry with this signed 32-bit integer key and UTF-8 text [value]. */
-    @Throws(CborException::class)
-    public infix fun Int.to(value: String): Unit = entry(this.toLong(), value)
-
-    /** Streams a map entry with this signed 32-bit integer key and signed 32-bit integer [value]. */
-    @Throws(CborException::class)
-    public infix fun Int.to(value: Int): Unit = entry(this.toLong(), value.toLong())
-
-    /** Streams a map entry with this signed 32-bit integer key and signed 64-bit integer [value]. */
-    @Throws(CborException::class)
-    public infix fun Int.to(value: Long): Unit = entry(this.toLong(), value)
-
-    /** Streams a map entry with this signed 32-bit integer key and boolean [value]. */
-    @Throws(CborException::class)
-    public infix fun Int.to(value: Boolean): Unit = entry(this.toLong(), value)
-
-    /** Streams a map entry with this signed 32-bit integer key and byte string [value]. */
-    @Throws(CborException::class)
-    public infix fun Int.to(value: ByteArray): Unit = entry(this.toLong(), value)
-
-    /** Streams a map entry with this signed 64-bit integer key and [value] (mapping `null` to CBOR `null`). */
-    @Throws(CborException::class)
-    public infix fun Long.to(value: CborDataItem?): Unit = entry(this, value)
-
-    /** Streams a map entry with this signed 64-bit integer key and deferred nested [nested] container/tag. */
-    @Throws(CborException::class)
-    public infix fun Long.to(nested: CborStreamNestedValue): Unit = entry(this, nested)
-
-    /** Streams a map entry with this signed 64-bit integer key and UTF-8 text [value]. */
-    @Throws(CborException::class)
-    public infix fun Long.to(value: String): Unit = entry(this, value)
-
-    /** Streams a map entry with this signed 64-bit integer key and signed 32-bit integer [value]. */
-    @Throws(CborException::class)
-    public infix fun Long.to(value: Int): Unit = entry(this, value.toLong())
-
-    /** Streams a map entry with this signed 64-bit integer key and signed 64-bit integer [value]. */
-    @Throws(CborException::class)
-    public infix fun Long.to(value: Long): Unit = entry(this, value)
-
-    /** Streams a map entry with this signed 64-bit integer key and boolean [value]. */
-    @Throws(CborException::class)
-    public infix fun Long.to(value: Boolean): Unit = entry(this, value)
-
-    /** Streams a map entry with this signed 64-bit integer key and byte string [value]. */
-    @Throws(CborException::class)
-    public infix fun Long.to(value: ByteArray): Unit = entry(this, value)
-
-    /** Streams a map entry with this unsigned 32-bit integer key and UTF-8 text [value]. */
+    /** Writes a map entry with [CborDataItem] key [key] and unsigned 16-bit integer value [value]. */
     @JvmSynthetic
     @Throws(CborException::class)
-    public infix fun UInt.to(value: String): Unit =
-        writeEntryWithUnsignedKey(this.toULong()) { valueWriter.text(value) }
+    public fun entry(
+        key: CborDataItem,
+        value: UShort,
+    ): Unit = writeEntryWithItemKey(key) { valueWriter.uint(value) }
 
-    /** Streams a map entry with this unsigned 32-bit integer key and unsigned 64-bit integer [value]. */
+    /** Writes a map entry with [CborDataItem] key [key] and unsigned 16-bit integer value [value]. */
     @JvmSynthetic
     @Throws(CborException::class)
-    public infix fun UInt.to(value: ULong): Unit =
-        writeEntryWithUnsignedKey(this.toULong()) { valueWriter.uint(value) }
+    public fun put(
+        key: CborDataItem,
+        value: UShort,
+    ): Unit = entry(key, value)
 
-    /** Streams a map entry with this unsigned 32-bit integer key and deferred nested [nested] container/tag. */
+    /** Writes a map entry with [CborDataItem] key [key] and unsigned 32-bit integer value [value]. */
     @JvmSynthetic
     @Throws(CborException::class)
-    public infix fun UInt.to(nested: CborStreamNestedValue): Unit =
-        writeEntryWithUnsignedKey(this.toULong()) { nested.emit(valueWriter) }
+    public fun entry(
+        key: CborDataItem,
+        value: UInt,
+    ): Unit = writeEntryWithItemKey(key) { valueWriter.uint(value) }
 
-    /** Streams a map entry with this unsigned 64-bit integer key and UTF-8 text [value]. */
+    /** Writes a map entry with [CborDataItem] key [key] and unsigned 32-bit integer value [value]. */
     @JvmSynthetic
     @Throws(CborException::class)
-    public infix fun ULong.to(value: String): Unit =
-        writeEntryWithUnsignedKey(this) { valueWriter.text(value) }
+    public fun put(
+        key: CborDataItem,
+        value: UInt,
+    ): Unit = entry(key, value)
 
-    /** Streams a map entry with this unsigned 64-bit integer key and unsigned 64-bit integer [value]. */
+    /** Writes a map entry with [CborDataItem] key [key] and unsigned 64-bit integer value [value]. */
     @JvmSynthetic
     @Throws(CborException::class)
-    public infix fun ULong.to(value: ULong): Unit =
-        writeEntryWithUnsignedKey(this) { valueWriter.uint(value) }
+    public fun entry(
+        key: CborDataItem,
+        value: ULong,
+    ): Unit = writeEntryWithItemKey(key) { valueWriter.uint(value) }
 
-    /** Streams a map entry with this unsigned 64-bit integer key and deferred nested [nested] container/tag. */
+    /** Writes a map entry with [CborDataItem] key [key] and unsigned 64-bit integer value [value]. */
     @JvmSynthetic
     @Throws(CborException::class)
-    public infix fun ULong.to(nested: CborStreamNestedValue): Unit =
-        writeEntryWithUnsignedKey(this) { nested.emit(valueWriter) }
+    public fun put(
+        key: CborDataItem,
+        value: ULong,
+    ): Unit = entry(key, value)
 
-    /** Streams a map entry with this [CborDataItem] key and [value] (mapping `null` to CBOR `null`). */
+    /** Writes a map entry with [CborDataItem] key [key] and 32-bit floating-point value [value]. */
     @Throws(CborException::class)
-    public infix fun CborDataItem.to(value: CborDataItem?): Unit = entry(this, value)
+    public fun entry(
+        key: CborDataItem,
+        value: Float,
+    ): Unit = writeEntryWithItemKey(key) { valueWriter.float(value) }
 
-    /** Streams a map entry with this [CborDataItem] key and deferred nested [nested] container/tag. */
+    /** Writes a map entry with [CborDataItem] key [key] and 32-bit floating-point value [value]. */
     @Throws(CborException::class)
-    public infix fun CborDataItem.to(nested: CborStreamNestedValue): Unit =
-        writeEntryWithItemKey(this) { nested.emit(valueWriter) }
+    public fun put(
+        key: CborDataItem,
+        value: Float,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with [CborDataItem] key [key] and 64-bit floating-point value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: CborDataItem,
+        value: Double,
+    ): Unit = writeEntryWithItemKey(key) { valueWriter.float(value) }
+
+    /** Writes a map entry with [CborDataItem] key [key] and 64-bit floating-point value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: CborDataItem,
+        value: Double,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with [CborDataItem] key [key] and arbitrary-precision integer value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: CborDataItem,
+        value: BigInteger,
+    ): Unit = writeEntryWithItemKey(key) { valueWriter.int(value) }
+
+    /** Writes a map entry with [CborDataItem] key [key] and arbitrary-precision integer value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: CborDataItem,
+        value: BigInteger,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with [CborDataItem] key [key] and UTF-8 text value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: CborDataItem,
+        value: String,
+    ): Unit = writeEntryWithItemKey(key) { valueWriter.text(value) }
+
+    /** Writes a map entry with [CborDataItem] key [key] and UTF-8 text value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: CborDataItem,
+        value: String,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with [CborDataItem] key [key] and byte string value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: CborDataItem,
+        value: ByteArray,
+    ): Unit = writeEntryWithItemKey(key) { valueWriter.bytes(value) }
+
+    /** Writes a map entry with [CborDataItem] key [key] and byte string value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: CborDataItem,
+        value: ByteArray,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with [CborDataItem] key [key] and Tag `0` RFC 3339 timestamp value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: CborDataItem,
+        value: Instant,
+    ): Unit = writeEntryWithItemKey(key) { valueWriter.item(CborDateTime.encodeStandardDateTime(value)) }
+
+    /** Writes a map entry with [CborDataItem] key [key] and Tag `0` RFC 3339 timestamp value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: CborDataItem,
+        value: Instant,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with [CborDataItem] key [key] and Tag `32` URI value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: CborDataItem,
+        value: URI,
+    ): Unit = writeEntryWithItemKey(key) { valueWriter.item(CborUri.encode(value)) }
+
+    /** Writes a map entry with [CborDataItem] key [key] and Tag `32` URI value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: CborDataItem,
+        value: URI,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with [CborDataItem] key [key] and Tag `30` rational value [value]. */
+    @Throws(CborException::class)
+    public fun entry(
+        key: CborDataItem,
+        value: CborRational,
+    ): Unit =
+        writeEntryWithItemKey(key) {
+            valueWriter.tag(CborTag.RATIONAL) {
+                array(2) {
+                    int(value.numerator)
+                    int(value.denominator)
+                }
+            }
+        }
+
+    /** Writes a map entry with [CborDataItem] key [key] and Tag `30` rational value [value]. */
+    @Throws(CborException::class)
+    public fun put(
+        key: CborDataItem,
+        value: CborRational,
+    ): Unit = entry(key, value)
+
+    /** Writes a map entry with [CborDataItem] key [key] and CBOR `null`. */
+    @Throws(CborException::class)
+    public fun putNull(key: CborDataItem): Unit = writeEntryWithItemKey(key) { valueWriter.nullValue() }
+
+    /** Writes a map entry with [CborDataItem] key [key] and CBOR `undefined`. */
+    @Throws(CborException::class)
+    public fun putUndefined(key: CborDataItem): Unit = writeEntryWithItemKey(key) { valueWriter.undefinedValue() }
+
+    /** Writes a map entry with [CborDataItem] key [key] and a streamed CBOR array built by [block]. */
+    @JvmOverloads
+    @Throws(CborException::class)
+    public fun putArray(
+        key: CborDataItem,
+        chunked: Boolean = false,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithItemKey(key) { valueWriter.array(chunked = chunked, block = block) }
+
+    /** Writes a map entry with [CborDataItem] key [key] and a definite-length streamed CBOR array of [size] elements. */
+    @Throws(CborException::class)
+    public fun putArray(
+        key: CborDataItem,
+        size: Int,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithItemKey(key) { valueWriter.array(size = size, block = block) }
+
+    /** Writes a map entry with [CborDataItem] key [key] and a definite-length streamed CBOR array of [size] elements. */
+    @Throws(CborException::class)
+    public fun putArray(
+        key: CborDataItem,
+        size: Long,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithItemKey(key) { valueWriter.array(size = size, block = block) }
+
+    /** Writes a map entry with [CborDataItem] key [key] and a streamed CBOR map built by [block]. */
+    @JvmOverloads
+    @Throws(CborException::class)
+    public fun putMap(
+        key: CborDataItem,
+        chunked: Boolean = false,
+        block: CborStreamMapWriter.() -> Unit,
+    ): Unit = writeEntryWithItemKey(key) { valueWriter.map(chunked = chunked, block = block) }
+
+    /** Writes a map entry with [CborDataItem] key [key] and a definite-length streamed CBOR map of [size] entries. */
+    @Throws(CborException::class)
+    public fun putMap(
+        key: CborDataItem,
+        size: Int,
+        block: CborStreamMapWriter.() -> Unit,
+    ): Unit = writeEntryWithItemKey(key) { valueWriter.map(size = size, block = block) }
+
+    /** Writes a map entry with [CborDataItem] key [key] and a definite-length streamed CBOR map of [size] entries. */
+    @Throws(CborException::class)
+    public fun putMap(
+        key: CborDataItem,
+        size: Long,
+        block: CborStreamMapWriter.() -> Unit,
+    ): Unit = writeEntryWithItemKey(key) { valueWriter.map(size = size, block = block) }
+
+    /** Writes a map entry with [CborDataItem] key [key] and a streamed tagged CBOR value under non-negative [tagNumber]. */
+    @Throws(CborException::class)
+    public fun putTag(
+        key: CborDataItem,
+        tagNumber: Long,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithItemKey(key) { valueWriter.tag(tagNumber = tagNumber, block = block) }
+
+    /** Writes a map entry with [CborDataItem] key [key] and a streamed tagged CBOR value under unsigned 64-bit [tagNumber]. */
+    @JvmSynthetic
+    @Throws(CborException::class)
+    public fun putTag(
+        key: CborDataItem,
+        tagNumber: ULong,
+        block: CborStreamWriter.() -> Unit,
+    ): Unit = writeEntryWithItemKey(key) { valueWriter.tag(tagNumber = tagNumber, block = block) }
+
+    /**
+     * Disallows infix `to` inside [CborStreamMapWriter] so stray `key to value` statements fail compilation
+     * instead of silently creating and discarding `kotlin.Pair` instances.
+     *
+     * @param K Key type.
+     * @param V Value type.
+     * @param value Unused right-hand value.
+     * @return Never returns.
+     */
+    @Deprecated(
+        message = "Infix 'to' is not supported inside CborStreamMapWriter; use put(key, value), entry(key, value), putArray, putMap, or putTag instead.",
+        level = DeprecationLevel.ERROR,
+    )
+    @JvmSynthetic
+    public infix fun <K, V> K.to(value: V): Nothing =
+        throw UnsupportedOperationException("Use put(key, value) or entry(key, value) instead of infix 'to'")
 }

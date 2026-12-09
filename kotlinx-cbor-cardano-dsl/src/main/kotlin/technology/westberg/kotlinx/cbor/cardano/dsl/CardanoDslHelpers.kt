@@ -14,6 +14,7 @@ import technology.westberg.kotlinx.cbor.cardano.UnitInterval
 import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoTxBody
 import technology.westberg.kotlinx.cbor.cardano.ledger.CardanoTxOutput
 import technology.westberg.kotlinx.cbor.cardano.ledger.DatumOption
+import technology.westberg.kotlinx.cbor.dsl.CborDsl
 import technology.westberg.kotlinx.cbor.dsl.cborMap
 import technology.westberg.kotlinx.cbor.model.CborArray
 import technology.westberg.kotlinx.cbor.model.CborByteString
@@ -58,11 +59,44 @@ public fun keepRaw(
 }
 
 /**
- * Builds an ordered duplicate-rejecting [CborSet] populated by mutating a [MutableList] inside [block].
+ * Imperative `@CborDsl`-scoped builder for constructing an ordered duplicate-rejecting [CborSet] inside [cborSet].
+ *
+ * Prevents nested `cborSet { ... }` blocks from invoking mutators on enclosing CBOR or Cardano builders.
+ *
+ * @param T Set element type.
+ */
+@CborDsl
+public class CborSetBuilder<T> internal constructor() {
+    private val elements: MutableList<T> = mutableListOf()
+
+    /**
+     * Appends [element] to the set being built.
+     *
+     * @param element Element to append.
+     */
+    public fun add(element: T) {
+        elements.add(element)
+    }
+
+    /**
+     * Appends all [elements] to the set being built.
+     *
+     * @param elements Sequence of elements to append.
+     */
+    public fun addAll(elements: Iterable<T>) {
+        this.elements.addAll(elements)
+    }
+
+    internal fun build(tag258: Boolean): CborSet<T> =
+        CborSet.of(elements, nonEmpty = false, rejectDuplicates = true, hasTag258 = tag258)
+}
+
+/**
+ * Builds an ordered duplicate-rejecting [CborSet] populated by mutating a `@CborDsl`-scoped [CborSetBuilder] inside [block].
  *
  * @param T Set element type.
  * @param tag258 Whether [CborSet.hasTag258] (`#6.258`) is set on the returned [CborSet].
- * @param block Builder lambda appending unique elements in desired wire order.
+ * @param block Scoped builder lambda appending unique elements in desired wire order.
  * @return Constructed [CborSet].
  * @throws CborException If [block] appends duplicate elements.
  */
@@ -70,11 +104,11 @@ public fun keepRaw(
 @Throws(CborException::class)
 public fun <T> cborSet(
     tag258: Boolean = true,
-    block: MutableList<T>.() -> Unit,
+    block: CborSetBuilder<T>.() -> Unit,
 ): CborSet<T> {
-    val list = mutableListOf<T>()
-    list.block()
-    return CborSet.of(list, nonEmpty = false, rejectDuplicates = true, hasTag258 = tag258)
+    val builder = CborSetBuilder<T>()
+    builder.block()
+    return builder.build(tag258 = tag258)
 }
 
 /**

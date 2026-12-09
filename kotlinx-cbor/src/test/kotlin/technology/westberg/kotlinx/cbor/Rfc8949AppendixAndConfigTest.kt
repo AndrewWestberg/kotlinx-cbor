@@ -434,7 +434,7 @@ class Rfc8949AppendixAndConfigTest {
         assertEquals(expectedLengthFirst, lenTree.keys.toList())
         val ktxCore =
             cborMap(sortOrder = CanonicalSortOrder.CORE_DETERMINISTIC) {
-                for (k in entries) add(k to CborInteger(1))
+                for (k in entries) put(k, CborInteger(1))
             }
         assertEquals(expectedBytewise, ktxCore.keys.toList())
     }

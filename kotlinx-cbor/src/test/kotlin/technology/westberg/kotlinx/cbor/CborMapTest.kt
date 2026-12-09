@@ -30,8 +30,8 @@ class CborMapTest {
                     ),
                 "a202030405" to
                     cborMap(canonical = true) {
-                        add(CborInteger(4) to CborInteger(5))
-                        add(CborInteger(2) to CborInteger(3))
+                        put(CborInteger(4), CborInteger(5))
+                        put(CborInteger(2), CborInteger(3))
                     },
                 "bf617801617902ff" to
                     CborMap(

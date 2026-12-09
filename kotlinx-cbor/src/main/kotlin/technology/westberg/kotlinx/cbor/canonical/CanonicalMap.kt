@@ -1483,10 +1483,15 @@ public class CanonicalMapBuilder
             if (n == 0) return result
             if (!alreadySorted) {
                 CanonicalKeyCompare.sortAndRejectDuplicates(keys, values, n, comparator)
+                alreadySorted = true
+                hashSlots = null
+                hashMask = 0
             }
+            val snapshotKeys = keys.copyOf(n)
+            val snapshotValues = values.copyOf(n)
             result.loadPreSortedNormalized(
-                keys = keys,
-                values = values,
+                keys = snapshotKeys,
+                values = snapshotValues,
                 count = n,
                 batchMapFlags = stagedMapFlags,
                 retainArraysAsSnapshot = true,
