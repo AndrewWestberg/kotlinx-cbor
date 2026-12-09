@@ -18,6 +18,7 @@ import technology.westberg.kotlinx.cbor.model.CborSimpleValueType
 import technology.westberg.kotlinx.cbor.model.CborTag
 import technology.westberg.kotlinx.cbor.model.CborTextString
 import technology.westberg.kotlinx.cbor.model.InvalidatingMutableCollection
+import technology.westberg.kotlinx.cbor.model.InvalidatingMutableIterator
 import technology.westberg.kotlinx.cbor.model.InvalidatingMutableSet
 import technology.westberg.kotlinx.cbor.model.isRawSliceLocked
 import technology.westberg.kotlinx.cbor.selectShortestFloat
@@ -25,10 +26,14 @@ import java.lang.foreign.ValueLayout
 import java.util.AbstractMap
 import java.util.AbstractSet
 import java.util.Comparator
+import java.util.NavigableMap
+import java.util.NavigableSet
 import java.util.SortedMap
+import java.util.SortedSet
 import java.util.TreeMap
 import java.util.function.BiFunction
 import java.util.function.Function
+import java.util.function.Predicate
 
 internal const val SUBTREE_HAS_NAN: Int = 1
 internal const val SUBTREE_HAS_LOCKED_OR_RAW: Int = 1 shl 1
@@ -896,12 +901,67 @@ public class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
     }
 
     /**
+     * Removes all entries from this map and invalidates cached snapshots and enclosing [CborMap] wire slices if non-empty.
+     */
+    override fun clear() {
+        if (super.isEmpty()) return
+        super.clear()
+        onSelfMutated()
+    }
+
+    /**
+     * Removes and returns the entry associated with the least key in this map, or `null` if the map is empty.
+     *
+     * Invalidates cached snapshots and enclosing [CborMap] wire slices when an entry is removed.
+     *
+     * @return The removed least-key entry, or `null` if empty.
+     */
+    override fun pollFirstEntry(): MutableMap.MutableEntry<CborDataItem, CborDataItem>? {
+        val removed = super.pollFirstEntry()
+        if (removed != null) onSelfMutated()
+        return removed
+    }
+
+    /**
+     * Removes and returns the entry associated with the greatest key in this map, or `null` if the map is empty.
+     *
+     * Invalidates cached snapshots and enclosing [CborMap] wire slices when an entry is removed.
+     *
+     * @return The removed greatest-key entry, or `null` if empty.
+     */
+    override fun pollLastEntry(): MutableMap.MutableEntry<CborDataItem, CborDataItem>? {
+        val removed = super.pollLastEntry()
+        if (removed != null) onSelfMutated()
+        return removed
+    }
+
+    /**
      * Mutable set view of the normalized keys in canonical order.
      *
      * Removals through this view invalidate cached snapshots and enclosing [CborMap] wire slices.
      */
     override val keys: MutableSet<CborDataItem>
         get() = InvalidatingMutableSet(super.keys, ::onSelfMutated)
+
+    /**
+     * Returns a [NavigableSet] view of the normalized keys in canonical order.
+     *
+     * Removals through this view or any derived sub-view invalidate cached snapshots and enclosing [CborMap] wire slices.
+     *
+     * @return A navigable set view of the keys in this map.
+     */
+    override fun navigableKeySet(): NavigableSet<CborDataItem> =
+        CanonicalNavigableKeySet(super.navigableKeySet(), ::onSelfMutated)
+
+    /**
+     * Returns a reverse-order [NavigableSet] view of the normalized keys.
+     *
+     * Removals through this view or any derived sub-view invalidate cached snapshots and enclosing [CborMap] wire slices.
+     *
+     * @return A reverse-order navigable set view of the keys in this map.
+     */
+    override fun descendingKeySet(): NavigableSet<CborDataItem> =
+        CanonicalNavigableKeySet(super.descendingKeySet(), ::onSelfMutated)
 
     /**
      * Mutable collection view of the normalized values in canonical key order.
@@ -917,58 +977,112 @@ public class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
      * Calling `setValue` on an entry normalizes the replacement value and invalidates enclosing [CborMap] wire slices.
      */
     override val entries: MutableSet<MutableMap.MutableEntry<CborDataItem, CborDataItem>>
-        get() {
-            val backing = super.entries
-            return object : AbstractSet<MutableMap.MutableEntry<CborDataItem, CborDataItem>>() {
-                override val size: Int
-                    get() = backing.size
+        get() = CanonicalEntrySet(super.entries, ::normalizeValue, ::onSelfMutated)
 
-                override fun clear() {
-                    if (backing.isNotEmpty()) {
-                        backing.clear()
-                        onSelfMutated()
-                    }
-                }
+    private fun wrapNavigableView(view: NavigableMap<CborDataItem, CborDataItem>): NavigableMap<CborDataItem, CborDataItem> =
+        CanonicalNavigableMapView(
+            delegate = view,
+            normalizeKey = ::normalizeKey,
+            normalizeValue = ::normalizeValue,
+            syncIfExternallyShrunk = ::syncIfExternallyShrunk,
+            onMutate = ::onSelfMutated,
+        )
 
-                override fun contains(element: MutableMap.MutableEntry<CborDataItem, CborDataItem>): Boolean =
-                    backing.contains(element)
+    /**
+     * Returns a reverse-order [NavigableMap] view of the mappings in this map.
+     *
+     * Writes through this view enforce canonical normalization and mutations invalidate cached snapshots and enclosing [CborMap] wire slices.
+     *
+     * @return A reverse-order navigable view backed by this map.
+     */
+    override fun descendingMap(): NavigableMap<CborDataItem, CborDataItem> =
+        wrapNavigableView(super.descendingMap())
 
-                override fun remove(element: MutableMap.MutableEntry<CborDataItem, CborDataItem>): Boolean =
-                    backing.remove(element).also { if (it) onSelfMutated() }
+    /**
+     * Returns a [NavigableMap] view of the portion of this map whose keys range from [fromKey] to [toKey].
+     *
+     * Writes through this view enforce canonical normalization and mutations invalidate cached snapshots and enclosing [CborMap] wire slices.
+     *
+     * @param fromKey Low endpoint of the keys in the returned map.
+     * @param fromInclusive `true` if the low endpoint is to be included in the returned view.
+     * @param toKey High endpoint of the keys in the returned map.
+     * @param toInclusive `true` if the high endpoint is to be included in the returned view.
+     * @return A navigable submap view backed by this map.
+     */
+    override fun subMap(
+        fromKey: CborDataItem,
+        fromInclusive: Boolean,
+        toKey: CborDataItem,
+        toInclusive: Boolean,
+    ): NavigableMap<CborDataItem, CborDataItem> =
+        wrapNavigableView(super.subMap(fromKey, fromInclusive, toKey, toInclusive))
 
-                override fun iterator(): MutableIterator<MutableMap.MutableEntry<CborDataItem, CborDataItem>> {
-                    val delegateIter = backing.iterator()
-                    return object : MutableIterator<MutableMap.MutableEntry<CborDataItem, CborDataItem>> {
-                        override fun hasNext(): Boolean = delegateIter.hasNext()
+    /**
+     * Returns a [SortedMap] view of the portion of this map whose keys range from [fromKey], inclusive, to [toKey], exclusive.
+     *
+     * Writes through this view enforce canonical normalization and mutations invalidate cached snapshots and enclosing [CborMap] wire slices.
+     *
+     * @param fromKey Low endpoint (inclusive) of the keys in the returned map.
+     * @param toKey High endpoint (exclusive) of the keys in the returned map.
+     * @return A sorted submap view backed by this map.
+     */
+    override fun subMap(
+        fromKey: CborDataItem,
+        toKey: CborDataItem,
+    ): SortedMap<CborDataItem, CborDataItem> =
+        wrapNavigableView(super.subMap(fromKey, true, toKey, false))
 
-                        override fun next(): MutableMap.MutableEntry<CborDataItem, CborDataItem> {
-                            val delegateEntry = delegateIter.next()
-                            return object : MutableMap.MutableEntry<CborDataItem, CborDataItem> {
-                                override val key: CborDataItem
-                                    get() = delegateEntry.key
+    /**
+     * Returns a [NavigableMap] view of the portion of this map whose keys are less than (or equal to, if [inclusive] is `true`) [toKey].
+     *
+     * Writes through this view enforce canonical normalization and mutations invalidate cached snapshots and enclosing [CborMap] wire slices.
+     *
+     * @param toKey High endpoint of the keys in the returned map.
+     * @param inclusive `true` if the high endpoint is to be included in the returned view.
+     * @return A navigable head-map view backed by this map.
+     */
+    override fun headMap(
+        toKey: CborDataItem,
+        inclusive: Boolean,
+    ): NavigableMap<CborDataItem, CborDataItem> =
+        wrapNavigableView(super.headMap(toKey, inclusive))
 
-                                override val value: CborDataItem
-                                    get() = delegateEntry.value
+    /**
+     * Returns a [SortedMap] view of the portion of this map whose keys are strictly less than [toKey].
+     *
+     * Writes through this view enforce canonical normalization and mutations invalidate cached snapshots and enclosing [CborMap] wire slices.
+     *
+     * @param toKey High endpoint (exclusive) of the keys in the returned map.
+     * @return A sorted head-map view backed by this map.
+     */
+    override fun headMap(toKey: CborDataItem): SortedMap<CborDataItem, CborDataItem> =
+        wrapNavigableView(super.headMap(toKey, false))
 
-                                override fun setValue(newValue: CborDataItem): CborDataItem =
-                                    delegateEntry.setValue(normalizeValue(newValue)).also { onSelfMutated() }
+    /**
+     * Returns a [NavigableMap] view of the portion of this map whose keys are greater than (or equal to, if [inclusive] is `true`) [fromKey].
+     *
+     * Writes through this view enforce canonical normalization and mutations invalidate cached snapshots and enclosing [CborMap] wire slices.
+     *
+     * @param fromKey Low endpoint of the keys in the returned map.
+     * @param inclusive `true` if the low endpoint is to be included in the returned view.
+     * @return A navigable tail-map view backed by this map.
+     */
+    override fun tailMap(
+        fromKey: CborDataItem,
+        inclusive: Boolean,
+    ): NavigableMap<CborDataItem, CborDataItem> =
+        wrapNavigableView(super.tailMap(fromKey, inclusive))
 
-                                override fun equals(other: Any?): Boolean = delegateEntry == other
-
-                                override fun hashCode(): Int = delegateEntry.hashCode()
-
-                                override fun toString(): String = delegateEntry.toString()
-                            }
-                        }
-
-                        override fun remove() {
-                            delegateIter.remove()
-                            onSelfMutated()
-                        }
-                    }
-                }
-            }
-        }
+    /**
+     * Returns a [SortedMap] view of the portion of this map whose keys are greater than or equal to [fromKey].
+     *
+     * Writes through this view enforce canonical normalization and mutations invalidate cached snapshots and enclosing [CborMap] wire slices.
+     *
+     * @param fromKey Low endpoint (inclusive) of the keys in the returned map.
+     * @return A sorted tail-map view backed by this map.
+     */
+    override fun tailMap(fromKey: CborDataItem): SortedMap<CborDataItem, CborDataItem> =
+        wrapNavigableView(super.tailMap(fromKey, true))
 
     /**
      * Returns a shallow copy of this [CanonicalMap] preserving its comparator, normalized entries, and metadata flags.
@@ -1021,6 +1135,425 @@ public class CanonicalMap : TreeMap<CborDataItem, CborDataItem> {
         fun resolveComparator(raw: Comparator<*>?): Comparator<in CborDataItem> =
             (raw as? Comparator<in CborDataItem>) ?: CoreDeterministicComparator
     }
+}
+
+private class CanonicalEntrySet(
+    private val backing: MutableSet<MutableMap.MutableEntry<CborDataItem, CborDataItem>>,
+    private val normalizeValue: (CborDataItem) -> CborDataItem,
+    private val onMutate: () -> Unit,
+) : AbstractSet<MutableMap.MutableEntry<CborDataItem, CborDataItem>>() {
+    override val size: Int
+        get() = backing.size
+
+    override fun clear() {
+        if (backing.isNotEmpty()) {
+            backing.clear()
+            onMutate()
+        }
+    }
+
+    override fun contains(element: MutableMap.MutableEntry<CborDataItem, CborDataItem>): Boolean =
+        backing.contains(element)
+
+    override fun remove(element: MutableMap.MutableEntry<CborDataItem, CborDataItem>): Boolean =
+        backing.remove(element).also { if (it) onMutate() }
+
+    override fun iterator(): MutableIterator<MutableMap.MutableEntry<CborDataItem, CborDataItem>> {
+        val delegateIter = backing.iterator()
+        return object : MutableIterator<MutableMap.MutableEntry<CborDataItem, CborDataItem>> {
+            override fun hasNext(): Boolean = delegateIter.hasNext()
+
+            override fun next(): MutableMap.MutableEntry<CborDataItem, CborDataItem> {
+                val delegateEntry = delegateIter.next()
+                return object : MutableMap.MutableEntry<CborDataItem, CborDataItem> {
+                    override val key: CborDataItem
+                        get() = delegateEntry.key
+
+                    override val value: CborDataItem
+                        get() = delegateEntry.value
+
+                    override fun setValue(newValue: CborDataItem): CborDataItem =
+                        delegateEntry.setValue(normalizeValue(newValue)).also { onMutate() }
+
+                    override fun equals(other: Any?): Boolean = delegateEntry == other
+
+                    override fun hashCode(): Int = delegateEntry.hashCode()
+
+                    override fun toString(): String = delegateEntry.toString()
+                }
+            }
+
+            override fun remove() {
+                delegateIter.remove()
+                onMutate()
+            }
+        }
+    }
+}
+
+private class CanonicalNavigableKeySet(
+    private val delegate: NavigableSet<CborDataItem>,
+    private val onMutate: () -> Unit,
+) : NavigableSet<CborDataItem> {
+    override val size: Int
+        get() = delegate.size
+
+    override fun isEmpty(): Boolean = delegate.isEmpty()
+
+    override fun contains(element: CborDataItem): Boolean = delegate.contains(element)
+
+    override fun containsAll(elements: Collection<CborDataItem>): Boolean = delegate.containsAll(elements)
+
+    override fun comparator(): Comparator<in CborDataItem>? = delegate.comparator()
+
+    override fun first(): CborDataItem = delegate.first()
+
+    override fun last(): CborDataItem = delegate.last()
+
+    override fun lower(e: CborDataItem): CborDataItem? = delegate.lower(e)
+
+    override fun floor(e: CborDataItem): CborDataItem? = delegate.floor(e)
+
+    override fun ceiling(e: CborDataItem): CborDataItem? = delegate.ceiling(e)
+
+    override fun higher(e: CborDataItem): CborDataItem? = delegate.higher(e)
+
+    override fun add(element: CborDataItem): Boolean = delegate.add(element).also { if (it) onMutate() }
+
+    override fun addAll(elements: Collection<CborDataItem>): Boolean = delegate.addAll(elements).also { if (it) onMutate() }
+
+    override fun remove(element: CborDataItem): Boolean = delegate.remove(element).also { if (it) onMutate() }
+
+    override fun removeAll(elements: Collection<CborDataItem>): Boolean = delegate.removeAll(elements).also { if (it) onMutate() }
+
+    override fun retainAll(elements: Collection<CborDataItem>): Boolean = delegate.retainAll(elements).also { if (it) onMutate() }
+
+    override fun removeIf(filter: Predicate<in CborDataItem>): Boolean = delegate.removeIf(filter).also { if (it) onMutate() }
+
+    override fun clear() {
+        if (delegate.isNotEmpty()) {
+            delegate.clear()
+            onMutate()
+        }
+    }
+
+    override fun pollFirst(): CborDataItem? = delegate.pollFirst().also { if (it != null) onMutate() }
+
+    override fun pollLast(): CborDataItem? = delegate.pollLast().also { if (it != null) onMutate() }
+
+    override fun iterator(): MutableIterator<CborDataItem> = InvalidatingMutableIterator(delegate.iterator(), onMutate)
+
+    override fun descendingIterator(): MutableIterator<CborDataItem> = InvalidatingMutableIterator(delegate.descendingIterator(), onMutate)
+
+    override fun descendingSet(): NavigableSet<CborDataItem> = CanonicalNavigableKeySet(delegate.descendingSet(), onMutate)
+
+    override fun subSet(
+        fromElement: CborDataItem,
+        fromInclusive: Boolean,
+        toElement: CborDataItem,
+        toInclusive: Boolean,
+    ): NavigableSet<CborDataItem> =
+        CanonicalNavigableKeySet(delegate.subSet(fromElement, fromInclusive, toElement, toInclusive), onMutate)
+
+    override fun subSet(
+        fromElement: CborDataItem,
+        toElement: CborDataItem,
+    ): SortedSet<CborDataItem> =
+        CanonicalNavigableKeySet(delegate.subSet(fromElement, true, toElement, false), onMutate)
+
+    override fun headSet(
+        toElement: CborDataItem,
+        inclusive: Boolean,
+    ): NavigableSet<CborDataItem> =
+        CanonicalNavigableKeySet(delegate.headSet(toElement, inclusive), onMutate)
+
+    override fun headSet(toElement: CborDataItem): SortedSet<CborDataItem> =
+        CanonicalNavigableKeySet(delegate.headSet(toElement, false), onMutate)
+
+    override fun tailSet(
+        fromElement: CborDataItem,
+        inclusive: Boolean,
+    ): NavigableSet<CborDataItem> =
+        CanonicalNavigableKeySet(delegate.tailSet(fromElement, inclusive), onMutate)
+
+    override fun tailSet(fromElement: CborDataItem): SortedSet<CborDataItem> =
+        CanonicalNavigableKeySet(delegate.tailSet(fromElement, true), onMutate)
+
+    override fun equals(other: Any?): Boolean = delegate == other
+
+    override fun hashCode(): Int = delegate.hashCode()
+
+    override fun toString(): String = delegate.toString()
+}
+
+private class CanonicalNavigableMapView(
+    private val delegate: NavigableMap<CborDataItem, CborDataItem>,
+    private val normalizeKey: (CborDataItem) -> CborDataItem,
+    private val normalizeValue: (CborDataItem) -> CborDataItem,
+    private val syncIfExternallyShrunk: () -> Unit,
+    private val onMutate: () -> Unit,
+) : NavigableMap<CborDataItem, CborDataItem> {
+    private fun wrap(view: NavigableMap<CborDataItem, CborDataItem>): NavigableMap<CborDataItem, CborDataItem> =
+        CanonicalNavigableMapView(view, normalizeKey, normalizeValue, syncIfExternallyShrunk, onMutate)
+
+    override val size: Int
+        get() = delegate.size
+
+    override fun isEmpty(): Boolean = delegate.isEmpty()
+
+    override fun containsKey(key: CborDataItem): Boolean = delegate.containsKey(key)
+
+    override fun containsValue(value: CborDataItem): Boolean = delegate.containsValue(value)
+
+    override fun get(key: CborDataItem): CborDataItem? = delegate[key]
+
+    override fun getOrDefault(
+        key: CborDataItem,
+        defaultValue: CborDataItem,
+    ): CborDataItem = delegate.getOrDefault(key, defaultValue)
+
+    override fun comparator(): Comparator<in CborDataItem>? = delegate.comparator()
+
+    override fun firstKey(): CborDataItem = delegate.firstKey()
+
+    override fun lastKey(): CborDataItem = delegate.lastKey()
+
+    override fun lowerKey(key: CborDataItem): CborDataItem? = delegate.lowerKey(key)
+
+    override fun floorKey(key: CborDataItem): CborDataItem? = delegate.floorKey(key)
+
+    override fun ceilingKey(key: CborDataItem): CborDataItem? = delegate.ceilingKey(key)
+
+    override fun higherKey(key: CborDataItem): CborDataItem? = delegate.higherKey(key)
+
+    override fun firstEntry(): MutableMap.MutableEntry<CborDataItem, CborDataItem>? = delegate.firstEntry()
+
+    override fun lastEntry(): MutableMap.MutableEntry<CborDataItem, CborDataItem>? = delegate.lastEntry()
+
+    override fun lowerEntry(key: CborDataItem): MutableMap.MutableEntry<CborDataItem, CborDataItem>? = delegate.lowerEntry(key)
+
+    override fun floorEntry(key: CborDataItem): MutableMap.MutableEntry<CborDataItem, CborDataItem>? = delegate.floorEntry(key)
+
+    override fun ceilingEntry(key: CborDataItem): MutableMap.MutableEntry<CborDataItem, CborDataItem>? = delegate.ceilingEntry(key)
+
+    override fun higherEntry(key: CborDataItem): MutableMap.MutableEntry<CborDataItem, CborDataItem>? = delegate.higherEntry(key)
+
+    override fun put(
+        key: CborDataItem,
+        value: CborDataItem,
+    ): CborDataItem? {
+        syncIfExternallyShrunk()
+        val prev = delegate.put(normalizeKey(key), normalizeValue(value))
+        onMutate()
+        return prev
+    }
+
+    override fun putAll(from: Map<out CborDataItem, CborDataItem>) {
+        if (from.isEmpty()) return
+        for ((k, v) in from) {
+            put(k, v)
+        }
+    }
+
+    override fun putIfAbsent(
+        key: CborDataItem,
+        value: CborDataItem,
+    ): CborDataItem? {
+        syncIfExternallyShrunk()
+        val prev = delegate.putIfAbsent(normalizeKey(key), normalizeValue(value))
+        if (prev == null) onMutate()
+        return prev
+    }
+
+    override fun remove(key: CborDataItem): CborDataItem? {
+        val sizeBefore = delegate.size
+        val prev = delegate.remove(key)
+        if (prev != null || delegate.size != sizeBefore) onMutate()
+        return prev
+    }
+
+    override fun remove(
+        key: CborDataItem,
+        value: CborDataItem,
+    ): Boolean = delegate.remove(key, value).also { if (it) onMutate() }
+
+    override fun replace(
+        key: CborDataItem,
+        value: CborDataItem,
+    ): CborDataItem? {
+        syncIfExternallyShrunk()
+        return delegate.replace(normalizeKey(key), normalizeValue(value)).also { if (it != null) onMutate() }
+    }
+
+    override fun replace(
+        key: CborDataItem,
+        oldValue: CborDataItem,
+        newValue: CborDataItem,
+    ): Boolean {
+        syncIfExternallyShrunk()
+        return delegate.replace(normalizeKey(key), normalizeValue(oldValue), normalizeValue(newValue)).also {
+            if (it) onMutate()
+        }
+    }
+
+    override fun replaceAll(function: BiFunction<in CborDataItem, in CborDataItem, out CborDataItem>) {
+        syncIfExternallyShrunk()
+        if (delegate.isEmpty()) return
+        var mutated = false
+        try {
+            delegate.replaceAll { k, v ->
+                val normalized = normalizeValue(function.apply(k, v))
+                mutated = true
+                normalized
+            }
+        } finally {
+            if (mutated) onMutate()
+        }
+    }
+
+    override fun computeIfAbsent(
+        key: CborDataItem,
+        mappingFunction: Function<in CborDataItem, out CborDataItem>,
+    ): CborDataItem {
+        syncIfExternallyShrunk()
+        var mutated = false
+        val res =
+            delegate.computeIfAbsent(normalizeKey(key)) { k ->
+                val computed: CborDataItem? = mappingFunction.apply(k)
+                @Suppress("UNCHECKED_CAST")
+                (
+                    computed?.let {
+                        mutated = true
+                        normalizeValue(it)
+                    } as CborDataItem
+                )
+            }
+        if (mutated) onMutate()
+        return res
+    }
+
+    override fun computeIfPresent(
+        key: CborDataItem,
+        remappingFunction: BiFunction<in CborDataItem, in CborDataItem, out CborDataItem?>,
+    ): CborDataItem? {
+        syncIfExternallyShrunk()
+        var invoked = false
+        val res =
+            delegate.computeIfPresent(normalizeKey(key)) { k, existing ->
+                invoked = true
+                remappingFunction.apply(k, existing)?.let { normalizeValue(it) }
+            }
+        if (invoked) onMutate()
+        return res
+    }
+
+    override fun compute(
+        key: CborDataItem,
+        remappingFunction: BiFunction<in CborDataItem, in CborDataItem?, out CborDataItem?>,
+    ): CborDataItem? {
+        syncIfExternallyShrunk()
+        val sizeBefore = delegate.size
+        var wrote = false
+        val res =
+            delegate.compute(normalizeKey(key)) { k, existing ->
+                remappingFunction.apply(k, existing)?.let {
+                    wrote = true
+                    normalizeValue(it)
+                }
+            }
+        if (wrote || delegate.size != sizeBefore) onMutate()
+        return res
+    }
+
+    override fun merge(
+        key: CborDataItem,
+        value: CborDataItem,
+        remappingFunction: BiFunction<in CborDataItem, in CborDataItem, out CborDataItem?>,
+    ): CborDataItem? {
+        syncIfExternallyShrunk()
+        val normIncoming = normalizeValue(value)
+        val res =
+            delegate.merge(normalizeKey(key), normIncoming) { existing, incoming ->
+                val merged = remappingFunction.apply(existing, incoming)
+                if (merged === normIncoming) normIncoming else merged?.let { normalizeValue(it) }
+            }
+        onMutate()
+        return res
+    }
+
+    override fun clear() {
+        if (delegate.isEmpty()) return
+        delegate.clear()
+        onMutate()
+    }
+
+    override fun pollFirstEntry(): MutableMap.MutableEntry<CborDataItem, CborDataItem>? {
+        val removed = delegate.pollFirstEntry()
+        if (removed != null) onMutate()
+        return removed
+    }
+
+    override fun pollLastEntry(): MutableMap.MutableEntry<CborDataItem, CborDataItem>? {
+        val removed = delegate.pollLastEntry()
+        if (removed != null) onMutate()
+        return removed
+    }
+
+    override val keys: MutableSet<CborDataItem>
+        get() = CanonicalNavigableKeySet(delegate.navigableKeySet(), onMutate)
+
+    override val values: MutableCollection<CborDataItem>
+        get() = InvalidatingMutableCollection(delegate.values, onMutate)
+
+    override val entries: MutableSet<MutableMap.MutableEntry<CborDataItem, CborDataItem>>
+        get() = CanonicalEntrySet(delegate.entries, normalizeValue, onMutate)
+
+    override fun navigableKeySet(): NavigableSet<CborDataItem> =
+        CanonicalNavigableKeySet(delegate.navigableKeySet(), onMutate)
+
+    override fun descendingKeySet(): NavigableSet<CborDataItem> =
+        CanonicalNavigableKeySet(delegate.descendingKeySet(), onMutate)
+
+    override fun descendingMap(): NavigableMap<CborDataItem, CborDataItem> =
+        wrap(delegate.descendingMap())
+
+    override fun subMap(
+        fromKey: CborDataItem,
+        fromInclusive: Boolean,
+        toKey: CborDataItem,
+        toInclusive: Boolean,
+    ): NavigableMap<CborDataItem, CborDataItem> =
+        wrap(delegate.subMap(fromKey, fromInclusive, toKey, toInclusive))
+
+    override fun subMap(
+        fromKey: CborDataItem,
+        toKey: CborDataItem,
+    ): SortedMap<CborDataItem, CborDataItem> =
+        wrap(delegate.subMap(fromKey, true, toKey, false))
+
+    override fun headMap(
+        toKey: CborDataItem,
+        inclusive: Boolean,
+    ): NavigableMap<CborDataItem, CborDataItem> =
+        wrap(delegate.headMap(toKey, inclusive))
+
+    override fun headMap(toKey: CborDataItem): SortedMap<CborDataItem, CborDataItem> =
+        wrap(delegate.headMap(toKey, false))
+
+    override fun tailMap(
+        fromKey: CborDataItem,
+        inclusive: Boolean,
+    ): NavigableMap<CborDataItem, CborDataItem> =
+        wrap(delegate.tailMap(fromKey, inclusive))
+
+    override fun tailMap(fromKey: CborDataItem): SortedMap<CborDataItem, CborDataItem> =
+        wrap(delegate.tailMap(fromKey, true))
+
+    override fun equals(other: Any?): Boolean = delegate == other
+
+    override fun hashCode(): Int = delegate.hashCode()
+
+    override fun toString(): String = delegate.toString()
 }
 
 /**
@@ -1121,8 +1654,17 @@ public class CanonicalMapBuilder
         private var hashSlots: IntArray? = null
         private var hashMask: Int = 0
         private var alreadySorted: Boolean = true
+        private var snapshotShared: Boolean = false
         private var stagedMapFlags: Int = 0
         private var flagBox: SubtreeFlagBox? = null
+
+        private fun detachSharedArraysIfNeeded() {
+            if (!snapshotShared) return
+            val cap = maxOf(keys.size, count)
+            keys = keys.copyOf(cap)
+            values = values.copyOf(cap)
+            snapshotShared = false
+        }
 
         private fun acquireFlagBox(): SubtreeFlagBox {
             var box = flagBox
@@ -1282,6 +1824,7 @@ public class CanonicalMapBuilder
                     hashSlots = null
                     hashMask = 0
                     alreadySorted = true
+                    snapshotShared = false
                     return
                 }
                 var batchKeys = arrayOfNulls<CborDataItem>(expected)
@@ -1305,6 +1848,7 @@ public class CanonicalMapBuilder
                     hashSlots = null
                     hashMask = 0
                     alreadySorted = true
+                    snapshotShared = false
                 } else {
                     for (i in 0 until batchCount) {
                         upsertNormalized(batchKeys[i]!!, batchVals[i]!!)
@@ -1344,6 +1888,7 @@ public class CanonicalMapBuilder
                 hashSlots = null
                 hashMask = 0
                 alreadySorted = true
+                snapshotShared = false
                 return
             }
             for (i in 0 until batchCount) {
@@ -1363,6 +1908,7 @@ public class CanonicalMapBuilder
                 values[0] = normVal
                 count = 1
                 alreadySorted = true
+                snapshotShared = false
                 return null
             }
 
@@ -1372,6 +1918,7 @@ public class CanonicalMapBuilder
                 for (i in 0 until curCount) {
                     val cmp = comparator.compare(keys[i]!!, normKey)
                     if (cmp == 0) {
+                        detachSharedArraysIfNeeded()
                         val prev = values[i]
                         values[i] = normVal
                         return prev
@@ -1379,6 +1926,7 @@ public class CanonicalMapBuilder
                     lastCmp = cmp
                 }
                 ensureArrayCapacity(curCount + 1)
+                detachSharedArraysIfNeeded()
                 if (alreadySorted && lastCmp > 0) {
                     alreadySorted = false
                 }
@@ -1401,6 +1949,7 @@ public class CanonicalMapBuilder
                 if (entryPlusOne == 0) break
                 val idx = entryPlusOne - 1
                 if (hashes[idx] == rawHash && comparator.compare(keys[idx]!!, normKey) == 0) {
+                    detachSharedArraysIfNeeded()
                     val prev = values[idx]
                     values[idx] = normVal
                     return prev
@@ -1410,6 +1959,7 @@ public class CanonicalMapBuilder
 
             val nextCount = curCount + 1
             ensureArrayCapacity(nextCount)
+            detachSharedArraysIfNeeded()
             if (alreadySorted && comparator.compare(keys[curCount - 1]!!, normKey) >= 0) {
                 alreadySorted = false
             }
@@ -1435,6 +1985,7 @@ public class CanonicalMapBuilder
             if (keys.size < nextCap) {
                 keys = keys.copyOf(nextCap)
                 values = values.copyOf(nextCap)
+                snapshotShared = false
             }
             if (hashSlots != null && hashes.size < nextCap) {
                 hashes = hashes.copyOf(nextCap)
@@ -1483,6 +2034,9 @@ public class CanonicalMapBuilder
             if (n == 0) return result
             if (!alreadySorted) {
                 CanonicalKeyCompare.sortAndRejectDuplicates(keys, values, n, comparator)
+                alreadySorted = true
+                hashSlots = null
+                hashMask = 0
             }
             result.loadPreSortedNormalized(
                 keys = keys,
@@ -1491,6 +2045,7 @@ public class CanonicalMapBuilder
                 batchMapFlags = stagedMapFlags,
                 retainArraysAsSnapshot = true,
             )
+            snapshotShared = true
             return result
         }
 

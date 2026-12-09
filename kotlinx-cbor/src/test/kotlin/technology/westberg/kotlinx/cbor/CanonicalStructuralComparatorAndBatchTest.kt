@@ -4,6 +4,7 @@ import technology.westberg.kotlinx.cbor.buffer.LongByteBuffer
 import technology.westberg.kotlinx.cbor.canonical.CanonicalComparator
 import technology.westberg.kotlinx.cbor.canonical.CanonicalKeyCompare
 import technology.westberg.kotlinx.cbor.canonical.CanonicalMap
+import technology.westberg.kotlinx.cbor.canonical.CanonicalMapBuilder
 import technology.westberg.kotlinx.cbor.canonical.CoreDeterministicComparator
 import technology.westberg.kotlinx.cbor.canonical.canonicalMapOf
 import technology.westberg.kotlinx.cbor.canonical.coreDeterministicMapOf
@@ -1579,5 +1580,308 @@ class CanonicalStructuralComparatorAndBatchTest {
             assertTrue(lenEx.message!!.contains("CanonicalComparator"))
             assertTrue(lenEx.message!!.contains(Long.MAX_VALUE.toString()))
         }
+    }
+
+    @Test
+    fun `CanonicalMapBuilder post-build reuse detaches snapshots and resets hash table cleanly`() {
+        // 1. Post-build overwrite parity across DEFAULT, CORE_DETERMINISTIC, encodeCbor, CborGenerator, clone, and CanonicalMap(m1)
+        val builder = CanonicalMapBuilder(CanonicalSortOrder.CORE_DETERMINISTIC)
+        builder.put(CborTextString("a"), CborTextString("v1"))
+        builder.put(CborTextString("b"), CborTextString("short"))
+        val m1 = builder.build()
+        assertTrue(m1.hasCleanSnapshot())
+        val expectedM1 =
+            CborMap(
+                linkedMapOf<CborDataItem, CborDataItem>(
+                    CborTextString("a") to CborTextString("v1"),
+                    CborTextString("b") to CborTextString("short"),
+                ),
+            )
+        val expectedM1Bytes = Cbor.CORE_DETERMINISTIC.encodeToByteArray(expectedM1)
+
+        // Overwrite with a much longer value to also verify CborModelBufferEncoder does not overflow LongByteBuffer
+        val longVal = CborTextString("x".repeat(512))
+        assertEquals(CborTextString("short"), builder.put(CborTextString("b"), longVal))
+        val m2 = builder.build()
+
+        val wrappedM1 = CborMap(m1)
+        assertContentEquals(expectedM1Bytes, Cbor.DEFAULT.encodeToByteArray(wrappedM1))
+        assertContentEquals(expectedM1Bytes, Cbor.CORE_DETERMINISTIC.encodeToByteArray(wrappedM1))
+        assertContentEquals(expectedM1Bytes, runBlocking { wrappedM1.encodeCbor().toByteArray() })
+        val genBytes =
+            CborGenerator.toByteArray(CborEncoderConfig.DEFAULT) {
+                writeDataItemBlocking(wrappedM1)
+            }
+        assertContentEquals(expectedM1Bytes, genBytes)
+
+        val clonedM1 = m1.clone() as CanonicalMap
+        assertEquals(CborTextString("short"), clonedM1[CborTextString("b")])
+        assertContentEquals(expectedM1Bytes, Cbor.DEFAULT.encodeToByteArray(CborMap(clonedM1)))
+
+        val copiedM1 = CanonicalMap(m1)
+        assertEquals(CborTextString("short"), copiedM1[CborTextString("b")])
+        assertContentEquals(expectedM1Bytes, Cbor.DEFAULT.encodeToByteArray(CborMap(copiedM1)))
+
+        assertEquals(longVal, m2[CborTextString("b")])
+        assertEquals(CborTextString("short"), m1[CborTextString("b")])
+
+        // 2. In-place sort stability with CoreDeterministicComparator after appending an out-of-order key post-build
+        val sortBuilder = CanonicalMapBuilder(CanonicalSortOrder.CORE_DETERMINISTIC)
+        sortBuilder.put(CborInteger(10), CborInteger(100))
+        sortBuilder.put(CborInteger(20), CborInteger(200))
+        val beforeAppend = sortBuilder.build()
+        val beforeAppendRef =
+            CborMap(
+                linkedMapOf<CborDataItem, CborDataItem>(
+                    CborInteger(10) to CborInteger(100),
+                    CborInteger(20) to CborInteger(200),
+                ),
+            )
+        sortBuilder.put(CborInteger(5), CborInteger(50))
+        val afterAppend = sortBuilder.build()
+        assertEquals(0, CoreDeterministicComparator.compare(CborMap(beforeAppend), beforeAppendRef))
+        assertEquals(listOf<CborDataItem>(CborInteger(10), CborInteger(20)), beforeAppend.keys.toList())
+        assertEquals(listOf<CborDataItem>(CborInteger(5), CborInteger(10), CborInteger(20)), afterAppend.keys.toList())
+
+        // 3. Repeated build() without intervening mutations safely shares snapshots until a later mutation detaches
+        val repeatBuilder = CanonicalMapBuilder(CanonicalSortOrder.CORE_DETERMINISTIC)
+        repeatBuilder.put(CborInteger(1), CborTextString("one"))
+        repeatBuilder.put(CborInteger(2), CborTextString("two"))
+        val repA = repeatBuilder.build()
+        val repB = repeatBuilder.build()
+        assertTrue(repA.hasCleanSnapshot())
+        assertTrue(repB.hasCleanSnapshot())
+        assertEquals(repA, repB)
+        repeatBuilder.put(CborInteger(1), CborTextString("ONE"))
+        val repC = repeatBuilder.build()
+        assertEquals(CborTextString("one"), repA[CborInteger(1)])
+        assertEquals(CborTextString("one"), repB[CborInteger(1)])
+        assertEquals(CborTextString("ONE"), repC[CborInteger(1)])
+        assertContentEquals(Cbor.DEFAULT.encodeToByteArray(CborMap(repA)), Cbor.DEFAULT.encodeToByteArray(CborMap(repB)))
+
+        // 4. Post-build put() after an unsorted 5-entry build() does not suffer stale hashSlots or duplicate-key failures
+        val unsortedBuilder = CanonicalMapBuilder(CanonicalSortOrder.CORE_DETERMINISTIC)
+        unsortedBuilder.put(CborInteger(50), CborTextString("fifty"))
+        unsortedBuilder.put(CborInteger(10), CborTextString("ten"))
+        unsortedBuilder.put(CborInteger(40), CborTextString("forty"))
+        unsortedBuilder.put(CborInteger(20), CborTextString("twenty"))
+        unsortedBuilder.put(CborInteger(30), CborTextString("thirty"))
+        val fiveMap1 = unsortedBuilder.build()
+        assertEquals(5, fiveMap1.size)
+
+        // Overwrite an existing key that moved indices during in-place sort, and add a 6th key
+        assertEquals(CborTextString("forty"), unsortedBuilder.put(CborInteger(40), CborTextString("FORTY-UPDATED")))
+        assertNull(unsortedBuilder.put(CborInteger(5), CborTextString("five")))
+        val sixMap = unsortedBuilder.build()
+        assertEquals(5, fiveMap1.size)
+        assertEquals(CborTextString("forty"), fiveMap1[CborInteger(40)])
+        assertNull(fiveMap1[CborInteger(5)])
+        assertEquals(6, sixMap.size)
+        assertEquals(CborTextString("FORTY-UPDATED"), sixMap[CborInteger(40)])
+        assertEquals(CborTextString("five"), sixMap[CborInteger(5)])
+        assertEquals(
+            listOf<CborDataItem>(
+                CborInteger(5),
+                CborInteger(10),
+                CborInteger(20),
+                CborInteger(30),
+                CborInteger(40),
+                CborInteger(50),
+            ),
+            sixMap.keys.toList(),
+        )
+    }
+
+    @Test
+    fun `CanonicalMap inherited TreeMap mutators and navigable views invalidate snapshots and enclosing wrappers`() {
+        val k1 = CborTextString("k1")
+        val k2 = CborTextString("k2")
+        val k3 = CborTextString("k3")
+        val k4 = CborTextString("k4")
+
+        fun buildTracked(): Triple<CanonicalMap, CborMap, CborArray> {
+            val builder = CanonicalMapBuilder(CanonicalSortOrder.CORE_DETERMINISTIC)
+            builder.put(k1, CborInteger(1))
+            builder.put(k2, CborInteger(2))
+            builder.put(k3, CborInteger(3))
+            builder.put(k4, CborInteger(4))
+            val cmap = builder.build()
+            val cborMap = CborMap(cmap)
+            val cborArr = CborArray(mutableListOf(cborMap))
+            // Prime cached hashes and encodings before mutation
+            assertEquals(cborMap.hashCode(), CborMap(LinkedHashMap(cmap)).hashCode())
+            assertEquals(cborArr.hashCode(), CborArray(mutableListOf(CborMap(LinkedHashMap(cmap)))).hashCode())
+            runBlocking { cborMap.encodeCbor().toByteArray() }
+            assertTrue(cmap.hasCleanSnapshot())
+            return Triple(cmap, cborMap, cborArr)
+        }
+
+        val deletionCases: List<Pair<String, (CanonicalMap) -> List<Pair<CborDataItem, CborDataItem>>>> =
+            listOf(
+                "clear" to { m ->
+                    m.clear()
+                    emptyList()
+                },
+                "pollFirstEntry" to { m ->
+                    val polled = m.pollFirstEntry()
+                    assertEquals(k1, polled?.key)
+                    listOf(k2 to CborInteger(2), k3 to CborInteger(3), k4 to CborInteger(4))
+                },
+                "pollLastEntry" to { m ->
+                    val polled = m.pollLastEntry()
+                    assertEquals(k4, polled?.key)
+                    listOf(k1 to CborInteger(1), k2 to CborInteger(2), k3 to CborInteger(3))
+                },
+                "navigableKeySet.pollFirst" to { m ->
+                    assertEquals(k1, m.navigableKeySet().pollFirst())
+                    listOf(k2 to CborInteger(2), k3 to CborInteger(3), k4 to CborInteger(4))
+                },
+                "descendingKeySet.pollFirst" to { m ->
+                    assertEquals(k4, m.descendingKeySet().pollFirst())
+                    listOf(k1 to CborInteger(1), k2 to CborInteger(2), k3 to CborInteger(3))
+                },
+                "descendingMap.clear" to { m ->
+                    m.descendingMap().clear()
+                    emptyList()
+                },
+                "subMap.clear" to { m ->
+                    m.subMap(k2, true, k3, true).clear()
+                    listOf(k1 to CborInteger(1), k4 to CborInteger(4))
+                },
+                "headMap.clear" to { m ->
+                    m.headMap(k3, false).clear()
+                    listOf(k3 to CborInteger(3), k4 to CborInteger(4))
+                },
+                "tailMap.clear" to { m ->
+                    m.tailMap(k3, true).clear()
+                    listOf(k1 to CborInteger(1), k2 to CborInteger(2))
+                },
+            )
+
+        for ((label, mutate) in deletionCases) {
+            val (cmap, cborMap, cborArr) = buildTracked()
+            val epochBefore = cmap.mutationEpoch
+            val expectedEntries = mutate(cmap)
+
+            assertFalse(cmap.hasCleanSnapshot(), "$label should invalidate clean snapshot")
+            assertTrue(cmap.mutationEpoch > epochBefore, "$label should advance mutationEpoch")
+
+            val expectedMap = CborMap(linkedMapOf<CborDataItem, CborDataItem>().apply { expectedEntries.forEach { (k, v) -> put(k, v) } })
+            val expectedArr = CborArray(mutableListOf(expectedMap))
+            assertEquals(expectedMap, cborMap, "$label should keep CborMap.equals in sync")
+            assertEquals(expectedMap.hashCode(), cborMap.hashCode(), "$label should keep CborMap.hashCode in sync")
+            assertEquals(expectedArr, cborArr, "$label should keep CborArray.equals in sync")
+            assertContentEquals(
+                Cbor.CORE_DETERMINISTIC.encodeToByteArray(expectedMap),
+                runBlocking { cborMap.encodeCbor().toByteArray() },
+                "$label should invalidate enclosing CborMap encoding",
+            )
+        }
+
+        // Empty clear(), pollFirstEntry(), pollLastEntry() on empty map and empty submap preserve mutationEpoch and snapshots
+        val emptyMap = CanonicalMap()
+        assertEquals(0, emptyMap.ensureCleanSnapshot())
+        val emptyEpoch = emptyMap.mutationEpoch
+        emptyMap.clear()
+        assertNull(emptyMap.pollFirstEntry())
+        assertNull(emptyMap.pollLastEntry())
+        emptyMap.navigableKeySet().clear()
+        assertNull(emptyMap.navigableKeySet().pollFirst())
+        assertNull(emptyMap.descendingKeySet().pollLast())
+        emptyMap.descendingMap().clear()
+        assertEquals(emptyEpoch, emptyMap.mutationEpoch)
+        assertTrue(emptyMap.hasCleanSnapshot())
+
+        val (populated, _, _) = buildTracked()
+        val popEpoch = populated.mutationEpoch
+        val emptySub = populated.subMap(k2, false, k2, false)
+        emptySub.clear()
+        assertNull(emptySub.pollFirstEntry())
+        assertNull(emptySub.pollLastEntry())
+        assertEquals(popEpoch, populated.mutationEpoch)
+        assertTrue(populated.hasCleanSnapshot())
+    }
+
+    @Test
+    fun `CanonicalMap navigable views normalize values reject non-canonical NaN and enforce bounds`() {
+        val k1 = CborTextString("k1")
+        val k2 = CborTextString("k2")
+        val k3 = CborTextString("k3")
+        val k4 = CborTextString("k4")
+        val nonCanonicalNaN = Double.fromBits(0x7ff8_0000_0000_0001L)
+
+        val viewFactories: List<Pair<String, (CanonicalMap) -> MutableMap<CborDataItem, CborDataItem>>> =
+            listOf(
+                "descendingMap" to { m -> m.descendingMap() },
+                "subMap(4-arg)" to { m -> m.subMap(k2, true, k3, true) },
+                "subMap(2-arg)" to { m -> m.subMap(k2, k4) },
+                "headMap(2-arg)" to { m -> m.headMap(k3, true) },
+                "headMap(1-arg)" to { m -> m.headMap(k3) },
+                "tailMap(2-arg)" to { m -> m.tailMap(k2, true) },
+                "tailMap(1-arg)" to { m -> m.tailMap(k2) },
+                "chained descendingMap.subMap" to { m -> m.descendingMap().subMap(k3, true, k2, true) },
+                "chained headMap.tailMap" to { m -> m.headMap(k4, false).tailMap(k2, true) },
+                "Java 21 reversed()" to { m -> m.reversed() },
+            )
+
+        for ((label, makeView) in viewFactories) {
+            val builder = CanonicalMapBuilder(CanonicalSortOrder.CORE_DETERMINISTIC)
+            builder.put(k1, CborInteger(1))
+            builder.put(k2, CborInteger(2))
+            builder.put(k3, CborInteger(3))
+            builder.put(k4, CborInteger(4))
+            val cmap = builder.build()
+            val cborMap = CborMap(cmap)
+            val hashBefore = cborMap.hashCode()
+            val bytesBefore = runBlocking { cborMap.encodeCbor().toByteArray() }
+            assertTrue(cmap.hasCleanSnapshot())
+
+            val view = makeView(cmap)
+            val entry = view.entries.iterator().next()
+            val targetKey = entry.key
+
+            // Non-canonical NaN is rejected via entry.setValue without mutating or invalidating
+            val epochBeforeReject = cmap.mutationEpoch
+            assertFailsWith<CborException>("$label should reject non-canonical NaN in setValue") {
+                entry.setValue(CborFloat(nonCanonicalNaN))
+            }
+            assertEquals(epochBeforeReject, cmap.mutationEpoch, "$label failed setValue should not advance mutationEpoch")
+            assertTrue(cmap.hasCleanSnapshot(), "$label failed setValue should preserve clean snapshot")
+
+            // Double 1.0 is narrowed to IEEE_754_HALF_PRECISION_FLOAT via entry.setValue and invalidates snapshot & enclosing CborMap
+            entry.setValue(CborFloat(1.0))
+            val stored = cmap[targetKey] as CborFloat
+            assertEquals(CborOtherType.IEEE_754_HALF_PRECISION_FLOAT, stored.type, "$label should narrow float in setValue")
+            assertFalse(cmap.hasCleanSnapshot(), "$label setValue should invalidate snapshot")
+            assertTrue(cmap.mutationEpoch > epochBeforeReject, "$label setValue should advance mutationEpoch")
+            assertFalse(
+                bytesBefore.contentEquals(runBlocking { cborMap.encodeCbor().toByteArray() }),
+                "$label setValue should invalidate enclosing CborMap bytes",
+            )
+            val freshCborMap = CborMap(LinkedHashMap(cmap))
+            assertEquals(freshCborMap, cborMap, "$label should keep CborMap.equals consistent")
+            assertEquals(freshCborMap.hashCode(), cborMap.hashCode(), "$label should invalidate enclosing CborMap hashCode")
+            assertTrue(hashBefore != cborMap.hashCode() || freshCborMap.hashCode() == hashBefore)
+        }
+
+        // Out-of-range inserts into subMap, headMap, and tailMap throw IllegalArgumentException without spurious mutationEpoch bumps
+        val rangeBuilder = CanonicalMapBuilder(CanonicalSortOrder.CORE_DETERMINISTIC)
+        rangeBuilder.put(k2, CborInteger(2))
+        rangeBuilder.put(k3, CborInteger(3))
+        val rangeMap = rangeBuilder.build()
+        val rangeEpoch = rangeMap.mutationEpoch
+        assertTrue(rangeMap.hasCleanSnapshot())
+
+        assertFailsWith<IllegalArgumentException> {
+            rangeMap.subMap(k2, true, k3, true)[k4] = CborInteger(4)
+        }
+        assertFailsWith<IllegalArgumentException> {
+            rangeMap.headMap(k3, false)[k4] = CborInteger(4)
+        }
+        assertFailsWith<IllegalArgumentException> {
+            rangeMap.tailMap(k2, true)[k1] = CborInteger(1)
+        }
+        assertEquals(rangeEpoch, rangeMap.mutationEpoch)
+        assertTrue(rangeMap.hasCleanSnapshot())
     }
 }
