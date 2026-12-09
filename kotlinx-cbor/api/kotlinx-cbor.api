@@ -939,6 +939,7 @@ public final class technology/westberg/kotlinx/cbor/canonical/CanonicalMap : jav
 	public fun <init> (Ljava/util/Map;Ltechnology/westberg/kotlinx/cbor/CanonicalSortOrder;)V
 	public fun <init> (Ljava/util/SortedMap;)V
 	public fun <init> (Ltechnology/westberg/kotlinx/cbor/CanonicalSortOrder;)V
+	public fun clear ()V
 	public fun clone ()Ljava/lang/Object;
 	public synthetic fun compute (Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;
 	public fun compute (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ljava/util/function/BiFunction;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
@@ -950,6 +951,8 @@ public final class technology/westberg/kotlinx/cbor/canonical/CanonicalMap : jav
 	public fun containsKey (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Z
 	public final fun containsValue (Ljava/lang/Object;)Z
 	public fun containsValue (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Z
+	public fun descendingKeySet ()Ljava/util/NavigableSet;
+	public fun descendingMap ()Ljava/util/NavigableMap;
 	public final fun entrySet ()Ljava/util/Set;
 	public final synthetic fun get (Ljava/lang/Object;)Ljava/lang/Object;
 	public final fun get (Ljava/lang/Object;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
@@ -961,9 +964,16 @@ public final class technology/westberg/kotlinx/cbor/canonical/CanonicalMap : jav
 	public fun getOrDefault (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
 	public fun getSize ()I
 	public fun getValues ()Ljava/util/Collection;
+	public synthetic fun headMap (Ljava/lang/Object;)Ljava/util/SortedMap;
+	public synthetic fun headMap (Ljava/lang/Object;Z)Ljava/util/NavigableMap;
+	public fun headMap (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Ljava/util/SortedMap;
+	public fun headMap (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Z)Ljava/util/NavigableMap;
 	public final fun keySet ()Ljava/util/Set;
 	public synthetic fun merge (Ljava/lang/Object;Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;
 	public fun merge (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ljava/util/function/BiFunction;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
+	public fun navigableKeySet ()Ljava/util/NavigableSet;
+	public fun pollFirstEntry ()Ljava/util/Map$Entry;
+	public fun pollLastEntry ()Ljava/util/Map$Entry;
 	public synthetic fun put (Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
 	public fun put (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;
 	public fun putAll (Ljava/util/Map;)V
@@ -980,6 +990,14 @@ public final class technology/westberg/kotlinx/cbor/canonical/CanonicalMap : jav
 	public fun replace (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Z
 	public fun replaceAll (Ljava/util/function/BiFunction;)V
 	public final fun size ()I
+	public synthetic fun subMap (Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/SortedMap;
+	public synthetic fun subMap (Ljava/lang/Object;ZLjava/lang/Object;Z)Ljava/util/NavigableMap;
+	public fun subMap (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Ljava/util/SortedMap;
+	public fun subMap (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;ZLtechnology/westberg/kotlinx/cbor/model/CborDataItem;Z)Ljava/util/NavigableMap;
+	public synthetic fun tailMap (Ljava/lang/Object;)Ljava/util/SortedMap;
+	public synthetic fun tailMap (Ljava/lang/Object;Z)Ljava/util/NavigableMap;
+	public fun tailMap (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Ljava/util/SortedMap;
+	public fun tailMap (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Z)Ljava/util/NavigableMap;
 	public final fun values ()Ljava/util/Collection;
 }
 
