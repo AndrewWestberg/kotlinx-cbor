@@ -678,8 +678,8 @@ public class CborGenerator private constructor(
      */
     @Throws(CborException::class)
     public suspend fun writeTextString(text: String) {
-        prepareStringValueWrite(text)
         val utf8Len = utf8ByteLength(text)
+        prepareStringValueWrite(text)
         if (utf8Len <= (bufferLimit - pos - 9).toLong()) {
             putHeaderBits(3, utf8Len)
             putUtf8BodyInBuffer(text, utf8Len)
@@ -1334,6 +1334,7 @@ public class CborGenerator private constructor(
             }
             is CborFloat -> {
                 if (avail < tagReserve + 9) return false
+                validateFloatItem(item, false)
                 if (singleTag != null) writeSingleTagNoFlush(singleTag, retainSlices)
                 putFloatItemBody(item, false)
                 return true
@@ -1859,8 +1860,9 @@ public class CborGenerator private constructor(
      */
     @Throws(CborException::class)
     public fun writeTextStringBlocking(text: String) {
+        val utf8Len = utf8ByteLength(text)
         prepareStringValueWrite(text)
-        writeUtf8WithHeaderSync(text)
+        writeUtf8WithHeaderSync(text, utf8Len)
         completeValueWriteSync()
     }
 
@@ -4142,8 +4144,12 @@ public class CborGenerator private constructor(
                 return false
             }
         }
+        val useRawWire = retainSlices && item.hasRawWire && !shouldBypassRetainedSliceForZero(item, inMapKey)
+        if (!useRawWire) {
+            validateTaggedLeafBody(item, inMapKey)
+        }
         writeTagChainSync(innerTag, retainSlices)
-        if (retainSlices && item.hasRawWire && !shouldBypassRetainedSliceForZero(item, inMapKey)) {
+        if (useRawWire) {
             writeItemRawWireSync(item)
             return false
         }
@@ -5868,6 +5874,10 @@ public class CborGenerator private constructor(
                 return emitNormalizedBignumDrain(cursor, item, innerTag, retainSlices)
             }
         }
+        val useRawWire = retainSlices && item.hasRawWire && !shouldBypassRetainedSliceForZero(item, curInMapKey)
+        if (!useRawWire) {
+            validateTaggedLeafBody(item, curInMapKey)
+        }
         var maxTagBytes = 0
         var cur: CborTag? = innerTag
         while (cur != null) {
@@ -5880,7 +5890,7 @@ public class CborGenerator private constructor(
             val savedWritten = bytesWritten
             try {
                 writeTagChainSync(innerTag, retainSlices)
-                if (retainSlices && item.hasRawWire && !shouldBypassRetainedSliceForZero(item, curInMapKey)) {
+                if (useRawWire) {
                     return emitItemRawWireBodyDrain(cursor, item)
                 }
                 return emitOrPushUntaggedTreeItemDrain(cursor, item, curInMapKey, retainSlices)
@@ -7641,6 +7651,69 @@ public class CborGenerator private constructor(
         putFloatItemBody(item, inMapKey)
     }
 
+    private fun validateFloatItem(
+        item: CborFloat,
+        inMapKey: Boolean,
+    ) {
+        val effectiveValue = normalizeDoubleZeroIfConfigured(item.value, extraInMapKey = inMapKey)
+        if (!effectiveValue.isNaN() || config.canonicalizeNaN || config.canonicalMode == CanonicalMode.NONE) {
+            return
+        }
+        if (config.narrowFloats) {
+            if (effectiveValue.toRawBits() != 0x7ff8000000000000L) {
+                throwNonCanonicalNaNError()
+            }
+            return
+        }
+        if (item.type != CborOtherType.IEEE_754_HALF_PRECISION_FLOAT ||
+            effectiveValue.toRawBits() != 0x7ff8000000000000L ||
+            (doubleToHalfBits(effectiveValue) and 0xffff) != 0x7e00
+        ) {
+            throwNonCanonicalNaNError()
+        }
+    }
+
+    private fun validateTaggedLeafBody(
+        item: CborDataItem,
+        inMapKey: Boolean,
+    ) {
+        when (item) {
+            is CborSimpleValue -> validateSimpleValueItem(item)
+            is CborFloat -> validateFloatItem(item, inMapKey)
+            is CborTextString -> validateTextStringItem(item)
+            else -> {}
+        }
+    }
+
+    private fun validateTextStringItem(item: CborTextString) {
+        if (!item.chunked) {
+            validateDefiniteTextStringItem(item)
+            return
+        }
+        if (item.streamingFlowOrNull() != null) return
+        val chunks = item.previewChunks()
+        for (i in 0 until chunks.size) {
+            val chunk = chunks[i]
+            if (chunk.chunked || chunk.tag != null) {
+                throw CborException("Text string chunks must be untagged and definite")
+            }
+            validateDefiniteTextStringItem(chunk)
+        }
+    }
+
+    private fun validateDefiniteTextStringItem(item: CborTextString) {
+        if (item.rawPayloadByteArrayOrNull() != null ||
+            item.cachedBufferOrNull() != null ||
+            item.rawWireOrNull() != null
+        ) {
+            return
+        }
+        val cachedStr = item.cachedValueOrNull() ?: return
+        if (item.cachedUtf8LengthOrNegative() < 0L) {
+            item.cacheUtf8Length(utf8ByteLength(cachedStr))
+        }
+    }
+
     private fun putFloatItemBody(
         item: CborFloat,
         inMapKey: Boolean,
@@ -7654,14 +7727,7 @@ public class CborGenerator private constructor(
             putNarrowedFloatBody(effectiveValue)
             return
         }
-        if (config.canonicalMode != CanonicalMode.NONE && effectiveValue.isNaN()) {
-            if (item.type != CborOtherType.IEEE_754_HALF_PRECISION_FLOAT ||
-                effectiveValue.toRawBits() != 0x7ff8000000000000L ||
-                (doubleToHalfBits(effectiveValue) and 0xffff) != 0x7e00
-            ) {
-                throwNonCanonicalNaNError()
-            }
-        }
+        validateFloatItem(item, inMapKey)
         when (item.type) {
             CborOtherType.IEEE_754_HALF_PRECISION_FLOAT -> {
                 putFixedWidth(0xf9, (doubleToHalfBits(effectiveValue) and 0xffff).toLong(), 2)
@@ -7766,7 +7832,7 @@ public class CborGenerator private constructor(
     private fun abortDeferredBignumTag(reason: String): Nothing {
         val onlyDeferredTag = pendingTagCount <= 1
         deferredBignumTag = 0
-        pendingTagCount = 0
+        pendingTagCount = if (pendingTagCount > 1) pendingTagCount - 1 else 0
         if (onlyDeferredTag) {
             val parent = currentFrameOrNull()
             if (parent != null && parent.capturingComplexKey) {
@@ -8575,7 +8641,13 @@ public class CborGenerator private constructor(
     }
 
     private fun writeUtf8WithHeaderSync(text: String) {
-        val utf8Len = utf8ByteLength(text)
+        writeUtf8WithHeaderSync(text, utf8ByteLength(text))
+    }
+
+    private fun writeUtf8WithHeaderSync(
+        text: String,
+        utf8Len: Long,
+    ) {
         ensureHeaderSpaceSync()
         putHeaderBits(3, utf8Len)
         if (utf8Len <= (bufferLimit - pos).toLong()) {
