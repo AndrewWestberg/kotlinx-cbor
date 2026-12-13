@@ -881,7 +881,7 @@ private fun emitOrExpandModelItem(
     limitPos: Long,
 ): Long {
     val pAfterTags = writeTagChainCursorChecked(cursor, cur.tag, dst, pos, limitPos)
-    if (cur.hasRawWire) {
+    if (cur.hasRawWire && !cur.resolveDroppedDuplicateSliceHazard()) {
         val rawLen = cur.rawByteSizeOrNull()!!
         ensureSegmentRoom(pAfterTags, limitPos, rawLen)
         return cur.writeRawWireToSegment(dst, pAfterTags)
@@ -1161,7 +1161,7 @@ private fun encodeRootSyncOrPause(
     val heapArr = buf.writableHeapArrayOrNull()
 
     // Leaf / raw-wire fast path without touching ModelCursor pool
-    if (root.hasCompleteRawSlice()) {
+    if (root.hasCompleteRawSlice() && !root.resolveDroppedDuplicateSliceHazard()) {
         var p = writeTagChainStandaloneChecked(root.tag, dst, startPos, limitPos)
         val rawLen = root.rawByteSizeOrNull()!!
         ensureSegmentRoom(p, limitPos, rawLen)
@@ -1325,7 +1325,7 @@ private inline fun addChildSizeOrPush(
     currentTotal: ULong,
     getWork: () -> SizeWorklist,
 ): ULong {
-    val raw = child.rawByteSizeOrNull()
+    val raw = if (child.resolveDroppedDuplicateSliceHazard()) null else child.rawByteSizeOrNull()
     if (raw != null) {
         return currentTotal + raw.toULong() + (child.tag?.encodedSize() ?: 0uL)
     }
@@ -1339,7 +1339,7 @@ private inline fun addChildSizeOrPush(
 internal object CborModelBufferEncoder {
     @JvmSynthetic
     internal fun computeContainerEncodedSize(root: CborDataItem): ULong {
-        val rootRaw = root.rawByteSizeOrNull()
+        val rootRaw = if (root.resolveDroppedDuplicateSliceHazard()) null else root.rawByteSizeOrNull()
         if (rootRaw != null) {
             return rootRaw.toULong() + (root.tag?.encodedSize() ?: 0uL)
         }

@@ -19,6 +19,7 @@ internal const val FLAG_UNMODIFIABLE: Int = 1 shl 8
 internal const val FLAG_EXCLUSIVE_RAW_ITEMS: Int = 1 shl 9
 internal const val FLAG_MAP_ALLOW_DUPLICATE_KEYS: Int = 1 shl 10
 internal const val FLAG_UPDATING_RAW_PAIRS: Int = 1 shl 11
+internal const val FLAG_DROPPED_DUPLICATE_SLICE_HAZARD: Int = 1 shl 12
 
 internal open class ContainerAux(
     var cachedParents: Any? = null,
@@ -109,6 +110,26 @@ public sealed class CborDataItem protected constructor(
         set(value) {
             flags = if (value) flags or FLAG_RAW_SLICE_LOCKED else flags and FLAG_RAW_SLICE_LOCKED.inv()
         }
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
+    internal var droppedDuplicateSliceHazard: Boolean
+        get() = (flags and FLAG_DROPPED_DUPLICATE_SLICE_HAZARD) != 0
+        set(value) {
+            flags =
+                if (value) {
+                    flags or FLAG_DROPPED_DUPLICATE_SLICE_HAZARD
+                } else {
+                    flags and FLAG_DROPPED_DUPLICATE_SLICE_HAZARD.inv()
+                }
+        }
+
+    @JvmSynthetic
+    internal fun markDroppedDuplicateSliceHazard() {
+        if ((flags and FLAG_DROPPED_DUPLICATE_SLICE_HAZARD) != 0) return
+        flags = flags or FLAG_DROPPED_DUPLICATE_SLICE_HAZARD
+        propagateDroppedDuplicateSliceHazard()
+    }
 
     @JvmSynthetic
     internal open fun parentStateOrNull(): Any? = null
@@ -213,7 +234,7 @@ public sealed class CborDataItem protected constructor(
         this is CborArray || this is CborMap || (this is CborByteString && rawChunks != null)
 
     private fun hasLocalOrParentState(): Boolean {
-        if (hasRawWire || (flags and (FLAG_RAW_SLICE_LOCKED or FLAG_HAS_CACHED_HASH)) != 0) return true
+        if (hasRawWire || (flags and (FLAG_RAW_SLICE_LOCKED or FLAG_HAS_CACHED_HASH or FLAG_DROPPED_DUPLICATE_SLICE_HAZARD)) != 0) return true
         if (this is CborArray && headerWidthIndicator >= 0) return true
         if (this is CborMap && (headerWidthIndicator >= 0 || hasAnyPlainKeyCache())) return true
         val state = parentStateOrNull() ?: return false
@@ -650,6 +671,75 @@ public sealed class CborDataItem protected constructor(
         }
     }
 
+    private fun propagateDroppedDuplicateSliceHazard() {
+        var queue: ArrayDeque<CborDataItem>? = null
+        val selfPeers = sharedPeersOrNull()
+        if (selfPeers != null) {
+            for (i in 0 until selfPeers.size) {
+                val peer = selfPeers[i]
+                if ((peer.flags and FLAG_DROPPED_DUPLICATE_SLICE_HAZARD) == 0) {
+                    peer.flags = peer.flags or FLAG_DROPPED_DUPLICATE_SLICE_HAZARD
+                    val q = queue ?: ArrayDeque<CborDataItem>(selfPeers.size).also { queue = it }
+                    q.addLast(peer)
+                }
+            }
+        }
+        val initial = parentStateOrNull()
+        if (initial != null) {
+            queue = collectDroppedDuplicateHazardParents(initial, queue)
+        }
+        while (queue != null && queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            val peers = cur.sharedPeersOrNull()
+            if (peers != null) {
+                for (i in 0 until peers.size) {
+                    val peer = peers[i]
+                    if ((peer.flags and FLAG_DROPPED_DUPLICATE_SLICE_HAZARD) == 0) {
+                        peer.flags = peer.flags or FLAG_DROPPED_DUPLICATE_SLICE_HAZARD
+                        queue.addLast(peer)
+                    }
+                }
+            }
+            val st = cur.parentStateOrNull()
+            if (st != null) {
+                queue = collectDroppedDuplicateHazardParents(st, queue)
+            }
+        }
+    }
+
+    private fun collectDroppedDuplicateHazardParents(
+        state: Any,
+        queue: ArrayDeque<CborDataItem>?,
+    ): ArrayDeque<CborDataItem>? {
+        val parents: Any? = if (state is ContainerAux) state.cachedParents else state
+        var q = queue
+        when (parents) {
+            is CanonicalMap -> parents.markKeysDirty()
+            is CborDataItem -> {
+                if ((parents.flags and FLAG_DROPPED_DUPLICATE_SLICE_HAZARD) == 0) {
+                    parents.flags = parents.flags or FLAG_DROPPED_DUPLICATE_SLICE_HAZARD
+                    val targetQueue = q ?: ArrayDeque<CborDataItem>(4).also { q = it }
+                    targetQueue.addLast(parents)
+                }
+            }
+            is ArrayList<*> -> {
+                for (i in 0 until parents.size) {
+                    when (val p = parents[i]) {
+                        is CanonicalMap -> p.markKeysDirty()
+                        is CborDataItem -> {
+                            if ((p.flags and FLAG_DROPPED_DUPLICATE_SLICE_HAZARD) == 0) {
+                                p.flags = p.flags or FLAG_DROPPED_DUPLICATE_SLICE_HAZARD
+                                val targetQueue = q ?: ArrayDeque<CborDataItem>(parents.size).also { q = it }
+                                targetQueue.addLast(p)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return q
+    }
+
     private fun notifyEnclosingCanonicalMapsOnLock() {
         val initial = parentStateOrNull() ?: return
         var queue: ArrayDeque<CborDataItem>? = null
@@ -826,7 +916,7 @@ public sealed class CborDataItem protected constructor(
                 }
                 else -> null
             }
-        node.flags = node.flags and (FLAG_RAW_SLICE_LOCKED or FLAG_HAS_CACHED_HASH).inv()
+        node.flags = node.flags and (FLAG_RAW_SLICE_LOCKED or FLAG_HAS_CACHED_HASH or FLAG_DROPPED_DUPLICATE_SLICE_HAZARD).inv()
         node.clearRawWire()
         when (node) {
             is CborArray -> {
@@ -996,3 +1086,123 @@ public fun <T : CborDataItem> T.lockRawSlice(): T {
     markRawSliceLocked()
     return this
 }
+
+@JvmSynthetic
+internal fun CborDataItem.hasDroppedDuplicateSliceHazard(): Boolean {
+    if ((flags and FLAG_DROPPED_DUPLICATE_SLICE_HAZARD) != 0) return true
+    return when (this) {
+        is CborArray -> lazyStorageOrNull()?.mayContainDroppedDuplicates == true
+        is CborMap -> lazyStorageOrNull()?.mayContainDroppedDuplicates == true
+        else -> false
+    }
+}
+
+@JvmSynthetic
+internal fun CborDataItem.resolveDroppedDuplicateSliceHazard(): Boolean {
+    if ((flags and FLAG_DROPPED_DUPLICATE_SLICE_HAZARD) != 0) return true
+    val needsCheck =
+        when (this) {
+            is CborArray -> {
+                val lazy = lazyStorageOrNull()
+                lazy != null && lazy.tracksDroppedDuplicatePolicy && !lazy.droppedDuplicateChecked
+            }
+            is CborMap -> {
+                val lazy = lazyStorageOrNull()
+                lazy != null && lazy.tracksDroppedDuplicatePolicy && !lazy.droppedDuplicateChecked
+            }
+            else -> false
+        }
+    if (!needsCheck) return false
+    return resolveDroppedDuplicateSubtreeSlow(this)
+}
+
+private class DroppedDupResolveFrame(
+    val container: CborDataItem,
+    val lazyList: LazySliceMutableList?,
+    val lazyMap: LazySliceMutableMap?,
+    val arrayItems: List<CborDataItem>?,
+    val mapEntries: Iterator<Map.Entry<CborDataItem, CborDataItem>>?,
+) {
+    var index: Int = 0
+    var pendingValue: CborDataItem? = null
+    var hasHazard: Boolean = (container.flags and FLAG_DROPPED_DUPLICATE_SLICE_HAZARD) != 0
+}
+
+private fun createDroppedDupResolveFrame(container: CborDataItem): DroppedDupResolveFrame =
+    when (container) {
+        is CborArray -> {
+            val lazy = container.lazyStorageOrNull()
+            val items = lazy?.ensureMaterialized() ?: container.rawListOrNull()
+            DroppedDupResolveFrame(container, lazy, null, items, null)
+        }
+        is CborMap -> {
+            val lazy = container.lazyStorageOrNull()
+            val map = lazy?.ensureMaterialized() ?: container.mapStorageOrNull()
+            DroppedDupResolveFrame(container, null, lazy, null, map?.entries?.iterator())
+        }
+        else -> error("Unexpected non-container in createDroppedDupResolveFrame")
+    }
+
+private fun resolveDroppedDuplicateSubtreeSlow(root: CborDataItem): Boolean {
+    val stack = ArrayDeque<DroppedDupResolveFrame>()
+    stack.addLast(createDroppedDupResolveFrame(root))
+    while (stack.isNotEmpty()) {
+        val top = stack.last()
+        val nextChild: CborDataItem? =
+            if (top.pendingValue != null) {
+                val v = top.pendingValue
+                top.pendingValue = null
+                v
+            } else if (top.arrayItems != null) {
+                val idx = top.index
+                if (idx < top.arrayItems.size) {
+                    top.index = idx + 1
+                    top.arrayItems[idx]
+                } else {
+                    null
+                }
+            } else if (top.mapEntries != null && top.mapEntries.hasNext()) {
+                val entry = top.mapEntries.next()
+                top.pendingValue = entry.value
+                entry.key
+            } else {
+                null
+            }
+        if (nextChild == null) {
+            stack.removeLast()
+            top.lazyList?.droppedDuplicateChecked = true
+            top.lazyMap?.droppedDuplicateChecked = true
+            if (top.hasHazard) {
+                top.container.droppedDuplicateSliceHazard = true
+                if (stack.isNotEmpty()) {
+                    stack.last().hasHazard = true
+                }
+            }
+            continue
+        }
+        if ((nextChild.flags and FLAG_DROPPED_DUPLICATE_SLICE_HAZARD) != 0) {
+            top.hasHazard = true
+            continue
+        }
+        when (nextChild) {
+            is CborArray -> {
+                val lazy = nextChild.lazyStorageOrNull()
+                if (lazy != null && lazy.tracksDroppedDuplicatePolicy && !lazy.droppedDuplicateChecked) {
+                    stack.addLast(createDroppedDupResolveFrame(nextChild))
+                }
+            }
+            is CborMap -> {
+                val lazy = nextChild.lazyStorageOrNull()
+                if (lazy != null && lazy.tracksDroppedDuplicatePolicy && !lazy.droppedDuplicateChecked) {
+                    stack.addLast(createDroppedDupResolveFrame(nextChild))
+                }
+            }
+            else -> {}
+        }
+    }
+    return (root.flags and FLAG_DROPPED_DUPLICATE_SLICE_HAZARD) != 0
+}
+
+@JvmSynthetic
+internal fun CborDataItem.canEmitLockedRawSlice(): Boolean =
+    isRawSliceLocked && !resolveDroppedDuplicateSliceHazard()

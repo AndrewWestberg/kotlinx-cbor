@@ -562,6 +562,7 @@ public class CborMap
 
         @JvmSynthetic
         internal fun copyWithTag(newTag: CborTag?): CborMap {
+            val hasDroppedDupHazard = resolveDroppedDuplicateSliceHazard()
             (rawStorage as? LazySliceMutableMap)?.ensureMaterialized()
             val slice = rawWire
             val pairs = rawEntryPairsOrNull()
@@ -583,6 +584,9 @@ public class CborMap
                 ).also { copy ->
                     copy.flowCollected = flowCollected
                     copy.headerWidthIndicator = headerWidthIndicator
+                    if (hasDroppedDupHazard) {
+                        copy.droppedDuplicateSliceHazard = true
+                    }
                     registerSharedSlicePeer(copy)
                 }
             }
@@ -612,6 +616,9 @@ public class CborMap
             ).also { copy ->
                 copy.flowCollected = flowCollected
                 copy.headerWidthIndicator = headerWidthIndicator
+                if (hasDroppedDupHazard) {
+                    copy.droppedDuplicateSliceHazard = true
+                }
                 copy.ensureMapAux().sharedEntryPairs = sharedHolder
                 registerSharedSlicePeer(copy)
             }
@@ -904,7 +911,8 @@ public class CborMap
 
         @JvmSynthetic
         internal fun hasDuplicateSliceHazard(): Boolean =
-            rawEntryPairsOrNull() != null ||
+            hasDroppedDuplicateSliceHazard() ||
+                rawEntryPairsOrNull() != null ||
                 (rawStorage as? LazySliceMutableMap)?.mayContainDuplicatePairs == true
 
         @JvmSynthetic

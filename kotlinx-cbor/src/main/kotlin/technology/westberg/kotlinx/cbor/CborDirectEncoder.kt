@@ -16,7 +16,10 @@ import technology.westberg.kotlinx.cbor.model.CborSimpleValue
 import technology.westberg.kotlinx.cbor.model.CborSimpleValueType
 import technology.westberg.kotlinx.cbor.model.CborTag
 import technology.westberg.kotlinx.cbor.model.CborTextString
+import technology.westberg.kotlinx.cbor.model.canEmitLockedRawSlice
+import technology.westberg.kotlinx.cbor.model.hasDroppedDuplicateSliceHazard
 import technology.westberg.kotlinx.cbor.model.isRawSliceLocked
+import technology.westberg.kotlinx.cbor.model.resolveDroppedDuplicateSliceHazard
 import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
@@ -625,7 +628,7 @@ internal object CborDirectEncoder {
             if (retainSlices && (config.canonicalizeNegativeZero || config.canonicalizeNaN || !config.allowDuplicateMapKeys)) {
                 for (item in list) {
                     if (!canCopyCompleteRawSliceAtRoot(item, config) &&
-                        !item.isRawSliceLocked
+                        !item.canEmitLockedRawSlice()
                     ) {
                         val itemBypass =
                             collectFloatNormalizationBypassMap(
@@ -703,7 +706,7 @@ internal object CborDirectEncoder {
         val negZeroBypass =
             if (retainSlices &&
                 (config.canonicalizeNegativeZero || config.canonicalizeNaN || !config.allowDuplicateMapKeys) &&
-                !root.isRawSliceLocked
+                !root.canEmitLockedRawSlice()
             ) {
                 collectFloatNormalizationBypassMap(
                     root = root,
@@ -722,6 +725,7 @@ internal object CborDirectEncoder {
         config: CborEncoderConfig,
     ): Boolean {
         if (!item.hasCompleteRawSlice()) return false
+        if (item.resolveDroppedDuplicateSliceHazard()) return false
         if (item.isRawSliceLocked) return true
         if (config != CborEncoderConfig.DEFAULT) return false
         return !hasUnlockedDuplicateMapSliceHazard(item)
@@ -729,6 +733,7 @@ internal object CborDirectEncoder {
 
     @JvmSynthetic
     internal fun hasUnlockedDuplicateMapSliceHazard(root: CborDataItem): Boolean {
+        if (root.resolveDroppedDuplicateSliceHazard()) return true
         if (root.isRawSliceLocked) return false
         if (root is CborMap && !root.allowDuplicateKeys && root.hasDuplicateSliceHazard()) return true
         if (!subtreeMayHaveBypassTargetFast(root, false, false, checkDupMaps = true, depth = 0)) return false
@@ -852,6 +857,7 @@ internal object CborDirectEncoder {
         checkDupMaps: Boolean,
         nextDepth: Int,
     ): Boolean {
+        if (child.hasDroppedDuplicateSliceHazard()) return true
         if (child.isRawSliceLocked) return false
         if (child is CborArray || child is CborMap) {
             return subtreeMayHaveBypassTargetFast(
@@ -876,6 +882,7 @@ internal object CborDirectEncoder {
         checkDupMaps: Boolean,
         depth: Int,
     ): Boolean {
+        if (cur.hasDroppedDuplicateSliceHazard()) return true
         if (cur.isRawSliceLocked) return false
         val anyFloatCheck = canonicalizeNegativeZero || canonicalizeNaN
         val checkScalars = anyFloatCheck && (depth > 0 || cur.hasRawWire)
@@ -884,7 +891,7 @@ internal object CborDirectEncoder {
                 if (cur.streamingFlowOrNull() != null) return false
                 val lazy = cur.lazyStorageOrNull()
                 if (lazy != null && !lazy.isMaterialized) {
-                    return anyFloatCheck || (checkDupMaps && lazy.mayContainDuplicatePairs)
+                    return anyFloatCheck || lazy.mayContainDroppedDuplicates || (checkDupMaps && lazy.mayContainDuplicatePairs)
                 }
                 if (depth >= 4) return true
                 val nextDepth = depth + 1
@@ -928,7 +935,9 @@ internal object CborDirectEncoder {
                 }
                 val lazy = cur.lazyStorageOrNull()
                 if (lazy != null && !lazy.isMaterialized) {
-                    return anyFloatCheck || (checkDupMaps && !cur.allowDuplicateKeys && lazy.mayContainDuplicatePairs)
+                    return anyFloatCheck ||
+                        lazy.mayContainDroppedDuplicates ||
+                        (checkDupMaps && !cur.allowDuplicateKeys && lazy.mayContainDuplicatePairs)
                 }
                 if (depth >= 4) return true
                 val nextDepth = depth + 1
@@ -976,12 +985,14 @@ internal object CborDirectEncoder {
     ): IdentityHashMap<CborDataItem, Boolean>? {
         val checkDupMaps = !allowDuplicateMapKeys
         if ((!canonicalizeNegativeZero && !canonicalizeNaN && !checkDupMaps) ||
-            root.isRawSliceLocked ||
+            (root.isRawSliceLocked && !root.hasDroppedDuplicateSliceHazard()) ||
             (root !is CborArray && root !is CborMap)
         ) {
             return null
         }
-        val rootDirectHazard = checkDupMaps && root is CborMap && !root.allowDuplicateKeys && root.hasDuplicateSliceHazard()
+        val rootDirectHazard =
+            root.hasDroppedDuplicateSliceHazard() ||
+                (checkDupMaps && root is CborMap && !root.allowDuplicateKeys && root.hasDuplicateSliceHazard())
         if (!rootDirectHazard && !subtreeMayHaveBypassTargetFast(root, canonicalizeNegativeZero, canonicalizeNaN, checkDupMaps, depth = 0)) {
             return null
         }
@@ -990,7 +1001,9 @@ internal object CborDirectEncoder {
         val stack = ArrayDeque<NegZeroFrame>()
         var foundAnyBypassFloat = false
         val rootFrame = createNegZeroFrame(root)
-        if (checkDupMaps && root is CborMap && !root.allowDuplicateKeys && root.hasDuplicateSliceHazard()) {
+        if (root.hasDroppedDuplicateSliceHazard() ||
+            (checkDupMaps && root is CborMap && !root.allowDuplicateKeys && root.hasDuplicateSliceHazard())
+        ) {
             rootFrame.hasNegZero = true
             foundAnyBypassFloat = true
         }
@@ -1007,7 +1020,7 @@ internal object CborDirectEncoder {
                 }
                 continue
             }
-            if (nextChild.isRawSliceLocked) continue
+            if (nextChild.isRawSliceLocked && !nextChild.hasDroppedDuplicateSliceHazard()) continue
             when (nextChild) {
                 is CborFloat -> {
                     if ((canonicalizeNegativeZero && nextChild.value.toRawBits() == Long.MIN_VALUE) ||
@@ -1025,13 +1038,23 @@ internal object CborDirectEncoder {
                         memo[nextChild] = false
                     } else if (onlyCheckDupMaps) {
                         val lazy = nextChild.lazyStorageOrNull()
-                        if (lazy != null && !lazy.isMaterialized && !lazy.mayContainDuplicatePairs) {
+                        if (lazy != null && !lazy.isMaterialized && !lazy.mayContainDuplicatePairs && !lazy.mayContainDroppedDuplicates) {
                             memo[nextChild] = false
                         } else {
-                            stack.addLast(createNegZeroFrame(nextChild))
+                            val childFrame = createNegZeroFrame(nextChild)
+                            if (nextChild.hasDroppedDuplicateSliceHazard()) {
+                                childFrame.hasNegZero = true
+                                foundAnyBypassFloat = true
+                            }
+                            stack.addLast(childFrame)
                         }
                     } else {
-                        stack.addLast(createNegZeroFrame(nextChild))
+                        val childFrame = createNegZeroFrame(nextChild)
+                        if (nextChild.hasDroppedDuplicateSliceHazard()) {
+                            childFrame.hasNegZero = true
+                            foundAnyBypassFloat = true
+                        }
+                        stack.addLast(childFrame)
                     }
                 }
                 is CborMap -> {
@@ -1042,11 +1065,17 @@ internal object CborDirectEncoder {
                         memo[nextChild] = false
                     } else if (onlyCheckDupMaps) {
                         val lazy = nextChild.lazyStorageOrNull()
-                        if (lazy != null && !lazy.isMaterialized && (nextChild.allowDuplicateKeys || !lazy.mayContainDuplicatePairs)) {
+                        if (lazy != null &&
+                            !lazy.isMaterialized &&
+                            !lazy.mayContainDroppedDuplicates &&
+                            (nextChild.allowDuplicateKeys || !lazy.mayContainDuplicatePairs)
+                        ) {
                             memo[nextChild] = false
                         } else {
                             val childFrame = createNegZeroFrame(nextChild)
-                            if (!nextChild.allowDuplicateKeys && nextChild.hasDuplicateSliceHazard()) {
+                            if (nextChild.hasDroppedDuplicateSliceHazard() ||
+                                (!nextChild.allowDuplicateKeys && nextChild.hasDuplicateSliceHazard())
+                            ) {
                                 childFrame.hasNegZero = true
                                 foundAnyBypassFloat = true
                             }
@@ -1054,7 +1083,9 @@ internal object CborDirectEncoder {
                         }
                     } else {
                         val childFrame = createNegZeroFrame(nextChild)
-                        if (checkDupMaps && !nextChild.allowDuplicateKeys && nextChild.hasDuplicateSliceHazard()) {
+                        if (nextChild.hasDroppedDuplicateSliceHazard() ||
+                            (checkDupMaps && !nextChild.allowDuplicateKeys && nextChild.hasDuplicateSliceHazard())
+                        ) {
                             childFrame.hasNegZero = true
                             foundAnyBypassFloat = true
                         }
@@ -1150,6 +1181,7 @@ internal object CborDirectEncoder {
         bypassMap: IdentityHashMap<CborDataItem, Boolean>?,
         allowDuplicateMapKeys: Boolean = true,
     ): Boolean {
+        if (item.resolveDroppedDuplicateSliceHazard()) return true
         if (!canonicalizeNegativeZero && !canonicalizeNaN && allowDuplicateMapKeys) return false
         if (item is CborFloat) {
             return (canonicalizeNegativeZero && item.value.toRawBits() == Long.MIN_VALUE) ||
@@ -1204,7 +1236,7 @@ internal object CborDirectEncoder {
         curInMapKey: Boolean,
         depth: Int,
     ): Long {
-        if (cur.isRawSliceLocked && cur.hasCompleteRawSlice()) {
+        if (cur.canEmitLockedRawSlice() && cur.hasCompleteRawSlice()) {
             return rawCompleteSliceLength(cur)
         }
         val config = ctx.config
@@ -1683,7 +1715,7 @@ internal object CborDirectEncoder {
         cur: CborDataItem,
         curInMapKey: Boolean,
     ): Long {
-        if (cur.isRawSliceLocked && cur.hasCompleteRawSlice()) {
+        if (cur.canEmitLockedRawSlice() && cur.hasCompleteRawSlice()) {
             return rawCompleteSliceLength(cur)
         }
         val config = ctx.config
@@ -2411,7 +2443,7 @@ internal object CborDirectEncoder {
         pos: Int,
         depth: Int,
     ): Int {
-        if (cur.isRawSliceLocked && cur.hasCompleteRawSlice()) {
+        if (cur.canEmitLockedRawSlice() && cur.hasCompleteRawSlice()) {
             return writeCompleteRawSliceToByteArray(cur, dst, dstSeg, pos)
         }
         val config = ctx.config
@@ -3835,7 +3867,7 @@ internal object CborDirectEncoder {
                 is CborFloat -> writeFloatBodySegment(ctx, cur, curInMapKey, config, dst, pos)
             }
         }
-        if (cur.isRawSliceLocked && cur.hasCompleteRawSlice()) {
+        if (cur.canEmitLockedRawSlice() && cur.hasCompleteRawSlice()) {
             return writeCompleteRawSliceToSegment(cur, dst, pos)
         }
         val config = ctx.config
@@ -4175,7 +4207,7 @@ internal object CborDirectEncoder {
                 is CborFloat -> writeFloatBodySegmentChecked(cur, curInMapKey, config, dst, pos, limitPos)
             }
         }
-        if (cur.isRawSliceLocked && cur.hasCompleteRawSlice()) {
+        if (cur.canEmitLockedRawSlice() && cur.hasCompleteRawSlice()) {
             return writeCompleteRawSliceToSegmentChecked(cur, dst, pos, limitPos)
         }
         val config = ctx.config
@@ -4596,7 +4628,7 @@ internal object CborDirectEncoder {
         scratch: CanonicalScratch,
         depth: Int,
     ) {
-        if (cur.isRawSliceLocked && cur.hasCompleteRawSlice()) {
+        if (cur.canEmitLockedRawSlice() && cur.hasCompleteRawSlice()) {
             val total = rawCompleteSliceLength(cur)
             if (total > Int.MAX_VALUE.toLong()) throw CborException("Canonical map key length $total exceeds JVM ByteArray limit")
             val p = scratch.reserveBytes(total.toInt())
@@ -5431,7 +5463,7 @@ internal object CborDirectEncoder {
         dstSeg: MemorySegment,
         pos: Int,
     ): Int {
-        if (cur.isRawSliceLocked && cur.hasCompleteRawSlice()) {
+        if (cur.canEmitLockedRawSlice() && cur.hasCompleteRawSlice()) {
             return writeCompleteRawSliceToByteArray(cur, dst, dstSeg, pos)
         }
         val config = ctx.config
@@ -5478,7 +5510,7 @@ internal object CborDirectEncoder {
         dst: MemorySegment,
         pos: Long,
     ): Long {
-        if (cur.isRawSliceLocked && cur.hasCompleteRawSlice()) {
+        if (cur.canEmitLockedRawSlice() && cur.hasCompleteRawSlice()) {
             return writeCompleteRawSliceToSegment(cur, dst, pos)
         }
         val config = ctx.config
@@ -5526,7 +5558,7 @@ internal object CborDirectEncoder {
         pos: Long,
         limitPos: Long,
     ): Long {
-        if (cur.isRawSliceLocked && cur.hasCompleteRawSlice()) {
+        if (cur.canEmitLockedRawSlice() && cur.hasCompleteRawSlice()) {
             return writeCompleteRawSliceToSegmentChecked(cur, dst, pos, limitPos)
         }
         val config = ctx.config
@@ -5576,7 +5608,7 @@ internal object CborDirectEncoder {
         scratch: CanonicalScratch,
     ) {
         if (cur is CborArray || cur is CborMap) {
-            if (cur.isRawSliceLocked && cur.hasCompleteRawSlice()) {
+            if (cur.canEmitLockedRawSlice() && cur.hasCompleteRawSlice()) {
                 val total = rawCompleteSliceLength(cur)
                 if (total > Int.MAX_VALUE.toLong()) throw CborException("Canonical map key length exceeds JVM ByteArray limit")
                 val p = scratch.reserveBytes(total.toInt())
