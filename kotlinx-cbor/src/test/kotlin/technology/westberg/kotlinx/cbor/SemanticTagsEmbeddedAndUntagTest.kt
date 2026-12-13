@@ -218,6 +218,11 @@ class SemanticTagsEmbeddedAndUntagTest {
         assertTrue(CborUri.isUri(decodedItem))
         assertEquals(expectedUri, decodedItem.toUri())
         assertEquals(expectedUri, CborUri.decode(uriHex.hexToByteArray()))
+        assertEquals("http://www.example.com", decodedItem.toUriString())
+        assertEquals("http://www.example.com", decodedItem.toUriStringOrNull())
+        assertEquals("http://www.example.com", CborUri.decodeString(decodedItem))
+        assertEquals("http://www.example.com", CborUri.decodeStringOrNull(decodedItem))
+        assertEquals("http://www.example.com", CborUri.decodeString(uriHex.hexToByteArray()))
 
         // Chunked Tag 32 URI text string decodes cleanly
         val chunkedUri =
@@ -227,6 +232,25 @@ class SemanticTagsEmbeddedAndUntagTest {
                 chunks = mutableListOf(CborTextString("https://example.org"), CborTextString("/api/v1?x=1#top")),
             )
         assertEquals(URI("https://example.org/api/v1?x=1#top"), chunkedUri.toUri())
+        assertEquals("https://example.org/api/v1?x=1#top", chunkedUri.toUriString())
+        assertEquals("https://example.org/api/v1?x=1#top", chunkedUri.toUriStringOrNull())
+        assertEquals("https://example.org/api/v1?x=1#top", CborUri.decodeString(chunkedUri))
+        assertEquals("https://example.org/api/v1?x=1#top", CborUri.decodeString(Cbor.encodeToByteArray(chunkedUri)))
+
+        // Chunked Tag 32 RFC 3986-only URI (IPvFuture) decodes cleanly via decodeString/toUriString
+        val chunkedIpvFuture =
+            CborTextString(
+                tag = CborTag(CborTag.URI),
+                chunked = true,
+                chunks = mutableListOf(CborTextString("http://[v1.fe80::a+en1]"), CborTextString("/path")),
+            )
+        assertTrue(CborUri.isUri(chunkedIpvFuture))
+        assertEquals("http://[v1.fe80::a+en1]/path", chunkedIpvFuture.toUriString())
+        assertEquals("http://[v1.fe80::a+en1]/path", chunkedIpvFuture.toUriString(requireScheme = true))
+        assertEquals("http://[v1.fe80::a+en1]/path", chunkedIpvFuture.toUriStringOrNull())
+        assertEquals("http://[v1.fe80::a+en1]/path", CborUri.decodeString(Cbor.encodeToByteArray(chunkedIpvFuture)))
+        assertNull(chunkedIpvFuture.toUriOrNull())
+        assertFailsWith<CborException> { chunkedIpvFuture.toUri() }
 
         // Opaque URIs with schemes (urn:, did:, mailto:) and IPv6 literals round-trip
         for (valid in listOf(
@@ -240,6 +264,12 @@ class SemanticTagsEmbeddedAndUntagTest {
             assertTrue(CborUri.isUri(encoded))
             assertEquals(URI(valid), encoded.toUri())
             assertEquals(URI(valid), encoded.toUri(requireScheme = true))
+            assertEquals(valid, encoded.toUriString())
+            assertEquals(valid, encoded.toUriString(requireScheme = true))
+            assertEquals(valid, encoded.toUriStringOrNull())
+            assertEquals(valid, encoded.toUriStringOrNull(requireScheme = true))
+            assertEquals(valid, CborUri.decodeString(Cbor.encodeToByteArray(encoded)))
+            assertEquals(valid, CborUri.decodeString(Cbor.encodeToByteArray(encoded), requireScheme = true))
         }
 
         // RFC 8949 Section 3.4.5.3 / RFC 3986 URI-reference accepts relative references by default,
@@ -251,6 +281,9 @@ class SemanticTagsEmbeddedAndUntagTest {
             assertEquals(expectedRelUri, encodedFromString.toUri())
             assertEquals(expectedRelUri, expectedRelUri.toCborUri().toUri())
             assertEquals(expectedRelUri, CborUri.decode(CborUri.encodeToByteArray(expectedRelUri)))
+            assertEquals(relativeRef, encodedFromString.toUriString())
+            assertEquals(relativeRef, encodedFromString.toUriStringOrNull())
+            assertEquals(relativeRef, CborUri.decodeString(Cbor.encodeToByteArray(encodedFromString)))
             assertFailsWith<CborException>("Expected requireScheme=true encode failure for '$relativeRef'") {
                 CborUri.encode(relativeRef, requireScheme = true)
             }
@@ -261,23 +294,75 @@ class SemanticTagsEmbeddedAndUntagTest {
             assertFailsWith<CborException>("Expected requireScheme=true decode failure for '$relativeRef'") {
                 encodedFromString.toUri(requireScheme = true)
             }
+            assertNull(encodedFromString.toUriStringOrNull(requireScheme = true))
+            assertNull(CborUri.decodeStringOrNull(encodedFromString, requireScheme = true))
+            assertFailsWith<CborException>("Expected requireScheme=true decodeString failure for '$relativeRef'") {
+                encodedFromString.toUriString(requireScheme = true)
+            }
+            assertFailsWith<CborException>("Expected requireScheme=true byte decodeString failure for '$relativeRef'") {
+                CborUri.decodeString(Cbor.encodeToByteArray(encodedFromString), requireScheme = true)
+            }
         }
 
-        // Empty authorities ("foo://", "//") and IPvFuture are valid RFC 3986 strings for encode and isUri,
-        // while java.net.URI decoding fails cleanly with CborException when host URI cannot represent them
-        val emptyAuthScheme = CborUri.encode("foo://")
-        assertEquals(CborTextString("foo://", tag = CborTag(CborTag.URI)), CborUri.encode("foo://", requireScheme = true))
-        assertTrue(CborUri.isUri(emptyAuthScheme))
-        assertNull(emptyAuthScheme.toUriOrNull())
-        assertFailsWith<CborException> { emptyAuthScheme.toUri() }
+        // Empty hier-part, empty authorities, IPvFuture, and large *DIGIT ports are valid RFC 3986 strings
+        // that round-trip via decodeString/toUriString, while java.net.URI (RFC 2396) rejects them
+        val rfc3986WithScheme =
+            listOf(
+                "http:",
+                "urn:",
+                "http:#",
+                "http://",
+                "foo://",
+                "http://[v1.fe80::a+en1]/path",
+                "http://[V7.a:b]/",
+                "http://[::1]:99999999999999999999/",
+            )
+        for (rfc3986Uri in rfc3986WithScheme) {
+            val encoded = CborUri.encode(rfc3986Uri)
+            assertEquals(CborTextString(rfc3986Uri, tag = CborTag(CborTag.URI)), CborUri.encode(rfc3986Uri, requireScheme = true))
+            assertTrue(CborUri.isUri(encoded), "Expected isUri=true for '$rfc3986Uri'")
+            assertEquals(rfc3986Uri, CborUri.decodeString(encoded))
+            assertEquals(rfc3986Uri, CborUri.decodeString(encoded, requireScheme = true))
+            assertEquals(rfc3986Uri, CborUri.decodeStringOrNull(encoded))
+            assertEquals(rfc3986Uri, CborUri.decodeStringOrNull(encoded, requireScheme = true))
+            assertEquals(rfc3986Uri, encoded.toUriString())
+            assertEquals(rfc3986Uri, encoded.toUriString(requireScheme = true))
+            assertEquals(rfc3986Uri, encoded.toUriStringOrNull())
+            assertEquals(rfc3986Uri, encoded.toUriStringOrNull(requireScheme = true))
+            val encodedBytes = Cbor.encodeToByteArray(encoded)
+            assertEquals(rfc3986Uri, CborUri.decodeString(encodedBytes))
+            assertEquals(rfc3986Uri, CborUri.decodeString(encodedBytes, requireScheme = true))
+            assertNull(encoded.toUriOrNull(), "Expected java.net.URI toUriOrNull=null for '$rfc3986Uri'")
+            assertFailsWith<CborException>("Expected java.net.URI toUri failure for '$rfc3986Uri'") { encoded.toUri() }
+        }
+
         val emptyAuthRel = CborUri.encode("//")
         assertTrue(CborUri.isUri(emptyAuthRel))
+        assertEquals("//", CborUri.decodeString(emptyAuthRel))
+        assertEquals("//", CborUri.decodeStringOrNull(emptyAuthRel))
+        assertEquals("//", emptyAuthRel.toUriString())
+        assertEquals("//", emptyAuthRel.toUriStringOrNull())
+        assertEquals("//", CborUri.decodeString(Cbor.encodeToByteArray(emptyAuthRel)))
         assertFailsWith<CborException> { CborUri.encode("//", requireScheme = true) }
+        assertNull(emptyAuthRel.toUriStringOrNull(requireScheme = true))
+        assertFailsWith<CborException> { emptyAuthRel.toUriString(requireScheme = true) }
         assertNull(emptyAuthRel.toUriOrNull())
         assertFailsWith<CborException> { emptyAuthRel.toUri() }
-        val ipvFutureItem = CborUri.encode("http://[v1.fe80::a+en1]/path")
-        assertTrue(CborUri.isUri(ipvFutureItem))
-        assertFailsWith<CborException> { ipvFutureItem.toUri() }
+
+        // Outer tags are rejected when ignoreOuterTags = false and accepted when ignoreOuterTags = true
+        val outerTaggedIpvFuture = CborUri.encode("http://[v1.fe80::a+en1]/path", enclosingTag = CborTag(CborTag.SELF_DESCRIBED_CBOR))
+        val outerTaggedIpvFutureBytes = Cbor.encodeToByteArray(outerTaggedIpvFuture)
+        assertFalse(CborUri.isUri(outerTaggedIpvFuture))
+        assertNull(outerTaggedIpvFuture.toUriStringOrNull())
+        assertNull(CborUri.decodeStringOrNull(outerTaggedIpvFuture))
+        assertFailsWith<CborException> { outerTaggedIpvFuture.toUriString() }
+        assertFailsWith<CborException> { CborUri.decodeString(outerTaggedIpvFutureBytes) }
+        assertEquals("http://[v1.fe80::a+en1]/path", outerTaggedIpvFuture.toUriString(ignoreOuterTags = true))
+        assertEquals("http://[v1.fe80::a+en1]/path", outerTaggedIpvFuture.toUriString(ignoreOuterTags = true, requireScheme = true))
+        assertEquals("http://[v1.fe80::a+en1]/path", outerTaggedIpvFuture.toUriStringOrNull(ignoreOuterTags = true))
+        assertEquals("http://[v1.fe80::a+en1]/path", CborUri.decodeString(outerTaggedIpvFuture, ignoreOuterTags = true))
+        assertEquals("http://[v1.fe80::a+en1]/path", CborUri.decodeStringOrNull(outerTaggedIpvFuture, ignoreOuterTags = true))
+        assertEquals("http://[v1.fe80::a+en1]/path", CborUri.decodeString(outerTaggedIpvFutureBytes, ignoreOuterTags = true))
 
         // Non-ASCII IRIs and malformed RFC 3986 strings fail with CborException across encode, isUri, and decode
         for (invalidUri in listOf(
@@ -302,6 +387,12 @@ class SemanticTagsEmbeddedAndUntagTest {
             assertFalse(CborUri.isUri(badItem), "Expected isUri=false for '$invalidUri'")
             assertNull(badItem.toUriOrNull())
             assertFailsWith<CborException>("Expected decode failure for '$invalidUri'") { badItem.toUri() }
+            assertNull(badItem.toUriStringOrNull())
+            assertNull(CborUri.decodeStringOrNull(badItem))
+            assertFailsWith<CborException>("Expected decodeString failure for '$invalidUri'") { badItem.toUriString() }
+            assertFailsWith<CborException>("Expected byte decodeString failure for '$invalidUri'") {
+                CborUri.decodeString(Cbor.encodeToByteArray(badItem))
+            }
         }
         assertFailsWith<CborException> { URI("https://example.com/ü").toCborUri() }
         assertFailsWith<CborException> { URI("https://example.com/水").toCborUri() }
@@ -317,6 +408,12 @@ class SemanticTagsEmbeddedAndUntagTest {
             assertFalse(CborUri.isUri(item))
             assertNull(item.toUriOrNull())
             assertFailsWith<CborException>("Expected CborException for $badHex") { item.toUri() }
+            assertNull(item.toUriStringOrNull())
+            assertNull(CborUri.decodeStringOrNull(item))
+            assertFailsWith<CborException>("Expected decodeString CborException for $badHex") { item.toUriString() }
+            assertFailsWith<CborException>("Expected byte decodeString CborException for $badHex") {
+                CborUri.decodeString(badHex.hexToByteArray())
+            }
         }
     }
 

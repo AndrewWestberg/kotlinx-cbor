@@ -2250,6 +2250,19 @@ public final class technology/westberg/kotlinx/cbor/model/CborUri {
 	public static final fun decodeOrNull (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Z)Ljava/net/URI;
 	public static final fun decodeOrNull (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;ZZ)Ljava/net/URI;
 	public static synthetic fun decodeOrNull$default (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;ZZILjava/lang/Object;)Ljava/net/URI;
+	public static final fun decodeString (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Ljava/lang/String;
+	public static final fun decodeString (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Z)Ljava/lang/String;
+	public static final fun decodeString (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;ZZ)Ljava/lang/String;
+	public static final fun decodeString ([B)Ljava/lang/String;
+	public static final fun decodeString ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;)Ljava/lang/String;
+	public static final fun decodeString ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;Z)Ljava/lang/String;
+	public static final fun decodeString ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;ZZ)Ljava/lang/String;
+	public static synthetic fun decodeString$default (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;ZZILjava/lang/Object;)Ljava/lang/String;
+	public static synthetic fun decodeString$default ([BLtechnology/westberg/kotlinx/cbor/CborDecoderConfig;ZZILjava/lang/Object;)Ljava/lang/String;
+	public static final fun decodeStringOrNull (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;)Ljava/lang/String;
+	public static final fun decodeStringOrNull (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;Z)Ljava/lang/String;
+	public static final fun decodeStringOrNull (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;ZZ)Ljava/lang/String;
+	public static synthetic fun decodeStringOrNull$default (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;ZZILjava/lang/Object;)Ljava/lang/String;
 	public static final fun encode (Ljava/lang/String;)Ltechnology/westberg/kotlinx/cbor/model/CborTextString;
 	public static final fun encode (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;)Ltechnology/westberg/kotlinx/cbor/model/CborTextString;
 	public static final fun encode (Ljava/lang/String;Ltechnology/westberg/kotlinx/cbor/model/CborTag;Z)Ltechnology/westberg/kotlinx/cbor/model/CborTextString;
@@ -2273,5 +2286,9 @@ public final class technology/westberg/kotlinx/cbor/model/CborUriKt {
 	public static synthetic fun toUri$default (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;ZZILjava/lang/Object;)Ljava/net/URI;
 	public static final fun toUriOrNull (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;ZZ)Ljava/net/URI;
 	public static synthetic fun toUriOrNull$default (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;ZZILjava/lang/Object;)Ljava/net/URI;
+	public static final fun toUriString (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;ZZ)Ljava/lang/String;
+	public static synthetic fun toUriString$default (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;ZZILjava/lang/Object;)Ljava/lang/String;
+	public static final fun toUriStringOrNull (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;ZZ)Ljava/lang/String;
+	public static synthetic fun toUriStringOrNull$default (Ltechnology/westberg/kotlinx/cbor/model/CborDataItem;ZZILjava/lang/Object;)Ljava/lang/String;
 }
 
