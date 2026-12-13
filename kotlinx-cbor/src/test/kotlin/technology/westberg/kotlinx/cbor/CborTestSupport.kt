@@ -9,7 +9,9 @@ import technology.westberg.kotlinx.cbor.model.CborTextString
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -129,6 +131,7 @@ internal suspend fun assertRejectedAcrossBufferAndStreaming(
     bytes: ByteArray,
     config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
     checkTokenStream: Boolean = bytes.isNotEmpty(),
+    checkOneBytePipe: Boolean = bytes.size <= 64,
     label: String = bytes.toHexString(),
 ) {
     assertFailsWith<CborException>("Expected Cbor.decodeFull(ByteArray) rejection for '$label'") {
@@ -195,6 +198,36 @@ internal suspend fun assertRejectedAcrossBufferAndStreaming(
         CborParser(pipe, config).use { it.readDataItemFull() }
     }
 
+    if (checkOneBytePipe) {
+        coroutineScope {
+            val oneBytePipe = CborBytePipe(capacity = 1L)
+            val writer =
+                launch {
+                    try {
+                        if (bytes.isNotEmpty()) {
+                            oneBytePipe.write(bytes)
+                        }
+                        oneBytePipe.close()
+                    } catch (_: IllegalStateException) {
+                        // Expected when pipe is closed after early parser failure.
+                    } catch (_: CborException) {
+                        // Expected when pipe is closed after early parser failure.
+                    }
+                }
+            try {
+                assertFailsWith<CborException>(
+                    "Expected 1-byte CborBytePipe readDataItemFull rejection for '$label'",
+                ) {
+                    CborParser(oneBytePipe, config).use { it.readDataItemFull() }
+                }
+            } finally {
+                writer.cancel()
+                oneBytePipe.close()
+                writer.join()
+            }
+        }
+    }
+
     val fullTrackingConfig =
         if (config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.REJECT &&
             config.mapKeyTracking != MapKeyTracking.FULL
@@ -228,6 +261,42 @@ internal suspend fun assertRejectedAcrossBufferAndStreaming(
             CborParser.fromBytes(bytes, fullTrackingConfig).use { parser ->
                 while (parser.nextTokenBlocking() != null) {
                     // Intentionally skip string payloads lazily via nextTokenBlocking()
+                }
+            }
+        }
+        if (checkOneBytePipe) {
+            coroutineScope {
+                val oneBytePipe = CborBytePipe(capacity = 1L)
+                val writer =
+                    launch {
+                        try {
+                            oneBytePipe.write(bytes)
+                            oneBytePipe.close()
+                        } catch (_: IllegalStateException) {
+                            // Expected when pipe is closed after early parser failure.
+                        } catch (_: CborException) {
+                            // Expected when pipe is closed after early parser failure.
+                        }
+                    }
+                try {
+                    assertFailsWith<CborException>(
+                        "Expected 1-byte CborBytePipe token stream rejection for '$label'",
+                    ) {
+                        CborParser(oneBytePipe, config).use { parser ->
+                            while (true) {
+                                val token = parser.nextToken() ?: break
+                                when (token) {
+                                    CborTokenType.BYTE_STRING -> parser.readBytes()
+                                    CborTokenType.TEXT_STRING -> parser.readText()
+                                    else -> Unit
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    writer.cancel()
+                    oneBytePipe.close()
+                    writer.join()
                 }
             }
         }
@@ -465,8 +534,10 @@ internal object Rfc8949TestVectors {
                 "5f80ff",
                 "5fa0ff",
                 "5fc000ff",
+                "5fc04101ff",
                 "5fe0ff",
                 "7f4100ff",
+                "7fc06161ff",
                 "5f5f4100ffff",
                 "7f7f6100ffff",
                 "7f7f6161ffff",
