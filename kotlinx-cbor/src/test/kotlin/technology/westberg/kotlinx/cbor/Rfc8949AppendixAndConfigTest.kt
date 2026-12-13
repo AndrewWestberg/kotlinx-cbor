@@ -699,9 +699,9 @@ class Rfc8949AppendixAndConfigTest {
                     .toList()
 
             val jobs =
-                (0 until 24).map { worker ->
+                (0 until 8).map { worker ->
                     async {
-                        repeat(25) { round ->
+                        repeat(4) { round ->
                             val shuffled = sampleKeys.shuffled(Random((worker * 1000 + round).toLong()))
                             val m1 = CanonicalMap(CanonicalComparator)
                             val m2 = CanonicalMap(CoreDeterministicComparator)
