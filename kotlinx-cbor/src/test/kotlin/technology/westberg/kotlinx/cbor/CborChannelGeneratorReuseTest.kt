@@ -974,4 +974,174 @@ class CborChannelGeneratorReuseTest {
             }
         }
     }
+
+    @Test
+    fun `aborted deferred bignum tag preserves outer pending tag state and cleans single deferred tag`(): Unit =
+        runBlocking {
+            val bignumConfig = CborEncoderConfig(normalizeBignums = true)
+
+            // 1. Outer tag + deferred bignum tag (blocking): outer tag stays tracked after abort
+            val blockingOuter = CborGenerator(config = bignumConfig)
+            blockingOuter.writeTagBlocking(100L)
+            blockingOuter.writeTagBlocking(2L)
+            assertFailsWith<CborException> { blockingOuter.writeIntBlocking(1) }
+            assertFailsWith<CborException> { blockingOuter.toByteArray() }
+            assertFailsWith<CborException> { blockingOuter.close() }
+
+            // 2. Outer tag + deferred bignum tag (suspend): outer tag stays tracked after abort
+            val suspendOuter = CborGenerator(config = bignumConfig)
+            suspendOuter.writeTag(100uL)
+            suspendOuter.writeTag(2uL)
+            assertFailsWith<CborException> { suspendOuter.writeInt(1) }
+            assertFailsWith<CborException> { suspendOuter.toByteArray() }
+            assertFailsWith<CborException> { suspendOuter.close() }
+
+            // 3. Outer tag + deferred bignum tag inside array/map rejects premature container close
+            val arrayOuter = CborGenerator(config = bignumConfig)
+            arrayOuter.writeStartArrayBlocking(1)
+            arrayOuter.writeTagBlocking(100L)
+            arrayOuter.writeTagBlocking(2L)
+            assertFailsWith<CborException> { arrayOuter.writeIntBlocking(1) }
+            assertFailsWith<CborException> { arrayOuter.writeEndArrayBlocking() }
+
+            val mapOuter = CborGenerator(config = bignumConfig)
+            mapOuter.writeStartMapBlocking(1)
+            mapOuter.writeTagBlocking(100L)
+            mapOuter.writeTagBlocking(2L)
+            assertFailsWith<CborException> { mapOuter.writeIntBlocking(1) }
+            assertFailsWith<CborException> { mapOuter.writeEndMapBlocking() }
+
+            // 4. Single deferred bignum tag abort resets cleanly (no tag bytes buffered)
+            val singleDeferred = CborGenerator(config = bignumConfig)
+            singleDeferred.writeTagBlocking(2L)
+            assertFailsWith<CborException> { singleDeferred.writeIntBlocking(1) }
+            assertContentEquals(ByteArray(0), singleDeferred.toByteArray())
+            singleDeferred.close()
+
+            // 5. Single deferred bignum tag in map key position cancels complex key capture cleanly
+            val mapKeyDeferred = CborGenerator(config = bignumConfig)
+            mapKeyDeferred.writeStartMapBlocking(1)
+            mapKeyDeferred.writeTagBlocking(2L)
+            assertFailsWith<CborException> { mapKeyDeferred.writeIntBlocking(1) }
+            mapKeyDeferred.writeTextStringBlocking("ok")
+            mapKeyDeferred.writeIntBlocking(7)
+            mapKeyDeferred.writeEndMapBlocking()
+            assertContentEquals(
+                Cbor.encodeToByteArray(CborMap(linkedMapOf<CborDataItem, CborDataItem>(CborTextString("ok") to CborInteger(7L)))),
+                mapKeyDeferred.toByteArray(),
+            )
+            mapKeyDeferred.close()
+        }
+
+    @Test
+    fun `tagged unpaired-surrogate text string preserves pending tag state`(): Unit =
+        runBlocking {
+            val unpairedHigh = "\uD800"
+            val unpairedLow = "\uDC00"
+
+            // 1. Blocking root tagged unpaired surrogate
+            val blockingGen = CborGenerator()
+            blockingGen.writeTagBlocking(1L)
+            assertFailsWith<CborException> { blockingGen.writeTextStringBlocking(unpairedHigh) }
+            assertFailsWith<CborException> { blockingGen.toByteArray() }
+            assertFailsWith<CborException> { blockingGen.close() }
+
+            // 2. Blocking inside array rejects writeEndArrayBlocking
+            val arrayGen = CborGenerator()
+            arrayGen.writeStartArrayBlocking(1)
+            arrayGen.writeTagBlocking(1L)
+            assertFailsWith<CborException> { arrayGen.writeTextStringBlocking(unpairedLow) }
+            assertFailsWith<CborException> { arrayGen.writeEndArrayBlocking() }
+
+            // 3. Suspend root tagged unpaired surrogate
+            val suspendGen = CborGenerator()
+            suspendGen.writeTag(1uL)
+            assertFailsWith<CborException> { suspendGen.writeTextString(unpairedHigh) }
+            assertFailsWith<CborException> { suspendGen.toByteArray() }
+            assertFailsWith<CborException> { suspendGen.close() }
+        }
+
+    @Test
+    fun `tagged invalid data items pre-validate body before writing tag headers`(): Unit =
+        runBlocking {
+            val canonicalConfig =
+                CborEncoderConfig(
+                    canonicalMode = CanonicalMode.CORE_DETERMINISTIC,
+                    narrowFloats = false,
+                )
+            val canonicalNarrowConfig =
+                CborEncoderConfig(
+                    canonicalMode = CanonicalMode.CORE_DETERMINISTIC,
+                    narrowFloats = true,
+                )
+            val multiTag = CborTag(1uL, tag = CborTag(2uL))
+            var deepTag = CborTag(1uL)
+            for (i in 2..12) {
+                deepTag = CborTag(i.toULong(), tag = deepTag)
+            }
+
+            val invalidCases =
+                listOf(
+                    canonicalConfig to CborFloat(Double.NaN, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT, tag = CborTag(1uL)),
+                    canonicalConfig to CborFloat(Double.NaN, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT, tag = multiTag),
+                    canonicalConfig to CborFloat(Double.NaN, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT, tag = deepTag),
+                    canonicalNarrowConfig to
+                        CborFloat(
+                            Double.fromBits(0x7ff8000000000001L),
+                            CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT,
+                            tag = CborTag(1uL),
+                        ),
+                    CborEncoderConfig.DEFAULT to CborSimpleValue(CborSimpleValueType.RESERVED, tag = CborTag(1uL)),
+                    CborEncoderConfig.DEFAULT to CborSimpleValue(CborSimpleValueType.RESERVED, tag = multiTag),
+                    CborEncoderConfig.DEFAULT to CborSimpleValue(CborSimpleValueType.RESERVED, tag = deepTag),
+                    CborEncoderConfig.DEFAULT to CborTextString("\uD800", tag = CborTag(1uL)),
+                    CborEncoderConfig.DEFAULT to CborTextString("\uD800", tag = multiTag),
+                    CborEncoderConfig.DEFAULT to CborTextString("\uD800", tag = deepTag),
+                    CborEncoderConfig.DEFAULT to
+                        CborTextString(
+                            tag = CborTag(1uL),
+                            chunked = true,
+                            chunks = mutableListOf(CborTextString("ok"), CborTextString("\uD800")),
+                        ),
+                    CborEncoderConfig.DEFAULT to
+                        CborTextString(
+                            tag = multiTag,
+                            chunked = true,
+                            chunks = mutableListOf(CborTextString("ok"), CborTextString("\uDC00")),
+                        ),
+                )
+
+            for ((cfg, item) in invalidCases) {
+                // Blocking path
+                val blockingGen = CborGenerator(config = cfg, chunkSize = 64)
+                assertFailsWith<CborException> { blockingGen.writeDataItemBlocking(item) }
+                assertContentEquals(ByteArray(0), blockingGen.toByteArray())
+                blockingGen.close()
+
+                // Suspend path
+                val suspendGen = CborGenerator(config = cfg, chunkSize = 64)
+                assertFailsWith<CborException> { suspendGen.writeDataItem(item) }
+                assertContentEquals(ByteArray(0), suspendGen.toByteArray())
+                suspendGen.close()
+            }
+
+            // Lazy streaming Flow on a tagged chunked CborTextString is collected once (not prematurely during validation)
+            var collectCount = 0
+            val taggedStreamText =
+                CborTextString(
+                    tag = CborTag(1uL),
+                    chunked = true,
+                    chunkWriterFlow =
+                        flow {
+                            collectCount++
+                            emit(CborTextString("ab"))
+                            emit(CborTextString("cd"))
+                        },
+                )
+            val streamGen = CborGenerator()
+            streamGen.writeDataItem(taggedStreamText)
+            assertEquals(1, collectCount)
+            assertEquals("c17f626162626364ff", streamGen.toByteArray().toHexString())
+            streamGen.close()
+        }
 }
