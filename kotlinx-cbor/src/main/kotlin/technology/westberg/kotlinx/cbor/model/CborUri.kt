@@ -11,9 +11,13 @@ import java.net.URISyntaxException
  * Bidirectional codec for RFC 8949 Section 3.4.5.3 (`Tag 32` RFC 3986 URI references).
  *
  * All validation methods enforce strict printable US-ASCII (`0x21` through `0x7E`) RFC 3986
- * grammar rules, rejecting whitespace, control characters, and non-ASCII characters. Decoding
- * additionally parses the validated string through [URI], failing with [CborException] if
- * [URI] rejects the reference.
+ * grammar rules, rejecting whitespace, control characters, and non-ASCII characters.
+ *
+ * The [decode] and [decodeOrNull] methods additionally parse the validated string through [URI],
+ * which enforces RFC 2396 and rejects valid RFC 3986 constructs such as empty `hier-part` values,
+ * empty authorities, `IPvFuture` literals, and large numeric ports. Use [decodeString],
+ * [decodeStringOrNull], [toUriString], or [toUriStringOrNull] to decode any RFC 3986-compliant
+ * `Tag 32` payload without `java.net.URI` restrictions.
  */
 public object CborUri {
     /** CBOR Tag `32` for RFC 3986 URI text strings (RFC 8949 Section 3.4.5.3). */
@@ -115,10 +119,96 @@ public object CborUri {
     }
 
     /**
+     * Decodes a `Tag 32` [CborTextString] into a validated RFC 3986 URI [String].
+     *
+     * Validates `Tag 32`, outer tags, text string major type, and strict US-ASCII (`0x21` through `0x7E`)
+     * RFC 3986 syntax without constructing a [URI]. This preserves valid RFC 3986 constructs that
+     * `java.net.URI` (RFC 2396) rejects, such as empty `hier-part` values, empty authorities,
+     * `IPvFuture` literals, and large numeric ports.
+     *
+     * @param item CBOR data item to decode.
+     * @param ignoreOuterTags Whether to ignore outer tags enclosing `Tag 32`.
+     * @param requireScheme Whether to require a URI scheme component.
+     * @return Validated RFC 3986 URI string.
+     * @throws CborException On missing or wrong tags, unexpected outer tags (when [ignoreOuterTags] is `false`),
+     * non-text payloads, invalid RFC 3986 syntax, or missing required scheme.
+     */
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    public fun decodeString(
+        item: CborDataItem,
+        ignoreOuterTags: Boolean = false,
+        requireScheme: Boolean = false,
+    ): String {
+        val innerTag =
+            item.tag ?: throw CborException("Expected Tag 32 URI item, got untagged ${item.majorType}")
+        if (innerTag.ulongValue != TAG_ULONG) {
+            throw CborException("Expected Tag 32 URI item, got tag ${innerTag.ulongValue} on ${item.majorType}")
+        }
+        if (!ignoreOuterTags && innerTag.tag != null) {
+            throw CborException("Unexpected outer tag ${innerTag.tag.ulongValue} enclosing Tag 32 URI")
+        }
+        val textItem =
+            item as? CborTextString
+                ?: throw CborException("Tag 32 URI requires a text string payload, got ${item.majorType}")
+        val raw = textItem.value
+        validateRfc3986Uri(raw, requireScheme)
+        return raw
+    }
+
+    /**
+     * Decodes `Tag 32` CBOR wire [bytes] into a validated RFC 3986 URI [String].
+     *
+     * Unlike [decode], this method validates strict RFC 3986 syntax without constructing a [URI].
+     *
+     * @param bytes Complete CBOR wire bytes of a `Tag 32` URI item.
+     * @param config Decoder configuration.
+     * @param ignoreOuterTags Whether to ignore outer tags enclosing `Tag 32`.
+     * @param requireScheme Whether to require a URI scheme component.
+     * @return Validated RFC 3986 URI string.
+     * @throws CborException If [bytes] are malformed CBOR or not a valid `Tag 32` RFC 3986 URI string.
+     */
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CborException::class)
+    public fun decodeString(
+        bytes: ByteArray,
+        config: CborDecoderConfig = CborDecoderConfig.DEFAULT,
+        ignoreOuterTags: Boolean = false,
+        requireScheme: Boolean = false,
+    ): String = decodeString(Cbor.decodeFull(bytes, config), ignoreOuterTags, requireScheme)
+
+    /**
+     * Decodes [item] as a validated RFC 3986 URI [String] if it is a valid `Tag 32` URI item, or returns `null`.
+     *
+     * Unlike [decodeOrNull], this method validates strict RFC 3986 syntax without constructing a [URI].
+     *
+     * @param item CBOR data item to decode.
+     * @param ignoreOuterTags Whether to ignore outer tags enclosing `Tag 32`.
+     * @param requireScheme Whether to require a URI scheme component.
+     * @return Validated RFC 3986 URI string, or `null` if [item] is invalid.
+     */
+    @JvmStatic
+    @JvmOverloads
+    public fun decodeStringOrNull(
+        item: CborDataItem,
+        ignoreOuterTags: Boolean = false,
+        requireScheme: Boolean = false,
+    ): String? =
+        try {
+            decodeString(item, ignoreOuterTags, requireScheme)
+        } catch (_: CborException) {
+            null
+        }
+
+    /**
      * Decodes a `Tag 32` [CborTextString] into a [URI].
      *
      * Validates strict US-ASCII (`0x21` through `0x7E`) RFC 3986 syntax and then parses the text
-     * using [URI].
+     * using [URI]. Because [URI] enforces RFC 2396, some valid RFC 3986 references (such as empty
+     * `hier-part` values, empty authorities, `IPvFuture` literals, or large numeric ports) fail with
+     * [CborException]; use [decodeString] to decode those payloads without `java.net.URI` restrictions.
      *
      * @param item CBOR data item to decode.
      * @param ignoreOuterTags Whether to ignore outer tags enclosing `Tag 32`.
@@ -134,23 +224,13 @@ public object CborUri {
         item: CborDataItem,
         ignoreOuterTags: Boolean = false,
         requireScheme: Boolean = false,
-    ): URI {
-        val innerTag =
-            item.tag ?: throw CborException("Expected Tag 32 URI item, got untagged ${item.majorType}")
-        if (innerTag.ulongValue != TAG_ULONG) {
-            throw CborException("Expected Tag 32 URI item, got tag ${innerTag.ulongValue} on ${item.majorType}")
-        }
-        if (!ignoreOuterTags && innerTag.tag != null) {
-            throw CborException("Unexpected outer tag ${innerTag.tag.ulongValue} enclosing Tag 32 URI")
-        }
-        val textItem =
-            item as? CborTextString
-                ?: throw CborException("Tag 32 URI requires a text string payload, got ${item.majorType}")
-        return parseUri(textItem.value, requireScheme)
-    }
+    ): URI = parseUri(decodeString(item, ignoreOuterTags, requireScheme))
 
     /**
      * Decodes `Tag 32` CBOR wire [bytes] into a [URI].
+     *
+     * Because [URI] enforces RFC 2396, some valid RFC 3986 references fail with [CborException];
+     * use [decodeString] to decode those payloads without `java.net.URI` restrictions.
      *
      * @param bytes Complete CBOR wire bytes of a `Tag 32` URI item.
      * @param config Decoder configuration.
@@ -172,6 +252,9 @@ public object CborUri {
     /**
      * Decodes [item] as a [URI] if it is a valid `Tag 32` URI item, or returns `null`.
      *
+     * Because [URI] enforces RFC 2396, some valid RFC 3986 references return `null`;
+     * use [decodeStringOrNull] to decode those payloads without `java.net.URI` restrictions.
+     *
      * @param item CBOR data item to decode.
      * @param ignoreOuterTags Whether to ignore outer tags enclosing `Tag 32`.
      * @param requireScheme Whether to require a URI scheme component.
@@ -190,17 +273,12 @@ public object CborUri {
             null
         }
 
-    private fun parseUri(
-        raw: String,
-        requireScheme: Boolean,
-    ): URI {
-        validateRfc3986Uri(raw, requireScheme)
-        return try {
+    private fun parseUri(raw: String): URI =
+        try {
             URI(raw)
         } catch (e: URISyntaxException) {
             throw CborException("Invalid Tag 32 URI '$raw': ${e.message}", e)
         }
-    }
 
     private fun validateRfc3986Uri(
         raw: String,
@@ -669,6 +747,10 @@ public fun URI.toCborUri(
 /**
  * Decodes this `Tag 32` [CborDataItem] into a [URI].
  *
+ * Because [URI] enforces RFC 2396, some valid RFC 3986 references (such as empty `hier-part` values,
+ * empty authorities, `IPvFuture` literals, or large numeric ports) fail with [CborException];
+ * use [toUriString] or [CborUri.decodeString] to decode those payloads without `java.net.URI` restrictions.
+ *
  * @param ignoreOuterTags Whether to ignore outer tags enclosing `Tag 32`.
  * @param requireScheme Whether to require a URI scheme component.
  * @return Parsed [URI] instance.
@@ -683,6 +765,9 @@ public fun CborDataItem.toUri(
 /**
  * Decodes this `Tag 32` [CborDataItem] into a [URI], or returns `null` if invalid.
  *
+ * Because [URI] enforces RFC 2396, some valid RFC 3986 references return `null`;
+ * use [toUriStringOrNull] or [CborUri.decodeStringOrNull] to decode those payloads without `java.net.URI` restrictions.
+ *
  * @param ignoreOuterTags Whether to ignore outer tags enclosing `Tag 32`.
  * @param requireScheme Whether to require a URI scheme component.
  * @return Parsed [URI], or `null` if invalid.
@@ -691,3 +776,33 @@ public fun CborDataItem.toUriOrNull(
     ignoreOuterTags: Boolean = false,
     requireScheme: Boolean = false,
 ): URI? = CborUri.decodeOrNull(this, ignoreOuterTags, requireScheme)
+
+/**
+ * Decodes this `Tag 32` [CborDataItem] into a validated RFC 3986 URI [String].
+ *
+ * Unlike [toUri], this method validates strict RFC 3986 syntax without constructing a [URI].
+ *
+ * @param ignoreOuterTags Whether to ignore outer tags enclosing `Tag 32`.
+ * @param requireScheme Whether to require a URI scheme component.
+ * @return Validated RFC 3986 URI string.
+ * @throws CborException If this item is not a valid `Tag 32` RFC 3986 URI string.
+ */
+@Throws(CborException::class)
+public fun CborDataItem.toUriString(
+    ignoreOuterTags: Boolean = false,
+    requireScheme: Boolean = false,
+): String = CborUri.decodeString(this, ignoreOuterTags, requireScheme)
+
+/**
+ * Decodes this `Tag 32` [CborDataItem] into a validated RFC 3986 URI [String], or returns `null` if invalid.
+ *
+ * Unlike [toUriOrNull], this method validates strict RFC 3986 syntax without constructing a [URI].
+ *
+ * @param ignoreOuterTags Whether to ignore outer tags enclosing `Tag 32`.
+ * @param requireScheme Whether to require a URI scheme component.
+ * @return Validated RFC 3986 URI string, or `null` if invalid.
+ */
+public fun CborDataItem.toUriStringOrNull(
+    ignoreOuterTags: Boolean = false,
+    requireScheme: Boolean = false,
+): String? = CborUri.decodeStringOrNull(this, ignoreOuterTags, requireScheme)
