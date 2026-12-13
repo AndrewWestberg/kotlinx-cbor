@@ -1752,6 +1752,9 @@ private fun <T : CborDataItem> detachDataItemTree(
         if (orig.rawSliceLocked && cloned.hasCompleteRawSlice()) {
             cloned.rawSliceLocked = true
         }
+        if (orig.droppedDuplicateSliceHazard && cloned.hasRawWire) {
+            cloned.droppedDuplicateSliceHazard = true
+        }
         return cloned
     }
 

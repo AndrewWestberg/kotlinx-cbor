@@ -4002,6 +4002,9 @@ public class CborParser private constructor(
     ): CborDataItem {
         val mutableStart = frame.mutableChildrenStart
         val completed = frame.finish(slice, wireOffset, wireLength, config.duplicateMapKeyPolicy, unmodifiableMaps)
+        if (completed.droppedDuplicateSliceHazard && activeTreeDepth > 0) {
+            treeFramePool[activeTreeDepth - 1]!!.hasDroppedDuplicateHazard = true
+        }
         val end = mutableChildrenCount
         if (end > mutableStart) {
             val arr = mutableChildrenStack
@@ -4225,9 +4228,12 @@ public class CborParser private constructor(
                                         frameCount = frame.parserFrameDepth,
                                     )
                                 }
-                                DuplicateMapKeyPolicy.KEEP_FIRST -> {}
+                                DuplicateMapKeyPolicy.KEEP_FIRST -> {
+                                    frame.sawDuplicateKeys = true
+                                }
                                 DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST -> {
                                     kvs[dupIdx + 1] = child
+                                    frame.sawDuplicateKeys = true
                                     if (child.canPropagateInvalidation()) pushMutableChild(child)
                                 }
                                 DuplicateMapKeyPolicy.KEEP_ALL -> {
@@ -4274,10 +4280,14 @@ public class CborParser private constructor(
                                 if (entries.putIfAbsent(key, child) == null) {
                                     if (key.canPropagateInvalidation()) pushMutableChild(key)
                                     if (child.canPropagateInvalidation()) pushMutableChild(child)
+                                } else {
+                                    frame.sawDuplicateKeys = true
                                 }
                             }
                             DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST -> {
-                                entries[key] = child
+                                if (entries.put(key, child) != null) {
+                                    frame.sawDuplicateKeys = true
+                                }
                                 if (key.canPropagateInvalidation()) pushMutableChild(key)
                                 if (child.canPropagateInvalidation()) pushMutableChild(child)
                             }
@@ -4321,6 +4331,7 @@ public class CborParser private constructor(
         var mapEntries: LinkedHashMap<CborDataItem, CborDataItem>? = null
         var rawPairs: ArrayList<Pair<CborDataItem, CborDataItem>>? = null
         var sawDuplicateKeys: Boolean = false
+        var hasDroppedDuplicateHazard: Boolean = false
         var pendingKey: CborDataItem? = null
         var hasPendingKey: Boolean = false
         var keyStartStreamOffset: Long = 0L
@@ -4352,6 +4363,7 @@ public class CborParser private constructor(
             this.parserFrameDepth = parserFrameDepth
             this.mutableChildrenStart = mutableChildrenStart
             this.sawDuplicateKeys = false
+            this.hasDroppedDuplicateHazard = false
             this.pendingKey = null
             this.hasPendingKey = false
             this.keyStartStreamOffset = 0L
@@ -4572,6 +4584,15 @@ public class CborParser private constructor(
                 }
             if (out is CborByteString) {
                 out.parsedDepth = containerParsedDepth
+            }
+            if (hasDroppedDuplicateHazard ||
+                (
+                    major == 5 &&
+                        sawDuplicateKeys &&
+                        (policy == DuplicateMapKeyPolicy.KEEP_FIRST || policy == DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST)
+                )
+            ) {
+                out.droppedDuplicateSliceHazard = true
             }
             return out
         }
@@ -6366,9 +6387,12 @@ public class CborParser private constructor(
                     if (dupIdx >= 0) {
                         when (dupPolicy) {
                             DuplicateMapKeyPolicy.REJECT -> return false
-                            DuplicateMapKeyPolicy.KEEP_FIRST -> {}
+                            DuplicateMapKeyPolicy.KEEP_FIRST -> {
+                                frame.sawDuplicateKeys = true
+                            }
                             DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST -> {
                                 kvs[dupIdx + 1] = child
+                                frame.sawDuplicateKeys = true
                                 if (child.canPropagateInvalidation()) pushMutableChild(child)
                             }
                             DuplicateMapKeyPolicy.KEEP_ALL -> {
@@ -6408,10 +6432,14 @@ public class CborParser private constructor(
                             if (entries.putIfAbsent(key, child) == null) {
                                 if (key.canPropagateInvalidation()) pushMutableChild(key)
                                 if (child.canPropagateInvalidation()) pushMutableChild(child)
+                            } else {
+                                frame.sawDuplicateKeys = true
                             }
                         }
                         DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST -> {
-                            entries[key] = child
+                            if (entries.put(key, child) != null) {
+                                frame.sawDuplicateKeys = true
+                            }
                             if (key.canPropagateInvalidation()) pushMutableChild(key)
                             if (child.canPropagateInvalidation()) pushMutableChild(child)
                         }
@@ -13519,6 +13547,7 @@ internal object CborSliceParsers {
         val policy = config.duplicateMapKeyPolicy
         val pairs = if (policy == DuplicateMapKeyPolicy.KEEP_ALL) ArrayList<Pair<CborDataItem, CborDataItem>>() else null
         var sawDuplicates = false
+        var sawDroppedDuplicates = false
         val ownerMap = if (unmodifiableMaps) null else owner
         withBorrowedSliceParser(childrenSeg, 0L, containerParsedDepth + 1, SLICE_VALIDATION_CONFIG) { parser ->
             while (true) {
@@ -13529,19 +13558,30 @@ internal object CborSliceParsers {
                     parser.readNextLazyChildSliceOrNull(config, unmodifiableMaps, preserveAstFidelity)
                         ?: throw CborException("Truncated map value in lazy CBOR map slice")
                 when (policy) {
-                    DuplicateMapKeyPolicy.REJECT,
-                    DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST,
-                    -> {
+                    DuplicateMapKeyPolicy.REJECT -> {
                         out[key] = value
                         if (ownerMap != null) {
                             if (key.canPropagateInvalidation()) key.addCachedParent(ownerMap)
                             if (value.canPropagateInvalidation()) value.addCachedParent(ownerMap)
                         }
                     }
-                    DuplicateMapKeyPolicy.KEEP_FIRST -> {
-                        if (out.putIfAbsent(key, value) == null && ownerMap != null) {
+                    DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST -> {
+                        if (out.put(key, value) != null) {
+                            sawDroppedDuplicates = true
+                        }
+                        if (ownerMap != null) {
                             if (key.canPropagateInvalidation()) key.addCachedParent(ownerMap)
                             if (value.canPropagateInvalidation()) value.addCachedParent(ownerMap)
+                        }
+                    }
+                    DuplicateMapKeyPolicy.KEEP_FIRST -> {
+                        if (out.putIfAbsent(key, value) == null) {
+                            if (ownerMap != null) {
+                                if (key.canPropagateInvalidation()) key.addCachedParent(ownerMap)
+                                if (value.canPropagateInvalidation()) value.addCachedParent(ownerMap)
+                            }
+                        } else {
+                            sawDroppedDuplicates = true
                         }
                     }
                     DuplicateMapKeyPolicy.KEEP_ALL -> {
@@ -13559,6 +13599,9 @@ internal object CborSliceParsers {
         }
         if (sawDuplicates && pairs != null && owner != null) {
             owner.initLazyRawEntryPairs(pairs)
+        }
+        if (sawDroppedDuplicates && owner != null) {
+            owner.markDroppedDuplicateSliceHazard()
         }
         return out
     }

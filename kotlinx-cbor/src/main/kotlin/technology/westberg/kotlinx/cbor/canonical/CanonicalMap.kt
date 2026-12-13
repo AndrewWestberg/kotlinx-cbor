@@ -20,6 +20,7 @@ import technology.westberg.kotlinx.cbor.model.CborTextString
 import technology.westberg.kotlinx.cbor.model.InvalidatingMutableCollection
 import technology.westberg.kotlinx.cbor.model.InvalidatingMutableIterator
 import technology.westberg.kotlinx.cbor.model.InvalidatingMutableSet
+import technology.westberg.kotlinx.cbor.model.canEmitLockedRawSlice
 import technology.westberg.kotlinx.cbor.model.isRawSliceLocked
 import technology.westberg.kotlinx.cbor.selectShortestFloat
 import java.lang.foreign.ValueLayout
@@ -2211,7 +2212,7 @@ internal fun normalizeCanonicalItemWithFlags(
     inMapKey: Boolean,
     flagBox: SubtreeFlagBox,
 ): CborDataItem {
-    if (root.isRawSliceLocked) {
+    if (root.canEmitLockedRawSlice()) {
         flagBox.bits = flagBox.bits or SUBTREE_HAS_LOCKED_OR_RAW
         if (inMapKey) {
             flagBox.bits =
@@ -2249,7 +2250,7 @@ private fun normalizeCompositeFast(
     depth: Int,
     flagBox: SubtreeFlagBox,
 ): CborDataItem? {
-    if (item.isRawSliceLocked) {
+    if (item.canEmitLockedRawSlice()) {
         flagBox.bits = flagBox.bits or SUBTREE_HAS_LOCKED_OR_RAW
         if (inMapKey) {
             flagBox.bits =
@@ -2490,7 +2491,7 @@ private fun normalizeCanonicalItemIterative(
 
     while (true) {
         val item = currentItem
-        if (item.isRawSliceLocked) {
+        if (item.canEmitLockedRawSlice()) {
             flagBox.bits = flagBox.bits or SUBTREE_HAS_LOCKED_OR_RAW
             if (currentInMapKey) {
                 flagBox.bits =

@@ -1258,10 +1258,10 @@ public class CborGenerator private constructor(
                             CborDirectEncoder.hasUnlockedDuplicateMapSliceHazard(item)
                     )
             val canUseRaw =
-                if (item.isRawSliceLocked) {
+                if (item.canEmitLockedRawSlice()) {
                     hasCompleteRawChain(item)
                 } else {
-                    retainSlices && hasCompleteRawChain(item) && !bypassForFloat
+                    retainSlices && hasCompleteRawChain(item) && !bypassForFloat && !item.resolveDroppedDuplicateSliceHazard()
                 }
             if (canUseRaw) {
                 val outerTag = item.tag
@@ -5717,7 +5717,7 @@ public class CborGenerator private constructor(
             return DRAIN_NEED_FLUSH
         }
         cursor.pop(slot)
-        if (item.hasRawWire && (item.isRawSliceLocked || (retainSlices && !shouldBypassRetainedSliceForZero(item, inMapKey)))) {
+        if (item.hasRawWire && (item.canEmitLockedRawSlice() || (retainSlices && !shouldBypassRetainedSliceForZero(item, inMapKey)))) {
             return emitItemRawWireBodyDrain(cursor, item)
         }
         return emitOrPushUntaggedTreeItemDrain(cursor, item, inMapKey, retainSlices)
@@ -5747,7 +5747,7 @@ public class CborGenerator private constructor(
         retainSlices: Boolean,
     ): Int {
         val usable =
-            if (item.isRawSliceLocked) {
+            if (item.canEmitLockedRawSlice()) {
                 hasCompleteRawChain(item)
             } else {
                 retainSlices && hasCompleteRawChain(item) && !shouldBypassRetainedSliceForZero(item, curInMapKey)
@@ -6992,7 +6992,7 @@ public class CborGenerator private constructor(
         root: CborDataItem,
         retainSlices: Boolean,
     ): java.util.IdentityHashMap<CborDataItem, Boolean>? {
-        if (!retainSlices || root.isRawSliceLocked) return null
+        if (!retainSlices || root.canEmitLockedRawSlice()) return null
         if (!config.canonicalizeNegativeZero && !config.canonicalizeNaN && config.allowDuplicateMapKeys) return null
         return CborDirectEncoder.collectFloatNormalizationBypassMap(
             root = root,
@@ -7098,7 +7098,7 @@ public class CborGenerator private constructor(
         curInMapKey: Boolean,
         retainSlices: Boolean,
     ): Boolean {
-        if (item.isRawSliceLocked && hasCompleteRawChain(item)) {
+        if (item.canEmitLockedRawSlice() && hasCompleteRawChain(item)) {
             if (item.tag != null) writeTagChainSync(item.tag, retainSlices = true)
             writeItemRawWireSync(item)
             return true
@@ -8175,7 +8175,10 @@ public class CborGenerator private constructor(
 
     private fun prepareValueWriteForItem(item: CborDataItem) {
         val major = item.majorType.value
-        val retainsRaw = (config.retainParsedSlices || item.isRawSliceLocked) && item.hasRawWire
+        val retainsRaw =
+            (config.retainParsedSlices || item.canEmitLockedRawSlice()) &&
+                item.hasRawWire &&
+                !item.resolveDroppedDuplicateSliceHazard()
         val indef =
             when (item) {
                 is CborByteString -> item.chunked && (retainsRaw || !config.definiteLengthsOnly || item.preserveChunkedFraming)

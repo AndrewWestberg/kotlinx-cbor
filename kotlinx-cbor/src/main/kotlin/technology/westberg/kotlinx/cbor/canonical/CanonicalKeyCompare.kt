@@ -20,6 +20,7 @@ import technology.westberg.kotlinx.cbor.model.CborSimpleValue
 import technology.westberg.kotlinx.cbor.model.CborSimpleValueType
 import technology.westberg.kotlinx.cbor.model.CborTag
 import technology.westberg.kotlinx.cbor.model.CborTextString
+import technology.westberg.kotlinx.cbor.model.canEmitLockedRawSlice
 import technology.westberg.kotlinx.cbor.model.isRawSliceLocked
 import technology.westberg.kotlinx.cbor.model.previewCborItem
 import technology.westberg.kotlinx.cbor.selectShortestFloat
@@ -846,7 +847,7 @@ private class CanonicalPrimitiveCursor(
     }
 
     private fun expandItem(cur: CborDataItem) {
-        if (cur.isRawSliceLocked && cur.hasCompleteRawSlice()) {
+        if (cur.canEmitLockedRawSlice() && cur.hasCompleteRawSlice()) {
             when (cur) {
                 is CborInteger -> pushFrameByWidthCode(cur.majorType.value, cur.ulongValue, cur.wireWidthCode)
                 is CborSimpleValue -> pushFrameByWidthCode(7, cur.unsignedValue.toULong(), cur.wireWidthCode)
@@ -2585,7 +2586,7 @@ internal object CanonicalKeyCompare {
                 scratch.lastValidatedFlags = scratch.lastValidatedFlags or SUBTREE_HAS_NAN
             }
 
-            if (cur.isRawSliceLocked && cur.hasCompleteRawSlice()) {
+            if (cur.canEmitLockedRawSlice() && cur.hasCompleteRawSlice()) {
                 val sliceBytes = completeRawSliceSize(cur)
                 if (countRaw) {
                     rawTotal = addCheckedEncodedSize(rawTotal, sliceBytes, comparatorName)

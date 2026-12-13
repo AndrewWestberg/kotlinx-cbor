@@ -458,6 +458,20 @@ internal class LazySliceMutableList(
     internal val mayContainDuplicatePairs: Boolean
         get() = !isMaterialized && config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.KEEP_ALL && knownCount != 0
 
+    @get:JvmSynthetic
+    internal val tracksDroppedDuplicatePolicy: Boolean
+        get() =
+            config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.KEEP_FIRST ||
+                config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
+    internal var droppedDuplicateChecked: Boolean = false
+
+    @get:JvmSynthetic
+    internal val mayContainDroppedDuplicates: Boolean
+        get() = !isMaterialized && knownCount != 0 && tracksDroppedDuplicatePolicy
+
     @JvmSynthetic
     internal fun rebaseHeapSlice(
         newWire: ByteArray,
@@ -669,6 +683,20 @@ internal class LazySliceMutableMap(
     @get:JvmSynthetic
     internal val mayContainDuplicatePairs: Boolean
         get() = !isMaterialized && config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.KEEP_ALL && knownUniqueCount != 0
+
+    @get:JvmSynthetic
+    internal val tracksDroppedDuplicatePolicy: Boolean
+        get() =
+            config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.KEEP_FIRST ||
+                config.duplicateMapKeyPolicy == DuplicateMapKeyPolicy.OVERWRITE_WITH_LAST
+
+    @get:JvmSynthetic
+    @set:JvmSynthetic
+    internal var droppedDuplicateChecked: Boolean = false
+
+    @get:JvmSynthetic
+    internal val mayContainDroppedDuplicates: Boolean
+        get() = !isMaterialized && knownUniqueCount != 0 && tracksDroppedDuplicatePolicy
 
     @JvmSynthetic
     internal fun rebaseHeapSlice(

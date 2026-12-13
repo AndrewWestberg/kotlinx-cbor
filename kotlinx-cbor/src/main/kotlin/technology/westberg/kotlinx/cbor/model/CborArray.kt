@@ -386,6 +386,7 @@ public class CborArray
 
         @JvmSynthetic
         internal fun copyWithTag(newTag: CborTag?): CborArray {
+            val hasDroppedDupHazard = resolveDroppedDuplicateSliceHazard()
             val slice = rawWire
             val wasExclusive = exclusiveRawItems
             // Ensure both original and copy share the same MutableList so structural mutations stay in sync.
@@ -404,6 +405,9 @@ public class CborArray
             ).also { copy ->
                 copy.flowCollected = flowCollected
                 copy.headerWidthIndicator = headerWidthIndicator
+                if (hasDroppedDupHazard) {
+                    copy.droppedDuplicateSliceHazard = true
+                }
                 registerSharedSlicePeer(copy)
             }
         }
