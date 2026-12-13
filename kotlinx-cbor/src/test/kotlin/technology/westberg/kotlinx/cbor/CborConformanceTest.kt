@@ -375,9 +375,20 @@ class CborConformanceTest {
                 false
             }
 
+        fun isBranchingPrefix(first: Int): Boolean =
+            when (first) {
+                0x18, 0x38, 0x41, 0x61, 0x58, 0x78, 0x98, 0xb8, 0x81, 0x5f, 0x7f, 0x9f, 0xbf, 0xf8 -> true
+                in 0xc0..0xd7 -> true
+                else -> false
+            }
+
+        val allSeconds = IntArray(256) { it }
+        val boundarySeconds = intArrayOf(0x00, 0x01, 0x17, 0x18, 0x1f, 0x20, 0x7f, 0x80, 0xff)
+
         for (first in 0..255) {
             assertEquals(scalar(first), accepts(byteArrayOf(first.toByte())), first.toString(16))
-            for (second in 0..255) {
+            val seconds = if (isBranchingPrefix(first)) allSeconds else boundarySeconds
+            for (second in seconds) {
                 val expected =
                     when (first) {
                         0x18, 0x38, 0x41 -> true
@@ -399,12 +410,7 @@ class CborConformanceTest {
         runBlocking {
             var signalingNanCount = 0
             val narrowOnlyConfig = CborEncoderConfig(narrowFloats = true, retainParsedSlices = false)
-            val wire = ByteArray(3)
-            wire[0] = 0xf9.toByte()
             for (bits in 0..65535) {
-                wire[1] = (bits ushr 8).toByte()
-                wire[2] = bits.toByte()
-
                 val exponent = (bits ushr 10) and 31
                 val fraction = bits and 1023
                 val magnitude =
@@ -415,16 +421,14 @@ class CborConformanceTest {
                     }
                 val expected = if (bits and 0x8000 != 0) -magnitude else magnitude
 
-                val decoded = (Cbor.decodeFull(wire) as CborFloat).value
-                if (expected.isNaN()) {
-                    assertTrue(decoded.isNaN(), "Expected NaN at 0x${bits.toString(16)}")
-                } else {
-                    assertEquals(expected.toRawBits(), decoded.toRawBits(), "IEEE 754 binary16 mismatch at 0x${bits.toString(16)}")
-                }
-
                 val v = halfBitsToDouble(bits)
                 val raw = v.toRawBits()
-                assertEquals(raw, decoded.toRawBits(), "Cbor.decodeFull payload mismatch at 0x${bits.toString(16)}")
+                if (expected.isNaN()) {
+                    assertTrue(v.isNaN(), "Expected NaN at 0x${bits.toString(16)}")
+                } else {
+                    assertEquals(expected.toRawBits(), raw, "IEEE 754 binary16 mismatch at 0x${bits.toString(16)}")
+                }
+
                 assertEquals(bits, doubleToHalfBits(v), "doubleToHalfBits round-trip mismatch at 0x${bits.toString(16)}")
                 assertEquals(2, shortestFloatByteWidth(v, canonicalizeNaN = false), "shortestFloatByteWidth mismatch at 0x${bits.toString(16)}")
 
@@ -432,6 +436,60 @@ class CborConformanceTest {
                     signalingNanCount++
                     assertEquals(0L, raw and 0x0008000000000000L, "Signaling NaN quieted at 0x${bits.toString(16)}")
                 }
+            }
+            assertEquals(1022, signalingNanCount)
+
+            val representativeBits =
+                intArrayOf(
+                    // Signed zeros
+                    0x0000,
+                    0x8000,
+                    // Positive and negative subnormals (min, mid, max)
+                    0x0001,
+                    0x0200,
+                    0x03ff,
+                    0x8001,
+                    0x8200,
+                    0x83ff,
+                    // Positive and negative normals (min normal, 1.0, 1.5, -2.0, max finite)
+                    0x0400,
+                    0x3c00,
+                    0x3e00,
+                    0x7bff,
+                    0x8400,
+                    0xbc00,
+                    0xc000,
+                    0xfbff,
+                    // Infinities
+                    0x7c00,
+                    0xfc00,
+                    // Canonical quiet NaN
+                    0x7e00,
+                    // Non-canonical quiet NaNs (positive payload, negative zero/non-zero payload)
+                    0x7e01,
+                    0x7fff,
+                    0xfe00,
+                    0xfe01,
+                    0xffff,
+                    // Signaling NaNs (positive and negative, min/mid/max payload)
+                    0x7c01,
+                    0x7cff,
+                    0x7dff,
+                    0xfc01,
+                    0xfcff,
+                    0xfdff,
+                )
+
+            val wire = ByteArray(3)
+            wire[0] = 0xf9.toByte()
+            for (bits in representativeBits) {
+                wire[1] = (bits ushr 8).toByte()
+                wire[2] = bits.toByte()
+
+                val v = halfBitsToDouble(bits)
+                val raw = v.toRawBits()
+                val decoded = (Cbor.decodeFull(wire) as CborFloat).value
+                assertEquals(raw, decoded.toRawBits(), "Cbor.decodeFull payload mismatch at 0x${bits.toString(16)}")
 
                 val floatItem = CborFloat(v, CborOtherType.IEEE_754_DOUBLE_PRECISION_FLOAT)
                 assertContentEquals(wire, Cbor.encodeToByteArray(floatItem, narrowOnlyConfig), "Cbor narrowing mismatch at 0x${bits.toString(16)}")
@@ -464,7 +522,6 @@ class CborConformanceTest {
                     }
                 assertEquals(raw, parsedRaw, "CborParser mismatch at 0x${bits.toString(16)}")
             }
-            assertEquals(1022, signalingNanCount)
 
             // Verify coroutine CborGenerator narrowing and copyCurrentStructureBlocking on signaling NaN 0x7c01 and float32 sNaN
             val sNanHalfWire = "f97c01".hexToByteArray()

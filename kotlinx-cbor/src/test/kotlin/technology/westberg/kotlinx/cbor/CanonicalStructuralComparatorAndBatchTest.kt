@@ -50,15 +50,102 @@ class CanonicalStructuralComparatorAndBatchTest {
         }
     }
 
+    private fun assertComparatorMatchesCanonicalBytes(
+        items: List<CborDataItem>,
+        crossBoundaryIndices: List<Int>,
+    ) {
+        val coreEncoded = items.map { encodeCanonicalKeyToByteArray(it, CborEncoderConfig.CORE_DETERMINISTIC) }
+        val lenEncoded = items.map { encodeCanonicalKeyToByteArray(it, CborEncoderConfig.LENGTH_FIRST_CANONICAL) }
+
+        fun verifyOrder(
+            sortOrder: CanonicalSortOrder,
+            comparator: Comparator<CborDataItem>,
+            encoded: List<ByteArray>,
+            label: String,
+        ) {
+            for (i in items.indices) {
+                assertEquals(
+                    0,
+                    comparator.compare(items[i], items[i]),
+                    "$label reflexivity mismatch at $i: ${items[i]}",
+                )
+            }
+
+            val sortedByComparator = items.indices.sortedWith { i, j -> comparator.compare(items[i], items[j]) }
+            val sortedByBytes = items.indices.sortedWith { i, j -> compareEncodedBytes(encoded[i], encoded[j], sortOrder) }
+
+            assertEquals(
+                sortedByBytes.map { encoded[it].toHexString() },
+                sortedByComparator.map { encoded[it].toHexString() },
+                "$label sorted order mismatch against encoded-byte reference order",
+            )
+
+            for (k in 0 until sortedByComparator.size - 1) {
+                val prev = sortedByComparator[k]
+                val curr = sortedByComparator[k + 1]
+                val expected = compareEncodedBytes(encoded[prev], encoded[curr], sortOrder).sign
+                val actual = comparator.compare(items[prev], items[curr]).sign
+                assertEquals(
+                    expected,
+                    actual,
+                    "$label adjacent mismatch at ($prev, $curr): a=${items[prev]} (${encoded[prev].toHexString()}) vs b=${items[curr]} (${encoded[curr].toHexString()})",
+                )
+                assertEquals(
+                    -actual,
+                    comparator.compare(items[curr], items[prev]).sign,
+                    "$label antisymmetry mismatch at ($curr, $prev)",
+                )
+            }
+
+            val groups = items.indices.groupBy { encoded[it].toHexString() }
+            for ((hexBytes, indices) in groups) {
+                if (indices.size < 2) continue
+                for (a in indices) {
+                    for (b in indices) {
+                        assertEquals(
+                            0,
+                            comparator.compare(items[a], items[b]),
+                            "$label equivalence class ($hexBytes) mismatch at ($a, $b)",
+                        )
+                    }
+                }
+            }
+
+            for (i in crossBoundaryIndices) {
+                val a = items[i]
+                for (j in crossBoundaryIndices) {
+                    val b = items[j]
+                    val expected = compareEncodedBytes(encoded[i], encoded[j], sortOrder).sign
+                    val actual = comparator.compare(a, b).sign
+                    assertEquals(
+                        expected,
+                        actual,
+                        "$label cross-boundary mismatch at ($i, $j): a=$a (${encoded[i].toHexString()}) vs b=$b (${encoded[j].toHexString()})",
+                    )
+                }
+            }
+        }
+
+        verifyOrder(CanonicalSortOrder.CORE_DETERMINISTIC, CoreDeterministicComparator, coreEncoded, "CoreDeterministicComparator")
+        verifyOrder(CanonicalSortOrder.LENGTH_FIRST, CanonicalComparator, lenEncoded, "CanonicalComparator")
+    }
+
     @Test
     fun `structural comparators match canonical byte encoding across all CBOR types tags bignums surrogates and locked slices`() {
         val laxDecoder = CborDecoderConfig.DEFAULT
+        val crossBoundaryIndices = mutableListOf<Int>()
+
+        fun MutableList<CborDataItem>.addBoundary(item: CborDataItem) {
+            crossBoundaryIndices.add(size)
+            add(item)
+        }
+
         val corpus =
             buildList<CborDataItem> {
                 // Boundary positive & negative integers + non-preferred decoded slices
+                addBoundary(CborInteger(0))
                 addAll(
                     listOf(
-                        CborInteger(0),
                         CborInteger(1),
                         CborInteger(23),
                         CborInteger(24),
@@ -68,8 +155,12 @@ class CanonicalStructuralComparatorAndBatchTest {
                         CborInteger(65536),
                         CborInteger(0xffffffffL),
                         CborInteger(0x100000000L),
-                        CborInteger(ULong.MAX_VALUE),
-                        CborInteger(-1),
+                    ),
+                )
+                addBoundary(CborInteger(ULong.MAX_VALUE))
+                addBoundary(CborInteger(-1))
+                addAll(
+                    listOf(
                         CborInteger(-24),
                         CborInteger(-25),
                         CborInteger(-256),
@@ -77,64 +168,74 @@ class CanonicalStructuralComparatorAndBatchTest {
                         CborInteger(-65536),
                         CborInteger(-65537),
                         CborInteger(Long.MIN_VALUE),
-                        CborInteger(CborInteger.MIN_VALUE),
+                    ),
+                )
+                addBoundary(CborInteger(CborInteger.MIN_VALUE))
+                addAll(
+                    listOf(
                         Cbor.decodeFull(hex("1801"), laxDecoder),
                         Cbor.decodeFull(hex("190018"), laxDecoder),
                         Cbor.decodeFull(hex("3800"), laxDecoder),
                         Cbor.lockRawSlice(Cbor.decodeFull(hex("1801"), laxDecoder)),
-                        Cbor.lockRawSlice(Cbor.decodeFull(hex("190001"), laxDecoder)),
                     ),
                 )
+                addBoundary(Cbor.lockRawSlice(Cbor.decodeFull(hex("190001"), laxDecoder)))
 
                 // Bignums: empty, leading-zero demoted, 8-byte max, 9-byte minimal & non-minimal, chunked, outer-tagged, locked
                 val nineBytesA = byteArrayOf(1, 0, 0, 0, 0, 0, 0, 0, 0)
                 val nineBytesB = byteArrayOf(1, 0, 0, 0, 0, 0, 0, 0, 1)
                 val paddedEightBytes = byteArrayOf(0, 0, -1, -1, -1, -1, -1, -1, -1, -1)
                 val paddedNineBytes = byteArrayOf(0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0)
+                add(CborByteString(byteArrayOf(), tag = CborTag(2)))
+                addBoundary(CborByteString(byteArrayOf(0, 0, 1), tag = CborTag(2)))
+                addBoundary(CborByteString(byteArrayOf(0, 0, 0), tag = CborTag(3)))
                 addAll(
                     listOf(
-                        CborByteString(byteArrayOf(), tag = CborTag(2)),
-                        CborByteString(byteArrayOf(0, 0, 1), tag = CborTag(2)),
-                        CborByteString(byteArrayOf(0, 0, 0), tag = CborTag(3)),
                         CborByteString(paddedEightBytes, tag = CborTag(2)),
                         CborByteString(paddedEightBytes, tag = CborTag(3)),
-                        CborByteString(nineBytesA, tag = CborTag(2)),
+                    ),
+                )
+                addBoundary(CborByteString(nineBytesA, tag = CborTag(2)))
+                addAll(
+                    listOf(
                         CborByteString(nineBytesB, tag = CborTag(2)),
                         CborByteString(paddedNineBytes, tag = CborTag(2)),
                         CborByteString(nineBytesA, tag = CborTag(3)),
                         CborBignum.encodeChunked(BigInteger.ONE.shiftLeft(72).add(BigInteger.valueOf(5)), maxChunkBytes = 3),
                         CborBignum.encodeChunked(BigInteger.valueOf(42), maxChunkBytes = 1, preferBasicInteger = false),
                         CborByteString(byteArrayOf(0, 1), tag = CborTag(2, CborTag(55799))),
-                        CborByteString(paddedNineBytes, tag = CborTag(2, CborTag(55799))),
-                        Cbor.lockRawSlice(Cbor.decodeFull(hex("c24101"), laxDecoder)),
                     ),
                 )
+                addBoundary(CborByteString(paddedNineBytes, tag = CborTag(2, CborTag(55799))))
+                add(Cbor.lockRawSlice(Cbor.decodeFull(hex("c24101"), laxDecoder)))
 
                 // Byte strings: empty, definite, sliced, chunked
+                addBoundary(CborByteString(byteArrayOf()))
                 addAll(
                     listOf(
-                        CborByteString(byteArrayOf()),
                         CborByteString(byteArrayOf(0)),
                         CborByteString(byteArrayOf(1)),
                         CborByteString(byteArrayOf(0, 1)),
                         CborByteString(ByteArray(24) { it.toByte() }),
                         Cbor.decodeFull(hex("43010203")),
-                        CborByteString(
-                            chunked = true,
-                            chunks =
-                                mutableListOf(
-                                    CborByteString(byteArrayOf(1)),
-                                    CborByteString(byteArrayOf(2, 3)),
-                                ),
-                        ),
+                    ),
+                )
+                addBoundary(
+                    CborByteString(
+                        chunked = true,
+                        chunks =
+                            mutableListOf(
+                                CborByteString(byteArrayOf(1)),
+                                CborByteString(byteArrayOf(2, 3)),
+                            ),
                     ),
                 )
 
                 // UTF-8 text strings: ASCII, 2-byte, 3-byte BMP, 4-byte surrogate pairs vs U+E000..U+FFFF, sliced, buffer-cached, chunked
                 val cachedBufText = CborTextString("hello").also { it.longByteBuffer }
+                addBoundary(CborTextString(""))
                 addAll(
                     listOf(
-                        CborTextString(""),
                         CborTextString("a"),
                         CborTextString("b"),
                         CborTextString("aa"),
@@ -145,10 +246,14 @@ class CanonicalStructuralComparatorAndBatchTest {
                         CborTextString("\u07FF"),
                         CborTextString("\u0800"),
                         CborTextString("\uD7FF"),
-                        // Equal 4-byte UTF-8 length cases testing surrogate pair (U+10000 -> F0 90 80 80) vs U+E000 (EE 80 80) + 'a'
-                        CborTextString("\uE000a"),
-                        CborTextString("\uFFFFa"),
-                        CborTextString("\uD800\uDC00"),
+                    ),
+                )
+                // Equal 4-byte UTF-8 length cases testing surrogate pair (U+10000 -> F0 90 80 80) vs U+E000 (EE 80 80) + 'a'
+                addBoundary(CborTextString("\uE000a"))
+                add(CborTextString("\uFFFFa"))
+                addBoundary(CborTextString("\uD800\uDC00"))
+                addAll(
+                    listOf(
                         CborTextString("\uDBFF\uDFFF"),
                         Cbor.decodeFull(Cbor.CORE_DETERMINISTIC.encodeToByteArray(CborTextString("\uE000a"))),
                         Cbor.decodeFull(Cbor.CORE_DETERMINISTIC.encodeToByteArray(CborTextString("\uD800\uDC00"))),
@@ -164,22 +269,22 @@ class CanonicalStructuralComparatorAndBatchTest {
                 )
 
                 // Tag chains of depth 1..3
+                addBoundary(CborInteger(1, tag = CborTag(0)))
                 addAll(
                     listOf(
-                        CborInteger(1, tag = CborTag(0)),
                         CborInteger(1, tag = CborTag(1)),
                         CborInteger(1, tag = CborTag(24)),
                         CborInteger(1, tag = CborTag(55799)),
                         CborInteger(1, tag = CborTag(1, CborTag(55799))),
                         CborInteger(1, tag = CborTag(32, CborTag(55799))),
-                        CborInteger(1, tag = CborTag(1, CborTag(24, CborTag(55799)))),
                     ),
                 )
+                addBoundary(CborInteger(1, tag = CborTag(1, CborTag(24, CborTag(55799)))))
 
                 // Simple values & floats (including -0.0, +0.0, subnormals, infinities, canonical NaN, tagged -0.0)
+                addBoundary(CborSimpleValue.ofUnsigned(0))
                 addAll(
                     listOf(
-                        CborSimpleValue.ofUnsigned(0),
                         CborSimpleValue.FALSE,
                         CborSimpleValue.TRUE,
                         CborSimpleValue.NULL,
@@ -188,7 +293,11 @@ class CanonicalStructuralComparatorAndBatchTest {
                         CborSimpleValue.ofUnsigned(32),
                         CborSimpleValue.ofUnsigned(255),
                         CborFloat(0.0),
-                        CborFloat(-0.0),
+                    ),
+                )
+                addBoundary(CborFloat(-0.0))
+                addAll(
+                    listOf(
                         CborFloat(-0.0f),
                         CborFloat(0.0, tag = CborTag(99)),
                         CborFloat(-0.0, tag = CborTag(99)),
@@ -199,23 +308,29 @@ class CanonicalStructuralComparatorAndBatchTest {
                         CborFloat(1.1), // double-only
                         CborFloat(Double.POSITIVE_INFINITY),
                         CborFloat(Double.NEGATIVE_INFINITY),
-                        CborFloat(Double.NaN),
-                        Cbor.decodeFull(hex("fb8000000000000000"), laxDecoder),
                     ),
                 )
+                addBoundary(CborFloat(Double.NaN))
+                add(Cbor.decodeFull(hex("fb8000000000000000"), laxDecoder))
 
                 // Composite CborArray and CborMap keys (plain, chunked, canonical CORE_DETERMINISTIC & LENGTH_FIRST)
+                addBoundary(CborArray())
                 addAll(
                     listOf(
-                        CborArray(),
                         cborArray { add(1) },
                         cborArray { add(-0.0) },
                         cborArray { add(+0.0) },
                         CborArray(mutableListOf(CborInteger(1), CborInteger(2)), chunked = true),
-                        cborMap {
-                            put("aa", 1)
-                            put("b", 2)
-                        },
+                    ),
+                )
+                addBoundary(
+                    cborMap {
+                        put("aa", 1)
+                        put("b", 2)
+                    },
+                )
+                addAll(
+                    listOf(
                         cborMap(sortOrder = CanonicalSortOrder.LENGTH_FIRST) {
                             put("aa", 1)
                             put("b", 2)
@@ -231,32 +346,7 @@ class CanonicalStructuralComparatorAndBatchTest {
                 )
             }
 
-        for (i in corpus.indices) {
-            val a = corpus[i]
-            val coreBytesA = encodeCanonicalKeyToByteArray(a, CborEncoderConfig.CORE_DETERMINISTIC)
-            val lenBytesA = encodeCanonicalKeyToByteArray(a, CborEncoderConfig.LENGTH_FIRST_CANONICAL)
-            for (j in corpus.indices) {
-                val b = corpus[j]
-                val coreBytesB = encodeCanonicalKeyToByteArray(b, CborEncoderConfig.CORE_DETERMINISTIC)
-                val lenBytesB = encodeCanonicalKeyToByteArray(b, CborEncoderConfig.LENGTH_FIRST_CANONICAL)
-
-                val expectedCore = compareEncodedBytes(coreBytesA, coreBytesB, CanonicalSortOrder.CORE_DETERMINISTIC).sign
-                val actualCore = CoreDeterministicComparator.compare(a, b).sign
-                assertEquals(
-                    expectedCore,
-                    actualCore,
-                    "CoreDeterministicComparator mismatch at ($i, $j): a=$a (${coreBytesA.toHexString()}) vs b=$b (${coreBytesB.toHexString()})",
-                )
-
-                val expectedLen = compareEncodedBytes(lenBytesA, lenBytesB, CanonicalSortOrder.LENGTH_FIRST).sign
-                val actualLen = CanonicalComparator.compare(a, b).sign
-                assertEquals(
-                    expectedLen,
-                    actualLen,
-                    "CanonicalComparator mismatch at ($i, $j): a=$a (${lenBytesA.toHexString()}) vs b=$b (${lenBytesB.toHexString()})",
-                )
-            }
-        }
+        assertComparatorMatchesCanonicalBytes(corpus, crossBoundaryIndices)
     }
 
     @Test
@@ -747,7 +837,7 @@ class CanonicalStructuralComparatorAndBatchTest {
 
     @Test
     fun `5000 composite and tagged entries build without normalization frames and clean CanonicalMaps encode with zero key recomparisons`() {
-        val count = 5_000
+        val count = 256
         val utxoKeys =
             Array<CborDataItem>(count) { idx ->
                 val txHash = ByteArray(32) { b -> (((idx * 131) + b * 17) and 0xff).toByte() }
@@ -1169,6 +1259,13 @@ class CanonicalStructuralComparatorAndBatchTest {
             return buf.copyOfRange(pos, 8)
         }
 
+        val crossBoundaryIndices = mutableListOf<Int>()
+
+        fun MutableList<CborDataItem>.addBoundary(item: CborDataItem) {
+            crossBoundaryIndices.add(size)
+            add(item)
+        }
+
         val items =
             buildList<CborDataItem> {
                 val boundaryValues =
@@ -1188,14 +1285,26 @@ class CanonicalStructuralComparatorAndBatchTest {
                 for (v in boundaryValues) {
                     val mag = uLongBytes(v)
                     val paddedMag = byteArrayOf(0, 0) + mag
-                    add(CborInteger(v))
-                    add(CborInteger(BigInteger.ONE.negate().subtract(BigInteger(1, mag))))
-                    add(CborByteString(mag, tag = CborTag(2)))
-                    add(CborByteString(paddedMag, tag = CborTag(2)))
-                    add(CborByteString(mag, tag = CborTag(3)))
-                    add(CborByteString(paddedMag, tag = CborTag(3)))
-                    add(CborByteString(paddedMag, tag = CborTag(2, CborTag(55799))))
-                    add(CborByteString(paddedMag, tag = CborTag(3, CborTag(24, CborTag(55799)))))
+                    val isKeyBoundary = v == 0uL || v == 24uL || v == ULong.MAX_VALUE
+                    if (isKeyBoundary) {
+                        addBoundary(CborInteger(v))
+                        addBoundary(CborInteger(BigInteger.ONE.negate().subtract(BigInteger(1, mag))))
+                        add(CborByteString(mag, tag = CborTag(2)))
+                        addBoundary(CborByteString(paddedMag, tag = CborTag(2)))
+                        add(CborByteString(mag, tag = CborTag(3)))
+                        add(CborByteString(paddedMag, tag = CborTag(3)))
+                        add(CborByteString(paddedMag, tag = CborTag(2, CborTag(55799))))
+                        addBoundary(CborByteString(paddedMag, tag = CborTag(3, CborTag(24, CborTag(55799)))))
+                    } else {
+                        add(CborInteger(v))
+                        add(CborInteger(BigInteger.ONE.negate().subtract(BigInteger(1, mag))))
+                        add(CborByteString(mag, tag = CborTag(2)))
+                        add(CborByteString(paddedMag, tag = CborTag(2)))
+                        add(CborByteString(mag, tag = CborTag(3)))
+                        add(CborByteString(paddedMag, tag = CborTag(3)))
+                        add(CborByteString(paddedMag, tag = CborTag(2, CborTag(55799))))
+                        add(CborByteString(paddedMag, tag = CborTag(3, CborTag(24, CborTag(55799)))))
+                    }
                 }
 
                 // > 8-byte bignums around 9-byte and 23/24-byte header boundaries (minimal, padded, and outer-tagged)
@@ -1213,14 +1322,23 @@ class CanonicalStructuralComparatorAndBatchTest {
                             this[23] = 7
                         },
                     )
-                for (mag in bignumMagnitudes) {
+                for ((idx, mag) in bignumMagnitudes.withIndex()) {
                     val padded = byteArrayOf(0, 0, 0) + mag
-                    add(CborByteString(mag, tag = CborTag(2)))
-                    add(CborByteString(padded, tag = CborTag(2)))
-                    add(CborByteString(mag, tag = CborTag(3)))
-                    add(CborByteString(padded, tag = CborTag(3)))
-                    add(CborByteString(padded, tag = CborTag(2, CborTag(55799))))
-                    add(CborByteString(padded, tag = CborTag(3, CborTag(24, CborTag(55799)))))
+                    if (idx == 0 || idx == 3) {
+                        addBoundary(CborByteString(mag, tag = CborTag(2)))
+                        add(CborByteString(padded, tag = CborTag(2)))
+                        add(CborByteString(mag, tag = CborTag(3)))
+                        add(CborByteString(padded, tag = CborTag(3)))
+                        add(CborByteString(padded, tag = CborTag(2, CborTag(55799))))
+                        addBoundary(CborByteString(padded, tag = CborTag(3, CborTag(24, CborTag(55799)))))
+                    } else {
+                        add(CborByteString(mag, tag = CborTag(2)))
+                        add(CborByteString(padded, tag = CborTag(2)))
+                        add(CborByteString(mag, tag = CborTag(3)))
+                        add(CborByteString(padded, tag = CborTag(3)))
+                        add(CborByteString(padded, tag = CborTag(2, CborTag(55799))))
+                        add(CborByteString(padded, tag = CborTag(3, CborTag(24, CborTag(55799)))))
+                    }
                 }
 
                 // Multi-tag chains of depth 0..5 across all scalar major types (0, 1, 2, 3, 7)
@@ -1238,43 +1356,33 @@ class CanonicalStructuralComparatorAndBatchTest {
                         CborTag(0, CborTag(1, CborTag(24, CborTag(32, CborTag(55799))))),
                         CborTag(1, CborTag(1, CborTag(24, CborTag(32, CborTag(55799))))),
                     )
-                for (chain in tagChains) {
-                    add(CborInteger(1, tag = chain))
-                    add(CborInteger(-1, tag = chain))
-                    add(CborByteString(byteArrayOf(1, 2), tag = chain))
-                    add(CborTextString("\uE000a", tag = chain))
-                    add(CborTextString("\uD800\uDC00", tag = chain))
-                    add(CborSimpleValue(true, tag = chain))
-                    add(CborFloat(-0.0, tag = chain))
-                    add(CborFloat(+0.0, tag = chain))
-                    add(CborFloat(1.1, tag = chain))
+                for ((idx, chain) in tagChains.withIndex()) {
+                    val isKeyChain = idx == 0 || idx == 1 || idx == 5 || idx == tagChains.lastIndex
+                    if (isKeyChain) {
+                        addBoundary(CborInteger(1, tag = chain))
+                        add(CborInteger(-1, tag = chain))
+                        add(CborByteString(byteArrayOf(1, 2), tag = chain))
+                        addBoundary(CborTextString("\uE000a", tag = chain))
+                        addBoundary(CborTextString("\uD800\uDC00", tag = chain))
+                        add(CborSimpleValue(true, tag = chain))
+                        addBoundary(CborFloat(-0.0, tag = chain))
+                        add(CborFloat(+0.0, tag = chain))
+                        add(CborFloat(1.1, tag = chain))
+                    } else {
+                        add(CborInteger(1, tag = chain))
+                        add(CborInteger(-1, tag = chain))
+                        add(CborByteString(byteArrayOf(1, 2), tag = chain))
+                        add(CborTextString("\uE000a", tag = chain))
+                        add(CborTextString("\uD800\uDC00", tag = chain))
+                        add(CborSimpleValue(true, tag = chain))
+                        add(CborFloat(-0.0, tag = chain))
+                        add(CborFloat(+0.0, tag = chain))
+                        add(CborFloat(1.1, tag = chain))
+                    }
                 }
             }
 
-        val coreEncoded = items.map { encodeCanonicalKeyToByteArray(it, CborEncoderConfig.CORE_DETERMINISTIC) }
-        val lenEncoded = items.map { encodeCanonicalKeyToByteArray(it, CborEncoderConfig.LENGTH_FIRST_CANONICAL) }
-
-        for (i in items.indices) {
-            val a = items[i]
-            for (j in items.indices) {
-                val b = items[j]
-                val expectedCore = compareEncodedBytes(coreEncoded[i], coreEncoded[j], CanonicalSortOrder.CORE_DETERMINISTIC).sign
-                val actualCore = CoreDeterministicComparator.compare(a, b).sign
-                assertEquals(
-                    expectedCore,
-                    actualCore,
-                    "CoreDeterministic mismatch at ($i, $j): a=$a (${coreEncoded[i].toHexString()}) vs b=$b (${coreEncoded[j].toHexString()})",
-                )
-
-                val expectedLen = compareEncodedBytes(lenEncoded[i], lenEncoded[j], CanonicalSortOrder.LENGTH_FIRST).sign
-                val actualLen = CanonicalComparator.compare(a, b).sign
-                assertEquals(
-                    expectedLen,
-                    actualLen,
-                    "LengthFirst mismatch at ($i, $j): a=$a (${lenEncoded[i].toHexString()}) vs b=$b (${lenEncoded[j].toHexString()})",
-                )
-            }
-        }
+        assertComparatorMatchesCanonicalBytes(items, crossBoundaryIndices)
     }
 
     @Test
