@@ -25,6 +25,8 @@ import technology.westberg.kotlinx.cbor.model.toDiagnosticNotation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import java.lang.foreign.Arena
@@ -546,6 +548,72 @@ class Rfc8949AppendixAndConfigTest {
                 decodeAcrossBufferAndStreaming(preferredHex.hexToByteArray(), strictPreferred)
             }
 
+            // IEEE 754 binary32/binary64 subnormals and binary16 overflow/underflow boundaries (10 preferred vectors)
+            val preferredFloatSubnormalsAndBoundaries =
+                listOf(
+                    "fa00000001", // smallest positive binary32 subnormal (2^-149)
+                    "fa007fffff", // largest positive binary32 subnormal ((2^23 - 1) * 2^-149)
+                    "fa80000001", // smallest magnitude negative binary32 subnormal (-2^-149)
+                    "fb0000000000000001", // smallest positive binary64 subnormal (2^-1074)
+                    "fb000fffffffffffff", // largest positive binary64 subnormal ((2^52 - 1) * 2^-1074)
+                    "fb8000000000000001", // smallest magnitude negative binary64 subnormal (-2^-1074)
+                    "fa477ff000", // binary16 overflow boundary (+65520.0)
+                    "fac77ff000", // binary16 overflow boundary (-65520.0)
+                    "fa33000000", // binary16 underflow boundary (+2^-25)
+                    "fab3000000", // binary16 underflow boundary (-2^-25)
+                )
+            val narrowFloatEncoder = CborEncoderConfig(narrowFloats = true)
+            for (preferredHex in preferredFloatSubnormalsAndBoundaries) {
+                val raw = preferredHex.hexToByteArray()
+                val decodedDefault = decodeAcrossBufferAndStreaming(raw, CborDecoderConfig.DEFAULT)
+                val decodedPreferred = decodeAcrossBufferAndStreaming(raw, strictPreferred)
+                val decodedCore = decodeAcrossBufferAndStreaming(raw, CborDecoderConfig.CORE_DETERMINISTIC)
+                assertEquals(decodedDefault, decodedPreferred, "DEFAULT vs preferred mismatch for $preferredHex")
+                assertEquals(decodedDefault, decodedCore, "DEFAULT vs CORE_DETERMINISTIC mismatch for $preferredHex")
+                assertEquals(
+                    preferredHex,
+                    Cbor.encodeToByteArray(decodedDefault, narrowFloatEncoder).toHexString(),
+                    "narrowFloats=true re-encode mismatch for $preferredHex",
+                )
+                assertEquals(
+                    preferredHex,
+                    Cbor.CORE_DETERMINISTIC.encodeToByteArray(decodedDefault).toHexString(),
+                    "CORE_DETERMINISTIC re-encode mismatch for $preferredHex",
+                )
+            }
+
+            // Non-preferred float64 encodings of binary32 subnormals and binary16 overflow/underflow boundaries (7 vectors)
+            val nonPreferredFloat64ToMinimal =
+                listOf(
+                    "fb36a0000000000000" to "fa00000001", // +2^-149 as float64 instead of binary32 subnormal
+                    "fb380fffffc0000000" to "fa007fffff", // +(2^23 - 1) * 2^-149 as float64 instead of binary32 subnormal
+                    "fbb6a0000000000000" to "fa80000001", // -2^-149 as float64 instead of binary32 subnormal
+                    "fb40effe0000000000" to "fa477ff000", // +65520.0 as float64 instead of binary32
+                    "fbc0effe0000000000" to "fac77ff000", // -65520.0 as float64 instead of binary32
+                    "fb3e60000000000000" to "fa33000000", // +2^-25 as float64 instead of binary32
+                    "fbbe60000000000000" to "fab3000000", // -2^-25 as float64 instead of binary32
+                )
+            for ((nonPreferredHex, expectedMinimalHex) in nonPreferredFloat64ToMinimal) {
+                val raw = nonPreferredHex.hexToByteArray()
+                assertRejectedAcrossBufferAndStreaming(raw, strictPreferred, label = "$nonPreferredHex (preferred)")
+                assertRejectedAcrossBufferAndStreaming(
+                    raw,
+                    CborDecoderConfig.CORE_DETERMINISTIC,
+                    label = "$nonPreferredHex (CORE_DETERMINISTIC)",
+                )
+                val decodedDefault = decodeAcrossBufferAndStreaming(raw, CborDecoderConfig.DEFAULT)
+                assertEquals(
+                    expectedMinimalHex,
+                    Cbor.encodeToByteArray(decodedDefault, narrowFloatEncoder).toHexString(),
+                    "narrowFloats=true narrowing mismatch for $nonPreferredHex",
+                )
+                assertEquals(
+                    expectedMinimalHex,
+                    Cbor.CORE_DETERMINISTIC.encodeToByteArray(decodedDefault).toHexString(),
+                    "CORE_DETERMINISTIC narrowing mismatch for $nonPreferredHex",
+                )
+            }
+
             // Indefinite-length rejection on decoder when allowIndefiniteLength = false
             val noIndefinite = CborDecoderConfig(allowIndefiniteLength = false)
             for (indefHex in listOf("5f4100ff", "7f6161ff", "9f01ff", "bf616101ff")) {
@@ -924,5 +992,204 @@ class Rfc8949AppendixAndConfigTest {
         val outerSeqLbb = LongByteBuffer.wrap(outerSeqWire)
         assertEquals(expectedOuterSeq, Cbor.decodeSequence(outerSeqLbb, CborDecoderConfig.CORE_DETERMINISTIC))
         assertFalse(outerSeqLbb.hasRemaining())
+
+        // 5. Malformed RFC 8742 sequences throw CborException on ByteArray and LongByteBuffer and preserve cursor position
+        val noIndefiniteCfg = CborDecoderConfig(allowIndefiniteLength = false)
+        val malformedSequenceCases =
+            listOf(
+                // Stray 0xff break bytes
+                Triple("01ff02", CborDecoderConfig.DEFAULT, "stray break between items"),
+                Triple("01ff", CborDecoderConfig.DEFAULT, "stray trailing break"),
+                Triple("ff", CborDecoderConfig.DEFAULT, "standalone break"),
+                // Truncated trailing items
+                Triple("011901", CborDecoderConfig.DEFAULT, "truncated trailing uint16"),
+                Triple("016261", CborDecoderConfig.DEFAULT, "truncated trailing text string"),
+                // Disallowed indefinite-length items under allowIndefiniteLength = false
+                Triple("019f02ff", noIndefiniteCfg, "disallowed indefinite array"),
+                Triple("015f4102ff", noIndefiniteCfg, "disallowed indefinite byte string"),
+                // CORE_DETERMINISTIC violations inside multi-item sequences
+                Triple("011800", CborDecoderConfig.CORE_DETERMINISTIC, "non-preferred integer in sequence"),
+                Triple("01a202000100", CborDecoderConfig.CORE_DETERMINISTIC, "unsorted map keys in sequence"),
+                Triple("01a201000101", CborDecoderConfig.CORE_DETERMINISTIC, "duplicate map keys in sequence"),
+            )
+        for ((badHex, cfg, description) in malformedSequenceCases) {
+            val badBytes = badHex.hexToByteArray()
+            assertFailsWith<CborException>("Expected ByteArray decodeSequence failure for $description ($badHex)") {
+                Cbor.decodeSequence(badBytes, cfg)
+            }
+            val framedBad = prefix + badBytes + suffix
+            val rollbackLbb =
+                LongByteBuffer.wrap(framedBad).apply {
+                    position(prefix.size.toLong())
+                    limit((prefix.size + badBytes.size).toLong())
+                }
+            assertFailsWith<CborException>("Expected LongByteBuffer decodeSequence failure for $description ($badHex)") {
+                Cbor.decodeSequence(rollbackLbb, cfg)
+            }
+            assertEquals(
+                prefix.size.toLong(),
+                rollbackLbb.position(),
+                "LongByteBuffer position mutated on decodeSequence failure for $description ($badHex)",
+            )
+        }
     }
+
+    @Test
+    fun `valid indefinite string chunking edge cases decode across buffer 1-byte pipe and token stream`(): Unit =
+        runBlocking {
+            data class IndefiniteByteCase(
+                val hex: String,
+                val expectedPayloadHex: String,
+                val expectedDeterministicHex: String,
+                val expectedChunksHex: List<String>,
+            )
+
+            val byteCases =
+                listOf(
+                    IndefiniteByteCase(
+                        hex = "5f41ffff",
+                        expectedPayloadHex = "ff",
+                        expectedDeterministicHex = "41ff",
+                        expectedChunksHex = listOf("ff"),
+                    ),
+                    IndefiniteByteCase(
+                        hex = "5f4040ff",
+                        expectedPayloadHex = "",
+                        expectedDeterministicHex = "40",
+                        expectedChunksHex = listOf("", ""),
+                    ),
+                    IndefiniteByteCase(
+                        hex = "5f4041aa40ff",
+                        expectedPayloadHex = "aa",
+                        expectedDeterministicHex = "41aa",
+                        expectedChunksHex = listOf("", "aa", ""),
+                    ),
+                )
+
+            for (case in byteCases) {
+                val raw = case.hex.hexToByteArray()
+                val decoded = decodeAcrossBufferAndStreaming(raw)
+                assertIs<CborByteString>(decoded)
+                assertEquals(case.expectedPayloadHex, decoded.toByteArray().toHexString(), "Payload mismatch for ${case.hex}")
+                assertEquals(
+                    case.expectedDeterministicHex,
+                    Cbor.CORE_DETERMINISTIC.encodeToByteArray(decoded).toHexString(),
+                    "Deterministic collapse mismatch for ${case.hex}",
+                )
+
+                // 1-byte CborBytePipe readDataItemFull
+                val pipedItem =
+                    coroutineScope {
+                        val pipe = CborBytePipe(capacity = 1L)
+                        val writer =
+                            launch {
+                                pipe.write(raw)
+                                pipe.close()
+                            }
+                        try {
+                            CborParser(pipe).use { it.readDataItemFull() }
+                        } finally {
+                            writer.cancel()
+                            pipe.close()
+                            writer.join()
+                        }
+                    }
+                assertEquals(decoded, pipedItem, "1-byte pipe item mismatch for ${case.hex}")
+
+                // Blocking token stream lifecycle via CborParser.fromBytes
+                CborParser.fromBytes(raw).use { parser ->
+                    assertEquals(CborTokenType.START_INDEFINITE_BYTE_STRING, parser.nextTokenBlocking())
+                    for (expectedChunkHex in case.expectedChunksHex) {
+                        assertEquals(CborTokenType.BYTE_STRING, parser.nextTokenBlocking())
+                        assertEquals(expectedChunkHex, parser.readBytesBlocking().toHexString())
+                    }
+                    assertEquals(CborTokenType.END_INDEFINITE_BYTE_STRING, parser.nextTokenBlocking())
+                    assertNull(parser.nextTokenBlocking())
+                }
+
+                // Suspending token stream lifecycle via 1-byte CborBytePipe
+                coroutineScope {
+                    val pipe = CborBytePipe(capacity = 1L)
+                    val writer =
+                        launch {
+                            pipe.write(raw)
+                            pipe.close()
+                        }
+                    try {
+                        CborParser(pipe).use { parser ->
+                            assertEquals(CborTokenType.START_INDEFINITE_BYTE_STRING, parser.nextToken())
+                            for (expectedChunkHex in case.expectedChunksHex) {
+                                assertEquals(CborTokenType.BYTE_STRING, parser.nextToken())
+                                assertEquals(expectedChunkHex, parser.readBytes().toHexString())
+                            }
+                            assertEquals(CborTokenType.END_INDEFINITE_BYTE_STRING, parser.nextToken())
+                            assertNull(parser.nextToken())
+                        }
+                    } finally {
+                        writer.cancel()
+                        pipe.close()
+                        writer.join()
+                    }
+                }
+            }
+
+            // Consecutive empty text string chunks: 7f 60 60 ff
+            val emptyTextRaw = "7f6060ff".hexToByteArray()
+            val decodedText = decodeAcrossBufferAndStreaming(emptyTextRaw)
+            assertIs<CborTextString>(decodedText)
+            assertEquals("", decodedText.value)
+            assertEquals("60", Cbor.CORE_DETERMINISTIC.encodeToByteArray(decodedText).toHexString())
+
+            val pipedText =
+                coroutineScope {
+                    val pipe = CborBytePipe(capacity = 1L)
+                    val writer =
+                        launch {
+                            pipe.write(emptyTextRaw)
+                            pipe.close()
+                        }
+                    try {
+                        CborParser(pipe).use { it.readDataItemFull() }
+                    } finally {
+                        writer.cancel()
+                        pipe.close()
+                        writer.join()
+                    }
+                }
+            assertEquals(decodedText, pipedText)
+
+            CborParser.fromBytes(emptyTextRaw).use { parser ->
+                assertEquals(CborTokenType.START_INDEFINITE_TEXT_STRING, parser.nextTokenBlocking())
+                repeat(2) {
+                    assertEquals(CborTokenType.TEXT_STRING, parser.nextTokenBlocking())
+                    assertEquals("", parser.readTextBlocking())
+                }
+                assertEquals(CborTokenType.END_INDEFINITE_TEXT_STRING, parser.nextTokenBlocking())
+                assertNull(parser.nextTokenBlocking())
+            }
+
+            coroutineScope {
+                val pipe = CborBytePipe(capacity = 1L)
+                val writer =
+                    launch {
+                        pipe.write(emptyTextRaw)
+                        pipe.close()
+                    }
+                try {
+                    CborParser(pipe).use { parser ->
+                        assertEquals(CborTokenType.START_INDEFINITE_TEXT_STRING, parser.nextToken())
+                        repeat(2) {
+                            assertEquals(CborTokenType.TEXT_STRING, parser.nextToken())
+                            assertEquals("", parser.readText())
+                        }
+                        assertEquals(CborTokenType.END_INDEFINITE_TEXT_STRING, parser.nextToken())
+                        assertNull(parser.nextToken())
+                    }
+                } finally {
+                    writer.cancel()
+                    pipe.close()
+                    writer.join()
+                }
+            }
+        }
 }
