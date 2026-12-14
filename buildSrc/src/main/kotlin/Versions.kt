@@ -1,5 +1,5 @@
 object Versions {
-    const val PROJECT = "0.2.0-SNAPSHOT"
+    const val PROJECT = "0.2.0"
     const val JAVA = 21
 
     const val GRADLE_VERSIONS_PLUGIN = "0.67.0"
