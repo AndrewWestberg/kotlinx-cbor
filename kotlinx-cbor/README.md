@@ -8,7 +8,7 @@ Core RFC 8949 and RFC 8742 CBOR streaming, >2 GiB buffer, canonical map, semanti
 
 Requires **Java 21+** (`jvmTarget = 21`; no `--enable-preview` flags required).
 
-To publish and consume unsigned `0.2.0-SNAPSHOT` artifacts locally without GPG signing keys:
+To publish and consume unsigned `0.3.0-SNAPSHOT` artifacts locally without GPG signing keys:
 
 ```bash
 ./gradlew publishToMavenLocal -PRELEASE_SIGNING_ENABLED=false
@@ -24,7 +24,7 @@ repositories {
 }
 
 dependencies {
-    implementation("technology.westberg:kotlinx-cbor:0.2.0-SNAPSHOT")
+    implementation("technology.westberg:kotlinx-cbor:0.3.0-SNAPSHOT")
 }
 ```
 
@@ -34,7 +34,7 @@ dependencies {
 <dependency>
   <groupId>technology.westberg</groupId>
   <artifactId>kotlinx-cbor</artifactId>
-  <version>0.2.0-SNAPSHOT</version>
+  <version>0.3.0-SNAPSHOT</version>
 </dependency>
 ```
 

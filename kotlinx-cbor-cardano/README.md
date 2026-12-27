@@ -8,7 +8,7 @@ For idiomatic `@CardanoCborDsl` builders (`plutusData`, `nativeScript`, `cardano
 
 Requires **Java 21+** (`jvmTarget = 21`; no `--enable-preview` flags required).
 
-To publish and consume unsigned `0.2.0-SNAPSHOT` artifacts locally without GPG signing keys:
+To publish and consume unsigned `0.3.0-SNAPSHOT` artifacts locally without GPG signing keys:
 
 ```bash
 ./gradlew publishToMavenLocal -PRELEASE_SIGNING_ENABLED=false
@@ -25,7 +25,7 @@ repositories {
 
 dependencies {
     // Brings in technology.westberg:kotlinx-cbor transitively
-    implementation("technology.westberg:kotlinx-cbor-cardano:0.2.0-SNAPSHOT")
+    implementation("technology.westberg:kotlinx-cbor-cardano:0.3.0-SNAPSHOT")
 }
 ```
 
@@ -35,7 +35,7 @@ dependencies {
 <dependency>
   <groupId>technology.westberg</groupId>
   <artifactId>kotlinx-cbor-cardano</artifactId>
-  <version>0.2.0-SNAPSHOT</version>
+  <version>0.3.0-SNAPSHOT</version>
 </dependency>
 ```
 

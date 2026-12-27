@@ -249,7 +249,7 @@ internal object CardanoLedgerValidation {
         policies: Map<String, Map<String, BigInteger>>,
     ): Map<String, Map<String, BigInteger>> {
         if (policies.isEmpty()) {
-            throw CborException("CardanoMultiAsset policies map must be non-empty")
+            return emptyMap()
         }
         val outer = LinkedHashMap<String, Map<String, BigInteger>>(policies.size)
         for ((rawPolicyHex, assets) in policies) {
@@ -281,7 +281,7 @@ internal object CardanoLedgerValidation {
         policies: Map<String, Map<String, Long>>,
     ): Map<String, Map<String, Long>> {
         if (policies.isEmpty()) {
-            throw CborException("CardanoMint policies map must be non-empty")
+            return emptyMap()
         }
         val outer = LinkedHashMap<String, Map<String, Long>>(policies.size)
         for ((rawPolicyHex, assets) in policies) {
@@ -338,11 +338,17 @@ internal object CardanoLedgerValidation {
     fun decodeMultiAssetFromItem(
         item: CborDataItem,
         dupPolicy: DuplicateMapKeyPolicy,
+        era: CardanoEra,
     ): Pair<CborMap, CardanoMultiAsset> {
+        val allowEmptyOuter = era < CardanoEra.DIJKSTRA
+        val pruneEmptyAndZero = era < CardanoEra.CONWAY
         val outerMap = requireUntaggedMap(item, "multiasset")
         val pairs = outerMap.entryPairs
         if (pairs.isEmpty()) {
-            throw CborException("Cardano multiasset<positive_coin> map must be non-empty")
+            if (!allowEmptyOuter) {
+                throw CborException("Cardano multiasset<positive_coin> map must be non-empty")
+            }
+            return Cbor.detachRawSliceUnmodifiable(outerMap) to CardanoMultiAsset.trusted(emptyMap())
         }
         val typedOuter = LinkedHashMap<String, Map<String, BigInteger>>(pairs.size)
         var collapsedAnyDuplicate = false
@@ -361,7 +367,13 @@ internal object CardanoLedgerValidation {
             val innerMap = requireUntaggedMap(innerVal, "multiasset[$policyHex]")
             val innerPairs = innerMap.entryPairs
             if (innerPairs.isEmpty()) {
-                throw CborException("Cardano multiasset[$policyHex] inner asset map must be non-empty")
+                if (!pruneEmptyAndZero) {
+                    throw CborException("Cardano multiasset[$policyHex] inner asset map must be non-empty")
+                }
+                if (!alreadySeen || dupPolicy != DuplicateMapKeyPolicy.KEEP_FIRST) {
+                    typedOuter[policyHex] = emptyMap()
+                }
+                continue
             }
             val typedInner = LinkedHashMap<String, BigInteger>(innerPairs.size)
             for ((assetKey, qtyItem) in innerPairs) {
@@ -379,16 +391,27 @@ internal object CardanoLedgerValidation {
                         collapsedAnyDuplicate = true
                     }
                 }
-                val qty = requirePositiveCoinBigInt(qtyItem, "multiasset.positive_coin")
+                val qty =
+                    if (pruneEmptyAndZero) {
+                        requireCoinBigInt(qtyItem, "multiasset.coin")
+                    } else {
+                        requirePositiveCoinBigInt(qtyItem, "multiasset.positive_coin")
+                    }
                 if (!innerSeen || dupPolicy != DuplicateMapKeyPolicy.KEEP_FIRST) {
                     typedInner[assetHex] = qty
                 }
             }
+            if (pruneEmptyAndZero) {
+                typedInner.values.removeIf { it == BigInteger.ZERO }
+            }
             if (!alreadySeen || dupPolicy != DuplicateMapKeyPolicy.KEEP_FIRST) {
-                typedOuter[policyHex] = Collections.unmodifiableMap(typedInner)
+                typedOuter[policyHex] = if (typedInner.isEmpty()) emptyMap() else Collections.unmodifiableMap(typedInner)
             }
         }
-        val typedMa = CardanoMultiAsset.trusted(Collections.unmodifiableMap(typedOuter))
+        if (pruneEmptyAndZero) {
+            typedOuter.entries.removeIf { it.value.isEmpty() }
+        }
+        val typedMa = CardanoMultiAsset.trusted(if (typedOuter.isEmpty()) emptyMap() else Collections.unmodifiableMap(typedOuter))
         val detachedOuter =
             if (collapsedAnyDuplicate) {
                 Cbor.detachRawSliceUnmodifiable(typedMa.toCborMap())
@@ -402,7 +425,10 @@ internal object CardanoLedgerValidation {
     fun streamMultiAssetAtCurrentToken(
         parser: CborParser,
         dupPolicy: DuplicateMapKeyPolicy,
+        era: CardanoEra,
     ): Pair<CborMap, CardanoMultiAsset> {
+        val allowEmptyOuter = era < CardanoEra.DIJKSTRA
+        val pruneEmptyAndZero = era < CardanoEra.CONWAY
         val tok = parser.currentToken ?: throw CborException("Missing multiasset")
         if (tok != CborTokenType.START_MAP) {
             throw CborException("multiasset expected untagged CBOR map, got $tok")
@@ -440,27 +466,45 @@ internal object CardanoLedgerValidation {
                     throw CborException("multiasset.positive_coin expected untagged unsigned 64-bit integer, got $qtyTok")
                 }
                 val qtyU64 = parser.ulongValue
-                if (qtyU64 == 0uL) {
+                if (!pruneEmptyAndZero && qtyU64 == 0uL) {
                     throw CborException("multiasset.positive_coin must be > 0, got 0")
                 }
                 if (!innerSeen || dupPolicy != DuplicateMapKeyPolicy.KEEP_FIRST) {
-                    val qtyBig = ulongToBigInteger(qtyU64)
-                    typedInner[assetHex] = qtyBig
-                    cborInner[CborByteString(LongByteBuffer.wrap(assetBytes))] = CborInteger(qtyU64)
+                    if (qtyU64 == 0uL) {
+                        typedInner[assetHex] = BigInteger.ZERO
+                        cborInner.remove(CborByteString(LongByteBuffer.wrap(assetBytes)))
+                    } else {
+                        val qtyBig = ulongToBigInteger(qtyU64)
+                        typedInner[assetHex] = qtyBig
+                        cborInner[CborByteString(LongByteBuffer.wrap(assetBytes))] = CborInteger(qtyU64)
+                    }
                 }
             }
-            if (typedInner.isEmpty()) {
+            if (pruneEmptyAndZero) {
+                typedInner.values.removeIf { it == BigInteger.ZERO }
+            }
+            if (!pruneEmptyAndZero && typedInner.isEmpty()) {
                 throw CborException("Cardano multiasset[$policyHex] inner asset map must be non-empty")
             }
             if (!alreadySeen || dupPolicy != DuplicateMapKeyPolicy.KEEP_FIRST) {
-                typedOuter[policyHex] = Collections.unmodifiableMap(typedInner)
-                cborOuter[CborByteString(LongByteBuffer.wrap(policyBytes))] = Cbor.detachRawSliceUnmodifiable(CborMap(cborInner))
+                val policyKey = CborByteString(LongByteBuffer.wrap(policyBytes))
+                if (typedInner.isEmpty()) {
+                    typedOuter[policyHex] = emptyMap()
+                    cborOuter.remove(policyKey)
+                } else {
+                    typedOuter[policyHex] = Collections.unmodifiableMap(typedInner)
+                    cborOuter[policyKey] = Cbor.detachRawSliceUnmodifiable(CborMap(cborInner))
+                }
             }
         }
-        if (typedOuter.isEmpty()) {
+        if (pruneEmptyAndZero) {
+            typedOuter.entries.removeIf { it.value.isEmpty() }
+        }
+        if (!allowEmptyOuter && typedOuter.isEmpty()) {
             throw CborException("Cardano multiasset<positive_coin> map must be non-empty")
         }
-        return Cbor.detachRawSliceUnmodifiable(CborMap(cborOuter)) to CardanoMultiAsset.trusted(Collections.unmodifiableMap(typedOuter))
+        val finalPolicies = if (typedOuter.isEmpty()) emptyMap() else Collections.unmodifiableMap(typedOuter)
+        return Cbor.detachRawSliceUnmodifiable(CborMap(cborOuter)) to CardanoMultiAsset.trusted(finalPolicies)
     }
 
     @JvmSynthetic
@@ -471,7 +515,7 @@ internal object CardanoLedgerValidation {
         val tokenCfg = CardanoConfigCache.toPlutusTokenConfig(era.readerDecoderConfig)
         return CardanoParserPool.withBorrowedParser(bytes, 0, bytes.size, tokenCfg) { parser ->
             parser.nextTokenBlocking() ?: throw CborException("Empty multiasset payload")
-            val (_, typed) = streamMultiAssetAtCurrentToken(parser, era.decoderConfig.duplicateMapKeyPolicy)
+            val (_, typed) = streamMultiAssetAtCurrentToken(parser, era.decoderConfig.duplicateMapKeyPolicy, era)
             if (parser.nextTokenBlocking() != null) {
                 throw CborException("Trailing bytes after multiasset at offset ${parser.currentOffset}")
             }
@@ -493,7 +537,7 @@ internal object CardanoLedgerValidation {
             val typed =
                 CardanoParserPool.withBorrowedParser(buffer, startPos, remaining, tokenCfg) { parser ->
                     parser.nextTokenBlocking() ?: throw CborException("Empty multiasset payload")
-                    val (_, ma) = streamMultiAssetAtCurrentToken(parser, era.decoderConfig.duplicateMapKeyPolicy)
+                    val (_, ma) = streamMultiAssetAtCurrentToken(parser, era.decoderConfig.duplicateMapKeyPolicy, era)
                     if (parser.nextTokenBlocking() != null) {
                         throw CborException("Trailing bytes after multiasset at offset ${parser.currentOffset}")
                     }
@@ -513,11 +557,17 @@ internal object CardanoLedgerValidation {
     fun decodeMintFromItem(
         item: CborDataItem,
         dupPolicy: DuplicateMapKeyPolicy,
+        era: CardanoEra,
     ): CardanoMint {
+        val allowEmptyOuter = era < CardanoEra.DIJKSTRA
+        val pruneEmptyAndZero = era < CardanoEra.CONWAY
         val outerMap = requireUntaggedMap(item, "mint")
         val pairs = outerMap.entryPairs
         if (pairs.isEmpty()) {
-            throw CborException("Cardano mint map must be non-empty")
+            if (!allowEmptyOuter) {
+                throw CborException("Cardano mint map must be non-empty")
+            }
+            return CardanoMint.trusted(emptyMap())
         }
         val typedOuter = LinkedHashMap<String, Map<String, Long>>(pairs.size)
         for ((policyKey, innerVal) in pairs) {
@@ -530,7 +580,13 @@ internal object CardanoLedgerValidation {
             val innerMap = requireUntaggedMap(innerVal, "mint[$policyHex]")
             val innerPairs = innerMap.entryPairs
             if (innerPairs.isEmpty()) {
-                throw CborException("Cardano mint[$policyHex] inner asset map must be non-empty")
+                if (!pruneEmptyAndZero) {
+                    throw CborException("Cardano mint[$policyHex] inner asset map must be non-empty")
+                }
+                if (!alreadySeen || dupPolicy != DuplicateMapKeyPolicy.KEEP_FIRST) {
+                    typedOuter[policyHex] = emptyMap()
+                }
+                continue
             }
             val typedInner = LinkedHashMap<String, Long>(innerPairs.size)
             for ((assetKey, qtyItem) in innerPairs) {
@@ -543,23 +599,33 @@ internal object CardanoLedgerValidation {
                 if (innerSeen && dupPolicy == DuplicateMapKeyPolicy.REJECT) {
                     throw CborException("Duplicate asset_name '$assetHex' under policy $policyHex in mint")
                 }
-                val qty = requireNonZeroInt64(qtyItem, "mint.nonZeroInt64")
+                val qty = requireInt64(qtyItem, if (pruneEmptyAndZero) "mint.int64" else "mint.nonZeroInt64", allowZero = pruneEmptyAndZero)
                 if (!innerSeen || dupPolicy != DuplicateMapKeyPolicy.KEEP_FIRST) {
                     typedInner[assetHex] = qty
                 }
             }
+            if (pruneEmptyAndZero) {
+                typedInner.values.removeIf { it == 0L }
+            }
             if (!alreadySeen || dupPolicy != DuplicateMapKeyPolicy.KEEP_FIRST) {
-                typedOuter[policyHex] = Collections.unmodifiableMap(typedInner)
+                typedOuter[policyHex] = if (typedInner.isEmpty()) emptyMap() else Collections.unmodifiableMap(typedInner)
             }
         }
-        return CardanoMint.trusted(Collections.unmodifiableMap(typedOuter))
+        if (pruneEmptyAndZero) {
+            typedOuter.entries.removeIf { it.value.isEmpty() }
+        }
+        val finalPolicies = if (typedOuter.isEmpty()) emptyMap() else Collections.unmodifiableMap(typedOuter)
+        return CardanoMint.trusted(finalPolicies)
     }
 
     @JvmSynthetic
     fun streamMintAtCurrentToken(
         parser: CborParser,
         dupPolicy: DuplicateMapKeyPolicy,
+        era: CardanoEra,
     ): CardanoMint {
+        val allowEmptyOuter = era < CardanoEra.DIJKSTRA
+        val pruneEmptyAndZero = era < CardanoEra.CONWAY
         val tok = parser.currentToken ?: throw CborException("Missing mint")
         if (tok != CborTokenType.START_MAP) {
             throw CborException("mint expected untagged CBOR map, got $tok")
@@ -589,22 +655,35 @@ internal object CardanoLedgerValidation {
                     throw CborException("Duplicate asset_name '$assetHex' under policy $policyHex in mint")
                 }
                 val qtyTok = parser.nextTokenBlocking() ?: throw CborException("Truncated mint quantity")
-                val qty = readNonZeroInt64AtCurrentToken(parser, qtyTok, "mint.nonZeroInt64")
+                val qty =
+                    readInt64AtCurrentToken(
+                        parser,
+                        qtyTok,
+                        if (pruneEmptyAndZero) "mint.int64" else "mint.nonZeroInt64",
+                        allowZero = pruneEmptyAndZero,
+                    )
                 if (!innerSeen || dupPolicy != DuplicateMapKeyPolicy.KEEP_FIRST) {
                     typedInner[assetHex] = qty
                 }
             }
-            if (typedInner.isEmpty()) {
+            if (pruneEmptyAndZero) {
+                typedInner.values.removeIf { it == 0L }
+            }
+            if (!pruneEmptyAndZero && typedInner.isEmpty()) {
                 throw CborException("Cardano mint[$policyHex] inner asset map must be non-empty")
             }
             if (!alreadySeen || dupPolicy != DuplicateMapKeyPolicy.KEEP_FIRST) {
-                typedOuter[policyHex] = Collections.unmodifiableMap(typedInner)
+                typedOuter[policyHex] = if (typedInner.isEmpty()) emptyMap() else Collections.unmodifiableMap(typedInner)
             }
         }
-        if (typedOuter.isEmpty()) {
+        if (pruneEmptyAndZero) {
+            typedOuter.entries.removeIf { it.value.isEmpty() }
+        }
+        if (!allowEmptyOuter && typedOuter.isEmpty()) {
             throw CborException("Cardano mint map must be non-empty")
         }
-        return CardanoMint.trusted(Collections.unmodifiableMap(typedOuter))
+        val finalPolicies = if (typedOuter.isEmpty()) emptyMap() else Collections.unmodifiableMap(typedOuter)
+        return CardanoMint.trusted(finalPolicies)
     }
 
     @JvmSynthetic
@@ -615,7 +694,7 @@ internal object CardanoLedgerValidation {
         val tokenCfg = CardanoConfigCache.toPlutusTokenConfig(era.readerDecoderConfig)
         return CardanoParserPool.withBorrowedParser(bytes, 0, bytes.size, tokenCfg) { parser ->
             parser.nextTokenBlocking() ?: throw CborException("Empty mint payload")
-            val mint = streamMintAtCurrentToken(parser, era.decoderConfig.duplicateMapKeyPolicy)
+            val mint = streamMintAtCurrentToken(parser, era.decoderConfig.duplicateMapKeyPolicy, era)
             if (parser.nextTokenBlocking() != null) {
                 throw CborException("Trailing bytes after mint at offset ${parser.currentOffset}")
             }
@@ -637,7 +716,7 @@ internal object CardanoLedgerValidation {
             val mint =
                 CardanoParserPool.withBorrowedParser(buffer, startPos, remaining, tokenCfg) { parser ->
                     parser.nextTokenBlocking() ?: throw CborException("Empty mint payload")
-                    val m = streamMintAtCurrentToken(parser, era.decoderConfig.duplicateMapKeyPolicy)
+                    val m = streamMintAtCurrentToken(parser, era.decoderConfig.duplicateMapKeyPolicy, era)
                     if (parser.nextTokenBlocking() != null) {
                         throw CborException("Trailing bytes after mint at offset ${parser.currentOffset}")
                     }
@@ -653,9 +732,10 @@ internal object CardanoLedgerValidation {
         }
     }
 
-    private fun requireNonZeroInt64(
+    private fun requireInt64(
         item: CborDataItem,
         context: String,
+        allowZero: Boolean,
     ): Long {
         val intItem = item as? CborInteger ?: throw CborException("$context expected CBOR integer, got ${item.majorType}")
         if (intItem.tag != null) {
@@ -666,16 +746,17 @@ internal object CardanoLedgerValidation {
             throw CborException("$context expected signed int64 (${Long.MIN_VALUE}..${Long.MAX_VALUE}), got $v")
         }
         val longVal = v.toLong()
-        if (longVal == 0L) {
+        if (!allowZero && longVal == 0L) {
             throw CborException("$context must be non-zero, got 0")
         }
         return longVal
     }
 
-    private fun readNonZeroInt64AtCurrentToken(
+    private fun readInt64AtCurrentToken(
         parser: CborParser,
         tok: CborTokenType,
         context: String,
+        allowZero: Boolean,
     ): Long {
         if (parser.hasCurrentTag) {
             throw CborException("$context expected untagged int64")
@@ -683,7 +764,7 @@ internal object CardanoLedgerValidation {
         return when (tok) {
             CborTokenType.UNSIGNED_INTEGER -> {
                 val u64 = parser.ulongValue
-                if (u64 == 0uL) {
+                if (!allowZero && u64 == 0uL) {
                     throw CborException("$context must be non-zero, got 0")
                 }
                 if (u64 > Long.MAX_VALUE.toULong()) {

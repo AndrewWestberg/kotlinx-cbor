@@ -592,8 +592,17 @@ class StreamPlutusAndTypedModelsConformanceTest {
                 )
             }
         }
+        // Empty outer map is rejected in DIJKSTRA, permitted in CONWAY (matching cardano-ledger-mary decodeMultiAsset)
+        assertEquals(CardanoMultiAsset(emptyMap()), CardanoMultiAsset.fromDataItem(CborMap(), CardanoEra.CONWAY))
         assertFailsWith<CborException> {
-            CardanoMultiAsset.fromDataItem(CborMap())
+            CardanoMultiAsset.fromDataItem(CborMap(), CardanoEra.DIJKSTRA)
+        }
+        // Empty inner map is still rejected in CONWAY and DIJKSTRA
+        assertFailsWith<CborException> {
+            CardanoMultiAsset.fromDataItem(
+                CborMap(linkedMapOf<CborDataItem, CborDataItem>(cborBytes(policyA) to CborMap())),
+                CardanoEra.CONWAY,
+            )
         }
         assertFailsWith<CborException> {
             CardanoMultiAsset.fromDataItem(
@@ -606,14 +615,21 @@ class StreamPlutusAndTypedModelsConformanceTest {
             )
         }
 
-        // 3. Mint rejects 0 quantity and empty maps
+        // 3. Mint rejects 0 quantity and empty inner maps in CONWAY/DIJKSTRA; empty outer map rejected in DIJKSTRA, permitted in CONWAY
         assertFailsWith<CborException> {
             CardanoMint.fromDataItem(
                 CborMap(linkedMapOf<CborDataItem, CborDataItem>(cborBytes(policyA) to CborMap(linkedMapOf(cborBytes(byteArrayOf(1)) to CborInteger(0L))))),
             )
         }
         assertFailsWith<CborException> {
-            CardanoMint.fromDataItem(CborMap())
+            CardanoMint.fromDataItem(
+                CborMap(linkedMapOf<CborDataItem, CborDataItem>(cborBytes(policyA) to CborMap())),
+                CardanoEra.CONWAY,
+            )
+        }
+        assertEquals(CardanoMint(emptyMap()), CardanoMint.fromDataItem(CborMap(), CardanoEra.CONWAY))
+        assertFailsWith<CborException> {
+            CardanoMint.fromDataItem(CborMap(), CardanoEra.DIJKSTRA)
         }
 
         // 4. Empty voting_procedures (key 19), empty proposal_procedures (key 20), and non-29B or non-stake reward_account (keys 5, 25)
@@ -812,5 +828,235 @@ class StreamPlutusAndTypedModelsConformanceTest {
         assertEquals(2, (redDecoded.data as PlutusData.Map).entries.size)
         assertTrue(CardanoWitnessSet.decode(byteArrayOf(0xa0.toByte()), CardanoEra.CONWAY).rawPlutusData.isEmpty())
         assertEquals(0, CardanoAuxiliaryData.fromDataItem(CborMap(tag = CborTag(CborTag.EXPLICIT_MAP)), CardanoEra.CONWAY).nativeScripts.size)
+    }
+
+    @Test
+    fun `era-accurate MultiAsset and Mint empty maps pre-Conway pruning and mainnet block 14358531 regression`() {
+        val policyAHex = policyA.toHexString()
+        val asset1 = byteArrayOf(0x01)
+        val asset2 = byteArrayOf(0x02)
+        val asset1Hex = asset1.toHexString()
+        val asset2Hex = asset2.toHexString()
+        val emptyMapBytes = byteArrayOf(0xa0.toByte())
+
+        // 1. Programmatic constructors accept empty outer maps while still rejecting empty inner maps and zero quantities
+        val emptyMa = CardanoMultiAsset(emptyMap())
+        assertEquals(0, emptyMa.size)
+        assertTrue(emptyMa.policies.isEmpty())
+        assertEquals(CborMap(), emptyMa.toCborMap())
+        assertFailsWith<CborException> { CardanoMultiAsset(mapOf(policyAHex to emptyMap())) }
+        assertFailsWith<CborException> { CardanoMultiAsset(mapOf(policyAHex to mapOf(asset1Hex to BigInteger.ZERO))) }
+
+        val emptyMint = CardanoMint(emptyMap())
+        assertEquals(0, emptyMint.size)
+        assertTrue(emptyMint.policies.isEmpty())
+        assertEquals(CborMap(), emptyMint.toCborMap())
+        assertFailsWith<CborException> { CardanoMint(mapOf(policyAHex to emptyMap())) }
+        assertFailsWith<CborException> { CardanoMint(mapOf(policyAHex to mapOf(asset1Hex to 0L))) }
+
+        // 2. Era matrix for empty outer map {}, empty inner map {p: {}}, and zero quantities {p: {a: 0}}
+        val emptyInnerItem = CborMap(linkedMapOf<CborDataItem, CborDataItem>(cborBytes(policyA) to CborMap()))
+        val emptyInnerBytes = Cbor.encodeToByteArray(emptyInnerItem)
+        val zeroOnlyItem =
+            CborMap(
+                linkedMapOf<CborDataItem, CborDataItem>(
+                    cborBytes(policyA) to CborMap(linkedMapOf<CborDataItem, CborDataItem>(cborBytes(asset1) to CborInteger(0L))),
+                ),
+            )
+        val zeroOnlyBytes = Cbor.encodeToByteArray(zeroOnlyItem)
+        val mixedZeroItem =
+            CborMap(
+                linkedMapOf<CborDataItem, CborDataItem>(
+                    cborBytes(policyA) to
+                        CborMap(
+                            linkedMapOf<CborDataItem, CborDataItem>(
+                                cborBytes(asset1) to CborInteger(0L),
+                                cborBytes(asset2) to CborInteger(7L),
+                            ),
+                        ),
+                    cborBytes(policyB) to CborMap(),
+                ),
+            )
+        val mixedZeroBytes = Cbor.encodeToByteArray(mixedZeroItem)
+        val negQtyItem =
+            CborMap(
+                linkedMapOf<CborDataItem, CborDataItem>(
+                    cborBytes(policyA) to CborMap(linkedMapOf<CborDataItem, CborDataItem>(cborBytes(asset1) to CborInteger(-1L))),
+                ),
+            )
+        val negQtyBytes = Cbor.encodeToByteArray(negQtyItem)
+
+        val expectedPrunedMa = CardanoMultiAsset(mapOf(policyAHex to mapOf(asset2Hex to BigInteger.valueOf(7L))))
+        val expectedPrunedMint = CardanoMint(mapOf(policyAHex to mapOf(asset2Hex to 7L)))
+
+        for (preConway in listOf(CardanoEra.MARY, CardanoEra.ALONZO, CardanoEra.BABBAGE)) {
+            assertEquals(emptyMa, CardanoMultiAsset.fromDataItem(CborMap(), preConway))
+            assertEquals(emptyMa, CardanoMultiAsset.decode(emptyMapBytes, preConway))
+            assertEquals(emptyMa, CardanoMultiAsset.decode(LongByteBuffer.wrap(emptyMapBytes), preConway))
+            assertEquals(emptyMa, CardanoMultiAsset.fromDataItem(emptyInnerItem, preConway))
+            assertEquals(emptyMa, CardanoMultiAsset.decode(emptyInnerBytes, preConway))
+            assertEquals(emptyMa, CardanoMultiAsset.fromDataItem(zeroOnlyItem, preConway))
+            assertEquals(emptyMa, CardanoMultiAsset.decode(zeroOnlyBytes, preConway))
+            assertEquals(expectedPrunedMa, CardanoMultiAsset.fromDataItem(mixedZeroItem, preConway))
+            assertEquals(expectedPrunedMa, CardanoMultiAsset.decode(mixedZeroBytes, preConway))
+            // Negative multi-asset quantity is still rejected in pre-Conway eras
+            assertFailsWith<CborException> { CardanoMultiAsset.fromDataItem(negQtyItem, preConway) }
+            assertFailsWith<CborException> { CardanoMultiAsset.decode(negQtyBytes, preConway) }
+
+            assertEquals(emptyMint, CardanoMint.fromDataItem(CborMap(), preConway))
+            assertEquals(emptyMint, CardanoMint.decode(emptyMapBytes, preConway))
+            assertEquals(emptyMint, CardanoMint.decode(LongByteBuffer.wrap(emptyMapBytes), preConway))
+            assertEquals(emptyMint, CardanoMint.fromDataItem(emptyInnerItem, preConway))
+            assertEquals(emptyMint, CardanoMint.decode(emptyInnerBytes, preConway))
+            assertEquals(emptyMint, CardanoMint.fromDataItem(zeroOnlyItem, preConway))
+            assertEquals(emptyMint, CardanoMint.decode(zeroOnlyBytes, preConway))
+            assertEquals(expectedPrunedMint, CardanoMint.fromDataItem(mixedZeroItem, preConway))
+            assertEquals(expectedPrunedMint, CardanoMint.decode(mixedZeroBytes, preConway))
+        }
+
+        // Duplicate-key + zero-pruning interaction under MARY OVERWRITE_WITH_LAST:
+        // { policyA: { asset1: 5, asset1: 0 } } -> last value is 0, pruned to empty!
+        val dupAssetOverwriteZeroHex = "a1581c${policyAHex}a2410105410100"
+        val dupAssetOverwriteZeroBytes = dupAssetOverwriteZeroHex.hexToByteArray()
+        assertEquals(emptyMa, CardanoMultiAsset.decode(dupAssetOverwriteZeroBytes, CardanoEra.MARY))
+        assertEquals(emptyMa, CardanoMultiAsset.fromDataItem(Cbor.decodeFull(dupAssetOverwriteZeroBytes, CardanoEra.MARY.decoderConfig), CardanoEra.MARY))
+        assertEquals(emptyMint, CardanoMint.decode(dupAssetOverwriteZeroBytes, CardanoEra.MARY))
+        assertEquals(emptyMint, CardanoMint.fromDataItem(Cbor.decodeFull(dupAssetOverwriteZeroBytes, CardanoEra.MARY.decoderConfig), CardanoEra.MARY))
+
+        // { policyA: { asset1: 0, asset1: 5 } } -> last value is 5, kept!
+        val dupAssetOverwriteNonZeroHex = "a1581c${policyAHex}a2410100410105"
+        val dupAssetOverwriteNonZeroBytes = dupAssetOverwriteNonZeroHex.hexToByteArray()
+        val expectedFiveMa = CardanoMultiAsset(mapOf(policyAHex to mapOf(asset1Hex to BigInteger.valueOf(5L))))
+        val expectedFiveMint = CardanoMint(mapOf(policyAHex to mapOf(asset1Hex to 5L)))
+        assertEquals(expectedFiveMa, CardanoMultiAsset.decode(dupAssetOverwriteNonZeroBytes, CardanoEra.MARY))
+        assertEquals(expectedFiveMa, CardanoMultiAsset.fromDataItem(Cbor.decodeFull(dupAssetOverwriteNonZeroBytes, CardanoEra.MARY.decoderConfig), CardanoEra.MARY))
+        assertEquals(expectedFiveMint, CardanoMint.decode(dupAssetOverwriteNonZeroBytes, CardanoEra.MARY))
+        assertEquals(expectedFiveMint, CardanoMint.fromDataItem(Cbor.decodeFull(dupAssetOverwriteNonZeroBytes, CardanoEra.MARY.decoderConfig), CardanoEra.MARY))
+
+        // { policyA: { asset1: 5 }, policyA: {} } -> last inner map is empty, policy pruned!
+        val dupPolicyOverwriteEmptyHex = "a2581c${policyAHex}a1410105581c${policyAHex}a0"
+        val dupPolicyOverwriteEmptyBytes = dupPolicyOverwriteEmptyHex.hexToByteArray()
+        assertEquals(emptyMa, CardanoMultiAsset.decode(dupPolicyOverwriteEmptyBytes, CardanoEra.MARY))
+        assertEquals(emptyMa, CardanoMultiAsset.fromDataItem(Cbor.decodeFull(dupPolicyOverwriteEmptyBytes, CardanoEra.MARY.decoderConfig), CardanoEra.MARY))
+        assertEquals(emptyMint, CardanoMint.decode(dupPolicyOverwriteEmptyBytes, CardanoEra.MARY))
+        assertEquals(emptyMint, CardanoMint.fromDataItem(Cbor.decodeFull(dupPolicyOverwriteEmptyBytes, CardanoEra.MARY.decoderConfig), CardanoEra.MARY))
+
+        // Conway: empty outer {} allowed; empty inner {} and zero quantities rejected
+        assertEquals(emptyMa, CardanoMultiAsset.fromDataItem(CborMap(), CardanoEra.CONWAY))
+        assertEquals(emptyMa, CardanoMultiAsset.decode(emptyMapBytes, CardanoEra.CONWAY))
+        assertEquals(emptyMa, CardanoMultiAsset.decode(LongByteBuffer.wrap(emptyMapBytes), CardanoEra.CONWAY))
+        assertEquals(emptyMint, CardanoMint.fromDataItem(CborMap(), CardanoEra.CONWAY))
+        assertEquals(emptyMint, CardanoMint.decode(emptyMapBytes, CardanoEra.CONWAY))
+        assertEquals(emptyMint, CardanoMint.decode(LongByteBuffer.wrap(emptyMapBytes), CardanoEra.CONWAY))
+
+        for (strictInnerEra in listOf(CardanoEra.CONWAY, CardanoEra.DIJKSTRA)) {
+            assertFailsWith<CborException> { CardanoMultiAsset.fromDataItem(emptyInnerItem, strictInnerEra) }
+            assertFailsWith<CborException> { CardanoMultiAsset.decode(emptyInnerBytes, strictInnerEra) }
+            assertFailsWith<CborException> { CardanoMultiAsset.fromDataItem(zeroOnlyItem, strictInnerEra) }
+            assertFailsWith<CborException> { CardanoMultiAsset.decode(zeroOnlyBytes, strictInnerEra) }
+            assertFailsWith<CborException> { CardanoMint.fromDataItem(emptyInnerItem, strictInnerEra) }
+            assertFailsWith<CborException> { CardanoMint.decode(emptyInnerBytes, strictInnerEra) }
+            assertFailsWith<CborException> { CardanoMint.fromDataItem(zeroOnlyItem, strictInnerEra) }
+            assertFailsWith<CborException> { CardanoMint.decode(zeroOnlyBytes, strictInnerEra) }
+        }
+
+        // Dijkstra: empty outer {} rejected
+        assertFailsWith<CborException> { CardanoMultiAsset.fromDataItem(CborMap(), CardanoEra.DIJKSTRA) }
+        assertFailsWith<CborException> { CardanoMultiAsset.decode(emptyMapBytes, CardanoEra.DIJKSTRA) }
+        assertFailsWith<CborException> { CardanoMultiAsset.decode(LongByteBuffer.wrap(emptyMapBytes), CardanoEra.DIJKSTRA) }
+        assertFailsWith<CborException> { CardanoMint.fromDataItem(CborMap(), CardanoEra.DIJKSTRA) }
+        assertFailsWith<CborException> { CardanoMint.decode(emptyMapBytes, CardanoEra.DIJKSTRA) }
+        assertFailsWith<CborException> { CardanoMint.decode(LongByteBuffer.wrap(emptyMapBytes), CardanoEra.DIJKSTRA) }
+
+        // 3. Legacy array & Post-Alonzo map TxOut with [coin, {}], plus TxBody mint = {} across MARY..DIJKSTRA
+        val legacyEmptyMaOut =
+            CborArray(
+                mutableListOf(
+                    cborBytes(enterpriseAddr),
+                    CborArray(mutableListOf(CborInteger(3_700_137_182L), CborMap())),
+                ),
+            )
+        val postAlonzoEmptyMaOut =
+            CborMap(
+                linkedMapOf<CborDataItem, CborDataItem>(
+                    CborInteger(0L) to cborBytes(enterpriseAddr),
+                    CborInteger(1L) to CborArray(mutableListOf(CborInteger(3_700_137_182L), CborMap())),
+                ),
+            )
+
+        fun buildTxBodyBytes(
+            output: CborDataItem,
+            mintItem: CborDataItem? = null,
+        ): ByteArray {
+            val fields =
+                linkedMapOf<CborDataItem, CborDataItem>(
+                    CborInteger(0L) to CborArray(mutableListOf(CardanoTxInput(txHashA, 0L).toDataItem())),
+                    CborInteger(1L) to CborArray(mutableListOf(output)),
+                    CborInteger(2L) to CborInteger(200_000L),
+                )
+            if (mintItem != null) {
+                fields[CborInteger(9L)] = mintItem
+            }
+            return Cbor.encodeToByteArray(CborMap(fields))
+        }
+
+        val legacyEmptyMaBodyBytes = buildTxBodyBytes(legacyEmptyMaOut, CborMap())
+        val postAlonzoEmptyMaBodyBytes = buildTxBodyBytes(postAlonzoEmptyMaOut, CborMap())
+
+        for (era in listOf(CardanoEra.MARY, CardanoEra.ALONZO, CardanoEra.BABBAGE, CardanoEra.CONWAY)) {
+            val streamedBody = CardanoTxBody.decodeKeepRaw(legacyEmptyMaBodyBytes, era)
+            assertContentEquals(legacyEmptyMaBodyBytes, streamedBody.rawBytes())
+            val astBody = CardanoTxBody.fromDataItem(Cbor.decodeFull(legacyEmptyMaBodyBytes, era.decoderConfig), era)
+            assertEquals(astBody, streamedBody.value)
+            val out0 = streamedBody.value.outputs[0]
+            assertEquals(BigInteger.valueOf(3_700_137_182L), out0.lovelace)
+            assertEquals(CborMap(), out0.multiAsset)
+            assertEquals(emptyMa, out0.typedMultiAsset)
+            assertEquals(emptyMint, streamedBody.value.mint)
+            // Secondary constructor produces identical typedMultiAsset for empty CborMap
+            val reconstructed = CardanoTxOutput(enterpriseAddr, 3_700_137_182L, multiAsset = CborMap())
+            assertEquals(out0, reconstructed)
+        }
+        for (era in listOf(CardanoEra.BABBAGE, CardanoEra.CONWAY)) {
+            val streamedBody = CardanoTxBody.decodeKeepRaw(postAlonzoEmptyMaBodyBytes, era)
+            val astBody = CardanoTxBody.fromDataItem(Cbor.decodeFull(postAlonzoEmptyMaBodyBytes, era.decoderConfig), era)
+            assertEquals(astBody, streamedBody.value)
+            assertEquals(emptyMa, streamedBody.value.outputs[0].typedMultiAsset)
+            assertEquals(emptyMint, streamedBody.value.mint)
+        }
+
+        // Dijkstra rejects [coin, {}] in both legacy & post-Alonzo TxOut and mint = {} in TxBody
+        assertFailsWith<CborException> { CardanoTxOutput.fromDataItem(legacyEmptyMaOut, CardanoEra.DIJKSTRA) }
+        assertFailsWith<CborException> { CardanoTxOutput.fromDataItem(postAlonzoEmptyMaOut, CardanoEra.DIJKSTRA) }
+        assertFailsWith<CborException> { CardanoTxBody.decodeKeepRaw(legacyEmptyMaBodyBytes, CardanoEra.DIJKSTRA) }
+        assertFailsWith<CborException> { CardanoTxBody.decodeKeepRaw(postAlonzoEmptyMaBodyBytes, CardanoEra.DIJKSTRA) }
+        val coinOnlyOut = CborArray(mutableListOf(cborBytes(enterpriseAddr), CborInteger(1_000_000L)))
+        val emptyMintOnlyBodyBytes = buildTxBodyBytes(coinOnlyOut, CborMap())
+        assertFailsWith<CborException> { CardanoTxBody.decodeKeepRaw(emptyMintOnlyBodyBytes, CardanoEra.DIJKSTRA) }
+        assertFailsWith<CborException> { CardanoTxBody.fromDataItem(Cbor.decodeFull(emptyMintOnlyBodyBytes), CardanoEra.DIJKSTRA) }
+
+        // 4. Real Cardano mainnet Conway block 14358531 regression test (Tx #1, Output #0 has [3700137182, {}])
+        val blockHex =
+            checkNotNull(javaClass.getResourceAsStream("/mainnet_conway_block_14358531.cbor.hex")) {
+                "Missing /mainnet_conway_block_14358531.cbor.hex test fixture"
+            }.bufferedReader().readText().trim()
+        val blockBytes = blockHex.hexToByteArray()
+
+        val txsAuto = CardanoTransactionReader.decodeBlockTransactions(blockBytes)
+        val txsConway = CardanoTransactionReader.decodeBlockTransactions(blockBytes, CardanoEra.CONWAY)
+        assertEquals(2, txsAuto.size)
+        assertEquals(2, txsConway.size)
+
+        val tx1 = txsConway[1]
+        val tx1Out0 = tx1.body.value.outputs[0]
+        assertEquals(BigInteger.valueOf(3_700_137_182L), tx1Out0.lovelace)
+        assertEquals(CborMap(), tx1Out0.multiAsset)
+        assertEquals(emptyMa, tx1Out0.typedMultiAsset)
+        // Verify exact wire-preserving KeepRaw bytes retain 821adc8b9cdea0 unchanged for txId hashing
+        val tx1RawHex = tx1.body.rawBytes().toHexString()
+        assertTrue(tx1RawHex.contains("821adc8b9cdea0"), "Expected preserved KeepRaw amount [3700137182, {}] in tx1 body")
+        // AST path agrees with streaming path
+        val tx1AstBody = CardanoTxBody.fromDataItem(Cbor.decodeFull(tx1.body.rawBytes(), CardanoEra.CONWAY.decoderConfig), CardanoEra.CONWAY)
+        assertEquals(tx1AstBody, tx1.body.value)
     }
 }

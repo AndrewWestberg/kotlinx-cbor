@@ -650,4 +650,33 @@ class DirectCardanoCodecsAndSliceLockedBridgesTest {
             }
         }
     }
+
+    @Test
+    fun `CardanoMultiAsset and CardanoMint direct decode enforce Conway vs Dijkstra empty outer map rules`() {
+        val emptyMapBytes = byteArrayOf(0xa0.toByte())
+
+        val conwayMaFromBytes = CardanoMultiAsset.decode(emptyMapBytes, CardanoEra.CONWAY)
+        val conwayMaBuf = LongByteBuffer.wrap(emptyMapBytes)
+        val conwayMaFromBuf = CardanoMultiAsset.decode(conwayMaBuf, CardanoEra.CONWAY)
+        assertEquals(emptyMap(), conwayMaFromBytes.policies)
+        assertEquals(conwayMaFromBytes, conwayMaFromBuf)
+        assertEquals(emptyMapBytes.size.toLong(), conwayMaBuf.position())
+
+        val conwayMintFromBytes = CardanoMint.decode(emptyMapBytes, CardanoEra.CONWAY)
+        val conwayMintBuf = LongByteBuffer.wrap(emptyMapBytes)
+        val conwayMintFromBuf = CardanoMint.decode(conwayMintBuf, CardanoEra.CONWAY)
+        assertEquals(emptyMap(), conwayMintFromBytes.policies)
+        assertEquals(conwayMintFromBytes, conwayMintFromBuf)
+        assertEquals(emptyMapBytes.size.toLong(), conwayMintBuf.position())
+
+        assertFailsWith<CborException> { CardanoMultiAsset.decode(emptyMapBytes, CardanoEra.DIJKSTRA) }
+        val dijkstraMaBuf = LongByteBuffer.wrap(emptyMapBytes)
+        assertFailsWith<CborException> { CardanoMultiAsset.decode(dijkstraMaBuf, CardanoEra.DIJKSTRA) }
+        assertEquals(0L, dijkstraMaBuf.position())
+
+        assertFailsWith<CborException> { CardanoMint.decode(emptyMapBytes, CardanoEra.DIJKSTRA) }
+        val dijkstraMintBuf = LongByteBuffer.wrap(emptyMapBytes)
+        assertFailsWith<CborException> { CardanoMint.decode(dijkstraMintBuf, CardanoEra.DIJKSTRA) }
+        assertEquals(0L, dijkstraMintBuf.position())
+    }
 }

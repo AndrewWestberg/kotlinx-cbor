@@ -27,7 +27,7 @@ A high-performance, RFC 8949-compliant CBOR streaming and buffer codec for Kotli
 
 Requires **Java 21+** (`jvmTarget = 21`; no `--enable-preview` flags required).
 
-The current development version is `0.2.0-SNAPSHOT` (latest Maven Central release: `0.1.0`). To test local `0.2.0-SNAPSHOT` artifacts from source without GPG keys, publish unsigned snapshots to `~/.m2/repository` and include `mavenLocal()` in your consumer build:
+The current development version is `0.3.0-SNAPSHOT` (latest Maven Central release: `0.2.0`). To test local `0.3.0-SNAPSHOT` artifacts from source without GPG keys, publish unsigned snapshots to `~/.m2/repository` and include `mavenLocal()` in your consumer build:
 
 ```bash
 ./gradlew publishToMavenLocal -PRELEASE_SIGNING_ENABLED=false
@@ -39,21 +39,21 @@ The current development version is `0.2.0-SNAPSHOT` (latest Maven Central releas
 ```kotlin
 repositories {
     mavenCentral()
-    mavenLocal() // Needed when consuming local 0.2.0-SNAPSHOT builds
+    mavenLocal() // Needed when consuming local 0.3.0-SNAPSHOT builds
 }
 
 dependencies {
     // Core RFC 8949 CBOR codec
-    implementation("technology.westberg:kotlinx-cbor:0.2.0-SNAPSHOT")
+    implementation("technology.westberg:kotlinx-cbor:0.3.0-SNAPSHOT")
 
     // Optional: Idiomatic Kotlin CBOR DSL (brings in kotlinx-cbor transitively)
-    implementation("technology.westberg:kotlinx-cbor-dsl:0.2.0-SNAPSHOT")
+    implementation("technology.westberg:kotlinx-cbor-dsl:0.3.0-SNAPSHOT")
 
     // Optional: Cardano ledger, CDDL primitives, and Plutus Data (brings in kotlinx-cbor transitively)
-    implementation("technology.westberg:kotlinx-cbor-cardano:0.2.0-SNAPSHOT")
+    implementation("technology.westberg:kotlinx-cbor-cardano:0.3.0-SNAPSHOT")
 
     // Optional: Idiomatic Kotlin DSL for Cardano & Plutus Data (brings in cardano + dsl transitively)
-    implementation("technology.westberg:kotlinx-cbor-cardano-dsl:0.2.0-SNAPSHOT")
+    implementation("technology.westberg:kotlinx-cbor-cardano-dsl:0.3.0-SNAPSHOT")
 }
 ```
 
@@ -63,28 +63,28 @@ dependencies {
 <dependency>
   <groupId>technology.westberg</groupId>
   <artifactId>kotlinx-cbor</artifactId>
-  <version>0.2.0-SNAPSHOT</version>
+  <version>0.3.0-SNAPSHOT</version>
 </dependency>
 
 <!-- Optional Kotlin CBOR DSL -->
 <dependency>
   <groupId>technology.westberg</groupId>
   <artifactId>kotlinx-cbor-dsl</artifactId>
-  <version>0.2.0-SNAPSHOT</version>
+  <version>0.3.0-SNAPSHOT</version>
 </dependency>
 
 <!-- Optional Cardano module -->
 <dependency>
   <groupId>technology.westberg</groupId>
   <artifactId>kotlinx-cbor-cardano</artifactId>
-  <version>0.2.0-SNAPSHOT</version>
+  <version>0.3.0-SNAPSHOT</version>
 </dependency>
 
 <!-- Optional Kotlin Cardano DSL -->
 <dependency>
   <groupId>technology.westberg</groupId>
   <artifactId>kotlinx-cbor-cardano-dsl</artifactId>
-  <version>0.2.0-SNAPSHOT</version>
+  <version>0.3.0-SNAPSHOT</version>
 </dependency>
 ```
 

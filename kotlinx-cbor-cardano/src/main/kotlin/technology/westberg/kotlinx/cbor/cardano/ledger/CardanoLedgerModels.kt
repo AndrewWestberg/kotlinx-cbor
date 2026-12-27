@@ -1236,8 +1236,8 @@ public sealed class DatumOption {
  * @property lovelace Validated unsigned 64-bit coin amount in lovelace (`0` through `2^64 - 1`; see [lovelaceExactLong] and [lovelaceU64]).
  * @property datumOption Optional datum hash or inline datum attached to the output, or `null` when absent.
  * @property scriptRef Optional Tag 24 reference script payload preserved in [KeepRaw], or `null` when absent.
- * @property multiAsset Optional multi-asset CBOR map when the output carries native tokens, or `null` for coin-only outputs.
- * @property typedMultiAsset Optional typed [CardanoMultiAsset] view when the output carries validated native tokens, or `null` for coin-only outputs.
+ * @property multiAsset Optional multi-asset CBOR map when the output uses a `[coin, multiasset]` value (including an empty `{}` map in `Mary` through `Conway`), or `null` for coin-only outputs.
+ * @property typedMultiAsset Optional typed [CardanoMultiAsset] view corresponding to [multiAsset] (empty when wire `multiAsset` is `{}` in `Mary` through `Conway`), or `null` for coin-only outputs.
  */
 public class CardanoTxOutput private constructor(
     private val addressBytes: ByteArray,

@@ -2718,7 +2718,7 @@ internal object CardanoStreamDecoders {
                             if (era < CardanoEra.MARY) {
                                 throw CborException("$fieldPrefix key 9 (mint) requires MARY or later era, got $era")
                             }
-                            mint = CardanoLedgerValidation.streamMintAtCurrentToken(parser, effectiveConfig.duplicateMapKeyPolicy)
+                            mint = CardanoLedgerValidation.streamMintAtCurrentToken(parser, effectiveConfig.duplicateMapKeyPolicy, era)
                         }
                         11 -> scriptDataHash = readBytesAtCurrentToken(parser, "$fieldPrefix.script_data_hash", expectedSize = 32)
                         13 -> collateral = streamTxInputSetAtCurrentToken(parser, era, nonEmpty = enforceNonEmptySets)
@@ -3390,7 +3390,7 @@ internal object CardanoStreamDecoders {
             val maItem = parser.readCurrentDetachedUnmodifiableDataItemBlocking()
             val rawMap = requireMap(maItem, "Multi-asset value[1]")
             val dupPolicy = effectiveConfig.duplicateMapKeyPolicy
-            val (compatMap, typedMultiAsset) = CardanoLedgerValidation.decodeMultiAssetFromItem(rawMap, dupPolicy)
+            val (compatMap, typedMultiAsset) = CardanoLedgerValidation.decodeMultiAssetFromItem(rawMap, dupPolicy, era)
             requireArrayEnd(parser, "Multi-asset value", 2)
             return Triple(coin, compatMap, typedMultiAsset)
         }
@@ -5815,7 +5815,7 @@ internal object CardanoStreamDecoders {
                 val arr = requireArray(valueItem, "Multi-asset value", minSize = 2, maxSize = 2)
                 val coin = requireCoinBigInt(arr[0], "TxOutput.lovelace")
                 val rawMultiAsset = requireMap(arr[1], "Multi-asset value[1]")
-                val (compatMap, typedMa) = CardanoLedgerValidation.decodeMultiAssetFromItem(rawMultiAsset, dupPolicy)
+                val (compatMap, typedMa) = CardanoLedgerValidation.decodeMultiAssetFromItem(rawMultiAsset, dupPolicy, era)
                 Triple(coin, compatMap, typedMa)
             }
             else -> throw CborException("Invalid TxOutput value item: ${valueItem.majorType}")

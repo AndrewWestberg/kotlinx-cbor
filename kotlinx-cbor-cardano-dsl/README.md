@@ -8,7 +8,7 @@ Idiomatic `@CborDsl` builders for `PlutusData`, multi-era and Dijkstra native sc
 
 Requires **Java 21+** (`jvmTarget = 21`; no `--enable-preview` flags required).
 
-To publish and consume unsigned `0.2.0-SNAPSHOT` artifacts locally without GPG signing keys:
+To publish and consume unsigned `0.3.0-SNAPSHOT` artifacts locally without GPG signing keys:
 
 ```bash
 ./gradlew publishToMavenLocal -PRELEASE_SIGNING_ENABLED=false
@@ -25,7 +25,7 @@ repositories {
 
 dependencies {
     // Brings in kotlinx-cbor-cardano, kotlinx-cbor-dsl, and kotlinx-cbor transitively
-    implementation("technology.westberg:kotlinx-cbor-cardano-dsl:0.2.0-SNAPSHOT")
+    implementation("technology.westberg:kotlinx-cbor-cardano-dsl:0.3.0-SNAPSHOT")
 }
 ```
 
@@ -35,7 +35,7 @@ dependencies {
 <dependency>
   <groupId>technology.westberg</groupId>
   <artifactId>kotlinx-cbor-cardano-dsl</artifactId>
-  <version>0.2.0-SNAPSHOT</version>
+  <version>0.3.0-SNAPSHOT</version>
 </dependency>
 ```
 

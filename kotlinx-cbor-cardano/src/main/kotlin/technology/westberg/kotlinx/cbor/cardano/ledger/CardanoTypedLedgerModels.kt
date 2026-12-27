@@ -30,8 +30,12 @@ public class CardanoMultiAsset private constructor(
     /**
      * Creates a validated [CardanoMultiAsset] from a map of hexadecimal policy IDs to hexadecimal asset-name quantities.
      *
-     * @param policies Non-empty map of 28-byte hex policy IDs to non-empty maps of `0..32`-byte hex asset names and `positive_coin` (`1..2^64 - 1`) quantities.
-     * @throws CborException If `policies` or any inner asset map is empty, any hex key has an invalid byte length or characters, or any quantity is outside `1..2^64 - 1`.
+     * An empty outer `policies` map is permitted (matching `Mary` through `Conway` ledger decoding where an empty
+     * `{}` multi-asset map may appear on-chain); every present policy entry must map to a non-empty asset map with
+     * strictly positive quantities.
+     *
+     * @param policies Map of 28-byte hex policy IDs to non-empty maps of `0..32`-byte hex asset names and `positive_coin` (`1..2^64 - 1`) quantities.
+     * @throws CborException If any inner asset map is empty, any hex key has an invalid byte length or characters, or any quantity is outside `1..2^64 - 1`.
      */
     @Throws(CborException::class)
     public constructor(
@@ -139,13 +143,18 @@ public class CardanoMultiAsset private constructor(
             CardanoMultiAsset(ownedPolicies, true)
 
         /**
-         * Decodes a parsed `multiasset<positive_coin>` [CborDataItem] under [era] duplicate-key rules.
+         * Decodes a parsed `multiasset<positive_coin>` [CborDataItem] under [era] ledger rules.
          *
-         * @param item Untagged non-empty CBOR map `{ + policy_id => { + asset_name => positive_coin } }`.
-         * @param era Target ledger era governing duplicate map-key handling (defaults to [CardanoEra.CONWAY]).
+         * Follows `cardano-ledger-mary` `decodeMultiAsset` semantics:
+         * - `Mary` through `Babbage`: permits empty outer maps, prunes empty inner maps and `0` quantities.
+         * - `Conway`: permits an empty outer map `{}` while rejecting empty inner maps and `0` quantities.
+         * - `Dijkstra`: rejects empty outer maps, empty inner maps, and `0` quantities.
+         *
+         * @param item Untagged CBOR map representing `multiasset<positive_coin>`.
+         * @param era Target ledger era governing emptiness, zero-pruning, and duplicate map-key handling (defaults to [CardanoEra.CONWAY]).
          * @return Decoded [CardanoMultiAsset].
-         * @throws CborException If [item] is tagged, empty, has non-28-byte policy IDs, `> 32`-byte asset names,
-         * non-positive or non-`uint64` quantities, or duplicate keys when [era] rejects duplicates.
+         * @throws CborException If [item] is tagged, violates [era] emptiness or zero-quantity rules, has non-28-byte policy IDs,
+         * `> 32`-byte asset names, negative or non-`uint64` quantities, or duplicate keys when [era] rejects duplicates.
          */
         @JvmStatic
         @JvmOverloads
@@ -153,15 +162,17 @@ public class CardanoMultiAsset private constructor(
         public fun fromDataItem(
             item: CborDataItem,
             era: CardanoEra = CardanoEra.CONWAY,
-        ): CardanoMultiAsset = CardanoLedgerValidation.decodeMultiAssetFromItem(item, era.decoderConfig.duplicateMapKeyPolicy).second
+        ): CardanoMultiAsset = CardanoLedgerValidation.decodeMultiAssetFromItem(item, era.decoderConfig.duplicateMapKeyPolicy, era).second
 
         /**
-         * Streams and validates a complete `multiasset<positive_coin>` CBOR payload from [bytes] under [era] rules.
+         * Streams and validates a complete `multiasset<positive_coin>` CBOR payload from [bytes] under [era] rules
+         * (empty outer maps permitted in `Mary` through `Conway` and rejected in `Dijkstra`; empty inner maps and
+         * `0` quantities pruned in `Mary` through `Babbage` and rejected from `Conway` onward).
          *
          * @param bytes Complete CBOR-encoded `multiasset<positive_coin>` map bytes.
-         * @param era Target ledger era governing duplicate map-key handling (defaults to [CardanoEra.CONWAY]).
+         * @param era Target ledger era governing emptiness, zero-pruning, and duplicate map-key handling (defaults to [CardanoEra.CONWAY]).
          * @return Decoded [CardanoMultiAsset].
-         * @throws CborException If [bytes] is malformed, has trailing bytes, or violates `multiasset<positive_coin>` rules.
+         * @throws CborException If [bytes] is malformed, has trailing bytes, or violates [era] `multiasset<positive_coin>` rules.
          */
         @JvmStatic
         @JvmOverloads
@@ -172,13 +183,15 @@ public class CardanoMultiAsset private constructor(
         ): CardanoMultiAsset = CardanoLedgerValidation.decodeMultiAssetBytes(bytes, era)
 
         /**
-         * Streams and validates a complete `multiasset<positive_coin>` CBOR payload from [buffer] under [era] rules,
+         * Streams and validates a complete `multiasset<positive_coin>` CBOR payload from [buffer] under [era] rules
+         * (empty outer maps permitted in `Mary` through `Conway` and rejected in `Dijkstra`; empty inner maps and
+         * `0` quantities pruned in `Mary` through `Babbage` and rejected from `Conway` onward),
          * advancing `buffer.position()` to `buffer.limit()`.
          *
          * @param buffer Readable buffer containing a complete CBOR-encoded `multiasset<positive_coin>` map.
-         * @param era Target ledger era governing duplicate map-key handling (defaults to [CardanoEra.CONWAY]).
+         * @param era Target ledger era governing emptiness, zero-pruning, and duplicate map-key handling (defaults to [CardanoEra.CONWAY]).
          * @return Decoded [CardanoMultiAsset].
-         * @throws CborException If [buffer] is malformed, has trailing bytes, or violates `multiasset<positive_coin>` rules.
+         * @throws CborException If [buffer] is malformed, has trailing bytes, or violates [era] `multiasset<positive_coin>` rules.
          */
         @JvmStatic
         @JvmOverloads
@@ -208,8 +221,12 @@ public class CardanoMint private constructor(
     /**
      * Creates a validated [CardanoMint] from a map of hexadecimal policy IDs to hexadecimal asset-name signed quantities.
      *
-     * @param policies Non-empty map of 28-byte hex policy IDs to non-empty maps of `0..32`-byte hex asset names and non-zero `Long` quantities.
-     * @throws CborException If `policies` or any inner asset map is empty, any hex key has an invalid byte length or characters, or any quantity is `0L`.
+     * An empty outer `policies` map is permitted (matching `Mary` through `Conway` ledger decoding where an empty
+     * `{}` mint map may appear on-chain); every present policy entry must map to a non-empty asset map with
+     * non-zero quantities.
+     *
+     * @param policies Map of 28-byte hex policy IDs to non-empty maps of `0..32`-byte hex asset names and non-zero `Long` quantities.
+     * @throws CborException If any inner asset map is empty, any hex key has an invalid byte length or characters, or any quantity is `0L`.
      */
     @Throws(CborException::class)
     public constructor(
@@ -317,13 +334,18 @@ public class CardanoMint private constructor(
             CardanoMint(ownedPolicies, true)
 
         /**
-         * Decodes a parsed `mint = multiasset<nonZeroInt64>` [CborDataItem] under [era] duplicate-key rules.
+         * Decodes a parsed `mint = multiasset<nonZeroInt64>` [CborDataItem] under [era] ledger rules.
          *
-         * @param item Untagged non-empty CBOR map `{ + policy_id => { + asset_name => nonZeroInt64 } }`.
-         * @param era Target ledger era governing duplicate map-key handling (defaults to [CardanoEra.CONWAY]).
+         * Follows `cardano-ledger-mary` `decodeMultiAsset` semantics:
+         * - `Mary` through `Babbage`: permits empty outer maps, prunes empty inner maps and `0` quantities.
+         * - `Conway`: permits an empty outer map `{}` while rejecting empty inner maps and `0` quantities.
+         * - `Dijkstra`: rejects empty outer maps, empty inner maps, and `0` quantities.
+         *
+         * @param item Untagged CBOR map representing `mint`.
+         * @param era Target ledger era governing emptiness, zero-pruning, and duplicate map-key handling (defaults to [CardanoEra.CONWAY]).
          * @return Decoded [CardanoMint].
-         * @throws CborException If [item] is tagged, empty, has non-28-byte policy IDs, `> 32`-byte asset names,
-         * zero or out-of-range `int64` quantities, or duplicate keys when [era] rejects duplicates.
+         * @throws CborException If [item] is tagged, violates [era] emptiness or zero-quantity rules, has non-28-byte policy IDs,
+         * `> 32`-byte asset names, out-of-range `int64` quantities, or duplicate keys when [era] rejects duplicates.
          */
         @JvmStatic
         @JvmOverloads
@@ -331,15 +353,17 @@ public class CardanoMint private constructor(
         public fun fromDataItem(
             item: CborDataItem,
             era: CardanoEra = CardanoEra.CONWAY,
-        ): CardanoMint = CardanoLedgerValidation.decodeMintFromItem(item, era.decoderConfig.duplicateMapKeyPolicy)
+        ): CardanoMint = CardanoLedgerValidation.decodeMintFromItem(item, era.decoderConfig.duplicateMapKeyPolicy, era)
 
         /**
-         * Streams and validates a complete `mint` CBOR payload from [bytes] under [era] rules.
+         * Streams and validates a complete `mint` CBOR payload from [bytes] under [era] rules
+         * (empty outer maps permitted in `Mary` through `Conway` and rejected in `Dijkstra`; empty inner maps and
+         * `0` quantities pruned in `Mary` through `Babbage` and rejected from `Conway` onward).
          *
          * @param bytes Complete CBOR-encoded `mint` map bytes.
-         * @param era Target ledger era governing duplicate map-key handling (defaults to [CardanoEra.CONWAY]).
+         * @param era Target ledger era governing emptiness, zero-pruning, and duplicate map-key handling (defaults to [CardanoEra.CONWAY]).
          * @return Decoded [CardanoMint].
-         * @throws CborException If [bytes] is malformed, has trailing bytes, or violates `mint` rules.
+         * @throws CborException If [bytes] is malformed, has trailing bytes, or violates [era] `mint` rules.
          */
         @JvmStatic
         @JvmOverloads
@@ -350,13 +374,15 @@ public class CardanoMint private constructor(
         ): CardanoMint = CardanoLedgerValidation.decodeMintBytes(bytes, era)
 
         /**
-         * Streams and validates a complete `mint` CBOR payload from [buffer] under [era] rules,
+         * Streams and validates a complete `mint` CBOR payload from [buffer] under [era] rules
+         * (empty outer maps permitted in `Mary` through `Conway` and rejected in `Dijkstra`; empty inner maps and
+         * `0` quantities pruned in `Mary` through `Babbage` and rejected from `Conway` onward),
          * advancing `buffer.position()` to `buffer.limit()`.
          *
          * @param buffer Readable buffer containing a complete CBOR-encoded `mint` map.
-         * @param era Target ledger era governing duplicate map-key handling (defaults to [CardanoEra.CONWAY]).
+         * @param era Target ledger era governing emptiness, zero-pruning, and duplicate map-key handling (defaults to [CardanoEra.CONWAY]).
          * @return Decoded [CardanoMint].
-         * @throws CborException If [buffer] is malformed, has trailing bytes, or violates `mint` rules.
+         * @throws CborException If [buffer] is malformed, has trailing bytes, or violates [era] `mint` rules.
          */
         @JvmStatic
         @JvmOverloads
